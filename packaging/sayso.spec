@@ -106,8 +106,8 @@ app = BUNDLE(
         "NSSupportsSuddenTermination": False,
         "NSHumanReadableCopyright": "Copyright 2026 Syahi Technologies LLP. Apache License 2.0.",
         "NSMicrophoneUsageDescription": (
-            "Sayso listens to your microphone only while you hold the dictation key, "
-            "so it can turn what you say into text. Audio is processed on this Mac."
+            "Sayso keeps the microphone open while it runs, to hear your dictation key. "
+            "Audio between dictations is thrown away, never stored or sent."
         ),
     },
 )

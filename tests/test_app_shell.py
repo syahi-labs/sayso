@@ -154,6 +154,8 @@ def test_the_spec_is_a_menu_bar_app_with_the_usage_strings():
     spec = (ROOT / "packaging" / "sayso.spec").read_text(encoding="utf-8")
     assert '"LSUIElement": True' in spec
     assert "NSMicrophoneUsageDescription" in spec
+    assert "only while you hold" not in spec
+    assert "thrown away, never stored or sent" in spec
     assert '"NSSupportsAutomaticTermination": False' in spec
     for framework in ("AppKit", "AVFoundation", "ServiceManagement", "ApplicationServices", "Quartz"):
         assert f'"{framework}"' in spec
