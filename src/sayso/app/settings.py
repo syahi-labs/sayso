@@ -17,8 +17,11 @@ from .. import config as config_module
 TIER_BASIC, TIER_SMART, TIER_POWER = "basic", "smart", "power"
 TIERS = (TIER_BASIC, TIER_SMART, TIER_POWER)
 TIER_LABELS = {TIER_BASIC: "Basic", TIER_SMART: "Smart", TIER_POWER: "Power"}
-# tier -> the value of refine.backend. Smart has no backend yet: another change adds it.
+# tier -> the value of refine.backend the menu writes. Smart has no backend yet: another change
+# adds it. Power stands for two backends (see POWER_BACKENDS); the menu writes "ollama".
 TIER_BACKENDS = {TIER_BASIC: "basic", TIER_POWER: "ollama"}
+# Every refine.backend value that is the Power tier: Ollama, or any OpenAI-compatible server.
+POWER_BACKENDS = ("ollama", "openai")
 SMART_DOWNLOAD_LABEL = "Download (about 400 MB)"
 
 
@@ -54,7 +57,10 @@ def mark_guide_seen() -> None:
 
 
 def tier_of(backend: str) -> str | None:
-    """The tier a `refine.backend` value stands for, or None for `none` (clean-up off)."""
+    """The tier a `refine.backend` value stands for. Both Power backends (ollama and openai)
+    are Power. None only when clean-up is off (`none`) or the value is unknown."""
+    if backend in POWER_BACKENDS:
+        return TIER_POWER
     for tier, value in TIER_BACKENDS.items():
         if value == backend:
             return tier

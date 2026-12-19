@@ -329,3 +329,36 @@ def test_test_microphone_while_listening_does_not_open_a_second_stream():
     state.ready()
     c.test_microphone()
     assert mic == [] and "already listening" in shell.events[-1][1]
+
+
+def openai_cfg():
+    base = Config()
+    return dataclasses.replace(base, refine=dataclasses.replace(
+        base.refine, backend="openai", model="my-model", base_url="http://localhost:1234/v1"))
+
+
+def test_choosing_power_on_an_openai_server_changes_nothing_and_names_the_server():
+    c, shell, engine, *_ = make(granted(), cfg=openai_cfg())
+    c.handle("tier:power")
+    assert not config.DEFAULT_CONFIG_PATH.exists()      # config.toml untouched, not even created
+    assert engine.applied == [] and c.cfg.refine.backend == "openai"
+    kind, title, text = shell.events[-1]
+    assert kind == "alert" and "OpenAI-compatible server (my-model)" in text and "Ollama" not in text
+    assert "key" not in text.lower() and "localhost" not in text
+
+
+def test_choosing_power_on_an_existing_config_file_leaves_the_file_byte_for_byte():
+    path = config.DEFAULT_CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('# mine\n[refine]\nbackend = "openai"  # my server\n', encoding="utf-8")
+    before = path.read_bytes()
+    c, *_ = make(granted(), cfg=openai_cfg())
+    c.handle("tier:power")
+    assert path.read_bytes() == before
+
+
+def test_choosing_basic_from_an_openai_server_still_works():
+    c, shell, engine, *_ = make(granted(), cfg=openai_cfg())
+    c.handle("tier:basic")
+    assert engine.applied == ["basic"]
+    assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.backend == "basic"

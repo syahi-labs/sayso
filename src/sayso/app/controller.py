@@ -182,16 +182,25 @@ class AppController:
         backend = TIER_BACKENDS.get(tier)
         if backend is None:
             return
-        settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "backend", backend)
-        # Not re-read from disk: a typo elsewhere in the file must not turn a tier switch into an
-        # error while dictation is running.
-        self.cfg = dataclasses.replace(self.cfg, refine=dataclasses.replace(self.cfg.refine,
-                                                                            backend=backend))
-        self.engine.apply_refine_backend(self.cfg)
+        # Already on a backend of this tier (Power on an OpenAI-compatible server): nothing to
+        # write, and the person's server stays as it is.
+        if settings.tier_of(self.cfg.refine.backend) != tier:
+            settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "backend",
+                                      backend)
+            # Not re-read from disk: a typo elsewhere in the file must not turn a tier switch
+            # into an error while dictation is running.
+            self.cfg = dataclasses.replace(self.cfg, refine=dataclasses.replace(
+                self.cfg.refine, backend=backend))
+            self.engine.apply_refine_backend(self.cfg)
         if tier == "power":
-            self.shell.alert("Power clean-up",
-                             "Power clean-up uses Ollama on this Mac. If Ollama is not running, "
-                             "Sayso cleans up with Basic instead.")
+            if self.cfg.refine.backend == "openai":
+                what = ("Power clean-up uses your OpenAI-compatible server "
+                        f"({self.cfg.refine.model}). If it is not reachable, Sayso cleans up "
+                        "with Basic instead.")
+            else:
+                what = ("Power clean-up uses Ollama on this Mac. If Ollama is not running, "
+                        "Sayso cleans up with Basic instead.")
+            self.shell.alert("Power clean-up", what)
 
     # ---- start at login ----------------------------------------------------------------------
 

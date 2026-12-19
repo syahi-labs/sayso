@@ -37,7 +37,7 @@ Sayso pastes through the system clipboard. With `inject.restore_clipboard = fals
 
 ### Microphone
 
-While `sayso run` is up, the microphone stream stays open, so the macOS microphone indicator stays on. Audio that arrives between dictations is discarded inside the audio callback. It is never written to disk and never sent anywhere. The stream closes when `sayso run` exits.
+While Sayso runs (the menu bar app or `sayso run`), the microphone stream stays open, so the macOS microphone indicator stays on. Audio that arrives between dictations is discarded inside the audio callback. It is never written to disk and never sent anywhere. The stream closes when Sayso quits.
 
 ## 2. How long it is kept
 

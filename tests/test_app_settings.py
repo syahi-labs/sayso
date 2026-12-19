@@ -59,6 +59,7 @@ def test_the_written_file_loads_as_a_real_config(tmp_path):
 def test_tiers_map_to_backends():
     assert tier_of("basic") == TIER_BASIC and tier_of("ollama") == TIER_POWER
     assert tier_of("none") is None
+    assert tier_of("openai") == TIER_POWER      # an OpenAI-compatible server is Power too
 
 
 def test_smart_offers_a_download_when_absent_and_nothing_is_checked_for_off():

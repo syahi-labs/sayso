@@ -127,3 +127,9 @@ def test_the_default_auto_backend_names_what_will_really_run(monkeypatch):
     assert mm.speech_model_line(cfg) == "Speech model: whisper.cpp large-v3-turbo-q5_0"
     monkeypatch.setattr(factories, "resolve_backend", lambda c: ("whisper", "Intel"))
     assert mm.speech_model_line(cfg) == "Speech model: Whisper medium, on this Mac"
+
+
+def test_an_openai_backend_ticks_power_and_nothing_else():
+    ticked = {i.action: i.checked for i in menu(cfg=cfg_with(backend="openai"))
+              if i.action.startswith("tier:")}
+    assert ticked == {"tier:basic": False, "tier:smart": False, "tier:power": True}
