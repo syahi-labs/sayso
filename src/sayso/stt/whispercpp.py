@@ -296,9 +296,10 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
     # fallback floor calibrated on faster-whisper does not apply to it. RemoteTranscriber refuses
     # a fallback that says False here.
     logprob_calibrated = False
-    # No no_speech_prob here, so the whole-clip stock-phrase guard needs the model's own doubt
-    # instead: the same limit as the segment proxy, except on a clip with effectively no voice
-    # (see WHOLE_CLIP_NIL_VOICED_S), which is blanked whatever the model thought. A clip whose
+    # No no_speech_prob here, so the whole-clip stock-phrase guard's doubt is the logprob alone: the
+    # same limit as the segment proxy (faster-whisper shares it and also accepts no_speech_prob),
+    # except on a clip with effectively no voice (see WHOLE_CLIP_NIL_VOICED_S), which is blanked
+    # whatever the model thought. A clip whose
     # stock phrase was said with logprob -0.69 over 0.12 s of voice is short real speech, not a
     # hallucination. The doubt check uses the clip-wide mean logprob, while the segment proxy
     # judges each segment on its own.

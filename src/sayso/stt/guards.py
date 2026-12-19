@@ -14,7 +14,11 @@
    that.", at a confidence its own guards accept (a click and then
    silence was typed into the focus window).
    `is_silence_hallucination` needs BOTH the whole transcript to be one of a handful of those
-   phrases AND the clip to be mostly silent, so a clearly said "Thank you." still pastes.
+   phrases AND the clip to be mostly silent, so a clearly said "Thank you." still pastes. The
+   local transcribers (`whisper_local._model_doubts`) add a third test before they blank: the
+   clip has practically no voice (under 0.06 s), or the model agrees (no_speech_prob at or over
+   NO_SPEECH_PROB_SILENT, or mean avg_logprob under -1.1). Short real speech that is a stock
+   phrase, said confidently, is kept.
    The same outro also lands at the edge of real speech, as an extra first or last segment
    over a silent stretch. `drop_edge_stock_phrases` drops such a segment
    on the same two tests, judged on that segment's own stretch of audio. The assistant-style

@@ -871,7 +871,7 @@ def test_lazy_model_load_is_serialised_so_two_threads_load_one_model():
 
 def test_stock_phrase_on_a_near_silent_clip_is_empty_with_a_reason():
     audio = np.zeros(19 * 16000, dtype=np.float32)
-    audio[:960] = 0.5  # a click, then nothing
+    audio[:480] = 0.5  # a click (one 30 ms frame), then nothing; two frames would count as voice
     tr = make(FakeModel(segs=[seg(" Thanks for watching!", avg_logprob=-0.3, no_speech_prob=0.2)]))
     t = tr.transcribe(audio, 16000, "hi")
     assert t.text == "" and tr.last_reason == "silence_phrase"
@@ -907,3 +907,78 @@ def test_a_clip_that_is_all_third_script_is_empty_with_a_reason(tone_audio):
     tr = make(FakeModel(segs=[seg(" привет мир", avg_logprob=-0.3, no_speech_prob=0.1)]))
     t = tr.transcribe(audio, sr, "auto")
     assert t.text == "" and tr.last_reason == "foreign_script"
+
+
+# ---- whole-clip stock-phrase guard needs the model's doubt (faster-whisper, issue 15) ----------
+
+def _quiet_voiced(seconds, voiced_frames):
+    """A quiet clip with `voiced_frames` 30 ms frames of loud tone starting at about 0.5 s."""
+    out = np.random.default_rng(1).normal(0, 0.001, int(seconds * 16000)).astype(np.float32)
+    frame = int(0.03 * 16000)
+    start = 17 * frame
+    out[start:start + voiced_frames * frame] = 0.3
+    return out
+
+
+def _stock(text, logprob, no_speech, seconds=1.5):
+    return seg(text, start=0.0, end=seconds, avg_logprob=logprob, no_speech_prob=no_speech)
+
+
+def _run(segs, audio, language="en"):
+    tr = make(FakeModel(segs=segs, language=language))
+    return tr.transcribe(audio, 16000, language), tr
+
+
+def test_confident_stock_phrase_over_short_quiet_speech_is_kept():
+    """The gold clip: 1.5 s, 0.12 s voiced, logprob about -0.63, no_speech_prob near zero."""
+    t, tr = _run([_stock(" Thank you.", -0.63, 3.8e-9)], _quiet_voiced(1.5, 4))
+    assert t.text == "Thank you." and tr.last_reason == ""
+
+
+def test_the_same_clip_is_blanked_when_no_speech_prob_is_high():
+    t, tr = _run([_stock(" Thank you.", -0.63, 0.9)], _quiet_voiced(1.5, 4))
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def test_the_same_clip_is_blanked_when_the_logprob_is_low():
+    t, tr = _run([_stock(" Thank you.", -1.5, 1e-6)], _quiet_voiced(1.5, 4))
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def test_no_speech_prob_limit_is_inclusive_and_logprob_limit_exclusive():
+    audio = _quiet_voiced(1.5, 4)
+    assert _run([_stock(" Thank you.", -0.63, 0.6)], audio)[0].text == ""
+    assert _run([_stock(" Thank you.", -0.63, 0.5999)], audio)[0].text == "Thank you."
+    assert _run([_stock(" Thank you.", -1.1, 0.0)], audio)[0].text == "Thank you."
+    assert _run([_stock(" Thank you.", -1.1001, 0.0)], audio)[0].text == ""
+
+
+@pytest.mark.parametrize("frames", [0, 1])
+@pytest.mark.parametrize("logprob", [-0.1, -0.63, -1.5])
+def test_true_silence_and_one_voiced_frame_are_blanked_at_any_logprob(frames, logprob):
+    t, tr = _run([_stock(" Thank you.", logprob, 1e-9)], _quiet_voiced(1.5, frames))
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def test_two_voiced_frames_are_enough_to_keep_a_confident_phrase():
+    assert _run([_stock(" Thank you.", -0.63, 1e-9)], _quiet_voiced(1.5, 2))[0].text == "Thank you."
+
+
+def test_a_missing_logprob_still_blanks():
+    t, tr = _run([_stock(" Thank you.", None, 1e-9)], _quiet_voiced(1.5, 4))
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def test_a_hindi_stock_phrase_follows_the_same_rule():
+    import unicodedata
+    word = unicodedata.normalize("NFC", " शुक्रिया।")
+    audio = _quiet_voiced(1.5, 4)
+    assert _run([_stock(word, -0.63, 1e-9)], audio, "hi")[0].text == "शुक्रिया।"
+    assert _run([_stock(word, -0.63, 0.9)], audio, "hi")[0].text == ""
+    assert _run([_stock(word, -1.5, 1e-9)], audio, "hi")[0].text == ""
+    assert _run([_stock(word, -0.63, 1e-9)], _quiet_voiced(1.5, 1), "hi")[0].text == ""
+
+
+def test_a_stock_phrase_over_loud_speech_is_kept_even_when_unsure():
+    loud = _quiet_voiced(3.0, 60)                      # 1.8 s voiced: not mostly silent
+    assert _run([_stock(" Thank you.", -1.5, 0.1, 3.0)], loud)[0].text == "Thank you."
