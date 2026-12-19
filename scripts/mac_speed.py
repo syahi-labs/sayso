@@ -23,6 +23,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 CLIP_SECONDS = (5, 15, 30)
+NOTES: list[str] = []
 
 EN_TEXT = ("Please send the meeting notes to the team before lunch today. "
            "We still need to check the numbers for the quarterly report, and then "
@@ -59,7 +60,8 @@ def make_clips(workdir: Path) -> list[tuple[str, str, np.ndarray]]:
     if "Lekha" in voices:
         plan.append(("hi", "hi", HI_TEXT, "Lekha"))
     else:
-        print("Hindi voice Lekha not installed on this runner; Hindi clips skipped", flush=True)
+        NOTES.append("The Hindi voice Lekha is not listed by `say -v '?'` on this runner, so Hindi rows are skipped.")
+        print(NOTES[-1], flush=True)
     clips = []
     for label, lang, text, voice in plan:
         audio = synth(voice or "Alex", text, workdir, label)
@@ -107,7 +109,7 @@ def bench_model(model: str, clips, runs: int) -> dict:
             text = result.text
         secs = sum(times) / len(times)
         dur = len(audio) / 16000
-        rows.append({"clip": label, "dur": dur, "secs": secs, "rtf": secs / dur, "words": len(text.split())})
+        rows.append({"clip": label, "dur": dur, "secs": secs, "rtf": secs / dur, "words": len(text.split()), "chars": len(text)})
         print(f"{model} {label}: {secs:.2f}s rtf {secs / dur:.2f} words {len(text.split())}", flush=True)
     return {"model": model, "load_s": load_s, "rows": rows}
 
@@ -123,12 +125,13 @@ def cpu_name() -> str:
 def render(results: list[dict]) -> str:
     lines = [f"Machine: {cpu_name()}, {platform.platform()}. int8, CPU, beam 5, temperature 0, VAD on.",
              "Real-time factor (RTF) is decode seconds divided by clip seconds; under 1.0 is faster than real time.",
-             "", "| Model | Load (s) | Clip | Seconds | RTF | Words out |", "|---|---|---|---|---|---|"]
+             "", "| Model | Load (s) | Clip | Seconds | RTF | Words out | Chars out |", "|---|---|---|---|---|---|---|"]
     for r in results:
         for i, row in enumerate(r["rows"]):
             load = f"{r['load_s']:.1f}" if i == 0 else ""
             name = r["model"] if i == 0 else ""
-            lines.append(f"| {name} | {load} | {row['clip']} | {row['secs']:.2f} | {row['rtf']:.2f} | {row['words']} |")
+            lines.append(f"| {name} | {load} | {row['clip']} | {row['secs']:.2f} | {row['rtf']:.2f} | {row['words']} | {row['chars']} |")
+    lines += [""] + [f"Note: {n}" for n in NOTES]
     return "\n".join(lines) + "\n"
 
 

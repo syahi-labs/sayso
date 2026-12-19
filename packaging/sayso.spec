@@ -3,7 +3,7 @@
 import tomllib
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
+from PyInstaller.utils.hooks import copy_metadata, collect_data_files, collect_dynamic_libs, collect_submodules
 
 HERE = Path(SPECPATH).resolve()
 ROOT = HERE.parent
@@ -23,6 +23,8 @@ for pkg in ("faster_whisper", "ctranslate2", "tokenizers", "onnxruntime", "sound
         binaries += collect_dynamic_libs(pkg)
     except Exception:
         pass
+# the app reads its own version from installed metadata (sayso.__version__)
+datas += copy_metadata("syahi-sayso")
 hiddenimports += collect_submodules("sayso")
 hiddenimports += ["pynput.keyboard._darwin", "pynput.mouse._darwin"]
 
