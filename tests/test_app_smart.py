@@ -33,6 +33,15 @@ def net(payload=PAYLOAD):
     return lambda request, timeout=None: Resp(payload)
 
 
+@pytest.fixture(autouse=True)
+def no_real_network(monkeypatch):
+    """The Smart source is a real host now, so a test that forgets its fake opener must fail
+    here, not fetch a 397 MB file."""
+    def refuse(*a, **k):
+        raise AssertionError("a test reached the real model download")
+    monkeypatch.setattr(models, "_https_urlopen", refuse)
+
+
 @pytest.fixture
 def published(monkeypatch):
     monkeypatch.setattr(sm, "SIZE", len(PAYLOAD))
@@ -75,7 +84,8 @@ def test_a_runtime_that_cannot_start_says_so_and_does_not_switch(published, tmp_
     assert c.ready == 0 and "Apple silicon" in c.messages[0]
 
 
-def test_nothing_is_downloaded_while_the_model_is_not_published(tmp_path):
+def test_nothing_is_downloaded_while_the_model_is_not_published(tmp_path, monkeypatch):
+    monkeypatch.setattr(sm, "REVISION", "")
     called = []
     h, c = hook(tmp_path, opener=lambda *a, **k: called.append(1)), Calls()
     h.select(c.on_ready, c.on_message)
@@ -191,7 +201,8 @@ def test_a_download_then_the_switch_through_the_menu(published, tmp_path):
     assert any(i.title == "Smart" for i in c.menu())
 
 
-def test_an_unpublished_model_changes_nothing(tmp_path):
+def test_an_unpublished_model_changes_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(sm, "REVISION", "")
     c, shell = controller(hook(tmp_path), tmp_path)
     c.handle("tier:smart")
     assert c.engine.applied == [] and not config.DEFAULT_CONFIG_PATH.exists()
@@ -272,10 +283,10 @@ def test_choosing_another_tier_mid_download_stops_it_switching_to_smart_at_the_e
     queue.pop(0)()                    # the select job: it starts the download, which is queued
     assert h.download.state == dl.DOWNLOADING and len(queue) == 1
     c.handle("tier:basic")            # the user changes their mind while it runs
-    assert c.engine.applied == ["basic"]
+    assert c.engine.applied == []     # already on Basic: nothing to write, but Smart is unwanted
     queue.pop(0)()                    # the download finishes
     assert (tmp_path / sm.FILENAME).exists() and h.present()
-    assert c.engine.applied == ["basic"]                    # not flipped to smart
+    assert c.engine.applied == []                           # not flipped to smart
     assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.backend == "basic"
 
 

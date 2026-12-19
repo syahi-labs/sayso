@@ -16,6 +16,15 @@ GOOD_SHA = hashlib.sha256(PAYLOAD).hexdigest()
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 
+@pytest.fixture(autouse=True)
+def no_real_network(monkeypatch):
+    """The Smart source is a real host now, so a test that forgets its fake opener must fail
+    here, not fetch a 397 MB file."""
+    def refuse(*a, **k):
+        raise AssertionError("a test reached the real model download")
+    monkeypatch.setattr(models, "_https_urlopen", refuse)
+
+
 class Resp(io.BytesIO):
     def __init__(self, data, status=200):
         super().__init__(data)
@@ -63,14 +72,20 @@ def test_the_pins_are_the_v3_q4_k_m_export():
     assert sm.FILENAME.endswith("q4_k_m.gguf")
 
 
-def test_the_url_is_a_commit_pinned_hugging_face_resolve_link_on_https():
-    assert sm.url() == ("https://huggingface.co/syahi-labs/sayso-smart-qwen3-0.6b/resolve/"
-                        f"{sm.REVISION}/{sm.FILENAME}")
+def test_the_url_is_the_pinned_file_on_our_own_host_on_https():
+    assert sm.url() == "https://models.syahi.sh/sayso-smart-v3-q4_k_m.gguf"
+    assert sm.url() == f"https://models.syahi.sh/{sm.FILENAME}"
+    assert sm.REVISION == "r2-v1"
 
 
-def test_until_it_is_uploaded_the_revision_is_a_marker_and_nothing_is_published():
-    # This test is the reminder: when the model is uploaded, REVISION becomes a commit, this test
-    # changes to say so, and the tests below keep covering the download.
+def test_with_a_source_set_the_model_is_published():
+    # The host is not pinned to a commit, so the SHA256 and size are what pin the file; the
+    # wrong-hash and wrong-size tests below are the ones that make that true.
+    assert sm.is_published() is True
+
+
+def test_an_empty_revision_turns_the_download_off(monkeypatch):
+    monkeypatch.setattr(sm, "REVISION", "")
     assert sm.is_published() is False
 
 
@@ -80,6 +95,7 @@ def test_a_real_commit_counts_as_published(tiny):
 
 
 def test_the_unpublished_state_never_touches_the_network(tmp_path, monkeypatch):
+    monkeypatch.setattr(sm, "REVISION", "")
     called = []
     with pytest.raises(ModelDownloadError, match="not published yet"):
         sm.ensure_model(tmp_path, opener=lambda *a, **k: called.append(1), free_bytes=lambda p: 10 ** 12)

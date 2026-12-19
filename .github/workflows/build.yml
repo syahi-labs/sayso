@@ -25,11 +25,11 @@ jobs:
       - name: Sync
         run: uv sync --locked --python 3.11 --group build --extra whispercpp --extra smart
       - name: A release must name a published Smart model
-        # smart_model.REVISION is a placeholder until the model is uploaded to Hugging Face. A tag
-        # build with the placeholder would ship an app whose Smart download can never work.
+        # smart_model.REVISION names the download source (models.syahi.sh); "" turns the download
+        # off. A tag build without a source would ship an app whose Smart download can never work.
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          uv run python -c "import sys; from sayso.refine import smart_model; sys.exit(0 if smart_model.is_published() else 'smart_model.REVISION is still the placeholder: upload the model and pin its commit')"
+          uv run python -c "import sys; from sayso.refine import smart_model; sys.exit(0 if smart_model.is_published() else 'smart_model.REVISION is empty: set the Smart model source before a release')"
       - name: Cache the speech model
         # Not on tag builds: a release fetches the model fresh, like it syncs without a cache.
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}

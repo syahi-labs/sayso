@@ -2,17 +2,18 @@
 
 Smart is our own LoRA fine-tune of Qwen3-0.6B (Apache-2.0), merged and quantised to one GGUF
 (q4_k_m, about 397 MB) that llama.cpp runs on the Mac. This file is the single place that says
-which file that is: one pinned URL, one SHA256, one size. The download is built like the speech
-model's (`stt.models`): a commit-pinned https URL, https-only redirects, the bytes go to `.part`
-and take the real name only after the SHA256 matches, a `.part` is resumed with a Range request,
-and two processes take turns on a lock. It shares that file's low-level pieces.
+which file that is: one URL, one SHA256, one size. The download is built like the speech model's
+(`stt.models`): an https URL, https-only redirects, the bytes go to `.part` and take the real name
+only after the SHA256 matches, a `.part` is resumed with a Range request, and two processes take
+turns on a lock. It shares that file's low-level pieces.
 
-PUBLIC HOSTING PLACEHOLDER. The model is to be published at the Hugging Face repo named by `REPO`.
-Until it is, `REVISION` is a marker, not a commit, and `is_published()` is False: nothing is
-fetched, and the app says Smart is not available to download yet (a file already in the models
-folder, or inside the app, still works). When the repo exists, replace REVISION with the commit
-that holds `FILENAME`, then check that the hash and size below still match that commit. Moving the
-commit means re-reading both. This is the one edit a release needs.
+The file is served from our own host, `https://models.syahi.sh/<FILENAME>`. That URL is not pinned
+to a commit the way a Hugging Face link is, so the SHA256 and size below are what pin it: a file
+that does not match them is deleted and never used. The file name carries the model version, so a
+new model is a new name, a new hash and a new size, never a new file under an old name.
+`REVISION` names the hosting layout ("r2-v1": the file at the root of `HOST`). Setting it to
+"" turns the download off (`is_published()` is False and the app says Smart cannot be downloaded
+yet; a file already in the models folder, or inside the app, still works).
 
 Only the model file is fetched. No audio and no text is ever sent. The one network call is a plain
 GET of that file, which is why this file is on the list of changes a maintainer merges.
@@ -27,11 +28,11 @@ from typing import Callable
 from ..stt import models as _m
 from ..stt.models import ModelDownloadError, Progress, ProgressCallback
 
-REPO = "syahi-labs/sayso-smart-qwen3-0.6b"
-# PLACEHOLDER. Not a commit. Replace with the 40-hex commit of REPO that holds FILENAME.
-REVISION = "REPLACE-WITH-HF-COMMIT-BEFORE-RELEASE"
+HOST = "https://models.syahi.sh"
+# The hosting layout of HOST: "r2-v1" is FILENAME at the root. "" means no download.
+REVISION = "r2-v1"
 FILENAME = "sayso-smart-v3-q4_k_m.gguf"
-URL_TEMPLATE = "https://huggingface.co/" + REPO + "/resolve/{revision}/{filename}"
+URL_TEMPLATE = HOST + "/{filename}"
 # What the file on disk must be. Taken from the v3 q4_k_m export that passed the gate (see
 # dictate-notes/sayso/smart/gate-v3.md).
 SIZE = 396_704_608
@@ -39,16 +40,15 @@ SHA256 = "892fa1cd309d6cb5f9a7def0a42eb35f57fb9f91d674e50be4703db44462f4af"
 NAME = "smart-v3-q4_k_m"
 LABEL = "Smart clean-up model"
 
-_COMMIT = 40
-
 
 def is_published() -> bool:
-    """True once REVISION is a real commit (40 hex characters), so a download can be tried."""
-    return len(REVISION) == _COMMIT and all(c in "0123456789abcdef" for c in REVISION)
+    """True when a download source is set (REVISION is not ""), so a download can be tried. The
+    SHA256 and size still decide whether what came down is used."""
+    return bool(REVISION)
 
 
 def url() -> str:
-    return URL_TEMPLATE.format(revision=REVISION, filename=FILENAME)
+    return URL_TEMPLATE.format(filename=FILENAME)
 
 
 def model_path(directory: Path | None = None) -> Path:

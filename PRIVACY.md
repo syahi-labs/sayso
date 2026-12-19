@@ -68,7 +68,7 @@ With whisper.cpp (the default on Apple Silicon, or `stt.backend = "whispercpp"`)
 
 ### Smart clean-up (optional)
 
-If you choose Smart (`refine.backend = "smart"`), Sayso downloads one model file, about 397 MB, the first time: a plain request to `huggingface.co/syahi-labs/sayso-smart-qwen3-0.6b` at a pinned commit, with no audio, no text and no user data, checked against a pinned SHA256 before it is used. It is kept in the same folder as the speech models. After that the clean-up runs on your Mac and your text goes nowhere. Choosing Smart again is not a download if the file is there.
+If you choose Smart (`refine.backend = "smart"`), Sayso downloads one model file, about 397 MB, the first time: a plain request to `https://models.syahi.sh/sayso-smart-v3-q4_k_m.gguf`, with no audio, no text and no user data, checked against a pinned SHA256 and size before it is used. It is kept in the same folder as the speech models. After that the clean-up runs on your Mac and your text goes nowhere. Choosing Smart again is not a download if the file is there.
 
 ### Clean-up with Ollama (optional)
 
