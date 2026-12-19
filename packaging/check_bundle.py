@@ -8,6 +8,9 @@ It is an allowlist, not a blocklist, so a renamed library cannot slip through:
   - every Mach-O file is run through `otool -L`; a link to libav*, libx26*, libvpx, libSvtAv1,
     libopus, libmp3lame, libdav1d, libopencore, libwebp or libsharpyuv fails;
   - every Mach-O file is scanned for the byte strings x264, x265 and avcodec_;
+  - every @rpath, @loader_path and @executable_path link of every Mach-O resolves to a file inside
+    the bundle (through that file's own LC_RPATHs and the executable's), and any other link is in
+    /usr/lib or /System/Library; a dylib's own install-name ID is not a link;
   - with --require-whispercpp, libwhisper, the ggml CPU, base and Metal libraries and the
     compiled pywhispercpp module must all be there;
   - no real PyAV files (av.libs, av-*.dist-info, compiled av modules, an `av` folder that is
@@ -49,19 +52,94 @@ def is_macho(path: Path) -> bool:
         return False
 
 
-def otool_links(path: Path) -> list[str]:
-    out = subprocess.run(["otool", "-L", str(path)], capture_output=True, text=True)
+def _otool(*args: str) -> str:
+    out = subprocess.run(["otool", *args], capture_output=True, text=True)
     if out.returncode != 0:
-        raise RuntimeError(f"otool failed on {path}: {out.stderr.strip()}")
-    return [line.split()[0] for line in out.stdout.splitlines()[1:] if line.strip()]
+        raise RuntimeError(f"otool failed on {args[-1]}: {out.stderr.strip()}")
+    return out.stdout
+
+
+def otool_links(path: Path) -> list[str]:
+    """The libraries `path` links, without its own install-name ID (which `otool -L` lists first
+    for a dylib and which is a name, not a dependency)."""
+    own = [ln.strip() for ln in _otool("-D", str(path)).splitlines()[1:] if ln.strip()]
+    links = [line.split()[0] for line in _otool("-L", str(path)).splitlines()[1:] if line.strip()]
+    if own and own[0] in links:
+        links.remove(own[0])
+    return links
+
+
+def otool_rpaths(path: Path) -> list[str]:
+    """The LC_RPATH entries of `path`."""
+    found = []
+    lines = _otool("-l", str(path)).splitlines()
+    for i, line in enumerate(lines):
+        if line.strip() == "cmd LC_RPATH":
+            for follow in lines[i + 1:i + 4]:
+                m = re.match(r"\s*path (.+) \(offset \d+\)", follow)
+                if m:
+                    found.append(m.group(1))
+                    break
+    return found
+
+
+SYSTEM_PREFIXES = ("/usr/lib/", "/System/Library/")
+
+
+def unresolved_links(app: Path, path: Path, links: list[str], rpaths: list[str],
+                     exe_rpaths: list[str]) -> list[str]:
+    """The links of `path` that dyld could not resolve to a file inside `app` (or the system).
+    @rpath is tried against the file's own LC_RPATHs and the executable's; @loader_path is the
+    folder of the file and @executable_path is Contents/MacOS."""
+    exe_dir = app / "Contents" / "MacOS"
+    root = app.resolve()
+
+    def inside(candidate: Path) -> bool:
+        try:
+            return candidate.exists() and candidate.resolve().is_relative_to(root)
+        except OSError:
+            return False
+
+    def expand(rp: str) -> Path | None:
+        if rp.startswith("@loader_path"):
+            return path.parent / rp[len("@loader_path"):].lstrip("/")
+        if rp.startswith("@executable_path"):
+            return exe_dir / rp[len("@executable_path"):].lstrip("/")
+        return Path(rp) if rp.startswith("/") else None
+
+    bad = []
+    for lib in links:
+        if lib.startswith(SYSTEM_PREFIXES):
+            continue
+        if lib.startswith("@loader_path/"):
+            ok = inside(path.parent / lib[len("@loader_path/"):])
+        elif lib.startswith("@executable_path/"):
+            ok = inside(exe_dir / lib[len("@executable_path/"):])
+        elif lib.startswith("@rpath/"):
+            rest = lib[len("@rpath/"):]
+            ok = any((base := expand(rp)) is not None and inside(base / rest)
+                     for rp in [*rpaths, *exe_rpaths])
+        else:
+            ok = False
+        if not ok:
+            bad.append(lib)
+    return bad
 
 
 def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
-             require_whispercpp: bool = False) -> list[str]:
+             require_whispercpp: bool = False,
+             rpaths_of: Callable[[Path], list[str]] = otool_rpaths) -> list[str]:
     found: list[str] = []
     if not app.is_dir():
         return [f"{app} is not a directory"]
     stubs = 0
+    exe_rpaths: list[str] = []
+    for exe in sorted((app / "Contents" / "MacOS").glob("*")):
+        if exe.is_file() and is_macho(exe):
+            try:
+                exe_rpaths += rpaths_of(exe)
+            except RuntimeError as exc:
+                found.append(str(exc))
     for path in sorted(app.rglob("*")):
         if path.is_symlink():
             continue  # PyInstaller links Frameworks/<x> to Resources/<x>; judge the real file once
@@ -85,10 +163,14 @@ def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
         if not is_macho(path):
             continue
         try:
-            for lib in linked(path):
+            links = linked(path)
+            for lib in links:
                 m = BAD_LINK.search(Path(lib).name)
                 if m:
                     found.append(f"{rel} links {lib}")
+            if any(not lib.startswith(SYSTEM_PREFIXES) for lib in links):
+                for lib in unresolved_links(app, path, links, rpaths_of(path), exe_rpaths):
+                    found.append(f"{rel} links {lib}, which does not resolve inside the bundle")
         except RuntimeError as exc:
             found.append(str(exc))
         data = path.read_bytes()

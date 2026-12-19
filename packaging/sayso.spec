@@ -34,8 +34,9 @@ for pkg in ("faster_whisper", "ctranslate2", "tokenizers", "onnxruntime", "sound
 # compiled module and its libraries (libwhisper, libggml, libggml-base/-cpu/-blas/-metal) at the
 # top of site-packages, not inside the package folder, so collect_dynamic_libs("pywhispercpp")
 # finds none of them. They are listed from the wheel's own file list and shipped beside each
-# other (the module finds them through @loader_path), and ggml loads the Metal one by name at
-# run time, so none may be left to PyInstaller's import analysis. Absent on a build that did
+# other (the module finds them through @loader_path). libggml-metal is listed explicitly because
+# PyInstaller's analysis does not see it (otool shows the ggml libraries link it directly, but the
+# analysis starts from Python imports and the module's own links). Absent on a build that did
 # not install the extra: the build script and CI both pass `--extra whispercpp` and run
 # `check_bundle.py --require-whispercpp`, which fails if they are missing.
 from importlib import metadata  # noqa: E402

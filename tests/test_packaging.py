@@ -143,9 +143,11 @@ def test_codec_link_in_a_macho_fails(check, tmp_path):
     app = _make_app(tmp_path)
     (app / "Contents" / "Frameworks").mkdir()
     (app / "Contents" / "Frameworks" / "thing.so").write_bytes(MACHO)
-    found = check.problems(app, linked=lambda p: ["/usr/lib/libSystem.B.dylib", "@rpath/libdav1d.7.dylib"])
+    found = check.problems(app, linked=lambda p: ["/usr/lib/libSystem.B.dylib", "@rpath/libdav1d.7.dylib"],
+                          rpaths_of=lambda p: [])
     assert any("libdav1d" in p for p in found)
-    assert check.problems(app, linked=lambda p: ["/usr/lib/libSystem.B.dylib"]) == []
+    assert check.problems(app, linked=lambda p: ["/usr/lib/libSystem.B.dylib"],
+                          rpaths_of=lambda p: []) == []
 
 
 @pytest.mark.parametrize("needle", [b"x264", b"x265", b"avcodec_open2"])
@@ -153,7 +155,7 @@ def test_codec_bytes_in_a_macho_fail(check, tmp_path, needle):
     app = _make_app(tmp_path)
     (app / "Contents" / "Frameworks").mkdir()
     (app / "Contents" / "Frameworks" / "thing.so").write_bytes(MACHO + b"..." + needle)
-    assert check.problems(app, linked=lambda p: [])
+    assert check.problems(app, linked=lambda p: [], rpaths_of=lambda p: [])
 
 
 @pytest.mark.parametrize("version,expected", [
@@ -236,3 +238,95 @@ def test_fetch_model_checks_the_pinned_hash(monkeypatch, tmp_path, capsys):
     calls.clear()
     assert fetch.main(["fetch_model.py", str(tmp_path), "--verify"]) == 0 and calls == []
     assert fetch.main(["fetch_model.py"]) == 2
+
+
+# ---- every link resolves inside the bundle -------------------------------------------------------
+
+def _linked_layout(tmp_path: Path, links: dict, rpaths: dict, drop: str = ""):
+    """An app whose Mach-O files are named in `links` ({file name: its links}); `rpaths` is
+    {file name: its LC_RPATHs}. Files are fake Mach-Os in Contents/Frameworks, the executable is
+    Contents/MacOS/Sayso."""
+    app = _make_app(tmp_path)
+    frameworks, macos = app / "Contents" / "Frameworks", app / "Contents" / "MacOS"
+    frameworks.mkdir()
+    macos.mkdir()
+    for name in [*links, "libggml-base.0.13.1.dylib", "libz.1.dylib"]:
+        if name != drop:
+            (frameworks / name).write_bytes(MACHO)
+    (macos / "Sayso").write_bytes(MACHO)
+
+    def linked(path):
+        return links.get(path.name, [])
+
+    def rpaths_of(path):
+        return rpaths.get(path.name, [])
+    return app, linked, rpaths_of
+
+
+GOOD = {"libwhisper.1.dylib": ["@rpath/libggml-base.0.13.1.dylib", "/usr/lib/libc++.1.dylib",
+                               "/System/Library/Frameworks/Accelerate.framework/Accelerate"],
+        "_pywhispercpp.so": ["@loader_path/libz.1.dylib"],
+        "Sayso": ["@executable_path/../Frameworks/libz.1.dylib"]}
+
+
+def test_the_current_layout_resolves(check, tmp_path):
+    app, linked, rpaths_of = _linked_layout(tmp_path, GOOD, {"libwhisper.1.dylib": ["@loader_path"]})
+    assert check.problems(app, linked=linked, rpaths_of=rpaths_of) == []
+
+
+def test_a_broken_rpath_link_fails(check, tmp_path):
+    app, linked, rpaths_of = _linked_layout(tmp_path, GOOD, {"libwhisper.1.dylib": ["@loader_path"]},
+                                            drop="libggml-base.0.13.1.dylib")
+    found = check.problems(app, linked=linked, rpaths_of=rpaths_of)
+    assert any("libggml-base.0.13.1.dylib" in p and "does not resolve" in p for p in found)
+
+
+def test_an_rpath_link_with_no_rpath_fails(check, tmp_path):
+    app, linked, rpaths_of = _linked_layout(tmp_path, GOOD, {})
+    assert any("libggml-base" in p for p in check.problems(app, linked=linked, rpaths_of=rpaths_of))
+
+
+def test_the_executables_rpath_counts(check, tmp_path):
+    app, linked, rpaths_of = _linked_layout(
+        tmp_path, GOOD, {"Sayso": ["@executable_path/../Frameworks"]})
+    assert check.problems(app, linked=linked, rpaths_of=rpaths_of) == []
+
+
+def test_a_link_to_a_file_outside_the_bundle_fails(check, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "libz.1.dylib").write_bytes(MACHO)
+    app, linked, rpaths_of = _linked_layout(
+        tmp_path, {"libwhisper.1.dylib": ["@rpath/libz.1.dylib"]},
+        {"libwhisper.1.dylib": [str(outside)]})
+    assert any("libz.1.dylib" in p for p in check.problems(app, linked=linked, rpaths_of=rpaths_of))
+
+
+def test_an_absolute_link_outside_the_system_fails(check, tmp_path):
+    app, linked, rpaths_of = _linked_layout(
+        tmp_path, {"libwhisper.1.dylib": ["/opt/homebrew/lib/libomp.dylib"]}, {})
+    assert any("/opt/homebrew/lib/libomp.dylib" in p
+               for p in check.problems(app, linked=linked, rpaths_of=rpaths_of))
+
+
+def test_a_broken_loader_path_link_fails(check, tmp_path):
+    app, linked, rpaths_of = _linked_layout(
+        tmp_path, {"_pywhispercpp.so": ["@loader_path/libgone.dylib"]}, {})
+    assert any("libgone.dylib" in p for p in check.problems(app, linked=linked, rpaths_of=rpaths_of))
+
+
+def test_otool_links_ignores_the_files_own_install_name(check, monkeypatch):
+    def fake(*args):
+        if args[0] == "-D":
+            return "x.dylib:\n@rpath/libx.dylib\n"
+        return ("x.dylib:\n\t@rpath/libx.dylib (compatibility version 0.0.0)\n"
+                "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n")
+    monkeypatch.setattr(check, "_otool", fake)
+    assert check.otool_links(Path("x.dylib")) == ["/usr/lib/libSystem.B.dylib"]
+
+
+def test_otool_rpaths_reads_lc_rpath(check, monkeypatch):
+    monkeypatch.setattr(check, "_otool", lambda *a: (
+        "Load command 9\n          cmd LC_RPATH\n      cmdsize 32\n"
+        "         path @loader_path (offset 12)\nLoad command 10\n          cmd LC_UUID\n"))
+    assert check.otool_rpaths(Path("x")) == ["@loader_path"]

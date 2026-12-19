@@ -11,9 +11,11 @@ Status: early beta, version 0.1.0.dev0. Install with a Mac installer (below) or 
 Two installers, built by the `build` workflow and attached to each release:
 
 - **Sayso.dmg** (about 60 MB). Downloads the speech model (574 MB) once, on first run, and checks it against a pinned SHA256.
-- **Sayso-offline.dmg** (about 630 MB). The model is inside the app, so it works with no network, even the first time.
+- **Sayso-offline.dmg** (about 640 MB). The model is inside the app, so it works with no network, even the first time.
 
 Open the dmg, drag Sayso to Applications, and follow the first-launch steps in `packaging/README.md` (the app is signed ad hoc, so macOS asks you to allow it once).
+
+If you are on Apple Silicon and never set `stt.backend`, the first run downloads a 574 MB model. Use `Sayso-offline.dmg` to avoid the download, or set `stt.backend = "whisper"` to keep the old engine.
 
 Apple Silicon is recommended. There Sayso runs whisper.cpp on the Mac GPU through Metal, which is fast. An Intel Mac works but falls back to faster-whisper on the CPU, which is much slower. The app tells you in `sayso doctor` which one it is using and why.
 

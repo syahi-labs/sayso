@@ -115,8 +115,8 @@ def bundled_models_dir() -> Path | None:
 
     Only a frozen app has one: `Sayso.app/Contents/Resources/models`, next to the executable in
     `Contents/MacOS`. A source install never does. The build script puts a model there only after
-    checking its SHA256 (see packaging/build_dmg.sh), and the app's code signature seals it, so it
-    is used as it is, with no download and no hashing at run time."""
+    checking its SHA256 (see packaging/build_dmg.sh), and the file is sealed at build time by the app's
+    code signature. The app uses it as it is: no download and no hash is read at run time."""
     if not getattr(sys, "frozen", False):
         return None
     try:
