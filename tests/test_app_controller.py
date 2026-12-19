@@ -155,6 +155,9 @@ def test_smart_uses_a_supplied_hook():
         def unwant(self):
             pass
 
+        def claim(self):
+            return False
+
     c, shell, *_ = make(granted(), smart=Hook())
     assert any(i.title == "Smart" for i in c.menu())
     c.handle("tier:smart")

@@ -125,6 +125,10 @@ class SmartHook(Protocol):
     def unwant(self) -> None:
         """The user chose another tier: a running download carries on but will not switch."""
         ...
+    def claim(self) -> bool:
+        """Called on the main thread right before switching to Smart. True once if the user still
+        wants Smart (reads and clears that under a lock), else False and nothing switches."""
+        ...
 
 
 class StubSmartHook:
@@ -142,6 +146,9 @@ class StubSmartHook:
 
     def unwant(self) -> None:
         pass
+
+    def claim(self) -> bool:
+        return False
 
 
 @dataclass(frozen=True)

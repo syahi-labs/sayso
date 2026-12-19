@@ -223,9 +223,18 @@ class AppController:
             self.shell.alert("Power clean-up", what)
 
     def _smart_ready(self) -> None:
-        """The Smart model is on disk and llama.cpp runs: switch to it."""
+        """The Smart model is on disk and llama.cpp runs: switch to it, on the main thread, if
+        the user still wants it (`claim()`; a Basic or Power pick handled before this wins)."""
+        if not self.smart.claim():
+            return
         try:
-            self._apply_tier(TIER_SMART)
+            if settings.tier_of(self.cfg.refine.backend) == TIER_SMART:
+                # The config already says smart (set by hand, or the model was removed and
+                # fetched again): nothing to write, but the refiner is rebuilt so a remembered
+                # "no model" failure does not linger.
+                self.engine.apply_refine_backend(self.cfg)
+            else:
+                self._apply_tier(TIER_SMART)
         except Exception as exc:  # noqa: BLE001 - called from a callback, not from handle()
             self.shell.alert("Smart clean-up", errors.friendly_error(exc).help)
 

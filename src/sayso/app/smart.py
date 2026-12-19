@@ -10,6 +10,7 @@ be cancelled and resumes after a failure."""
 from __future__ import annotations
 
 import platform
+import threading
 from pathlib import Path
 from typing import Callable
 
@@ -23,6 +24,8 @@ INTRO = ("Smart clean-up needs a one-time download of about {size}. Its progress
          "works offline, on this Mac only.")
 NOT_PUBLISHED = ("Smart clean-up cannot be downloaded yet, because its model has not been "
                  "published. Sayso keeps using your current clean-up.")
+UNAVAILABLE = ("The Smart model is not available from the server right now. Sayso keeps using "
+               "your current clean-up.")
 ALREADY = "The Smart download is already running. Its progress is in the Sayso menu."
 NEEDS_APPLE_SILICON = ("Smart clean-up needs a Mac with an Apple silicon chip. Sayso keeps using "
                        "your current clean-up.")
@@ -35,6 +38,8 @@ class SmartSource:
     label = smart_model.LABEL
     noun = "Smart clean-up model"
     size_bytes = smart_model.SIZE
+    # What the download says when the server answers 4xx (the file is not there).
+    unavailable = UNAVAILABLE
 
     def __init__(self, directory: Callable[[], Path], *, opener=None, free_bytes=None) -> None:
         self._directory = directory
@@ -74,8 +79,6 @@ class SmartModelHook:
                  run_async: Callable[[Callable[[], None]], None] | None = None,
                  runtime_check: Callable[[], str] = default_runtime_check,
                  opener=None, free_bytes=None) -> None:
-        import threading
-
         self._directory = directory
         self._run_async = run_async or (lambda fn: threading.Thread(
             target=fn, name="sayso-smart", daemon=True).start())
@@ -83,7 +86,10 @@ class SmartModelHook:
         self.source = SmartSource(directory, opener=opener, free_bytes=free_bytes)
         self.download = dl.ModelDownload(self.source, on_change=self._changed,
                                          run_async=run_async, free_bytes=free_bytes)
+        # Whether the user still wants Smart. Read and cleared together only by `claim()`, on the
+        # main thread, right before the switch; the workers only read it to stop early.
         self._wanted = False
+        self._wanted_lock = threading.Lock()
         self._on_ready: Callable[[], None] = lambda: None
         self._on_message: Callable[[str], None] = lambda text: None
 
@@ -103,7 +109,8 @@ class SmartModelHook:
         on, `on_message` with a sentence to show. Never blocks: the work runs on a worker, since
         checking a file can mean hashing it."""
         self._on_ready, self._on_message = on_ready, on_message
-        self._wanted = True
+        with self._wanted_lock:
+            self._wanted = True
         self._run_async(self._select)
 
     def _select(self) -> None:
@@ -116,14 +123,14 @@ class SmartModelHook:
             if not self._wanted:   # the hash took seconds; the user may have moved on
                 return
             if ok:
-                self._ready_when_runs(check=True)
+                self._ready_when_runs()
                 return
             smart_model.discard(self._directory())
         if self.download.state in (dl.DOWNLOADING, dl.VERIFYING):
             self._on_message(ALREADY)
             return
         if not smart_model.is_published():
-            self._wanted = False
+            self._unwant()
             self._on_message(NOT_PUBLISHED)
             return
         # A state of DONE with the file gone (deleted, or another folder) starts again: see
@@ -137,35 +144,50 @@ class SmartModelHook:
     def unwant(self) -> None:
         """The user chose another tier. A download that is running keeps going (the file will be
         there next time) but no longer switches to Smart when it ends."""
-        self._wanted = False
+        self._unwant()
 
     def cancel(self) -> None:
-        self._wanted = False
+        self._unwant()
         self.download.cancel()
 
+    def claim(self) -> bool:
+        """True once, when the user still wants Smart: reads and clears the wish under the lock.
+        The controller calls it on the main thread right before switching, so a Basic or Power
+        pick handled before that switch always wins."""
+        with self._wanted_lock:
+            wanted, self._wanted = self._wanted, False
+        return wanted
+
     # ---- internals ---------------------------------------------------------------------------
+
+    def _unwant(self) -> None:
+        with self._wanted_lock:
+            self._wanted = False
 
     def _changed(self) -> None:
         """The download moved (called from its worker thread)."""
         state = self.download.state
         if not self._wanted or state in (dl.DOWNLOADING, dl.VERIFYING, dl.IDLE):
             return
-        self._wanted = False
         if state == dl.DONE:
-            self._ready_when_runs(check=False)   # `_wanted` was just read and cleared above
+            # The wish is not cleared here: the library check below takes seconds, and a pick of
+            # another tier during it must still count. `claim()` decides on the main thread.
+            self._ready_when_runs()
         elif state == dl.FAILED:
+            self._unwant()
             self._on_message(self.download.view().caption)
 
-    def _ready_when_runs(self, check: bool) -> None:
-        """The file is good: check llama.cpp loads, then switch. With `check`, give up quietly if
-        the user stopped wanting Smart meanwhile (before and after the library check)."""
-        if check and not self._wanted:
+    def _ready_when_runs(self) -> None:
+        """The file is good: check llama.cpp loads, then ask for the switch. Gives up quietly if
+        the user stopped wanting Smart meanwhile (before and after the library check). The
+        switch itself happens only if `claim()` still says yes on the main thread."""
+        if not self._wanted:
             return
         problem = self._runtime_check()
-        if check and not self._wanted:
+        if not self._wanted:
             return
-        self._wanted = False
         if problem:
+            self._unwant()
             self._on_message(problem)
         else:
             self._on_ready()
