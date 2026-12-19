@@ -30,16 +30,16 @@ Both install the same app and work the same way after setup.
 
 ## 3. The first open is blocked
 
-Sayso is signed ad hoc. It is not notarised by Apple, because that needs a paid developer account. So macOS blocks the first open. This is expected.
+Sayso is signed ad hoc. Apple has not checked it (it is not "notarised", which needs a paid developer account). So macOS blocks the first open. This is expected.
 
 1. Open `Sayso` from Applications (double-click it).
-2. macOS shows a message that Sayso cannot be verified or opened. Dismiss it. Do not choose Move to Trash.
+2. macOS shows a message that Sayso cannot be verified or opened. Click Done. Do not choose Move to Trash.
 
 <!-- screenshot: the Gatekeeper dialog shown on first open of Sayso, with its buttons -->
 
 ## 4. Open Anyway
 
-This is Apple's own way to open an app from a developer it does not know. Apple describes it on its support pages [Safely open apps on your Mac](https://support.apple.com/en-us/102445) and [Open a Mac app from an unidentified developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unidentified-developer-mh40616/mac).
+This is Apple's own way to open an app from a developer it does not know. Apple describes it on its support pages [Safely open apps on your Mac](https://support.apple.com/en-us/102445) and [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
 
 1. Open System Settings from the Apple menu.
 2. Click Privacy & Security in the sidebar, then scroll down to the Security section.
@@ -66,7 +66,7 @@ Sayso has no Dock icon. A small microphone appears in the menu bar, and a window
 
 Work down the list. Each step turns to Done by itself when macOS says yes.
 
-1. **Microphone.** Click Allow the microphone, then Allow in the macOS prompt. Sayso listens only while you hold the dictation key.
+1. **Microphone.** Click Allow the microphone, then Allow in the macOS prompt. Sayso keeps audio only while you hold the dictation key. The macOS microphone indicator stays on while Sayso is running.
 2. **Accessibility.** Sayso pastes your words by pressing Command and V for you, which macOS calls Accessibility. Click Allow Accessibility. In the list, turn Sayso on.
 3. **Input Monitoring.** Sayso needs to notice when you press the dictation key. It does not record or keep what you type. Turn Sayso on in the list. If it stays off after you turn it on, quit Sayso from the menu and open it again.
 4. **Speech model.** With `Sayso.dmg`, click Download. The window shows the progress and has a Cancel button, and Try again if it fails. With `Sayso-offline.dmg` this step says the model is included.
@@ -86,7 +86,7 @@ You can open the guide again at any time from the menu bar icon, under Setup gui
 
 ## After an update
 
-Sayso is not signed with a paid Apple certificate, so each new build looks like a different app to macOS. After you install an update, macOS may forget the permissions. If dictation stops, open System Settings > Privacy & Security, remove Sayso from Microphone, Accessibility and Input Monitoring, add it again, then choose Setup guide from the Sayso menu.
+Sayso is not signed with a paid Apple certificate, so each new build looks like a different app to macOS. After you install an update, macOS may forget the permissions. If dictation stops, open System Settings > Privacy & Security. For Microphone, turn Sayso off and on again in the list, or run `tccutil reset Microphone sh.syahi.sayso` in Terminal. For Accessibility and Input Monitoring, remove Sayso with the minus button and add it again with the plus button. Then choose Setup guide from the Sayso menu.
 
 ## Where Sayso keeps things
 
@@ -113,7 +113,7 @@ Sayso keeps recordings for 3 days and history for 90 days on a new settings file
    - `~/Library/Application Support/Sayso` (the models and the guide marker)
    - `~/.config/sayso` (your settings and vocabulary)
    - `~/.local/share/sayso` (history and recordings)
-6. Open System Settings > Privacy & Security. In Microphone, Accessibility and Input Monitoring, select Sayso if it is listed and click the minus button.
+6. Open System Settings > Privacy & Security. In Accessibility and Input Monitoring, select Sayso if it is listed and click the minus button. In Microphone, turn Sayso off, or run `tccutil reset Microphone sh.syahi.sayso` in Terminal to remove the entry.
 
 ## Intel Macs
 
