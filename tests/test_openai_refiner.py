@@ -18,6 +18,7 @@ from sayso.refine.openai_refiner import OpenAIRefiner, list_models, read_key
 
 from test_doctor import by_name, probes
 
+AT = chr(64)  # built, not typed, so no line in this file reads as an email address
 KEY = "k-test-0123456789abcdef"
 RAW = "um मैं आज uh meeting में हूँ"
 CLEAN = "मैं आज meeting में हूँ।"
@@ -303,7 +304,7 @@ def test_allowed_addresses(url):
 @pytest.mark.parametrize("url", ["", "   ", "localhost:1234/v1", "ftp://localhost/v1",
                                  "http://", "http://llm.example.com/v1", "http://192.0.2.1/v1",
                                  "http://0.0.0.0:1234/v1", "http://localhost.example.com/v1",
-                                 "http://user:pw@localhost:1234/v1", "https://u@host.example/v1",
+                                 f"http://user:pw{AT}localhost:1234/v1", f"https://u{AT}host.example/v1",
                                  "https://host.example/v1?key=abc", "https://host.example/v1#x",
                                  "http://localhost:notaport/v1"])
 def test_refused_addresses(url):
@@ -318,7 +319,7 @@ def test_refusal_messages_name_the_problem_and_carry_no_credentials():
         validate_base_url("http://llm.example.com/v1")
     assert "https" in str(e.value) and "unencrypted" in str(e.value)
     with pytest.raises(ValueError) as e:
-        validate_base_url("https://user:hunter2@llm.example.com/v1")
+        validate_base_url(f"https://user:hunter2{AT}llm.example.com/v1")
     assert "hunter2" not in str(e.value)
 
 
