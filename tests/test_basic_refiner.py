@@ -413,7 +413,7 @@ def test_s4_the_end_mark_follows_the_last_word_like_normalize():
 
 
 def test_s5_a_removed_filler_leaves_the_closing_quote_and_bracket_behind():
-    assert clean('"ठीक है um."') == '"ठीक है."'
+    assert clean('"ठीक है um."') == '"ठीक है।"'
     assert clean('(we ship um)') == '(We ship).'
     assert clean('he said "ok um" and left') == 'He said "ok" and left.'
 
@@ -454,3 +454,22 @@ def test_n2_a_removed_filler_hands_its_mark_to_the_word_before_it():
     assert clean("we ship: um!") == "We ship!"
     assert clean("ठीक है, हम्म।") == "ठीक है।"
     assert clean("We ship. Um.") == "We ship."
+
+
+# ---- review round 2 ----------------------------------------------------------------------------
+
+def test_r2_a_parenthesised_filler_takes_its_own_brackets_with_it():
+    assert clean("hello (um) world") == "Hello world."
+    assert clean('say "um" now') == "Say now."
+    assert clean('"ठीक है um."') == '"ठीक है।"'
+
+
+def test_r2_a_carried_mark_follows_the_script_of_the_word_before():
+    assert clean('he said, "ठीक है um."') == 'He said, "ठीक है।"'
+    assert clean("we ship um.") == "We ship."
+    assert clean("क्या हुआ um?") == "क्या हुआ?"
+
+
+def test_r2_a_line_that_was_only_fillers_leaves_no_blank_line():
+    assert clean("5 mm\num\nER") == "5 mm\nER."
+    assert clean("first\n\nsecond") == "First\n\nSecond."

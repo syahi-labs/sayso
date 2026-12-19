@@ -198,9 +198,16 @@ class BasicRefiner:
             m = re.search(rf"([.?!।॥]*)[…]*([{re.escape(_CLOSERS)}]*)\Z", tok)
             marks, closers = m.group(1), m.group(2)
             if kept and marks and not _ends_sentence(kept[-1]):
-                # "we ship on Monday, um." keeps the full stop the filler was carrying.
+                # "we ship on Monday, um." keeps the full stop the filler was carrying, in the
+                # script of the word it now follows.
+                prev_letters = [c for c in kept[-1] if _LETTER.match(c)]
+                if marks == "." and prev_letters and re.match(f"[{_DEVA}]", prev_letters[-1]):
+                    marks = "।"
                 kept[-1] = kept[-1].rstrip(",;:") + marks
-            if kept and closers and not kept[-1].endswith(closers):
+            # A filler with its own opener "(um)" takes its closer with it; only a stray closer
+            # ('"ठीक है um."') belongs to an earlier opener and is carried back.
+            if kept and closers and tok[:1] not in _OPENERS \
+                    and not kept[-1].endswith(closers):
                 kept[-1] += closers  # '"ठीक है um."' keeps its closing quote
         return " ".join(kept) if changed else line
 
@@ -256,7 +263,12 @@ class BasicRefiner:
     def clean(self, text: str) -> tuple[str, list[str]]:
         """The four steps. Returns the cleaned text and the whitespace tokens removed as fillers."""
         removed: list[str] = []
-        lines = [self._drop_fillers(ln, removed) for ln in text.split("\n")]
+        lines = []
+        for ln in text.split("\n"):
+            new = self._drop_fillers(ln, removed)
+            if ln.strip() and not new.strip():
+                continue  # a line that was only fillers leaves no blank line behind
+            lines.append(new)
         lines = [self._capitalise(self._tidy(ln)) for ln in lines]
         return self._end_mark("\n".join(lines).strip()), removed
 
@@ -319,6 +331,9 @@ class BasicRefiner:
         kept = self._kept_tokens(text, removed)
         if _tokenize(out) != self._expected_words(text, removed):
             return reject(REASON_WORD_DRIFT)
+        # This skeleton check does not see a digit-mark-digit merge (1..10 and 1.10 have the same
+        # skeleton); the rule that never collapses a run between digits, and the exact digit-mark
+        # check just below, are what protect numbers.
         if not self._tokens_intact(kept, out):
             return reject(REASON_WORD_DRIFT)
         if sorted(_DIGIT_MARK_DIGIT.findall(" ".join(kept))) != sorted(_DIGIT_MARK_DIGIT.findall(out)):
