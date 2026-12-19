@@ -41,12 +41,12 @@ DEFAULT_TIMEOUT_S = 10.0
 # margin. Above it the dictation would burn the whole limit and fall back anyway.
 GEN_TOKENS_PER_S = 110
 CEILING_MARGIN = 0.7
-# Quality caps, measured with the shipped GGUF on made-up English, Hindi and Hinglish lines: every
-# line up to about 142 words (590 prompt tokens) came back used; the first word-drift fallback
-# came at 144 Hindi words (599 tokens), English fell at 161 words (only 173 tokens), so tokens
-# alone cannot tell when English goes bad and words are capped too. Both sit just below the knee:
-# beyond them Smart spends seconds and then falls back anyway.
-QUALITY_MAX_TOKENS = 560
+# Quality caps, measured with the shipped GGUF on made-up English, Hindi and Hinglish lines.
+# English and Hinglish lines up to about 142 words came back used; English fell at 161 words (only
+# 173 tokens), so words are capped. Devanagari costs about 4 tokens a word and drifts earlier: a
+# 120-word Hindi line (485 tokens) drifted after 2 to 3 s while 60 and 90 words were used, so
+# Hindi is bounded by tokens. Beyond either cap Smart spends seconds and then falls back anyway.
+QUALITY_MAX_TOKENS = 420
 QUALITY_MAX_WORDS = 140
 # How long a failure (no file, a load error) is remembered, so a broken Smart does not retry the
 # load on every dictation.
@@ -199,6 +199,8 @@ class SmartRefiner:
         if not trimmed_text.strip():
             return RefineResult(text=trimmed_text, used_fallback=False, reason="",
                                 backend=self.name, loop_trimmed=input_loop_trimmed)
+        if len(trimmed_text.split()) > QUALITY_MAX_WORDS:   # before the lock and any model load
+            return fallback(REASON_TOO_LONG)
         if self._closed:
             return fallback(REASON_CLOSED)
         started = self._clock()
@@ -231,8 +233,6 @@ class SmartRefiner:
     def _generate(self, llm, text: str, t0: float) -> tuple[str, str]:
         """(reply, why-not). Called with the lock held. Streams so the clock and the closed flag
         are checked between tokens: a slow Mac must not hold the paste."""
-        if len(text.split()) > QUALITY_MAX_WORDS:      # no need to tokenize a line we will skip
-            return "", REASON_TOO_LONG
         prompt = build_prompt(text)
         # special=True so <|im_start|> and <|im_end|> are the single tokens the model was trained on
         n_prompt = len(llm.tokenize(prompt.encode("utf-8"), add_bos=False, special=True))

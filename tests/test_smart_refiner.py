@@ -420,8 +420,16 @@ def test_the_wait_for_the_lock_counts_against_the_same_deadline_as_the_writing()
 def test_a_line_over_the_word_cap_is_skipped_without_tokenizing_or_writing():
     llm = FakeLlama("x")
     text = " ".join(f"w{i}" for i in range(smart_mod.QUALITY_MAX_WORDS + 1))
-    res = refiner(llm).refine(text, "clean")
+    r = refiner(llm)
+
+    class Boom:
+        def acquire(self, timeout=None):
+            raise AssertionError("the lock must not be taken")
+
+    r._lock = Boom()
+    res = r.refine(text, "clean")
     assert res.used_fallback and res.reason == "too_long" and not llm.completions
+    assert r.loads == []                                 # the loader was never called
 
 
 def test_a_line_at_the_word_cap_is_still_cleaned():
