@@ -1,6 +1,6 @@
 # Packaging Sayso.app
 
-Sayso ships as a one-folder PyInstaller app, `Sayso.app`, inside `Sayso.dmg` (model downloaded on first run) and `Sayso-offline.dmg` (model inside). The app has no Dock icon (`LSUIElement`), bundle id `sh.syahi.sayso`, and the version in its Info.plist comes from `pyproject.toml`. Double-clicking it runs `sayso run`. Any argument is passed to the normal CLI, so `Sayso.app/Contents/MacOS/Sayso doctor` works like `sayso doctor`.
+Sayso ships as a one-folder PyInstaller app, `Sayso.app`, inside `Sayso.dmg` (model downloaded on first run) and `Sayso-offline.dmg` (model inside). The app has no Dock icon (`LSUIElement`), bundle id `sh.syahi.sayso`, and the version in its Info.plist comes from `pyproject.toml`. Double-clicking it starts the menu bar app (`sayso app`, code in `src/sayso/app`). Any argument is passed to the normal CLI, so `Sayso.app/Contents/MacOS/Sayso doctor` works like `sayso doctor`.
 
 ## Build locally
 
@@ -18,6 +18,18 @@ HOME=$(mktemp -d) dist/Sayso.app/Contents/MacOS/Sayso doctor
 ```
 
 `doctor` may report a missing model or permissions on a fresh machine. That is expected. Do not start the app on a machine where you do not want it to listen to the microphone.
+
+To check the menu bar app's objects without showing anything or asking for any permission:
+
+```
+HOME=$(mktemp -d) dist/Sayso.app/Contents/MacOS/Sayso selftest --ui
+```
+
+It builds the menu, the four icons, the setup guide window and the Check setup window, reads (never requests) the permission statuses, and confirms the PyObjC frameworks (AppKit, AVFoundation, ServiceManagement, ApplicationServices, Quartz) are inside the bundle. CI runs it after the build. It cannot tell you how the windows look or whether a permission prompt works: that needs a person at a Mac.
+
+## The menu bar app in the bundle
+
+The icons are drawn in code (`src/sayso/app/icons.py`), so there are no image assets to bundle. The Info.plist has `NSMicrophoneUsageDescription` (the only usage string macOS reads for what Sayso does: Accessibility and Input Monitoring have none), `LSUIElement`, and `NSSupportsAutomaticTermination` and `NSSupportsSuddenTermination` set to false so macOS does not quit an idle menu bar app. Start at login uses `SMAppService.mainAppService`, which an ad-hoc signed build may be refused; the app says so and points to System Settings > General > Login Items. An offline build that ships its speech model puts it in a `models` folder inside the bundle (`faster-whisper-<size>/model.bin` or the `ggml-*.bin` file) and the guide then skips the download step.
 
 ## Why there is an `av` stand-in
 

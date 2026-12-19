@@ -1,0 +1,231 @@
+"""The engine thread: start-up order, failures as friendly errors, live tier switch, quit."""
+import dataclasses
+
+import pytest
+
+from app_fakes import run_now
+from fakes import FakeRecorder, FakeRefiner, FakeTranscriber
+from sayso import cli
+from sayso.app import engine as eng, errors
+from sayso.app.state import AppState
+from sayso.config import Config
+from sayso.hotkey import HotkeyPermissionError
+from sayso.recorder import MicStalled
+from sayso.session import PROCESSING
+
+
+class FakeHistory:
+    def __init__(self):
+        self.pruned = 0
+
+    def prune(self):
+        self.pruned += 1
+
+
+class FakeSession:
+    def __init__(self, cfg, on_record=None):
+        self.cfg, self.on_record = cfg, on_record
+        self.recorder, self.transcriber, self.refiner = FakeRecorder([]), FakeTranscriber(), FakeRefiner()
+        self.history = FakeHistory()
+        self.state = "IDLE"
+        self.cancelled = self.closed = 0
+
+    def cancel(self):
+        self.cancelled += 1
+
+    def close(self):
+        self.closed += 1
+
+    def wait_idle(self, timeout=None):
+        return True
+
+
+def make(*, hotkey=None, build=None, free=8.0, cfg=None):
+    state = AppState()
+    sessions = []
+
+    def build_session(c, on_record=None):
+        s = FakeSession(c, on_record)
+        sessions.append(s)
+        return s
+
+    engine = eng.Engine(state, load_cfg=lambda: cfg or Config(),
+                        build_session=build or build_session,
+                        run_hotkey_loop=hotkey or (lambda chord, mode, session: None),
+                        free_ram_gb=lambda: free, run_async=run_now)
+    return engine, state, sessions
+
+
+def test_a_good_start_goes_through_the_steps_and_ends_stopped_when_the_loop_returns():
+    seen = []
+    engine, state, sessions = make(hotkey=lambda c, m, s: seen.append(
+        (state.snapshot().phase, s.recorder.opened, c, m)))
+    assert engine.start() is True
+    # while the hotkey loop runs the app is READY and the microphone is open
+    assert seen == [("ready", 1, Config().hotkey.chord, "auto")]
+    assert state.snapshot().error is None
+    assert sessions[0].closed == 1 and sessions[0].recorder.opened == 1
+    assert engine.running is False and engine.session is None
+
+
+def test_records_from_the_session_reach_the_state():
+    holder = {}
+
+    def loop(chord, mode, session):
+        session.on_record({"status": "error", "error": "no audio from the microphone in 5s"})
+        holder["snap"] = state.snapshot()
+
+    engine, state, _ = make(hotkey=loop)
+    engine.start()
+    assert holder["snap"].error.kind == errors.MIC_PERMISSION
+
+
+def test_the_hotkey_words_come_from_the_config():
+    engine, state, _ = make()
+    engine.start()
+    assert state.snapshot().hotkey_words == "Fn or right Option"
+
+
+def test_low_memory_refuses_to_start_with_the_memory_message_and_loads_nothing():
+    engine, state, sessions = make(free=1.0)
+    engine.start()
+    snap = state.snapshot()
+    assert snap.error.kind == errors.OUT_OF_MEMORY and snap.phase == "stopped"
+    assert sessions == []
+    assert engine.running is False   # Try again can start it
+
+
+def test_a_missing_microphone_grant_becomes_the_microphone_message():
+    def loop(c, m, s):
+        raise MicStalled("no audio from the microphone in 5s")
+
+    engine, state, sessions = make(hotkey=loop)
+    engine.start()
+    assert state.snapshot().error.kind == errors.MIC_PERMISSION
+    assert sessions[0].closed == 1   # the microphone is handed back
+
+
+def test_the_recorder_failing_to_open_is_reported_and_closes_the_session():
+    def build(cfg, on_record=None):
+        s = FakeSession(cfg)
+        s.recorder.open = lambda: (_ for _ in ()).throw(MicStalled("no audio"))
+        return s
+
+    engine, state, _ = make(build=build)
+    engine.start()
+    assert state.snapshot().error.kind == errors.MIC_PERMISSION and state.snapshot().phase == "stopped"
+
+
+def test_a_hotkey_permission_error_is_reported():
+    def loop(c, m, s):
+        raise HotkeyPermissionError("hotkey never armed")
+
+    engine, state, _ = make(hotkey=loop)
+    engine.start()
+    assert state.snapshot().error.kind == errors.HOTKEY_PERMISSION
+    assert state.snapshot().phase == "stopped"   # even though it had reached READY
+
+
+def test_a_bad_config_is_named_not_traceback():
+    def bad():
+        raise errors.ConfigError("hotkey.mode is 'x', expected one of auto")
+
+    state = AppState()
+    engine = eng.Engine(state, load_cfg=bad, run_async=run_now)
+    engine.start()
+    assert state.snapshot().error.kind == errors.BAD_CONFIG
+
+
+def test_a_model_that_cannot_load_is_the_model_message():
+    def build(cfg, on_record=None):
+        s = FakeSession(cfg)
+        s.transcriber.warmup = lambda: (_ for _ in ()).throw(
+            RuntimeError("Unable to open file 'model.bin' in model, no such file"))
+        return s
+
+    engine, state, _ = make(build=build)
+    engine.start()
+    assert state.snapshot().error.kind == errors.MODEL_MISSING
+
+
+def test_start_twice_runs_once():
+    started = []
+    engine = eng.Engine(AppState(), load_cfg=Config, run_async=started.append,
+                        free_ram_gb=lambda: 8.0)
+    assert engine.start() is True and engine.start() is False
+    assert len(started) == 1
+
+
+def test_try_again_after_a_failure_starts_a_new_run():
+    engine, state, sessions = make(free=1.0)
+    engine.start()
+    engine._free_ram_gb = lambda: 8.0
+    engine.start()
+    assert state.snapshot().error is None and len(sessions) == 1
+
+
+def test_the_session_state_is_idle_before_a_session_exists():
+    engine, _, _ = make()
+    assert engine.session_state() == "IDLE"
+
+
+def test_switching_the_tier_swaps_the_refiner_on_the_live_session():
+    captured = {}
+
+    def loop(c, m, s):
+        captured["session"] = s
+        new = dataclasses.replace(Config(), refine=dataclasses.replace(Config().refine, backend="none"))
+        engine.session = s
+        engine.apply_refine_backend(new)
+
+    engine, _, _ = make(hotkey=loop)
+    engine.start()
+    s = captured["session"]
+    assert s.cfg.refine.backend == "none" and s.refiner.name == "none"
+
+
+def test_stop_gives_the_mic_back_and_waits_for_a_dictation_in_flight(monkeypatch):
+    armed = []
+    monkeypatch.setattr(cli, "force_exit_after", lambda seconds, code, **kw: armed.append((seconds, kw)))
+    engine, _, _ = make()
+    session = FakeSession(Config())
+    session.state = PROCESSING
+    waited = []
+    session.wait_idle = lambda t=None: waited.append(t) or True
+    engine.session = session
+    engine.stop()
+    assert session.closed == 1 and waited == [eng.QUIT_GRACE_S]
+    assert armed and armed[0][0] == eng.QUIT_FORCE_EXIT_S
+    assert armed[0][1]["still_working"]() is True
+
+
+def test_stop_with_no_session_does_nothing():
+    engine, _, _ = make()
+    engine.stop()
+
+
+# ---- loading the config ----------------------------------------------------------------------
+
+def test_prepare_config_never_seeds_an_explicit_path(tmp_path):
+    path = tmp_path / "cfg" / "config.toml"
+    cfg = eng.prepare_config(path)
+    assert not path.exists() and cfg.refine.backend == "basic"
+
+
+def test_prepare_config_on_a_fresh_default_writes_the_starter_file():
+    from sayso import config
+    assert not config.DEFAULT_CONFIG_PATH.exists()
+    eng.prepare_config()
+    assert config.DEFAULT_CONFIG_PATH.exists()
+    assert "recordings_days = 3" in config.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8")
+
+
+def test_prepare_config_turns_a_typo_into_a_config_error(tmp_path):
+    bad = tmp_path / "c.toml"
+    bad.write_text("[hotkey]\nmode = \"wiggle\"\n", encoding="utf-8")
+    with pytest.raises(errors.ConfigError, match="hotkey.mode"):
+        eng.prepare_config(bad)
+    broken = tmp_path / "d.toml"
+    broken.write_text("[hotkey\n", encoding="utf-8")
+    with pytest.raises(errors.ConfigError):
+        eng.prepare_config(broken)

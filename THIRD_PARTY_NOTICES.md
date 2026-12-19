@@ -10,7 +10,7 @@ Standard texts are in the `licenses/` folder of this repository: `LGPL-3.0.txt`,
 
 For most Python packages the licence text also ships inside the installed package, in `<package>.dist-info/licenses/`. The exceptions are:
 
-- ctranslate2 (MIT), flatbuffers (Apache-2.0), tokenizers (Apache-2.0), pyobjc-core (MIT) and pyobjc-framework-applicationservices (MIT) ship no licence text at all; use `licenses/MIT.txt` and `licenses/Apache-2.0.txt`.
+- ctranslate2 (MIT), flatbuffers (Apache-2.0), tokenizers (Apache-2.0), pyobjc-core (MIT) and pyobjc-framework-applicationservices, -avfoundation, -coreaudio and -coremedia (MIT) ship no licence text at all; use `licenses/MIT.txt` and `licenses/Apache-2.0.txt`.
 - pywhispercpp's wheel carries only pywhispercpp's own MIT text. The whisper.cpp and ggml libraries inside it (see the next section) have no licence file in the wheel, so the notice for them is in this file and `licenses/MIT.txt` has the text.
 - onnxruntime ships `onnxruntime/LICENSE` and `onnxruntime/ThirdPartyNotices.txt` in the package folder (not in `dist-info`). The second file lists the licences of the third-party code inside onnxruntime.
 - certifi and tqdm carry only the short MPL-2.0 "Exhibit A" notice (plus, for tqdm, its MIT text); the full MPL-2.0 is in `licenses/MPL-2.0.txt`.
@@ -95,7 +95,7 @@ Both are used unmodified. certifi: Mozilla Foundation (CA bundle), packaged by K
 | pydantic | 2.13.5 | all | MIT | Copyright (c) 2017 to present Pydantic Services Inc. and individual contributors |
 | pydantic-core | 2.46.5 | all | MIT | Copyright (c) 2022 Samuel Colvin |
 | pynput | 1.8.2 | all | LGPL-3.0-or-later (see above) | Copyright (C) 2015-2024 Moses Palmér |
-| pyobjc-core, pyobjc-framework-applicationservices, pyobjc-framework-cocoa, pyobjc-framework-coretext, pyobjc-framework-quartz | 12.2.2 | macOS | MIT | Copyright 2002, 2003 Bill Bumgarner, Ronald Oussoren, Steve Majewski, Lele Gaifax et al; 2003-2025 Ronald Oussoren |
+| pyobjc-core, pyobjc-framework-applicationservices, pyobjc-framework-avfoundation, pyobjc-framework-cocoa, pyobjc-framework-coreaudio, pyobjc-framework-coremedia, pyobjc-framework-coretext, pyobjc-framework-quartz, pyobjc-framework-servicemanagement | 12.2.2 | macOS | MIT | Copyright 2002, 2003 Bill Bumgarner, Ronald Oussoren, Steve Majewski, Lele Gaifax et al; 2003-2025 Ronald Oussoren |
 | pywhispercpp (extra `whispercpp`; bundles whisper.cpp and ggml, see above) | 1.5.1 | all | MIT | Copyright (c) 2023 Abdeladim Sadiki |
 | pyyaml | 6.0.3 | all | MIT | Copyright (c) 2017-2021 Ingy döt Net; (c) 2006-2016 Kirill Simonov |
 | requests (extra `whispercpp`) | 2.34.2 | all | Apache-2.0 | Kenneth Reitz and contributors |

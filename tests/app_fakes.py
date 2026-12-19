@@ -1,0 +1,114 @@
+"""Fakes for the menu bar app tests: permissions, the login item, the shell, a model source."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from sayso.app import menu_model as mm
+from sayso.app.permissions import (MIC_GRANTED, MIC_UNDETERMINED, LoginResult)
+
+
+class FakePermissions:
+    def __init__(self, mic=MIC_UNDETERMINED, ax=False, im=False):
+        self.mic, self.ax, self.im = mic, ax, im
+        self.calls: list[str] = []
+
+    def mic_status(self):
+        return self.mic
+
+    def request_mic(self, done):
+        self.calls.append("request_mic")
+
+    def accessibility_trusted(self):
+        return self.ax
+
+    def prompt_accessibility(self):
+        self.calls.append("prompt_ax")
+        return self.ax
+
+    def input_monitoring_granted(self):
+        return self.im
+
+    def request_input_monitoring(self):
+        self.calls.append("request_im")
+        return self.im
+
+    def open_pane(self, pane):
+        self.calls.append(f"open:{pane}")
+
+    def grant_all(self):
+        self.mic, self.ax, self.im = MIC_GRANTED, True, True
+
+
+class FakeLogin:
+    def __init__(self, status=mm.LOGIN_OFF, result=LoginResult(True)):
+        self._status, self.result, self.calls = status, result, []
+
+    def status(self):
+        return self._status
+
+    def set_enabled(self, enabled):
+        self.calls.append(enabled)
+        if self.result.ok:
+            self._status = mm.LOGIN_ON if enabled else mm.LOGIN_OFF
+        return self.result
+
+
+class FakeShell:
+    def __init__(self):
+        self.events: list = []
+
+    def on_main(self, fn):
+        fn()
+
+    def show_guide(self):
+        self.events.append("guide")
+
+    def refresh_guide(self):
+        self.events.append("refresh_guide")
+
+    def show_report(self, lines):
+        self.events.append(("report", lines))
+
+    def show_mic_result(self, text):
+        self.events.append(("mic", text))
+
+    def show_about(self, title, body):
+        self.events.append(("about", title, body))
+
+    def alert(self, title, text):
+        self.events.append(("alert", title, text))
+
+    def open_folder(self, path: Path):
+        self.events.append(("folder", path))
+
+    def quit(self):
+        self.events.append("quit")
+
+
+class FakeSource:
+    """A ModelSource whose fetch is a script."""
+    label = "Fake model"
+    size_bytes = 1000
+
+    def __init__(self, present=False, bundled=False, script=None, directory=Path("/nowhere")):
+        self._present, self._bundled, self.script, self.directory = present, bundled, script, directory
+        self.fetches = 0
+
+    def present(self):
+        return self._present
+
+    def bundled(self):
+        return self._bundled
+
+    def folder(self):
+        return self.directory
+
+    def fetch(self, report):
+        self.fetches += 1
+        if self.script:
+            self.script(report, self)
+        self._present = True
+
+
+def run_now(fn):
+    fn()

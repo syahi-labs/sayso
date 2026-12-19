@@ -1,0 +1,291 @@
+"""Downloading the speech model with a progress bar, cancel and retry. No AppKit.
+
+A `ModelSource` says what the model is, whether it is on disk and how to fetch it. There are two:
+the ggml file of the whisper.cpp backend (fetched by `stt.models.ensure_model`, which reports
+progress and verifies a SHA256) and the faster-whisper snapshot of the default backend (fetched
+from Hugging Face with `huggingface_hub`, the same place faster-whisper would fetch it from on its
+own first run). `ModelDownload` runs one fetch on a worker thread and keeps a small state machine
+the UI reads. Nothing here touches the network until `start()` is called."""
+from __future__ import annotations
+
+import shutil
+import sys
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Protocol
+
+from ..config import Config
+from ..stt import models as ggml
+from ..stt.whisper_local import whisper_cache_present
+
+# idle -> downloading -> verifying -> done, or failed / cancelled (retry goes back to downloading)
+IDLE, DOWNLOADING, VERIFYING, DONE, FAILED, CANCELLED = (
+    "idle", "downloading", "verifying", "done", "failed", "cancelled")
+
+# Sizes of the faster-whisper snapshots (model.bin and its small files), in bytes. Approximate,
+# used for the progress bar and the disk check only.
+HUB_SIZES = {"tiny": 76_000_000, "base": 146_000_000, "small": 487_000_000,
+             "medium": 1_530_000_000, "large-v3": 3_090_000_000}
+HUB_ALLOW = ["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"]
+DISK_MARGIN = 0.10
+
+
+class DownloadCancelled(Exception):
+    """Raised inside the progress callback to stop a fetch. Not an error."""
+
+
+def format_bytes(n: int) -> str:
+    if n >= 1_000_000_000:
+        return f"{n / 1e9:.1f} GB"
+    return f"{max(0, round(n / 1e6))} MB"
+
+
+@dataclass(frozen=True)
+class DownloadView:
+    """What the progress bar and its caption show."""
+    state: str
+    fraction: float
+    caption: str
+    can_cancel: bool
+    can_retry: bool
+
+
+class ModelSource(Protocol):
+    label: str
+    size_bytes: int
+
+    def present(self) -> bool: ...
+    def bundled(self) -> bool: ...
+    def fetch(self, report: Callable[[str, int, int], None]) -> None:
+        """Download and check the model. `report(phase, done, total)` after each piece; raising
+        from it stops the fetch."""
+        ...
+    def folder(self) -> Path: ...
+
+
+def bundle_models_dir() -> Path | None:
+    """The `models` folder inside the app, for a build that ships its speech model. None for a
+    normal build and when running from source."""
+    root = getattr(sys, "_MEIPASS", None)
+    if not root:
+        return None
+    path = Path(root) / "models"
+    return path if path.is_dir() else None
+
+
+class GgmlSource:
+    def __init__(self, name: str, directory: Path, *, opener=None, free_bytes=None) -> None:
+        self.name, self.directory = name, directory
+        self._opener, self._free_bytes = opener, free_bytes   # test seams for the net and the disk
+        model = ggml.get_model(name)
+        self.label, self.size_bytes = f"whisper.cpp {name}", model.size
+
+    def folder(self) -> Path:
+        return self.directory
+
+    def present(self) -> bool:
+        return ggml.model_present(self.name, self.directory)
+
+    def bundled(self) -> bool:
+        base = bundle_models_dir()
+        return bool(base and (base / ggml.get_model(self.name).filename).is_file())
+
+    def fetch(self, report: Callable[[str, int, int], None]) -> None:
+        def on_progress(p: ggml.Progress) -> None:
+            report(p.phase, p.done, p.total)
+
+        ggml.ensure_model(self.name, self.directory, on_progress,
+                          opener=self._opener, free_bytes=self._free_bytes)
+
+
+class HubSource:
+    """The default backend's faster-whisper model, cached by huggingface_hub."""
+
+    def __init__(self, size: str, hub_dir: Path | None = None) -> None:
+        self.size, self.hub_dir = size, hub_dir
+        self.label = f"Whisper {size}"
+        self.size_bytes = HUB_SIZES.get(size, 1_600_000_000)
+
+    def folder(self) -> Path:
+        from ..stt import whisper_local
+
+        return Path(self.hub_dir) if self.hub_dir else Path(whisper_local.HF_HUB_DIR).expanduser()
+
+    def present(self) -> bool:
+        return whisper_cache_present(self.size, self.hub_dir)
+
+    def bundled(self) -> bool:
+        base = bundle_models_dir()
+        return bool(base and (base / f"faster-whisper-{self.size}" / "model.bin").is_file())
+
+    def fetch(self, report: Callable[[str, int, int], None]) -> None:
+        import huggingface_hub
+        from huggingface_hub.utils import tqdm as hf_tqdm
+
+        total = self.size_bytes
+        done = [0]
+        lock = threading.Lock()
+
+        class Bar(hf_tqdm):
+            def __init__(self, *args, **kwargs):
+                # Read before tqdm can drop it: with HF_HUB_DISABLE_PROGRESS_BARS set, a disabled
+                # bar never stores its attributes, but the byte counts are still ours to use.
+                self._counts_bytes = kwargs.get("unit") == "B"
+                super().__init__(*args, **kwargs)
+
+            def update(self, n=1):  # noqa: D401 - tqdm hook
+                if getattr(self, "_counts_bytes", False) and n:
+                    with lock:
+                        done[0] += int(n)
+                        now = done[0]
+                    report("download", min(now, total), total)   # may raise to cancel
+                return super().update(n)
+
+        kwargs = {"allow_patterns": HUB_ALLOW, "tqdm_class": Bar}
+        if self.hub_dir:
+            kwargs["cache_dir"] = str(self.hub_dir)
+        huggingface_hub.snapshot_download(f"Systran/faster-whisper-{self.size}", **kwargs)
+        report("done", total, total)
+
+
+def source_for(cfg: Config) -> ModelSource | None:
+    """The model this config needs on disk, or None when nothing local is needed (a remote
+    server without a local fallback)."""
+    backend = cfg.stt.backend
+    if backend == "whispercpp":
+        return GgmlSource(cfg.stt.whispercpp_model, ggml.models_dir(cfg.stt.whispercpp_models_dir))
+    if backend == "whisper" or (backend == "remote" and cfg.stt.remote_fallback):
+        return HubSource(cfg.stt.whisper_model)
+    return None
+
+
+def friendly_download_error(exc: BaseException, source: ModelSource) -> str:
+    text = str(exc)
+    low = text.lower()
+    if "not enough disk space" in low:
+        return (f"There is not enough free space for the speech model ({format_bytes(source.size_bytes)}). "
+                f"Free some space, then press Try again.")
+    if isinstance(exc, PermissionError) or "permission" in low:
+        return "Sayso cannot write to the folder where the model is kept. Check its permissions."
+    if "sha256" in low or "larger than expected" in low:
+        return "The download was damaged, so it was thrown away. Press Try again."
+    return ("The download did not finish, most likely because the internet connection dropped. "
+            "Press Try again and it will carry on from where it stopped.")
+
+
+class ModelDownload:
+    """One model download at a time. `view()` is safe to call from any thread."""
+
+    def __init__(self, source: ModelSource, *,
+                 run_async: Callable[[Callable[[], None]], None] | None = None,
+                 free_bytes: Callable[[Path], int] | None = None,
+                 on_change: Callable[[], None] | None = None) -> None:
+        self.source = source
+        self._run_async = run_async or self._thread
+        self._free = free_bytes or self._disk_free
+        self._on_change = on_change
+        self._lock = threading.Lock()
+        self._state = DONE if source.present() or source.bundled() else IDLE
+        self._done = self._total = 0
+        self._error = ""
+        self._cancel = threading.Event()
+
+    @staticmethod
+    def _thread(fn: Callable[[], None]) -> None:
+        threading.Thread(target=fn, name="sayso-model-download", daemon=True).start()
+
+    @staticmethod
+    def _disk_free(path: Path) -> int:
+        probe = path
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        return shutil.disk_usage(probe).free
+
+    # ---- state -------------------------------------------------------------------------------
+
+    @property
+    def state(self) -> str:
+        with self._lock:
+            return self._state
+
+    def view(self) -> DownloadView:
+        with self._lock:
+            state, done, total, error = self._state, self._done, self._total, self._error
+        size = format_bytes(self.source.size_bytes)
+        if state == IDLE:
+            return DownloadView(state, 0.0, f"Not downloaded yet ({size}).", False, False)
+        if state == DOWNLOADING:
+            frac = min(1.0, done / total) if total else 0.0
+            return DownloadView(state, frac,
+                                f"Downloading... {format_bytes(done)} of {format_bytes(total)} "
+                                f"({round(frac * 100)}%)", True, False)
+        if state == VERIFYING:
+            # The bytes are all here; the bar stays full while the file is checked.
+            return DownloadView(state, 1.0, "Checking the download...", False, False)
+        if state == DONE:
+            return DownloadView(state, 1.0, "Downloaded.", False, False)
+        if state == CANCELLED:
+            return DownloadView(state, 0.0, "Cancelled. What was downloaded is kept, so Try again "
+                                            "carries on.", False, True)
+        return DownloadView(state, 0.0, error, False, True)
+
+    def _set(self, **changes) -> None:
+        with self._lock:
+            for key, value in changes.items():
+                setattr(self, "_" + key, value)
+        if self._on_change:
+            try:
+                self._on_change()
+            except Exception:  # noqa: BLE001 - a broken UI callback must not break the download
+                pass
+
+    # ---- actions -----------------------------------------------------------------------------
+
+    def start(self) -> bool:
+        """Begin (or begin again after a failure or a cancel). False when it cannot start."""
+        with self._lock:
+            if self._state in (DOWNLOADING, VERIFYING, DONE):
+                return False
+        if self.source.present() or self.source.bundled():
+            self._set(state=DONE)
+            return False
+        need = int(self.source.size_bytes * (1 + DISK_MARGIN))
+        try:
+            free = self._free(self.source.folder())
+        except OSError:
+            free = need   # cannot tell: let the download try, it has its own check
+        if free < need:
+            self._set(state=FAILED, error=(
+                f"There is not enough free space for the speech model. It needs about "
+                f"{format_bytes(need)} and {format_bytes(free)} is free. Free some space, then "
+                f"press Try again."))
+            return False
+        self._cancel.clear()
+        self._set(state=DOWNLOADING, done=0, total=self.source.size_bytes, error="")
+        self._run_async(self._work)
+        return True
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def _report(self, phase: str, done: int, total: int) -> None:
+        if phase != "done" and self._cancel.is_set():
+            raise DownloadCancelled()
+        state = VERIFYING if phase == "verify" else DOWNLOADING
+        self._set(state=state, done=done, total=total or self.source.size_bytes)
+
+    def _work(self) -> None:
+        try:
+            self.source.fetch(self._report)
+        except BaseException as exc:  # noqa: BLE001 - every failure becomes one sentence
+            # ensure_model wraps whatever the callback raised, so the flag is the truth.
+            if self._cancel.is_set() or isinstance(exc, DownloadCancelled):
+                self._set(state=CANCELLED)
+            else:
+                self._set(state=FAILED, error=friendly_download_error(exc, self.source))
+            return
+        if self.source.present() or self.source.bundled():
+            self._set(state=DONE, done=self.source.size_bytes, total=self.source.size_bytes)
+        else:
+            self._set(state=FAILED, error=friendly_download_error(RuntimeError("incomplete"), self.source))

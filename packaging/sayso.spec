@@ -1,5 +1,6 @@
 # PyInstaller spec for Sayso.app. Build with packaging/build_dmg.sh (or see README.md).
-# One-folder, windowed, menu-bar style app (no Dock icon). No PyAV: see stubs/av.
+# One-folder, windowed, menu bar app (LSUIElement, no Dock icon). No PyAV: see stubs/av.
+# The menu bar icons are drawn in code, so the bundle carries no image assets of its own.
 import sys
 import tomllib
 from pathlib import Path
@@ -54,6 +55,11 @@ except metadata.PackageNotFoundError:
 datas += copy_metadata("syahi-sayso")
 hiddenimports += collect_submodules("sayso")
 hiddenimports += ["pynput.keyboard._darwin", "pynput.mouse._darwin"]
+# The menu bar app (src/sayso/app/ui.py) imports these frameworks, some of them only inside a
+# function, so the import scan alone would not see them. `Sayso selftest --ui` proves they are in.
+hiddenimports += ["objc", "AppKit", "Foundation", "PyObjCTools.AppHelper", "AVFoundation",
+                  "ServiceManagement", "ApplicationServices", "Quartz", "CoreAudio", "CoreMedia",
+                  "huggingface_hub.utils"]
 
 a = Analysis(
     [str(HERE / "entry.py")],
@@ -82,7 +88,7 @@ coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="Sayso")
 app = BUNDLE(
     coll,
     name="Sayso.app",
-    icon=None,  # TODO: app icon arrives with the menu-bar PR
+    icon=None,  # TODO: a Finder and DMG icon is a separate change
     bundle_identifier=BUNDLE_ID,
     version=PLIST_VERSION,
     info_plist={
@@ -92,7 +98,13 @@ app = BUNDLE(
         "CFBundleVersion": PLIST_VERSION,
         "LSMinimumSystemVersion": "13.0",
         "LSUIElement": True,
+        "LSApplicationCategoryType": "public.app-category.productivity",
         "NSHighResolutionCapable": True,
+        # A menu bar app has no window most of the time. Without these macOS may quit it while
+        # idle, and the dictation key would silently stop working.
+        "NSSupportsAutomaticTermination": False,
+        "NSSupportsSuddenTermination": False,
+        "NSHumanReadableCopyright": "Copyright 2026 Syahi Technologies LLP. Apache License 2.0.",
         "NSMicrophoneUsageDescription": (
             "Sayso listens to your microphone only while you hold the dictation key, "
             "so it can turn what you say into text. Audio is processed on this Mac."
