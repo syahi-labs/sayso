@@ -284,7 +284,8 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
         if model_factory is None:
             default = make_engine_factory(directory=models_directory, use_gpu=use_gpu,
                                           n_threads=n_threads, progress=progress)
-            model_factory = lambda name, ct, dev: default(name, ct, dev, beam_size=beam_size)  # noqa: E731
+            model_factory = lambda name, ct, dev: default(  # noqa: E731
+                name, ct, dev, beam_size=beam_size)
         super().__init__(model_name, "ggml", initial_prompt, beam_size, model_factory=model_factory,
                          device="metal" if use_gpu else "cpu", chunk_language=chunk_language)
 
