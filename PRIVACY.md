@@ -1,0 +1,87 @@
+# Privacy
+
+This page describes what Syahi Sayso stores, where it stores it, and what can leave your Mac. It matches the code in this repository.
+
+## In short
+
+- In local mode, your audio stays on your Mac.
+- There is no analytics, no telemetry, no crash reporting and no update check.
+- Sayso has no built-in server address and no built-in key.
+- Your history is a plain file with file mode 0600. You can turn it off and wipe it.
+
+## 1. What is stored on your Mac
+
+### History file
+
+`~/.local/share/sayso/history.jsonl` (or the path in `history.path`) holds one JSON line per dictation. Each line has the time, the raw transcript, the text that was pasted, the language and mode, timings, a status, and the path to the recording if one was saved. The file is plain text and has mode 0600, so only your user can read it. Nothing in the code sends it anywhere.
+
+Turn it off with `history.enabled = false`, or run with `--no-history`.
+
+### Recordings
+
+`~/.local/share/sayso/recordings/` sits beside the history file. It has mode 0700 and holds one 16 kHz mono WAV per dictation, each with mode 0600. Empty and failed takes are saved too, because they often explain a bad transcript later. `sayso once --file` saves nothing.
+
+To save no audio at all, set `keep_audio_days = 0` under `[history]`.
+
+### Vocabulary
+
+`~/.config/sayso/vocabulary.txt` holds the words you add. Nothing deletes it.
+
+### Clipboard
+
+Sayso pastes through the system clipboard. With `inject.restore_clipboard = false` (the default) the text stays on the clipboard. With `true`, your previous clipboard is put back after the paste.
+
+### Microphone
+
+While `sayso run` is up, the microphone stream stays open, so the macOS microphone indicator stays on. Audio that arrives between dictations is discarded inside the audio callback. It is never written to disk and never sent anywhere. The stream closes when `sayso run` exits.
+
+## 2. How long it is kept
+
+Two settings under `[history]` in `~/.config/sayso/config.toml`:
+
+| Setting | Meaning | New-config value |
+|---|---|---|
+| `recordings_days` | Days to keep recordings. 0 keeps them forever. | 3 |
+| `history_days` | Days to keep history lines. 0 keeps them forever. | 90 |
+
+`sayso init` writes this starter config if none exists. `sayso run` writes it on the very first run, when no config, history file or data folder exists yet. `sayso run` never seeds a path you give with `--config`.
+
+An older config with no `history_days` keeps history forever. One with no `recordings_days` falls back to `keep_audio_days`, which is 3 by default. `keep_audio_days = 0` is the master off switch for audio: no new recordings are saved. Recordings already on disk stay until you run `sayso wipe`.
+
+`sayso run` prunes once at start-up and then every hour while it runs. Pruning only deletes regular files that carry a name the recorder wrote, inside a real `recordings/` folder, and history lines it can date. A recording changed in the last hour is never deleted, so a dictation still in progress is safe. A history line with no usable date is kept as it is. A symbolic link, a folder, or any other file is left alone. A symlinked `recordings/` folder is never followed. Pruning never touches files outside the data folder.
+
+A small `history.jsonl.lock` file sits beside the history file. It stops two Sayso processes from writing at once. If the lock cannot be taken, a new dictation is still appended after a short wait so it is never lost. Pruning and wiping are skipped and say so.
+
+## 3. What can leave your Mac
+
+### Local mode (the default)
+
+Nothing about your dictation leaves your Mac.
+
+The speech model is downloaded from Hugging Face the first time you need it. Only the model files are downloaded. None of your audio or text is sent. After that, dictation works offline.
+
+### Clean-up with Ollama (optional)
+
+If you set `refine.backend = "ollama"`, the raw transcript is sent to the Ollama server at `refine.host`. The default is `http://127.0.0.1:11434`, which is your own Mac. If you point it at another machine, your text goes to that machine.
+
+### A remote backend (optional)
+
+If you set `stt.backend = "remote"`, your audio goes to the server named in `stt.remote_url`. That is the Syahi API if you were given an invite, or any server you choose. The request carries your audio, the language and mode, and the transcription prompt. The prompt contains your vocabulary words, apart from Latin-only aliases, which stay on your Mac.
+
+With a remote backend, how long the server keeps your audio and text is that server's choice. Read the privacy policy of whoever runs it before you use it. `refine.backend` and `stt.backend` can point at different machines.
+
+Sayso has no default server. If `stt.remote_url` is empty, the remote backend refuses to start.
+
+### How to check
+
+`sayso doctor` prints a `privacy` line that names every machine your dictation can be sent to. In local mode with no Ollama on another machine it says `none: local only`.
+
+## 4. Deleting it
+
+`sayso wipe` deletes the history file and every recording that carries a name the recorder wrote. It asks first. Use `--yes` to skip the question. It prints only counts. It does not touch your config or vocabulary. Stop `sayso run` first.
+
+To keep less to begin with: set `history.enabled = false`, use `--no-history`, set `keep_audio_days = 0`, or lower `recordings_days` and `history_days`.
+
+## 5. Contact
+
+Questions or concerns: open an issue in this repository.

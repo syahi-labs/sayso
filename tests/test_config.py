@@ -1,0 +1,197 @@
+from pathlib import Path
+
+import pytest
+
+from sayso.config import load_config
+
+
+def test_defaults_when_no_file(tmp_path):
+    cfg = load_config(tmp_path / "missing.toml")
+    assert cfg.hotkey.chord == "<fn>|<alt_r>"
+    assert cfg.hotkey.mode == "auto"
+    assert cfg.hotkey.hold_threshold_ms == 300
+    assert cfg.hotkey.release_grace_ms == 50
+    assert cfg.hotkey.double_tap_ms == 500
+    assert cfg.hotkey.combo_window_ms == 150
+    assert cfg.audio.post_release_ms == 0
+    assert cfg.audio.sample_rate == 16000
+    assert cfg.audio.max_seconds == 120.0
+    assert cfg.audio.stall_seconds == 5.0
+    assert cfg.audio.cap_warning_s == 10.0
+    assert cfg.history.keep_audio_days == 3
+    assert cfg.stt.backend == "whisper"
+    assert cfg.stt.whisper_model == "medium"
+    assert cfg.stt.language == "hi"
+    assert cfg.stt.chunk_language == "auto"
+    assert cfg.stt.initial_prompt == (
+        "हाँ, तो आज का plan यह है: पहले meeting, फिर client call. "
+        "Let's get started. Okay, done. ठीक है।"
+    )
+    assert cfg.refine.backend == "none"
+    assert cfg.refine.model == "qwen2.5-coder:7b"
+    assert cfg.refine.mode == "clean"
+    assert cfg.refine.timeout_s == 10.0
+    assert cfg.refine.keep_alive == "10m"
+    assert cfg.refine.skip_short_words == 8
+    assert cfg.refine.yield_to_gpu_work is True
+    assert cfg.refine.yield_min_free_margin_gb == 2.0
+    assert cfg.refine.refiner_vram_gb_default == 20.0
+    assert cfg.refine.ollama_num_parallel == 1
+    assert cfg.refine.num_ctx == 4096
+    assert cfg.inject.restore_clipboard is False
+    assert cfg.history.enabled is True
+    assert cfg.history.path == Path("~/.local/share/sayso/history.jsonl").expanduser()
+    assert cfg.safety.min_free_ram_gb == 3.0
+
+
+def test_file_values_override_defaults(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text('[refine]\nbackend = "none"\n[stt]\nlanguage = "en"\n', encoding="utf-8")
+    cfg = load_config(p)
+    assert cfg.refine.backend == "none"
+    assert cfg.stt.language == "en"
+    assert cfg.stt.whisper_model == "medium"
+
+
+def test_dotted_overrides_win(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text('[refine]\nbackend = "none"\n', encoding="utf-8")
+    cfg = load_config(p, overrides={"refine.backend": "ollama", "audio.max_seconds": 30})
+    assert cfg.refine.backend == "ollama"
+    assert cfg.audio.max_seconds == 30.0
+
+
+def test_refiner_yield_settings_are_overridable(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text('[refine]\nyield_to_gpu_work = false\nyield_min_free_margin_gb = 4\n'
+                 'refiner_vram_gb_default = 25\nollama_num_parallel = 4\n', encoding="utf-8")
+    cfg = load_config(p)
+    assert cfg.refine.yield_to_gpu_work is False
+    assert cfg.refine.yield_min_free_margin_gb == 4.0
+    assert cfg.refine.refiner_vram_gb_default == 25.0
+    assert cfg.refine.ollama_num_parallel == 4
+
+
+def test_refine_num_ctx_is_configurable_from_the_file_and_an_override(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text('[refine]\nnum_ctx = 24576\n', encoding="utf-8")
+    assert load_config(p).refine.num_ctx == 24576
+    assert load_config(p, overrides={"refine.num_ctx": "8192"}).refine.num_ctx == 8192
+
+
+@pytest.mark.parametrize("bad", ["0", "-4096", "4096.5", '"lots"', "true", '""'])
+def test_refine_num_ctx_must_be_a_positive_whole_number(tmp_path, bad):
+    p = tmp_path / "config.toml"
+    p.write_text(f"[refine]\nnum_ctx = {bad}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="refine.num_ctx"):
+        load_config(p)
+
+
+@pytest.mark.parametrize("bad", [0, -1, 2.5, "abc", True])
+def test_refine_num_ctx_override_is_checked_the_same_way(bad):
+    with pytest.raises(ValueError, match="refine.num_ctx"):
+        load_config(None, overrides={"refine.num_ctx": bad})
+
+
+def test_unknown_key_raises(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text('[stt]\nbogus = 1\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="stt.bogus"):
+        load_config(p)
+
+
+def test_removed_audio_device_key_is_unknown(tmp_path):
+    with pytest.raises(ValueError, match="audio.device"):
+        load_config(tmp_path / "missing.toml", overrides={"audio.device": "Built-in"})
+
+
+def test_values_are_coerced_by_field_type(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text('[audio]\nsample_rate = "16000"\nmax_seconds = 45\n[history]\npath = "~/x/h.jsonl"\n',
+                 encoding="utf-8")
+    cfg = load_config(p, overrides={"refine.timeout_s": "6", "stt.beam_size": "3",
+                                    "refine.skip_short_words": "5"})
+    assert cfg.audio.sample_rate == 16000 and isinstance(cfg.audio.sample_rate, int)
+    assert cfg.audio.max_seconds == 45.0 and isinstance(cfg.audio.max_seconds, float)
+    assert cfg.history.path == Path("~/x/h.jsonl").expanduser()
+    assert cfg.refine.timeout_s == 6.0
+    assert cfg.stt.beam_size == 3
+    assert cfg.refine.skip_short_words == 5 and isinstance(cfg.refine.skip_short_words, int)
+
+
+def test_uncoercible_value_raises_naming_key(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text('[audio]\nmax_seconds = "abc"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="audio.max_seconds"):
+        load_config(p)
+
+
+def test_bool_field_requires_a_real_bool(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text('[history]\nenabled = "yes"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="history.enabled"):
+        load_config(p)
+
+
+def test_bool_rejected_for_int_and_float_fields(tmp_path):
+    # Bool given to float field
+    with pytest.raises(ValueError, match="audio.max_seconds"):
+        load_config(tmp_path / "missing.toml", overrides={"audio.max_seconds": True})
+    # Bool given to int field
+    with pytest.raises(ValueError, match="stt.beam_size"):
+        load_config(tmp_path / "missing.toml", overrides={"stt.beam_size": False})
+
+
+def test_the_post_release_buffer_defaults_to_off(tmp_path):
+    cfg = load_config(tmp_path / "missing.toml")
+    assert cfg.audio.post_release_ms == 0 and isinstance(cfg.audio.post_release_ms, int)
+    assert load_config(tmp_path / "missing.toml",
+                       overrides={"audio.post_release_ms": "250"}).audio.post_release_ms == 250
+
+
+def test_only_the_vocabulary_default_is_redirected_under_test(tmp_path):
+    """The autouse fixture in conftest keeps tests off the real vocabulary.txt, which `run`
+    writes a seed into. It must move that one default and nothing else: `isolate_home` moves HOME
+    itself, and `HF_HUB_DIR` is pointed at the real cache on purpose so the slow tests' model
+    lookup is not moved."""
+    from pathlib import Path
+
+    from sayso.stt.whisper_local import HF_HUB_DIR
+    from conftest import REAL_HOME
+
+    cfg = load_config(tmp_path / "missing.toml")
+    assert cfg.stt.vocabulary_path != Path("~/.config/sayso/vocabulary.txt").expanduser()
+    assert cfg.history.path == Path("~/.local/share/sayso/history.jsonl").expanduser()
+    assert HF_HUB_DIR == REAL_HOME / ".cache/huggingface/hub"
+
+
+def test_the_vocabulary_default_follows_the_module_constant(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from sayso import config as config_module
+
+    monkeypatch.setattr(config_module, "DEFAULT_VOCABULARY_PATH", Path(tmp_path / "vocab.txt"))
+    assert load_config(tmp_path / "missing.toml").stt.vocabulary_path == tmp_path / "vocab.txt"
+
+
+# ---- new stt fields ------------------------------------------------------------------
+
+
+def test_stt_device_and_remote_model_defaults():
+    from sayso.config import Config
+    assert Config().stt.device == "cpu"
+    assert Config().stt.remote_model == "syahi-hinglish"
+    assert Config().stt.remote_url == ""
+    assert Config().stt.backend == "whisper"
+
+
+def test_stt_device_override_by_dotted_key():
+    from sayso.config import load_config
+    assert load_config(None, {"stt.device": "cuda"}).stt.device == "cuda"
+
+
+def test_stt_chunk_language_override_by_dotted_key():
+    from sayso.config import load_config
+    assert load_config(None, {"stt.chunk_language": "configured"}).stt.chunk_language == "configured"
+
+

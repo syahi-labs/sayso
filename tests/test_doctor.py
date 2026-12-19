@@ -1,0 +1,408 @@
+import pytest
+
+from sayso.config import Config, load_config
+from sayso.doctor import run_checks
+from sayso.keylayout import KeycodeResolution
+
+ALL_CHECKS = {"ram", "ollama", "ollama_model", "whisper_cache", "microphone", "mic_rms",
+              "accessibility", "paste_keycode", "input_monitoring", "secure_input", "globe_key",
+              "privacy"}
+
+
+def probes(**over):
+    base = dict(free_ram_gb=lambda: 8.0, ollama_models=lambda host: ["qwen2.5-coder:7b", "qwen3:8b"],
+                whisper_cached=lambda size: True, input_devices=lambda: ["MacBook Pro Microphone"],
+                mic_rms=lambda: 0.02, accessibility_trusted=lambda: True,
+                paste_keycode=lambda: KeycodeResolution("ABC - India", 9, False),
+                input_monitoring=lambda: True, secure_input_pid=lambda: None,
+                globe_key_usage=lambda: 0)
+    base.update(over)
+    return base
+
+
+def by_name(checks):
+    return {c.name: c for c in checks}
+
+
+def test_all_green():
+    c = by_name(run_checks(Config(), probes()))
+    assert all(x.ok for x in c.values())
+    assert set(c) == ALL_CHECKS
+
+
+def test_missing_model_names_the_pull_command():
+    cfg = load_config(None, {"refine.backend": "ollama"})
+    c = by_name(run_checks(cfg, probes(ollama_models=lambda host: ["qwen3:8b"])))
+    assert not c["ollama_model"].ok and "ollama pull qwen2.5-coder:7b" in c["ollama_model"].fix
+
+
+def test_ollama_down_is_a_warning_not_fatal_when_refine_none(tmp_path):
+    cfg = load_config(tmp_path / "none.toml", overrides={"refine.backend": "none"})
+    c = by_name(run_checks(cfg, probes(ollama_models=lambda host: (_ for _ in ()).throw(ConnectionError()))))
+    assert not c["ollama"].ok and c["ollama"].fix == ""
+
+
+def test_no_accessibility_has_settings_path():
+    c = by_name(run_checks(Config(), probes(accessibility_trusted=lambda: False)))
+    assert "Privacy & Security" in c["accessibility"].fix
+
+
+def test_paste_keycode_shows_the_input_source_and_the_keycode():
+    c = by_name(run_checks(Config(), probes()))["paste_keycode"]
+    assert c.ok and c.detail == "ABC - India: keycode 9" and c.fix == ""
+
+
+def test_paste_keycode_fallback_is_a_warning_naming_the_source():
+    """Keycode 9 is right on every ANSI-descended layout, so this is a hint, not a failure."""
+    c = by_name(run_checks(Config(), probes(
+        paste_keycode=lambda: KeycodeResolution("Hindi - Devanagari", 9, True))))["paste_keycode"]
+    assert not c.ok and c.fix == ""
+    assert "Hindi - Devanagari" in c.detail and "keycode 9" in c.detail
+
+
+def test_paste_keycode_probe_error_is_a_warning_not_fatal():
+    c = by_name(run_checks(Config(), probes(
+        paste_keycode=lambda: (_ for _ in ()).throw(OSError("no Carbon")))))["paste_keycode"]
+    assert not c.ok and c.fix == "" and "no Carbon" in c.detail
+
+
+def test_paste_keycode_comes_right_after_accessibility():
+    names = [c.name for c in run_checks(Config(), probes())]
+    assert names[names.index("accessibility") + 1] == "paste_keycode"
+
+
+def test_input_monitoring_not_granted_has_fix():
+    c = by_name(run_checks(Config(), probes(input_monitoring=lambda: False)))
+    assert not c["input_monitoring"].ok and "Input Monitoring" in c["input_monitoring"].fix
+
+
+def test_secure_input_names_pid_and_fix():
+    c = by_name(run_checks(Config(), probes(secure_input_pid=lambda: 4242)))
+    assert not c["secure_input"].ok
+    assert "4242" in c["secure_input"].detail
+    assert c["secure_input"].fix == "Turn off Secure Keyboard Entry in Terminal/iTerm, close password prompts"
+
+
+def test_silent_mic_fails_with_mic_fix():
+    c = by_name(run_checks(Config(), probes(mic_rms=lambda: 0.0)))
+    assert not c["mic_rms"].ok and "Microphone" in c["mic_rms"].fix
+    assert by_name(run_checks(Config(), probes(mic_rms=lambda: 1e-4)))["mic_rms"].ok is False
+    assert by_name(run_checks(Config(), probes(mic_rms=lambda: 2e-4)))["mic_rms"].ok is True
+
+
+def test_mic_capture_error_is_a_failed_check_not_a_crash():
+    c = by_name(run_checks(Config(), probes(mic_rms=lambda: (_ for _ in ()).throw(RuntimeError("no input")))))
+    assert not c["mic_rms"].ok and "no input" in c["mic_rms"].detail and c["mic_rms"].fix
+
+
+def test_low_ram_fails():
+    c = by_name(run_checks(Config(), probes(free_ram_gb=lambda: 2.0)))
+    assert not c["ram"].ok
+
+
+def test_mic_probe_timeout_sentinel_fails_with_mic_fix():
+    from sayso.doctor import MIC_PROBE_TIMEOUT
+
+    c = by_name(run_checks(Config(), probes(mic_rms=lambda: MIC_PROBE_TIMEOUT)))
+    assert not c["mic_rms"].ok
+    assert "Microphone" in c["mic_rms"].fix
+
+
+def test_no_input_devices_skips_capture_and_fails_with_mic_fix():
+    calls = []
+
+    def boom():
+        calls.append(1)
+        return 0.02
+
+    c = by_name(run_checks(Config(), probes(input_devices=lambda: [], mic_rms=boom)))
+    assert not c["mic_rms"].ok and "Microphone" in c["mic_rms"].fix
+    assert calls == []  # never opened a stream when there is nothing to open it on
+
+
+def test_input_devices_probe_error_fails_microphone_with_mic_fix():
+    c = by_name(run_checks(Config(), probes(
+        input_devices=lambda: (_ for _ in ()).throw(RuntimeError("query failed")))))
+    assert not c["microphone"].ok
+    assert "query failed" in c["microphone"].detail
+    assert c["microphone"].fix == "System Settings > Privacy & Security > Microphone: allow your terminal app."
+
+
+def test_accessibility_probe_error_fails_with_settings_path():
+    c = by_name(run_checks(Config(), probes(
+        accessibility_trusted=lambda: (_ for _ in ()).throw(OSError("no such lib")))))
+    assert not c["accessibility"].ok
+    assert "no such lib" in c["accessibility"].detail
+    assert "Privacy & Security" in c["accessibility"].fix
+
+
+def test_input_monitoring_probe_error_fails_with_settings_path():
+    c = by_name(run_checks(Config(), probes(
+        input_monitoring=lambda: (_ for _ in ()).throw(OSError("no such lib")))))
+    assert not c["input_monitoring"].ok
+    assert "no such lib" in c["input_monitoring"].detail
+    assert "Input Monitoring" in c["input_monitoring"].fix
+
+
+def test_secure_input_probe_error_is_a_warning_not_fatal():
+    c = by_name(run_checks(Config(), probes(
+        secure_input_pid=lambda: (_ for _ in ()).throw(FileNotFoundError("ioreg missing")))))
+    assert not c["secure_input"].ok
+    assert "ioreg missing" in c["secure_input"].detail
+    assert c["secure_input"].fix == ""
+
+
+# ---- remote_stt (only when stt.backend = "remote") -------------------------------------------
+
+REMOTE_FIX = ("check that the server is running and reachable "
+             "(or wait: /health says ready=false while it is loading or waiting for GPU memory)")
+
+
+def remote_cfg(tmp_path, **overrides):
+    return load_config(tmp_path / "none.toml", overrides={"stt.backend": "remote", "stt.remote_url": "https://api.example.com", **overrides})
+
+
+def test_no_remote_check_on_the_local_backend():
+    """A check that fails for a service you are not using is noise."""
+    assert "remote_stt" not in by_name(run_checks(Config(), probes()))
+
+
+def test_remote_stt_ok_shows_the_model_and_device(tmp_path):
+    health = {"ok": True, "model": "medium", "device": "cuda"}
+    c = by_name(run_checks(remote_cfg(tmp_path),
+                           probes(remote_health=lambda url, t: health)))["remote_stt"]
+    assert c.ok and "medium" in c.detail and "cuda" in c.detail
+    assert "api.example.com" in c.detail
+
+
+def test_remote_stt_unreachable_names_the_restart_command(tmp_path):
+    def boom(url, timeout_s):
+        raise OSError("no route to host")
+
+    c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=boom)))["remote_stt"]
+    assert not c.ok and c.fix == REMOTE_FIX
+    assert "OSError" in c.detail
+
+
+def test_remote_stt_health_asks_with_a_three_second_timeout(tmp_path):
+    seen = []
+    run_checks(remote_cfg(tmp_path),
+               probes(remote_health=lambda url, t: seen.append((url, t)) or {"ok": True}))
+    assert seen == [("https://api.example.com", 3.0)]
+
+
+def test_a_service_answering_not_ok_is_a_failure_too(tmp_path):
+    c = by_name(run_checks(remote_cfg(tmp_path),
+                           probes(remote_health=lambda url, t: {"ok": False})))["remote_stt"]
+    assert not c.ok and c.fix == REMOTE_FIX
+
+
+def test_the_local_whisper_cache_still_matters_on_the_remote_backend(tmp_path):
+    """It is the fallback. A missing cache means an outage has no floor under it."""
+    c = by_name(run_checks(remote_cfg(tmp_path),
+                           probes(whisper_cached=lambda size: False,
+                                  remote_health=lambda url, t: {"ok": True})))
+    assert not c["whisper_cache"].ok
+
+
+def test_remote_stt_not_ready_is_a_finding_with_the_wait_hint(tmp_path):
+    c = by_name(run_checks(remote_cfg(tmp_path),
+                           probes(remote_health=lambda url, t: {"ok": True, "ready": False})))["remote_stt"]
+    assert c.ok is False and "ready" in c.fix
+
+
+def test_remote_stt_names_a_dead_refiner_in_the_detail(tmp_path):
+    """Covers an older server: no `state` field at all, just the raw `ok` flag."""
+    h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
+         "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": False}}
+    c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
+    assert c.ok is True and "qwen3-coder:30b not responding on the server" in c.detail
+
+
+def test_remote_stt_yielding_refiner_is_not_an_error_and_names_holding_models(tmp_path):
+    """The real v0.4.0 shape: ok False, state yielding, holding names an Ollama model."""
+    h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
+         "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": False,
+                     "state": "yielding", "holding": ["qwen3-coder:30b-64k"]}}
+    c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
+    assert c.ok is True and c.fix == ""
+    assert "not responding" not in c.detail
+    assert "yielding" in c.detail and "qwen3-coder:30b-64k" in c.detail
+
+
+def test_remote_stt_yielding_refiner_joins_multiple_holding_models(tmp_path):
+    h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
+         "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": False,
+                     "state": "yielding", "holding": ["qwen3-coder:30b-64k", "other:model"]}}
+    c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
+    assert c.ok is True
+    assert "qwen3-coder:30b-64k" in c.detail and "other:model" in c.detail
+
+
+def test_remote_stt_yielding_with_empty_holding_says_not_an_ollama_model(tmp_path):
+    """VRAM is short but /api/ps shows nothing resident: a non-Ollama GPU job, not a model."""
+    h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
+         "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": False,
+                     "state": "yielding", "holding": []}}
+    c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
+    assert c.ok is True and c.fix == ""
+    assert "not responding" not in c.detail and "another model" not in c.detail
+    assert "yielding" in c.detail and "not an Ollama model" in c.detail
+
+
+def test_remote_stt_yielding_with_missing_holding_says_not_an_ollama_model(tmp_path):
+    h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
+         "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": False,
+                     "state": "yielding"}}
+    c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
+    assert c.ok is True and c.fix == ""
+    assert "not responding" not in c.detail
+    assert "yielding" in c.detail and "not an Ollama model" in c.detail
+
+
+def test_remote_stt_yielding_with_non_list_holding_does_not_crash(tmp_path):
+    """`holding` isn't a list this server sent; harden it to [] instead of failing the check."""
+    h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
+         "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": False,
+                     "state": "yielding", "holding": 42}}
+    c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
+    assert c.ok is True and c.fix == ""
+    assert "not responding" not in c.detail and "not an Ollama model" in c.detail
+
+
+def test_remote_stt_yielding_with_string_holding_wraps_it_as_one_name(tmp_path):
+    h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
+         "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": False,
+                     "state": "yielding", "holding": "qwen3-coder:30b-64k"}}
+    c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
+    assert c.ok is True and c.fix == ""
+    assert "qwen3-coder:30b-64k" in c.detail and "not an Ollama model" not in c.detail
+
+
+def test_remote_stt_yielding_with_none_in_holding_list_does_not_crash(tmp_path):
+    """A malformed element must not raise (join uses str()) or read as unreachable."""
+    h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
+         "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": False,
+                     "state": "yielding", "holding": [None]}}
+    c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
+    assert c.ok is True and c.fix == ""
+    assert "not responding" not in c.detail
+
+
+def test_remote_stt_unknown_state_with_ok_false_prints_not_responding(tmp_path):
+    h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
+         "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": False,
+                     "state": "warming"}}
+    c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
+    assert c.ok is True and "qwen3-coder:30b not responding on the server" in c.detail
+
+
+def test_remote_stt_unknown_state_with_ok_true_is_silent(tmp_path):
+    h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
+         "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": True,
+                     "state": "warming"}}
+    c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
+    assert c.ok is True
+    assert "not responding" not in c.detail and "yielding" not in c.detail
+
+
+def test_remote_stt_yielding_never_fails_the_check(tmp_path):
+    """Yielding is never treated as `ready=False`; doctor keeps exiting 0 while it waits."""
+    h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
+         "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": False,
+                     "state": "yielding", "holding": ["qwen3-coder:30b-64k"]}}
+    c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
+    assert c.ok is True
+
+
+def test_remote_stt_cold_refiner_says_not_responding(tmp_path):
+    h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
+         "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": False,
+                     "state": "cold"}}
+    c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
+    assert c.ok is True and "qwen3-coder:30b not responding on the server" in c.detail
+    assert "yielding" not in c.detail
+
+
+def test_remote_stt_ok_state_is_silent(tmp_path):
+    h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
+         "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": True,
+                     "state": "ok"}}
+    c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
+    assert c.ok is True
+    assert "not responding" not in c.detail and "yielding" not in c.detail
+    assert c.detail == "large-v3 on cuda at https://api.example.com"
+
+
+def test_remote_stt_missing_state_with_ok_refiner_is_silent(tmp_path):
+    h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
+         "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": True}}
+    c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
+    assert c.ok is True
+    assert "not responding" not in c.detail and "yielding" not in c.detail
+    assert c.detail == "large-v3 on cuda at https://api.example.com"
+
+
+# ---- globe_key (only when the chord uses <fn>) -----------------------------------------------
+
+GLOBE_FIX = 'System Settings > Keyboard > "Press Globe key to" > Do Nothing'
+
+
+def test_globe_key_do_nothing_passes():
+    c = by_name(run_checks(Config(), probes(globe_key_usage=lambda: 0)))["globe_key"]
+    assert c.ok is True
+    assert c.detail == "Press Globe key to: Do Nothing"
+
+
+@pytest.mark.parametrize("usage, action", [(1, "Change Input Source"),
+                                           (2, "Show Emoji & Symbols"),
+                                           (3, "Start Dictation"),
+                                           (7, "setting 7"),
+                                           (None, "not set, so the macOS default")])
+def test_globe_key_doing_anything_warns_with_the_exact_fix(usage, action):
+    """macOS would open the emoji picker, switch input source or start its own dictation on the
+    very press that starts ours. A warning, not fatal: dictation itself still works."""
+    c = by_name(run_checks(Config(), probes(globe_key_usage=lambda: usage)))["globe_key"]
+    assert c.ok is False and c.fix == ""
+    assert f"Press Globe key to: {action}." in c.detail
+    assert GLOBE_FIX in c.detail
+
+
+def test_globe_key_probe_error_is_a_warning_not_a_crash():
+    c = by_name(run_checks(Config(), probes(
+        globe_key_usage=lambda: (_ for _ in ()).throw(ValueError("bad output")))))["globe_key"]
+    assert c.ok is False and c.fix == ""
+    assert "bad output" in c.detail
+
+
+def test_globe_key_is_not_checked_or_probed_for_a_chord_without_fn(tmp_path):
+    def must_not_probe():
+        raise AssertionError("the Globe setting is irrelevant to this chord")
+
+    cfg = load_config(tmp_path / "none.toml", overrides={"hotkey.chord": "<ctrl>+<shift>+<space>"})
+    c = by_name(run_checks(cfg, probes(globe_key_usage=must_not_probe)))
+    assert "globe_key" not in c
+
+
+def test_the_default_globe_probe_reads_hitoolbox_and_maps_unset_to_none(monkeypatch):
+    """The real probe, with `defaults` itself faked: no test reads the developer's own Mac."""
+    import subprocess
+
+    from sayso import doctor
+
+    seen = []
+
+    class Done:
+        def __init__(self, returncode, stdout):
+            self.returncode, self.stdout = returncode, stdout
+
+    answers = iter([Done(0, "2\n"), Done(1, "")])
+
+    def fake_run(argv, **kw):
+        seen.append(argv)
+        return next(answers)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert doctor._globe_key_usage() == 2
+    assert doctor._globe_key_usage() is None   # "does not exist": never set
+    assert seen[0] == ["defaults", "read", "com.apple.HIToolbox", "AppleFnUsageType"]

@@ -1,0 +1,163 @@
+"""VAD-based chunking for a long dictation.
+
+A single forced-language whisper call on a long (over ~20 s) Hinglish clip sometimes drifts:
+part way through a stretch of English speech it starts hallucinating a run of nonsense
+Devanagari, occasionally locking into a repeated-token loop. Measured against a set of
+clips replayed on a GPU:
+splitting the clip at real silences and decoding each piece on its own, free to detect its own
+language instead of the forced one, removed the garbling on 4 of 5 known-bad clips outright and
+sharply reduced it on the fifth, while also being faster overall than the single call it
+replaces, because that single call's own temperature-fallback retries are what made the
+worst clips slow in the first place.
+
+Chunking is deliberately narrow: below `CHUNK_THRESHOLD_S` a whole-clip call stays cheaper and
+gives the model more context, and the experiment never saw the failure on a short clip.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Sequence
+
+import numpy as np
+
+# Matches faster-whisper's own accepted CUDA device spellings: bare "cuda" or "cuda:N" for a
+# specific GPU index. Nothing else (a typo, "mps", "auto") is treated as a GPU here.
+_CUDA_DEVICE = re.compile(r"^cuda(:\d+)?$")
+
+# Below this many seconds of 16 kHz audio, one whole-clip call is both cheaper and unbroken by
+# a chunk boundary; the failure this rewrites was only ever observed past it.
+CHUNK_THRESHOLD_S = 20.0
+# A merged chunk is capped at this many seconds (see get_chunks' own merge step) and a single
+# VAD span is capped here too (faster-whisper's own VAD option does that half of the splitting).
+MAX_CHUNK_S = 25.0
+# Only split at a pause of at least this long, so an ordinary breath between clauses is not
+# a cut. A shorter default (300 ms) split far more often and introduced its own hallucinated
+# filler words at the new, more numerous chunk boundaries (Whisper's well-known "hallucinate
+# near a short silence" failure, now working against us instead of only for the tail); 700 ms
+# was the tuned value in the tuning experiment and read faster overall, not slower.
+MIN_SILENCE_MS = 700
+# A span shorter than this is not "speech" at all as far as the VAD is concerned.
+MIN_SPEECH_MS = 250
+# Padding kept on each chunk edge so a soft word onset or offset is not clipped.
+SPEECH_PAD_MS = 200
+# Two adjacent VAD spans are only merged (see _merge_spans) when the gap between them is at
+# most this long. Bridging a short pause (a breath mid-sentence, still well over
+# MIN_SILENCE_MS) is safe; bridging a longer one risks merging across a real sentence or topic
+# boundary, where the language can genuinely change -- a known failure shape: a 22.5 s clip whose
+# English and Hindi halves were separated by a pause past this cap got merged into one chunk,
+# labelled "en" as a whole, and the Hindi sentence vanished from the output entirely. Capped
+# well under MAX_CHUNK_S so the merge stays about "close together", not "anything that fits".
+MAX_MERGE_GAP_S = 1.5
+# Tighter than faster-whisper's own defaults (2.4 / 0.6) for the per-chunk calls only: a short
+# chunk gives the temperature-fallback loop less context to recover with on its own, so a
+# stricter gate catches a chunk that is drifting before it spends a retry on the whole clip.
+CHUNK_COMPRESSION_RATIO_THRESHOLD = 2.2
+CHUNK_NO_SPEECH_THRESHOLD = 0.5
+
+
+@dataclass(frozen=True)
+class Chunk:
+    """A speech span, as sample indices into 16 kHz mono audio."""
+    start: int
+    end: int
+
+
+def should_chunk(duration_s: float, vad_filter: bool, language: str, device: str) -> bool:
+    """True when the chunked path is worth taking.
+
+    A caller that turned the VAD off always wants the single, simple call. `language="en"` is
+    already reliable unchunked (measured separately: even a small whisper model transcribes
+    pure English correctly with no prompt at all), so forcing per-chunk auto-detection on it
+    would only add risk of a wrong language pick with none of the measured benefit; only "hi"
+    and "auto" (the two settings that led to the garbling) take the chunked path.
+
+    A non-CUDA `device` also never chunks: measured on a Mac CPU fallback
+    (faster-whisper `medium`, int8), chunking was a large win on the known-bad clips (a 60.2s
+    clip went from 204.0s to 21.3s, mostly because the extra encoder passes are far cheaper than
+    the baseline's own hallucination-triggered retries) but a large regression on ordinary clean
+    clips (a 39.2s clip went from 8.2s to 54.0s -- the fixed per-chunk overhead this Mac's CPU
+    pays, with no expensive retry loop to save time on, dominates). Good long clips vastly
+    outnumber garbled ones in real dictation, so unconditionally chunking on CPU would make
+    the common case much slower to fix the uncommon one; the server's GPU showed the opposite
+    trade-off (faster on every clip in the same experiment), so chunking there stays on.
+    `device` must be exactly "cuda" or "cuda:N" (a specific GPU index) to count as CUDA;
+    anything else, including a typo or "mps", is treated as not-CUDA and never chunks.
+    """
+    return (bool(_CUDA_DEVICE.match(device)) and vad_filter and language in ("hi", "auto")
+           and duration_s >= CHUNK_THRESHOLD_S)
+
+
+def _merge_spans(timestamps: list[dict], sample_rate: int) -> list[Chunk]:
+    """Greedily merge adjacent VAD spans (and the silence between them) into chunks of at most
+    `MAX_CHUNK_S`, so a clip with many short, closely-spaced spans (ordinary pauses between
+    clauses, each just past `MIN_SILENCE_MS`) does not turn into far more separate whisper
+    calls than the clip's length actually requires. Fewer, longer chunks mean fewer chunk
+    boundaries, and a chunk boundary is where the independent-decode trade-off (an occasional
+    hallucinated filler word) can show up.
+
+    A span is folded into the current chunk only when BOTH doing so would not push the chunk's
+    total span past `MAX_CHUNK_S`, AND the gap between the current chunk's end and this span's
+    start is at most `MAX_MERGE_GAP_S`: a long gap is treated as a real boundary (see
+    `MAX_MERGE_GAP_S`'s own comment for the measured reason this matters), never bridged
+    regardless of how much room is left under the duration cap. `timestamps` must already be
+    time-ordered, which `get_speech_timestamps` guarantees."""
+    if not timestamps:
+        return []
+    max_samples = int(MAX_CHUNK_S * sample_rate)
+    max_gap_samples = int(MAX_MERGE_GAP_S * sample_rate)
+    merged: list[Chunk] = []
+    cur_start, cur_end = int(timestamps[0]["start"]), int(timestamps[0]["end"])
+    for ts in timestamps[1:]:
+        start, end = int(ts["start"]), int(ts["end"])
+        gap = start - cur_end
+        if gap <= max_gap_samples and end - cur_start <= max_samples:
+            cur_end = end
+        else:
+            merged.append(Chunk(cur_start, cur_end))
+            cur_start, cur_end = start, end
+    merged.append(Chunk(cur_start, cur_end))
+    return merged
+
+
+def get_chunks(audio16: np.ndarray, sample_rate: int = 16000) -> list[Chunk]:
+    """Speech spans of at most `MAX_CHUNK_S`, adjacent spans merged together where that stays
+    under the cap and within `MAX_MERGE_GAP_S` of each other (see `_merge_spans`), split only
+    at silences of at least `MIN_SILENCE_MS`.
+
+    Empty when the VAD finds no usable speech at all. The caller decides what that means -- for
+    `WhisperLocalTranscriber` it means falling back to a single whole-clip call with VAD
+    filtering back on and the caller's own configured language, because forcing an
+    unconstrained per-chunk language pick onto audio the VAD itself could not find speech in
+    would be a hallucination risk of its own, not a fix for one.
+
+    No separate too-short-to-bother filter here: `min_speech_duration_ms` above already keeps
+    the VAD from reporting anything shorter than `MIN_SPEECH_MS` in the first place, and merging
+    only ever grows a span, so a leftover filter at this end of the pipeline could never fire.
+    """
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    opts = VadOptions(max_speech_duration_s=MAX_CHUNK_S, min_silence_duration_ms=MIN_SILENCE_MS,
+                      min_speech_duration_ms=MIN_SPEECH_MS, speech_pad_ms=SPEECH_PAD_MS)
+    timestamps = get_speech_timestamps(audio16, opts, sampling_rate=sample_rate)
+    return _merge_spans(timestamps, sample_rate)
+
+
+def majority_language(weighted: Sequence[tuple[str | None, float]]) -> str | None:
+    """The language with the largest total duration among a set of per-chunk detections, each
+    weighted by how long that chunk was, or None when none of them said anything.
+
+    Weighted by duration rather than counted by chunk: a short chunk's language detection is
+    noisier than a long one's (fewer frames for the model to judge from), so counting chunks
+    equally would let one brief chunk's misdetection outvote a much longer, more reliable one.
+    Ties break on first-seen order, which is deterministic rather than meaningful; a genuine
+    tie has no principled winner anyway.
+    """
+    totals: dict[str, float] = {}
+    for lang, weight in weighted:
+        if not lang:
+            continue
+        totals[lang] = totals.get(lang, 0.0) + max(weight, 0.0)
+    if not totals:
+        return None
+    return max(totals.items(), key=lambda kv: kv[1])[0]

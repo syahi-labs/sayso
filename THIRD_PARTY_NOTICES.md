@@ -1,0 +1,113 @@
+# Third-party notices
+
+Syahi Sayso is open source under the Apache License 2.0, Copyright 2026 Syahi Technologies LLP (see `LICENSE` and `NOTICE`). It uses the open source components and models below, each under its own licence. Those licences are not changed by the Sayso licence.
+
+Versions are the ones in `uv.lock`. This file lists runtime components only. Test tools (pytest, pytest-timeout and their dependencies) are used for development and are not part of what runs.
+
+## Licence texts
+
+Standard texts are in the `licenses/` folder of this repository: `LGPL-3.0.txt`, `GPL-3.0.txt`, `MIT.txt`, `Apache-2.0.txt` and `MPL-2.0.txt`. BSD licences are short and are carried by each package.
+
+For most Python packages the licence text also ships inside the installed package, in `<package>.dist-info/licenses/`. The exceptions are:
+
+- ctranslate2 (MIT), flatbuffers (Apache-2.0), tokenizers (Apache-2.0), pyobjc-core (MIT) and pyobjc-framework-applicationservices (MIT) ship no licence text at all; use `licenses/MIT.txt` and `licenses/Apache-2.0.txt`.
+- onnxruntime ships `onnxruntime/LICENSE` and `onnxruntime/ThirdPartyNotices.txt` in the package folder (not in `dist-info`). The second file lists the licences of the third-party code inside onnxruntime.
+- certifi and tqdm carry only the short MPL-2.0 "Exhibit A" notice (plus, for tqdm, its MIT text); the full MPL-2.0 is in `licenses/MPL-2.0.txt`.
+
+## Components that need special handling
+
+### pynput 1.8.2: LGPL-3.0-or-later
+
+Copyright (C) 2015-2024 Moses Palmér. Licensed under the GNU Lesser General Public License version 3 or later. The package itself ships only the LGPL text (`COPYING.LGPL`); because LGPL-3.0 section 4 also calls for the GPL text it builds on, both verbatim FSF texts are in `licenses/LGPL-3.0.txt` and `licenses/GPL-3.0.txt`. Project page: https://github.com/moses-palmer/pynput.
+
+Syahi Sayso uses pynput unmodified, as a separately installed Python library that is imported dynamically. You may replace it with a modified or newer interface-compatible version by installing that version into the same Python environment (`pip install` or `uv pip install`). Reverse engineering for the purpose of debugging such a replacement is permitted. Together with the notice above and the licence texts in `licenses/`, this is intended to meet LGPL-3.0 section 4.
+
+### PyAV (av) 18.1.0 and the libraries bundled in its wheel
+
+PyAV itself is BSD-3-Clause, with copyright retained by its original committers (see the package's `AUTHORS.rst`). It is imported by faster-whisper; Sayso passes decoded audio, so PyAV's decoder is not called.
+
+The Sayso app bundle (the `.dmg`) will not ship PyAV. A small stand-in module takes its place inside the bundle, so none of the FFmpeg, x264 or x265 libraries described below are distributed in the app. The notes below apply when you install Sayso from source with `uv`, because that installs the PyAV wheel from PyPI.
+
+The macOS binary wheel bundles FFmpeg 8.x shared libraries (libavcodec, libavformat, libavfilter, libavdevice, libswscale, libswresample, libavutil), built by the pyav-ffmpeg project (https://github.com/PyAV-Org/pyav-ffmpeg), together with the codec libraries in the table below. In this wheel, libavcodec links libx264 and libx265 (its configure line includes `--enable-libx264 --enable-libx265 --enable-version3`; `otool -L` shows both libraries loaded). FFmpeg's legal page (https://ffmpeg.org/legal.html) says that when such GPL libraries are used, the GPL applies to all of FFmpeg. So when this build is distributed it must be treated as licensed under the GPL, version 2 or later at minimum, whatever licence string the library reports about itself (it reports "LGPL version 3 or later"). The build also sets `--enable-version3`, which raises FFmpeg's own parts to version 3. FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project. FFmpeg source: https://ffmpeg.org/download.html.
+
+Each bundled library, with its licence taken from the project's own licence file:
+
+| Library (file in wheel) | Licence | Copyright | Licence file checked |
+|---|---|---|---|
+| FFmpeg (libav* and libsw*, 7 libraries) | LGPL-2.1-or-later as source; GPL as built here (see above) | the FFmpeg developers | https://ffmpeg.org/legal.html |
+| libx264 (libx264.165) | GPL-2.0-or-later; a commercial licence is also offered by the project | Copyright (C) 2003-2024 x264 project | https://github.com/mirror/x264 `COPYING` and source headers; https://www.videolan.org/developers/x264.html |
+| libx265 (libx265.216) | GPL-2.0-or-later; a commercial licence is also offered by the project | Copyright (C) 2013-2020 MulticoreWare, Inc | https://github.com/videolan/x265 `COPYING` |
+| libmp3lame (libmp3lame.0, LAME 3.x) | LGPL-2.0 ("GNU Library General Public License", version 2). LAME's mpglib decoder is GPL; the FFmpeg wheel uses the encoder library | LAME Project (Mike Cheng, Mark Taylor and others) | LAME `COPYING` and `README` at https://sourceforge.net/p/lame/svn/HEAD/tree/trunk/lame/ ; https://lame.sourceforge.io/license.txt |
+| libopus (libopus.0) | BSD-3-Clause (modified; royalty-free patent licences stated in the file) | Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon | https://github.com/xiph/opus `COPYING` |
+| libvpx (libvpx.12) | BSD-3-Clause, plus a separate patent grant (`PATENTS`) | The WebM Project authors | https://github.com/webmproject/libvpx `LICENSE` |
+| libwebp, libwebpmux and libsharpyuv (libwebp.7, libwebpmux.3, libsharpyuv.0) | BSD-3-Clause, plus a separate patent grant (`PATENTS`); sharpyuv is part of the libwebp source tree | Google Inc. | https://github.com/webmproject/libwebp `COPYING` |
+| dav1d (libdav1d.7) | BSD-2-Clause | Copyright (c) 2018-2025 VideoLAN and dav1d authors | https://github.com/videolan/dav1d `COPYING` |
+| SVT-AV1 (libSvtAv1Enc.4) | BSD-3-Clause-Clear, plus the Alliance for Open Media patent licence (`PATENTS.md`) | Copyright (c) 2021 Alliance for Open Media | https://github.com/AOMediaCodec/SVT-AV1 `LICENSE.md` |
+| opencore-amr (libopencore-amrnb.0, libopencore-amrwb.0) | Apache-2.0 | OpenCORE framework authors (Google Android project) | https://github.com/BelledonneCommunications/opencore-amr `LICENSE` and `README` |
+
+The wheel also uses macOS system frameworks (AudioToolbox, VideoToolbox, CoreMedia and similar), zlib, bzip2 and libiconv from the operating system. They are not bundled. The GPL-2.0 text for x264 and x265 is at https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt; `licenses/GPL-3.0.txt` covers the version 3 case.
+
+### sounddevice 0.5.6 and PortAudio
+
+sounddevice is MIT, Copyright (c) 2015-2025 Matthias Geier. Its wheel carries the PortAudio library for macOS (`libportaudio.dylib`; PortAudio by Ross Bencina and Phil Burk, MIT). The same wheel also contains Windows PortAudio DLLs, including `libportaudio32bit-asio.dll`, `libportaudio64bit-asio.dll` and `libportaudioarm64-asio.dll`, which include the Steinberg Audio Stream I/O (ASIO) SDK by Steinberg Media Technologies GmbH. Steinberg offers the ASIO SDK under GPLv3 or a proprietary Steinberg licence (https://heise.de/-10963451). These DLLs are never loaded on macOS or Linux, but they are present in the package.
+
+### certifi and tqdm: MPL-2.0
+
+Both are used unmodified. certifi: Mozilla Foundation (CA bundle), packaged by Kenneth Reitz. tqdm: see the table. The MPL-2.0 text is in `licenses/MPL-2.0.txt`.
+
+## Python packages (runtime)
+
+"Group" says where a package is installed: `all` on every platform, `macOS` only on macOS, `Linux` only on Linux.
+
+| Package | Version | Group | Licence | Copyright |
+|---|---|---|---|---|
+| annotated-types | 0.8.0 | all | MIT | Copyright (c) 2022 the contributors |
+| anyio | 4.15.0 | all | MIT | Copyright (c) 2018 Alex Grönholm |
+| av | 18.1.0 | all | BSD-3-Clause (bundled libraries: see above) | Copyright retained by original committers |
+| certifi | 2026.10.23 | all | MPL-2.0 | Mozilla Foundation (CA bundle); packaged by Kenneth Reitz |
+| cffi | 2.1.1 | all | MIT-0 | Armin Rigo, Maciej Fijalkowski |
+| click | 8.5.0 | all | BSD-3-Clause | Copyright 2014 Pallets |
+| ctranslate2 | 4.8.2 | all | MIT | OpenNMT |
+| faster-whisper | 1.2.1 | all | MIT | Copyright (c) 2023 SYSTRAN |
+| filelock | 4.2.7 | all | MIT | Copyright (c) 2025 Bernát Gábor and contributors |
+| flatbuffers | 25.12.19 | all | Apache-2.0 | Derek Bailey and the FlatBuffers authors (Google) |
+| fsspec | 2026.7.0 | all | BSD-3-Clause | Copyright (c) 2018, Martin Durant |
+| h11 | 0.16.0 | all | MIT | Copyright (c) 2016 Nathaniel J. Smith and other contributors |
+| hf-xet | 1.6.0 | all | Apache-2.0 | Hugging Face, Inc. |
+| httpcore | 1.0.9 | all | BSD-3-Clause | Copyright © 2020, Encode OSS Ltd |
+| httpx | 0.28.1 | all | BSD-3-Clause | Copyright © 2019, Encode OSS Ltd |
+| huggingface-hub | 1.29.0 | all | Apache-2.0 | Hugging Face, Inc. |
+| idna | 3.19 | all | BSD-3-Clause | Copyright (c) 2013-2026, Kim Davies and contributors |
+| numpy | 2.4.6 (Python 3.11) / 2.5.2 (Python 3.12) | all | BSD-3-Clause, with bundled parts under 0BSD, MIT, Zlib and CC0-1.0 | NumPy Developers |
+| ollama (Python client) | 0.6.2 | all | MIT | Copyright (c) Ollama |
+| onnxruntime | 1.29.0 | all | MIT (third-party code: see `onnxruntime/ThirdPartyNotices.txt`) | Microsoft Corporation |
+| packaging | 26.3 | all | Apache-2.0 or BSD-2-Clause | Donald Stufft and individual contributors |
+| protobuf | 7.36.1 | all | BSD-3-Clause | Copyright 2008 Google Inc. |
+| psutil | 7.2.2 | all | BSD-3-Clause | Copyright (c) 2009, Jay Loden, Dave Daeschler, Giampaolo Rodola |
+| pycparser | 3.0 | all | BSD-3-Clause | Copyright (c) 2008-2022, Eli Bendersky |
+| pydantic | 2.13.5 | all | MIT | Copyright (c) 2017 to present Pydantic Services Inc. and individual contributors |
+| pydantic-core | 2.46.5 | all | MIT | Copyright (c) 2022 Samuel Colvin |
+| pynput | 1.8.2 | all | LGPL-3.0-or-later (see above) | Copyright (C) 2015-2024 Moses Palmér |
+| pyobjc-core, pyobjc-framework-applicationservices, pyobjc-framework-cocoa, pyobjc-framework-coretext, pyobjc-framework-quartz | 12.2.2 | macOS | MIT | Copyright 2002, 2003 Bill Bumgarner, Ronald Oussoren, Steve Majewski, Lele Gaifax et al; 2003-2025 Ronald Oussoren |
+| pyyaml | 6.0.3 | all | MIT | Copyright (c) 2017-2021 Ingy döt Net; (c) 2006-2016 Kirill Simonov |
+| six | 1.17.0 | all | MIT | Copyright (c) 2010-2024 Benjamin Peterson |
+| sounddevice | 0.5.6 | all | MIT (bundles PortAudio, MIT; see above) | Copyright (c) 2015-2025 Matthias Geier |
+| tokenizers | 0.23.1 | all | Apache-2.0 | Hugging Face, Inc. |
+| tqdm | 4.70.0 | all | MPL-2.0 and MIT | MPL-2.0: 2015-2026 (c) Casper da Costa-Luis. MIT: 2016 (c) Google Inc. ; 2013 (c) Noam Yorav-Raphael, original author |
+| typing-extensions | 4.16.0 | all | PSF-2.0 | Python Software Foundation |
+| typing-inspection | 0.4.4 | all | MIT | Copyright (c) Pydantic Services Inc. 2025 to present |
+| evdev | 2.0.0 | Linux | BSD-3-Clause | evdev contributors; see the installed package |
+| python-xlib | 0.33 | Linux | LGPL-2.1-or-later | python-xlib contributors; used unmodified as an installed library, with the same replaceability terms as pynput above |
+
+## Models
+
+Model weights are downloaded by the user or operator from their original hosts. They are not part of this repository.
+
+| Model | Used for | Licence | Copyright |
+|---|---|---|---|
+| Whisper medium, as the CTranslate2 conversion Systran/faster-whisper-medium | Speech recognition on the Mac (current default) | MIT (conversion); original openai/whisper-medium is Apache-2.0 on its Hugging Face card and MIT in the openai/whisper GitHub repository | OpenAI; conversion by SYSTRAN |
+| Whisper large-v3, as the CTranslate2 conversion Systran/faster-whisper-large-v3 | Optional speech recognition model, chosen in config | MIT (conversion); original openai/whisper-large-v3 is Apache-2.0 on its Hugging Face card and MIT in the openai/whisper GitHub repository | OpenAI; conversion by SYSTRAN |
+| Silero VAD v6 (`silero_vad_v6.onnx`, shipped inside faster-whisper) | Voice activity detection | MIT | Silero Team; see the silero-vad repository |
+| Qwen2.5-7B-Instruct and Qwen2.5-Coder-7B-Instruct (via Ollama, optional) | Text cleanup | Apache-2.0 | Alibaba Cloud (Qwen Team) |
+
+The Qwen2.5 3B model is under the Qwen Research licence (non-commercial) and the 72B model is under the Qwen licence. Neither is used by Syahi Sayso.

@@ -1,0 +1,119 @@
+"""From whisper's text to the text that gets pasted. One function, used by the local session and
+by any host application built on this engine, so a rule added for one side (the short-clean skip, a
+guardrail) is a rule on both sides. Pure: no I/O, no threads; the refiner is injected."""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Callable
+
+from .config import RefineCfg
+from .names import NameCorrector
+from .textnorm import normalize
+from .textstats import (REPETITION_LOOP_REASON, has_whole_repeat_note, is_short_and_clean,
+                        trim_repetition_loops)
+
+SKIP_SHORT_CLEAN = "short_clean"
+# Not a guardrail fallback (used_fallback stays False, same as SKIP_SHORT_CLEAN): the refiner
+# was never even asked, so there is nothing to fall back from. See OllamaRefiner.should_yield.
+SKIP_YIELD_GPU_BUSY = "yield:gpu_busy"
+
+
+@dataclass(frozen=True)
+class Finalized:
+    text: str            # what gets pasted: refined (or raw on fallback), then normalized
+    raw: str             # whisper's text as it arrived, untouched (audit trail)
+    skipped: str         # "" or SKIP_SHORT_CLEAN: the refiner was not asked at all
+    used_fallback: bool  # the refiner was asked and its answer was rejected or never came
+    reason: str          # the refiner's fallback reason ("timeout", "word_drift", ...) or ""
+    refine_ms: int
+    refine_backend: str
+    # True whenever trim_repetition_loops actually changed something, on either side (the raw
+    # input, or the refiner's own reply), independently of `reason`: `reason` can only ever
+    # report one thing, and a real fallback reason (word_drift, say) wins that slot over
+    # "repetition_loop", which would otherwise make a trim that happened alongside a real
+    # fallback invisible even though the pasted text still benefited from it.
+    loop_trimmed: bool = False
+    # True when the raw text was collapsed as a whole-utterance duplicate, which only ever happens
+    # because its words/s was implausible for the clip (the collapse is conditional on it). Kept
+    # on its own so the pre-collapse rate is still visible after the text is shortened.
+    collapsed_implausible_rate: bool = False
+    # Only ever non-empty alongside skipped == SKIP_YIELD_GPU_BUSY: who should_yield() named as
+    # holding the GPU, for a caller (a health endpoint) that wants that name before the next
+    # keepalive tick refreshes it on its own.
+    yield_holding: tuple[str, ...] = ()
+    # How many known names names.py turned back into their Latin spelling (a count only: the
+    # names themselves never go on a record or into a log).
+    names_corrected: int = 0
+
+
+def finalize(raw: str, cfg: RefineCfg, refiner,
+             clock: Callable[[], float] = time.perf_counter,
+             audio_s: float | None = None,
+             names: NameCorrector | None = None) -> Finalized:
+    backend = getattr(refiner, "name", "?")
+
+    def named(text: str) -> tuple[str, int]:
+        # Applied to whatever text is about to be normalized, on every path that returns one
+        # (short-clean, yielding, refined, refiner fallback, "none" backend), and never to the
+        # text the refiner is asked about: the model sees exactly what whisper wrote. Run it
+        # before normalize, so the final danda or full stop is chosen after a name is fixed.
+        return names.correct(text) if names else (text, 0)
+
+    # A hallucinated repetition loop is whisper's own failure, not the refiner's, and can
+    # already be sitting in `raw` before anything else here sees it: the short-clean skip below
+    # pastes `raw` more or less verbatim, and a "none" backend's refiner is a pure passthrough
+    # that would otherwise never trim anything at all. Trimmed once, here, so every path
+    # benefits; `Finalized.raw` stays the true, untouched text whisper produced, for the
+    # audit trail, and the refiner (when one actually runs) does its own additional trim on its
+    # own reply, because a loop can originate there too, independently of the input it saw.
+    # `audio_s` (the clip's length, when the caller has it) is what licenses collapsing a whole
+    # utterance said twice: only an implausible words/s for the clip does (see
+    # trim_repetition_loops). Without it only the run trim happens.
+    trimmed_raw, loop_notes = trim_repetition_loops(raw, audio_s)
+    raw_loop_trimmed = bool(loop_notes)
+    collapsed_rate = has_whole_repeat_note(loop_notes)
+    # Whether this trim is worth reporting as a *reason*: it is real information (a
+    # hallucination was caught and the pasted text changed because of it), so it must survive
+    # onto Finalized.reason rather than being thrown away with the notes -- that was the bug
+    # (loop:trimmed never showed for a whisper-side loop on the skip, "none", or
+    # already-fine-on-the-refiner-side paths, which is most of them, since these are STT
+    # hallucinations, not refiner ones). loop_trimmed (below) is the fuller picture: it stays
+    # true even when a real fallback reason takes this slot instead.
+    loop_reason = REPETITION_LOOP_REASON if raw_loop_trimmed else ""
+    if cfg.backend != "none" and is_short_and_clean(trimmed_raw, cfg.skip_short_words):
+        # Already clean and short enough that the refiner could only hurt or waste time. Cheaper
+        # than the yield check below too (no /api/ps round trip), so it runs first.
+        text, corrected = named(trimmed_raw)
+        return Finalized(normalize(text), raw, SKIP_SHORT_CLEAN, False, loop_reason, 0,
+                         backend, loop_trimmed=raw_loop_trimmed,
+                         collapsed_implausible_rate=collapsed_rate, names_corrected=corrected)
+    # Optional: only OllamaRefiner (or a double standing in for it) defines this. A refiner
+    # that gives way to other GPU work rather than fight it for the refiner's slot is skipped
+    # here exactly like the short-clean case above -- not a guardrail fallback, since it was
+    # never asked at all -- and the raw text still gets its loop trim and normalize.
+    should_yield = getattr(refiner, "should_yield", None)
+    if cfg.backend != "none" and should_yield is not None:
+        try:
+            yielding, holding = should_yield()
+        except Exception:  # noqa: BLE001 - a broken yield check must never block a dictation
+            yielding, holding = False, []
+        if yielding:
+            text, corrected = named(trimmed_raw)
+            return Finalized(normalize(text), raw, SKIP_YIELD_GPU_BUSY, False, loop_reason,
+                             0, backend, loop_trimmed=raw_loop_trimmed,
+                             collapsed_implausible_rate=collapsed_rate,
+                             yield_holding=tuple(holding), names_corrected=corrected)
+    t0 = clock()
+    result = refiner.refine(trimmed_raw, cfg.mode)
+    refine_ms = int((clock() - t0) * 1000)
+    # The refiner's own reason wins when it has one (a real fallback, or its own separate
+    # repetition-loop trim on its reply): only fall back to reporting the raw-side trim when
+    # the refiner did not already report something. loop_trimmed, unlike reason, does not have
+    # to choose: it is true if either side trimmed anything at all.
+    reason = result.reason or loop_reason
+    loop_trimmed = raw_loop_trimmed or result.loop_trimmed
+    text, corrected = named(result.text)
+    return Finalized(normalize(text), raw, "", result.used_fallback, reason,
+                     refine_ms, result.backend or backend, loop_trimmed=loop_trimmed,
+                     collapsed_implausible_rate=collapsed_rate, names_corrected=corrected)

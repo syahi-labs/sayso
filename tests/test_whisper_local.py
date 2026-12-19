@@ -1,0 +1,909 @@
+import sys
+import types
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from sayso.stt import whisper_local
+from sayso.stt.base import Transcript
+from sayso.stt.chunking import CHUNK_THRESHOLD_S, Chunk
+from sayso.stt.whisper_local import WhisperLocalTranscriber, whisper_cache_present
+
+PROMPT = "हाँ, तो आज का plan यह है: पहले meeting, फिर client call. Let's get started. Okay, done. ठीक है।"
+LONG_SAMPLES = int(CHUNK_THRESHOLD_S * 16000) + 16000  # one second past the chunking threshold
+
+
+def seg(text, **extra):
+    return SimpleNamespace(text=text, **extra)
+
+
+class FakeModel:
+    def __init__(self, segs=None, language="hi"):
+        self.calls = []
+        self.segs = segs if segs is not None else [
+            seg(" मैं आज", avg_logprob=-0.2, no_speech_prob=0.1),
+            seg(" meeting में हूँ ", avg_logprob=-0.4, no_speech_prob=0.3),
+        ]
+        self.language = language
+
+    def transcribe(self, audio, **kw):
+        self.calls.append((audio, kw))
+        info = SimpleNamespace(language=self.language, duration=len(audio) / 16000)
+        return iter(self.segs), info
+
+
+def make(fake, prompt=PROMPT, device="cuda"):
+    # device defaults to "cuda" here (unlike the class's own "cpu" default) because most of
+    # this file's long-clip fixtures exist to exercise the chunked path, which now only
+    # engages on device="cuda" (see chunking.should_chunk); the fake model does not care what
+    # string it is handed either way. Tests of the class's own device default construct it
+    # directly instead of going through this helper (test_default_device_is_cpu).
+    return WhisperLocalTranscriber("small", "int8", initial_prompt=prompt, beam_size=5,
+                                   model_factory=lambda size, ct, device: fake, device=device)
+
+
+def test_joins_segments_and_reports_language(tone_audio):
+    audio, sr = tone_audio
+    fake = FakeModel()
+    t = make(fake).transcribe(audio, sr, "hi")
+    assert isinstance(t, Transcript)
+    assert t.text == "मैं आज meeting में हूँ"
+    assert t.language == "hi"
+    assert t.backend == "whisper"
+    assert abs(t.duration_s - 1.0) < 1e-6
+
+
+def test_passes_language_prompt_vad_beam_and_no_conditioning(tone_audio):
+    audio, sr = tone_audio
+    fake = FakeModel()
+    make(fake).transcribe(audio, sr, "hi")
+    _, kw = fake.calls[0]
+    assert kw["language"] == "hi"
+    assert kw["initial_prompt"] == PROMPT
+    assert kw["vad_filter"] is True
+    assert kw["beam_size"] == 5
+    assert kw["condition_on_previous_text"] is False
+
+
+def test_auto_language_passes_none(tone_audio):
+    audio, sr = tone_audio
+    fake = FakeModel()
+    make(fake).transcribe(audio, sr, "auto")
+    assert fake.calls[0][1]["language"] is None
+
+
+def test_model_loaded_once_lazily():
+    loads = []
+    t = WhisperLocalTranscriber("small", "int8", PROMPT, 5,
+                                model_factory=lambda s, c, d: loads.append(1) or FakeModel())
+    assert loads == []
+    a = np.zeros(16000, dtype=np.float32)
+    t.transcribe(a, 16000, "hi")
+    t.transcribe(a, 16000, "hi")
+    assert loads == [1]
+
+
+def test_resamples_when_not_16k():
+    fake = FakeModel()
+    t = make(fake)
+    a = np.zeros(48000, dtype=np.float32)
+    t.transcribe(a, 48000, "hi")
+    audio_passed, _ = fake.calls[0]
+    assert len(audio_passed) == 16000
+
+
+def test_probabilities_are_means_over_segments(tone_audio):
+    audio, sr = tone_audio
+    t = make(FakeModel()).transcribe(audio, sr, "hi")
+    assert abs(t.avg_logprob - (-0.3)) < 1e-9
+    assert abs(t.no_speech_prob - 0.2) < 1e-9
+
+
+def test_probabilities_are_none_when_segments_lack_them(tone_audio):
+    audio, sr = tone_audio
+    t = make(FakeModel(segs=[seg(" hello")])).transcribe(audio, sr, "en")
+    assert t.avg_logprob is None and t.no_speech_prob is None
+
+
+def test_prompt_echo_returns_empty_text_and_reason(tone_audio):
+    audio, sr = tone_audio
+    tr = make(FakeModel(segs=[seg(" हाँ, तो आज का plan यह है:"),
+                              seg(" पहले meeting, फिर client call. Let's get started. Okay, done. ठीक है। ")]))
+    t = tr.transcribe(audio, sr, "hi")
+    assert t.text == "" and tr.last_reason == "prompt_echo"
+
+
+def test_fragment_under_60_percent_passes_through_even_with_four_or_more_tokens(tone_audio):
+    """A 4+ token fragment used to be flagged as an echo outright. The balanced default
+    prompt is long enough that ordinary Hinglish speech ("पहले meeting, फिर client call.",
+    5 tokens, ~32% of the prompt) would trip that rule, so only the length fraction counts
+    now."""
+    audio, sr = tone_audio
+    said = "पहले meeting, फिर client call."
+    tr = make(FakeModel(segs=[seg(" " + said + " ")]))
+    assert tr.transcribe(audio, sr, "hi").text == said
+    assert tr.last_reason == ""
+
+
+def test_fragment_at_least_60_percent_is_still_an_echo(tone_audio):
+    audio, sr = tone_audio
+    prompt_words = PROMPT.split()
+    fragment = ""
+    for word in prompt_words:
+        fragment = (fragment + " " + word).strip()
+        if len(fragment) >= 0.6 * len(PROMPT):
+            break
+    tr = make(FakeModel(segs=[seg(" " + fragment + " ")]))
+    assert tr.transcribe(audio, sr, "hi").text == ""
+    assert tr.last_reason == "prompt_echo"
+
+
+def test_a_vocabulary_phrase_spoken_alone_is_not_flagged_as_an_echo(tone_audio):
+    """The vocabulary prompt only ever grows the base prompt (never shrinks the 60% echo
+    threshold's denominator), so a single vocabulary entry spoken alone must still pass
+    through exactly like an ordinary short dictation does."""
+    from sayso.vocabulary import build_prompt
+
+    audio, sr = tone_audio
+    prompt, dropped = build_prompt(PROMPT, ["payment", "invoice", "client"])
+    assert dropped == 0
+    tr = make(FakeModel(segs=[seg(" payment ")]), prompt=prompt)
+    t = tr.transcribe(audio, sr, "hi")
+    assert t.text == "payment"
+    assert tr.last_reason == ""
+
+
+def test_short_dictation_that_appears_in_the_prompt_is_not_an_echo(tone_audio):
+    """"meeting" and "client call" are substrings of the default prompt and are also
+    exactly what a one-line dictation looks like. Dropping them lost real speech."""
+    audio, sr = tone_audio
+    for said in ("meeting", "call", "client call"):
+        tr = make(FakeModel(segs=[seg(" " + said + " ")]))
+        assert tr.transcribe(audio, sr, "hi").text == said, said
+        assert tr.last_reason == "", said
+
+
+def test_bilingual_dictation_from_the_default_prompt_is_not_an_echo(tone_audio):
+    """The balanced default prompt intentionally reuses ordinary Hinglish phrasing
+    ("आज का plan यह है", "Let's get started"). A speaker genuinely saying either of
+    these must not be dropped as a prompt echo."""
+    audio, sr = tone_audio
+    for said in ("आज का plan यह है", "Let's get started"):
+        tr = make(FakeModel(segs=[seg(" " + said + " ")]))
+        assert tr.transcribe(audio, sr, "hi").text == said, said
+        assert tr.last_reason == "", said
+
+
+def test_blank_prompt_never_flags_an_echo(tone_audio):
+    audio, sr = tone_audio
+    tr = make(FakeModel(segs=[seg(" " + PROMPT + " ")]), prompt="")
+    assert tr.transcribe(audio, sr, "hi").text == PROMPT
+    assert tr.last_reason == ""
+
+
+def test_transcript_that_contains_the_prompt_is_an_echo(tone_audio):
+    audio, sr = tone_audio
+    tr = make(FakeModel(segs=[seg(" " + PROMPT + " और कुछ")]))
+    assert tr.transcribe(audio, sr, "hi").text == ""
+    assert tr.last_reason == "prompt_echo"
+
+
+def test_real_speech_is_not_an_echo(tone_audio):
+    audio, sr = tone_audio
+    tr = make(FakeModel())
+    assert tr.transcribe(audio, sr, "hi").text == "मैं आज meeting में हूँ"
+    assert tr.last_reason == ""
+
+
+def test_whisper_cache_present_false_when_repo_dir_is_bare(tmp_path):
+    """huggingface_hub creates the repo dir before any bytes are fetched, so a Ctrl+C one
+    second into the first-run download leaves exactly this: a bare dir, no snapshots."""
+    assert whisper_cache_present("small", hub_dir=tmp_path) is False
+    (tmp_path / "models--Systran--faster-whisper-small").mkdir()
+    assert whisper_cache_present("small", hub_dir=tmp_path) is False
+
+
+def test_whisper_cache_present_false_when_snapshot_has_no_model_bin(tmp_path):
+    snapshot = tmp_path / "models--Systran--faster-whisper-small" / "snapshots" / "abc123"
+    snapshot.mkdir(parents=True)
+    assert whisper_cache_present("small", hub_dir=tmp_path) is False
+
+
+def test_whisper_cache_present_true_with_a_real_model_bin_file(tmp_path):
+    snapshot = tmp_path / "models--Systran--faster-whisper-small" / "snapshots" / "abc123"
+    snapshot.mkdir(parents=True)
+    (snapshot / "model.bin").write_bytes(b"fake ct2 weights")
+    assert whisper_cache_present("small", hub_dir=tmp_path) is True
+    assert whisper_cache_present("medium", hub_dir=tmp_path) is False
+
+
+def test_whisper_cache_present_default_lookup_targets_the_real_home(monkeypatch):
+    """`isolate_home` moves HOME into the test's own temp dir, but the default lookup is
+    pointed at the real cache on purpose so test_integration_slow can reuse the real model
+    factory without a network download."""
+    from conftest import REAL_HOME
+
+    seen = []
+    orig_is_dir = Path.is_dir
+
+    def spy(self):
+        seen.append(self)
+        return orig_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", spy)
+    whisper_cache_present("medium")
+    expected = (REAL_HOME / ".cache" / "huggingface" / "hub"
+               / "models--Systran--faster-whisper-medium" / "snapshots")
+    assert seen and seen[0] == expected
+
+
+def test_whisper_cache_present_true_with_a_symlinked_model_bin(tmp_path):
+    """huggingface_hub's blob-cache layout: snapshot files are symlinks into blobs/."""
+    repo = tmp_path / "models--Systran--faster-whisper-small"
+    snapshot = repo / "snapshots" / "abc123"
+    snapshot.mkdir(parents=True)
+    blob = repo / "blobs" / "deadbeef"
+    blob.parent.mkdir(parents=True)
+    blob.write_bytes(b"fake ct2 weights")
+    (snapshot / "model.bin").symlink_to(blob)
+    assert whisper_cache_present("small", hub_dir=tmp_path) is True
+
+
+def _fake_faster_whisper(monkeypatch, captured):
+    module = types.ModuleType("faster_whisper")
+
+    def WhisperModel(model_size, **kw):  # noqa: N802 - mirrors the real class name
+        captured.update(kw, model_size=model_size)
+        return "model"
+
+    module.WhisperModel = WhisperModel
+    monkeypatch.setitem(sys.modules, "faster_whisper", module)
+
+
+def test_factory_asks_for_local_files_only_when_the_model_is_cached(monkeypatch):
+    """A cached model must never reach huggingface.co: download_model resolves the revision
+    over the network unless local_files_only is set, which breaks the no-network constraint."""
+    captured: dict = {}
+    _fake_faster_whisper(monkeypatch, captured)
+    monkeypatch.setattr(whisper_local, "whisper_cache_present", lambda size: True)
+    assert whisper_local._default_model_factory("small", "int8", "cpu") == "model"
+    assert captured["model_size"] == "small"
+    assert captured["compute_type"] == "int8"
+    assert captured["device"] == "cpu"
+    assert captured["local_files_only"] is True
+
+
+def test_factory_allows_the_first_run_download_when_nothing_is_cached(monkeypatch):
+    captured: dict = {}
+    _fake_faster_whisper(monkeypatch, captured)
+    monkeypatch.setattr(whisper_local, "whisper_cache_present", lambda size: False)
+    whisper_local._default_model_factory("small", "int8", "cpu")
+    assert captured["local_files_only"] is False
+
+
+def _fake_faster_whisper_failing_once(monkeypatch):
+    module = types.ModuleType("faster_whisper")
+    calls: list[dict] = []
+
+    def WhisperModel(model_size, **kw):  # noqa: N802 - mirrors the real class name
+        calls.append({**kw, "model_size": model_size})
+        if len(calls) == 1:
+            raise RuntimeError("stale or half-written cache")
+        return "model-from-retry"
+
+    module.WhisperModel = WhisperModel
+    monkeypatch.setitem(sys.modules, "faster_whisper", module)
+    return calls
+
+
+def test_factory_retries_once_offline_to_online_when_the_cached_load_fails(monkeypatch):
+    """A cache reported present but actually stale (interrupted first-run download) must
+    self-heal on the next `run`, not fail startup forever."""
+    calls = _fake_faster_whisper_failing_once(monkeypatch)
+    monkeypatch.setattr(whisper_local, "whisper_cache_present", lambda size: True)
+
+    result = whisper_local._default_model_factory("small", "int8", "cpu")
+
+    assert result == "model-from-retry"
+    assert len(calls) == 2
+    assert calls[0]["local_files_only"] is True
+    assert calls[1]["local_files_only"] is False
+
+
+def test_factory_does_not_retry_when_the_first_attempt_was_already_online(monkeypatch):
+    """A first-run download failure is real (no network, bad model id, etc.); retrying it
+    with the same local_files_only=False would just hide the error, not fix anything."""
+    calls = _fake_faster_whisper_failing_once(monkeypatch)
+    monkeypatch.setattr(whisper_local, "whisper_cache_present", lambda size: False)
+
+    with pytest.raises(RuntimeError):
+        whisper_local._default_model_factory("small", "int8", "cpu")
+
+    assert len(calls) == 1
+
+
+class DrainSpyModel:
+    """A model whose segment generator is lazy, like faster-whisper's: nothing runs (and a
+    fault inside it does not surface) until the caller iterates. `drained` says it was."""
+
+    def __init__(self, segs=(), exc=None):
+        self.calls, self.drained, self.segs, self.exc = [], False, list(segs), exc
+
+    def transcribe(self, audio, **kw):
+        self.calls.append((audio, kw))
+
+        def gen():
+            self.drained = True
+            if self.exc is not None:
+                raise self.exc
+            yield from self.segs
+        return gen(), SimpleNamespace(language="hi")
+
+
+def test_probe_runs_the_encoder_on_half_a_second_of_noise_with_vad_off():
+    """VAD on silence (the old warm-up) strips every frame before the encoder ever runs, so
+    "ready" never touched the GPU (I2). Low-level noise with VAD off actually exercises it."""
+    fake = FakeModel(segs=[])
+    make(fake).probe()
+    assert len(fake.calls) == 1
+    audio_passed, kw = fake.calls[0]
+    assert len(audio_passed) == 8000 and audio_passed.any()
+    assert audio_passed.dtype == np.float32
+    assert kw["language"] == "hi"
+    assert kw["vad_filter"] is False
+
+
+def test_probe_caps_the_decode_to_a_few_tokens_with_one_temperature_and_greedy_search():
+    """Uncapped, whisper hallucinates on noise to its token limit: 4.1-4.7 s on the server, all
+    of it under the GPU lock. The probe only needs a decoder step or two."""
+    fake = FakeModel(segs=[])
+    make(fake).probe()          # configured beam_size is 5; the probe must not use it
+    _, kw = fake.calls[0]
+    assert kw["max_new_tokens"] == whisper_local.PROBE_MAX_NEW_TOKENS
+    assert 1 <= kw["max_new_tokens"] <= 4
+    assert kw["beam_size"] == 1
+    assert kw["temperature"] == 0.0 and not isinstance(kw["temperature"], (list, tuple))
+    assert kw["without_timestamps"] is True
+    assert kw["condition_on_previous_text"] is False
+    assert kw["vad_filter"] is False
+    assert "initial_prompt" not in kw        # no prompt: nothing to echo, fewer tokens
+
+
+def test_probe_kwargs_bind_against_the_real_faster_whisper_signature():
+    """A renamed or unsupported kwarg must fail here, not break warm-up on the server."""
+    import inspect
+
+    from faster_whisper import WhisperModel
+    fake = FakeModel(segs=[])
+    make(fake).probe()
+    audio, kw = fake.calls[0]
+    inspect.signature(WhisperModel.transcribe).bind(None, audio, **kw)
+
+
+def test_probe_consumes_the_lazy_segment_generator():
+    """faster-whisper decodes only as the generator is iterated; an unconsumed one would make
+    the probe a no-op that "passes" without touching the GPU."""
+    fake = DrainSpyModel(segs=[seg("x"), seg("y")])
+    make(fake).probe()
+    assert fake.drained is True
+
+
+def test_probe_with_no_output_is_not_an_error():
+    fake = DrainSpyModel(segs=[])
+    make(fake).probe()
+    assert fake.drained is True
+
+
+def test_probe_propagates_a_cuda_error_raised_while_iterating():
+    """The fault is raised inside the generator, not by `transcribe()` itself: the watchdog
+    and warm-up rely on classify_gpu_error seeing it."""
+    from sayso.gpu_fatal import classify_gpu_error
+    boom = RuntimeError("CUDA failed with error out of memory")
+    with pytest.raises(RuntimeError) as ei:
+        make(DrainSpyModel(exc=boom)).probe()
+    assert ei.value is boom
+    assert classify_gpu_error(ei.value)
+
+
+def test_probe_propagates_an_error_raised_by_the_call_itself():
+    class Dead:
+        def transcribe(self, audio, **kw):
+            raise ValueError("cannot decode")
+    with pytest.raises(ValueError, match="cannot decode"):
+        make(Dead()).probe()
+
+
+def test_probe_does_not_go_through_the_request_path(monkeypatch):
+    """No English retry, no repeat collapse, no chunking, no `transcribe` at all: the probe
+    talks to the model directly."""
+    def forbidden(*a, **k):
+        raise AssertionError("the probe must not use the request path")
+    monkeypatch.setattr(WhisperLocalTranscriber, "transcribe", forbidden)
+    monkeypatch.setattr(WhisperLocalTranscriber, "_transcribe_whole", forbidden)
+    monkeypatch.setattr(WhisperLocalTranscriber, "_transcribe_chunked", forbidden)
+    monkeypatch.setattr(WhisperLocalTranscriber, "_english_retry", forbidden)
+    monkeypatch.setattr(whisper_local, "collapse_repeat", forbidden)
+    monkeypatch.setattr(whisper_local, "get_chunks", forbidden)
+    fake = DrainSpyModel(segs=[seg("हाँ हाँ हाँ हाँ")])
+    make(fake).probe()
+    assert fake.drained is True and len(fake.calls) == 1
+
+
+def test_probe_loads_the_model_lazily_once():
+    loads = []
+    t = WhisperLocalTranscriber("small", "int8", PROMPT, 5,
+                                model_factory=lambda s, c, d: loads.append(1) or FakeModel(segs=[]))
+    assert loads == []
+    t.probe()
+    t.probe()
+    assert loads == [1]
+
+
+def test_warmup_calls_probe_and_returns_elapsed_seconds():
+    fake = DrainSpyModel(segs=[])
+    took = make(fake).warmup()
+    assert len(fake.calls) == 1 and fake.drained is True
+    assert fake.calls[0][1]["max_new_tokens"] == whisper_local.PROBE_MAX_NEW_TOKENS
+    assert fake.calls[0][1]["vad_filter"] is False
+    assert isinstance(took, float) and took >= 0.0
+
+
+def test_device_reaches_the_factory():
+    seen = []
+    t = WhisperLocalTranscriber("small", "int8", "p", 5,
+                                model_factory=lambda s, c, d: seen.append((s, c, d)) or FakeModel(),
+                                device="cuda")
+    t.warmup()
+    assert seen == [("small", "int8", "cuda")]
+
+
+def test_default_device_is_cpu():
+    seen = []
+    t = WhisperLocalTranscriber("small", "int8", "p", 5,
+                                model_factory=lambda s, c, d: seen.append(d) or FakeModel())
+    t.warmup()
+    assert seen == ["cpu"]
+
+
+def test_per_call_prompt_overrides_the_configured_one(tone_audio):
+    audio, sr = tone_audio
+    fake = FakeModel()
+    t = WhisperLocalTranscriber("small", "int8", "configured prompt", 5,
+                                model_factory=lambda s, c, d: fake)
+    t.transcribe(audio, sr, "hi", initial_prompt="per call prompt")
+    assert fake.calls[-1][1]["initial_prompt"] == "per call prompt"
+    t.transcribe(audio, sr, "hi")
+    assert fake.calls[-1][1]["initial_prompt"] == "configured prompt"
+
+
+def test_echo_guard_uses_the_per_call_prompt(tone_audio):
+    audio, sr = tone_audio
+    fake = FakeModel(segs=[seg("per call prompt")])
+    t = WhisperLocalTranscriber("small", "int8", "configured prompt", 5,
+                                model_factory=lambda s, c, d: fake)
+    out = t.transcribe(audio, sr, "hi", initial_prompt="per call prompt")
+    assert out.text == "" and t.last_reason == "prompt_echo"
+
+
+# ---- chunked path (long dictations): see stt/chunking.py -------------------------------------
+# A known failure shape: a single forced-
+# language call on a long clip occasionally hallucinates a run of nonsense Devanagari over an
+# English stretch. None of the audio below is speech; it is zeros,
+# used only to reach the length threshold that switches WhisperLocalTranscriber onto the
+# chunked path, and `whisper_local.get_chunks` is monkeypatched to hand back fixed boundaries
+# instead of running the real VAD (that is chunking.py's job, tested in test_chunking.py).
+
+
+class SequencedFakeModel:
+    """Like FakeModel, but yields the next entry in `responses` on every call instead of the
+    same one every time, so a chunked transcribe's separate calls can be told apart.
+
+    Each response is `(segs, language)`. `detect_language` (called once per chunk, ahead of
+    `transcribe`, by `_detect_hi_or_en`) answers with that same `language` as the clear winner
+    between "hi" and "en", so the two-step detect-then-transcribe flow lands on exactly the
+    language a test asked for without needing to fake real acoustic detection."""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+        self.detect_calls = []
+
+    def detect_language(self, audio):
+        self.detect_calls.append(audio)
+        _, language = self.responses[len(self.detect_calls) - 1]
+        other = "en" if language == "hi" else "hi"
+        return language, 1.0, [(language, 1.0), (other, 0.0)]
+
+    def transcribe(self, audio, **kw):
+        self.calls.append((audio, kw))
+        segs, language = self.responses[len(self.calls) - 1]
+        info = SimpleNamespace(language=language, duration=len(audio) / 16000)
+        return iter(segs), info
+
+
+def long_audio(samples: int = LONG_SAMPLES) -> np.ndarray:
+    return np.zeros(samples, dtype=np.float32)
+
+
+def test_long_clip_takes_the_chunked_path_with_one_call_per_chunk(monkeypatch):
+    audio = long_audio()
+    chunks = [Chunk(0, 10 * 16000), Chunk(10 * 16000, len(audio))]
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: chunks)
+    fake = SequencedFakeModel([
+        ([seg("first half")], "en"),
+        ([seg("दूसरा हिस्सा")], "hi"),
+    ])
+    t = make(fake)
+    out = t.transcribe(audio, 16000, "hi")
+    assert len(fake.calls) == 2
+    assert out.text == "first half दूसरा हिस्सा"
+
+
+def test_chunked_calls_pass_the_detected_language_explicitly_not_none(monkeypatch):
+    """Constrained to whichever of hi/en the chunk actually is (_detect_hi_or_en), not an
+    unconstrained language=None: an unconstrained pick can land on a close relative of Hindi
+    (Urdu, Perso-Arabic script) instead, which is a worse failure than the one chunking fixes."""
+    audio = long_audio()
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: [Chunk(0, len(a))])
+    fake = SequencedFakeModel([([seg("hello")], "en")])
+    make(fake).transcribe(audio, 16000, "hi")
+    assert fake.calls[0][1]["language"] == "en"
+    assert fake.detect_calls  # detection actually ran ahead of the transcribe call
+
+
+def test_chunked_calls_disable_vad_filter_and_conditioning(monkeypatch):
+    """Each piece was already sliced to speech by get_chunks; running whisper's own VAD again
+    on it, or conditioning one chunk's decode on another's text, would undo the isolation
+    chunking exists for."""
+    audio = long_audio()
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: [Chunk(0, len(a))])
+    fake = SequencedFakeModel([([seg("hello")], "en")])
+    make(fake).transcribe(audio, 16000, "hi")
+    kw = fake.calls[0][1]
+    assert kw["vad_filter"] is False
+    assert kw["condition_on_previous_text"] is False
+
+
+def test_chunked_calls_use_the_tighter_hallucination_thresholds(monkeypatch):
+    from sayso.stt.chunking import CHUNK_COMPRESSION_RATIO_THRESHOLD, CHUNK_NO_SPEECH_THRESHOLD
+
+    audio = long_audio()
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: [Chunk(0, len(a))])
+    fake = SequencedFakeModel([([seg("hello")], "en")])
+    make(fake).transcribe(audio, 16000, "hi")
+    kw = fake.calls[0][1]
+    assert kw["compression_ratio_threshold"] == CHUNK_COMPRESSION_RATIO_THRESHOLD
+    assert kw["no_speech_threshold"] == CHUNK_NO_SPEECH_THRESHOLD
+
+
+def test_chunked_path_reports_the_majority_detected_language(monkeypatch):
+    audio = long_audio()
+    chunks = [Chunk(0, 5 * 16000), Chunk(5 * 16000, 10 * 16000), Chunk(10 * 16000, len(audio))]
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: chunks)
+    fake = SequencedFakeModel([
+        ([seg("one")], "en"),
+        ([seg("two")], "hi"),
+        ([seg("three")], "hi"),
+    ])
+    out = make(fake).transcribe(audio, 16000, "hi")
+    assert out.language == "hi"
+
+
+def test_chunk_with_no_speech_output_does_not_count_toward_the_language_vote(monkeypatch):
+    """A chunk that produced nothing (e.g. VAD padding around a real span) must not let its
+    detected language outvote the chunks that actually said something."""
+    audio = long_audio()
+    chunks = [Chunk(0, 5 * 16000), Chunk(5 * 16000, 10 * 16000)]
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: chunks)
+    fake = SequencedFakeModel([
+        ([], "fr"),  # empty output; its language must be ignored
+        ([seg("hello")], "en"),
+    ])
+    out = make(fake).transcribe(audio, 16000, "hi")
+    assert out.language == "en"
+
+
+def test_just_under_the_chunk_threshold_stays_on_the_whole_clip_path(monkeypatch):
+    called = []
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: called.append(1) or [])
+    audio = np.zeros(int(CHUNK_THRESHOLD_S * 16000) - 1, dtype=np.float32)
+    fake = FakeModel()
+    make(fake).transcribe(audio, 16000, "hi")
+    assert called == []
+    assert len(fake.calls) == 1
+
+
+def test_cpu_device_never_takes_the_chunked_path_even_for_a_long_hindi_clip(monkeypatch):
+    """Chunking regresses ordinary clean clips badly on CPU even though it helps the garbled
+    ones, so it is gated to device="cuda" only. The CPU fallback (device="cpu" by default)
+    must never chunk."""
+    called = []
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: called.append(1) or [])
+    fake = FakeModel()
+    t = make(fake, device="cpu")
+    t.transcribe(long_audio(), 16000, "hi")
+    assert called == []
+    assert len(fake.calls) == 1
+
+
+def test_forced_english_stays_on_the_whole_clip_path_even_when_long(monkeypatch):
+    called = []
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: called.append(1) or [])
+    fake = FakeModel(segs=[seg("hello there")])
+    out = make(fake).transcribe(long_audio(), 16000, "en")
+    assert called == []
+    assert len(fake.calls) == 1
+    assert fake.calls[0][1]["language"] == "en"
+    assert out.text == "hello there"
+
+
+def test_warmup_probe_never_takes_the_chunked_path(monkeypatch):
+    """vad_filter=False (the probe's own call) must always mean the simple path, however
+    long a caller's audio happens to be."""
+    called = []
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: called.append(1) or [])
+    fake = FakeModel(segs=[])
+    make(fake).transcribe(long_audio(), 16000, "hi", vad_filter=False)
+    assert called == []
+
+
+def test_a_long_clip_the_vad_finds_no_speech_in_falls_back_to_the_whole_clip_call(monkeypatch):
+    """get_chunks answering [] (the VAD found nothing usable) must not be treated as "zero
+    chunks of real content": it falls back to one whole-clip call with VAD filtering back on
+    and the caller's own configured language, not an unconstrained per-chunk auto-detect on
+    what the VAD itself could not find speech in."""
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: [])
+    fake = FakeModel(segs=[seg("hello")])
+    out = make(fake).transcribe(long_audio(), 16000, "hi")
+    assert len(fake.calls) == 1
+    kw = fake.calls[0][1]
+    assert kw["language"] == "hi"  # the configured language, not None
+    assert kw["vad_filter"] is True
+    assert out.text == "hello"
+
+
+def test_a_long_auto_clip_the_vad_finds_no_speech_in_falls_back_with_auto(monkeypatch):
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: [])
+    fake = FakeModel(segs=[seg("hello")])
+    make(fake).transcribe(long_audio(), 16000, "auto")
+    assert fake.calls[0][1]["language"] is None  # "auto" already means None on the whole path
+
+
+# ---- per-chunk prompt echo (a chunk that only echoes the prompt must not blank the rest) -----
+
+
+def test_one_echoed_chunk_is_dropped_but_the_rest_of_the_transcript_survives(monkeypatch):
+    chunks = [Chunk(0, 5 * 16000), Chunk(5 * 16000, 10 * 16000)]
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: chunks)
+    fake = SequencedFakeModel([
+        ([seg(" " + PROMPT + " ")], "hi"),   # this chunk is a pure prompt echo
+        ([seg("real speech continues")], "en"),
+    ])
+    tr = make(fake)
+    out = tr.transcribe(long_audio(), 16000, "hi")
+    assert out.text == "real speech continues"
+    assert tr.last_reason == ""  # not every chunk echoed, so this is not an echo result
+
+
+def test_last_reason_is_prompt_echo_only_when_every_chunk_that_said_anything_echoed(monkeypatch):
+    chunks = [Chunk(0, 5 * 16000), Chunk(5 * 16000, 10 * 16000)]
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: chunks)
+    fake = SequencedFakeModel([
+        ([seg(" " + PROMPT + " ")], "hi"),
+        ([seg(" " + PROMPT + " और कुछ")], "hi"),  # also an echo (prompt plus a little more)
+    ])
+    tr = make(fake)
+    out = tr.transcribe(long_audio(), 16000, "hi")
+    assert out.text == ""
+    assert tr.last_reason == "prompt_echo"
+
+
+def test_a_chunk_with_no_output_at_all_does_not_count_as_an_echo(monkeypatch):
+    """Real silence (a chunk that said nothing) is a different outcome from a chunk that said
+    the prompt back: only the latter should ever produce last_reason == "prompt_echo"."""
+    chunks = [Chunk(0, 5 * 16000), Chunk(5 * 16000, 10 * 16000)]
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: chunks)
+    fake = SequencedFakeModel([
+        ([], "hi"),  # nothing at all, not an echo
+        ([seg("real speech")], "en"),
+    ])
+    tr = make(fake)
+    out = tr.transcribe(long_audio(), 16000, "hi")
+    assert out.text == "real speech"
+    assert tr.last_reason == ""
+
+
+# ---- _detect_hi_or_en: constrained argmax over hi/en only -------------------------------------
+
+
+class DetectingFakeModel:
+    def __init__(self, all_probs, exc=None):
+        self.all_probs = all_probs
+        self.exc = exc
+
+    def detect_language(self, audio):
+        if self.exc is not None:
+            raise self.exc
+        top = max(self.all_probs, key=lambda kv: kv[1])[0]
+        return top, dict(self.all_probs)[top], self.all_probs
+
+
+def test_detect_hi_or_en_picks_hindi_when_it_leads(tone_audio):
+    audio, _ = tone_audio
+    t = make(DetectingFakeModel([("hi", 0.6), ("en", 0.3), ("ur", 0.1)]))
+    assert t._detect_hi_or_en(audio) == "hi"
+
+
+def test_detect_hi_or_en_picks_english_when_it_leads(tone_audio):
+    audio, _ = tone_audio
+    t = make(DetectingFakeModel([("hi", 0.1), ("en", 0.8), ("fr", 0.1)]))
+    assert t._detect_hi_or_en(audio) == "en"
+
+
+def test_detect_hi_or_en_ignores_a_third_language_that_outscores_both(tone_audio):
+    """The real failure this exists for: an unconstrained pick lands on Urdu (a close relative
+    of Hindi, Perso-Arabic script) even though it outscores both hi and en. Constrained to the
+    two real candidates, hi still wins here even though ur has the top raw probability."""
+    audio, _ = tone_audio
+    t = make(DetectingFakeModel([("ur", 0.7), ("hi", 0.2), ("en", 0.1)]))
+    assert t._detect_hi_or_en(audio) == "hi"
+
+
+def test_detect_hi_or_en_falls_back_to_hi_when_detection_raises(tone_audio):
+    audio, _ = tone_audio
+    t = make(DetectingFakeModel([], exc=RuntimeError("onnxruntime blew up")))
+    assert t._detect_hi_or_en(audio) == "hi"
+
+
+def test_detect_hi_or_en_logs_the_first_failure_only(tone_audio, capsys):
+    audio, _ = tone_audio
+    t = make(DetectingFakeModel([], exc=RuntimeError("onnxruntime blew up")))
+    t._detect_hi_or_en(audio)
+    err = capsys.readouterr().err
+    assert "detect_language failed" in err
+    assert "RuntimeError" in err
+    t._detect_hi_or_en(audio)
+    t._detect_hi_or_en(audio)
+    assert capsys.readouterr().err == ""  # nothing printed on the second or third failure
+
+
+def test_detect_hi_or_en_is_used_for_every_chunk_language(monkeypatch):
+    """End to end: a chunk whose only signal is an Urdu-leaning detection still gets
+    transcribed as Hindi, not Urdu and not an unconstrained auto-detect."""
+    chunks = [Chunk(0, 10 * 16000)]
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: chunks)
+
+    class Model:
+        def detect_language(self, audio):
+            return "ur", 0.7, [("ur", 0.7), ("hi", 0.2), ("en", 0.1)]
+
+        def transcribe(self, audio, **kw):
+            self.last_kw = kw
+            info = SimpleNamespace(language=kw["language"], duration=len(audio) / 16000)
+            return iter([seg("hello")]), info
+
+    model = Model()
+    t = WhisperLocalTranscriber("small", "int8", PROMPT, 5, model_factory=lambda s, c, d: model,
+                               device="cuda")
+    t.transcribe(long_audio(), 16000, "hi")
+    assert model.last_kw["language"] == "hi"
+
+
+# ---- chunk_language == "configured": opt out of per-chunk detection ---------------------------
+
+
+def test_configured_chunk_language_uses_the_callers_language_not_detection(monkeypatch):
+    chunks = [Chunk(0, 5 * 16000), Chunk(5 * 16000, 10 * 16000)]
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: chunks)
+    fake = SequencedFakeModel([([seg("one")], "hi"), ([seg("two")], "hi")])
+    t = WhisperLocalTranscriber("small", "int8", PROMPT, 5, device="cuda",
+                               model_factory=lambda s, c, d: fake, chunk_language="configured")
+    t.transcribe(long_audio(), 16000, "hi")
+    assert fake.calls[0][1]["language"] == "hi"
+    assert fake.calls[1][1]["language"] == "hi"
+    assert fake.detect_calls == []  # detection never runs in "configured" mode
+
+
+def test_configured_chunk_language_passes_none_when_the_caller_asked_for_auto(monkeypatch):
+    chunks = [Chunk(0, len(long_audio()))]
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: chunks)
+    fake = SequencedFakeModel([([seg("hello")], "en")])
+    t = WhisperLocalTranscriber("small", "int8", PROMPT, 5, device="cuda",
+                               model_factory=lambda s, c, d: fake, chunk_language="configured")
+    t.transcribe(long_audio(), 16000, "auto")
+    assert fake.calls[0][1]["language"] is None
+
+
+def test_default_chunk_language_is_auto():
+    t = WhisperLocalTranscriber("small", "int8", PROMPT, 5, model_factory=lambda s, c, d: FakeModel())
+    assert t.chunk_language == "auto"
+
+
+def test_unknown_chunk_language_raises_at_construction():
+    with pytest.raises(ValueError, match="chunk_language"):
+        WhisperLocalTranscriber("small", "int8", PROMPT, 5,
+                                model_factory=lambda s, c, d: FakeModel(),
+                                chunk_language="sometimes")
+
+
+def test_factory_does_not_retry_online_after_a_fatal_gpu_error(monkeypatch):
+    """A cached load that dies on a CUDA OOM is not a stale cache. Retrying over the
+    network would just load into the same full GPU a second time."""
+    module = types.ModuleType("faster_whisper")
+    calls: list[dict] = []
+
+    def WhisperModel(model_size, **kw):  # noqa: N802 - mirrors the real class name
+        calls.append(kw)
+        raise RuntimeError("CUDA failed with error out of memory")
+
+    module.WhisperModel = WhisperModel
+    monkeypatch.setitem(sys.modules, "faster_whisper", module)
+    monkeypatch.setattr(whisper_local, "whisper_cache_present", lambda size: True)
+    with pytest.raises(RuntimeError, match="out of memory"):
+        whisper_local._default_model_factory("large-v3", "float16", "cuda")
+    assert len(calls) == 1
+
+
+def test_lazy_model_load_is_serialised_so_two_threads_load_one_model():
+    """`_get_model` sets `_model` without a lock, so two first callers could each
+    load a model onto the GPU."""
+    import threading
+    import time as time_module
+
+    loads = []
+
+    def factory(size, compute_type, device):
+        loads.append(1)
+        time_module.sleep(0.05)       # wide enough for a second thread to arrive mid-load
+        return object()
+
+    tr = WhisperLocalTranscriber("small", "int8", "p", 1, model_factory=factory)
+    got = []
+    threads = [threading.Thread(target=lambda: got.append(tr._get_model())) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    assert len(loads) == 1 and len(got) == 6 and len({id(m) for m in got}) == 1
+
+
+def test_stock_phrase_on_a_near_silent_clip_is_empty_with_a_reason():
+    audio = np.zeros(19 * 16000, dtype=np.float32)
+    audio[:960] = 0.5  # a click, then nothing
+    tr = make(FakeModel(segs=[seg(" Thanks for watching!", avg_logprob=-0.3, no_speech_prob=0.2)]))
+    t = tr.transcribe(audio, 16000, "hi")
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def test_clearly_said_thank_you_still_comes_through(tone_audio):
+    audio, sr = tone_audio  # a full second of loud signal
+    tr = make(FakeModel(segs=[seg(" Thank you.", avg_logprob=-0.2, no_speech_prob=0.05)]))
+    t = tr.transcribe(audio, sr, "en")
+    assert t.text == "Thank you." and tr.last_reason == ""
+
+
+def test_trailing_outro_over_silence_is_dropped_from_real_speech():
+    audio = np.zeros(5 * 16000, dtype=np.float32)
+    audio[: 2 * 16000] = 0.3  # two seconds of signal, then silence
+    tr = make(FakeModel(segs=[
+        seg(" Pack the boxes for Friday.", start=0.0, end=2.0, avg_logprob=-0.2, no_speech_prob=0.1),
+        seg(" Thank you.", start=2.5, end=4.5, avg_logprob=-0.3, no_speech_prob=0.2),
+    ]))
+    t = tr.transcribe(audio, 16000, "en")
+    assert t.text == "Pack the boxes for Friday." and t.edge_phrases_dropped == 1 and tr.last_reason == ""
+
+
+def test_third_script_words_are_dropped(tone_audio):
+    audio, sr = tone_audio
+    tr = make(FakeModel(segs=[seg(" date of joining, salary, какой", avg_logprob=-0.3, no_speech_prob=0.1)]))
+    t = tr.transcribe(audio, sr, "en")
+    assert t.text == "date of joining, salary" and t.foreign_dropped == 1
+
+
+def test_a_clip_that_is_all_third_script_is_empty_with_a_reason(tone_audio):
+    audio, sr = tone_audio
+    tr = make(FakeModel(segs=[seg(" привет мир", avg_logprob=-0.3, no_speech_prob=0.1)]))
+    t = tr.transcribe(audio, sr, "auto")
+    assert t.text == "" and tr.last_reason == "foreign_script"

@@ -1,0 +1,129 @@
+import os
+import stat
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from sayso import cli
+
+# The real home, captured at import: before any fixture moves HOME. Only ever READ, to prove at the
+# end of the session that nothing in the suite touched the data a real user keeps there. Tests get
+# it with `from conftest import REAL_HOME` (pytest imports this file as the module `conftest`).
+REAL_HOME = Path(os.path.expanduser("~"))
+REAL_HF_HOME = REAL_HOME / ".cache" / "huggingface"
+GUARDED_DIRS = (REAL_HOME / ".local" / "share" / "sayso", REAL_HOME / ".config" / "sayso")
+
+
+def snapshot_real_data() -> dict[str, int]:
+    """{relative path: size} of every file under the guarded dirs (no link is followed)."""
+    seen: dict[str, int] = {}
+    for root in GUARDED_DIRS:
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for name in filenames:
+                path = Path(dirpath) / name
+                try:
+                    st = os.lstat(path)
+                except OSError:
+                    continue
+                seen[str(path)] = st.st_size if stat.S_ISREG(st.st_mode) else 0
+    return seen
+
+
+def damage_between(before: dict[str, int], after: dict[str, int]) -> list[str]:
+    """What a test run took away from the real data: a file that vanished, or a file that shrank.
+    Growth and new files are a live `sayso run` doing its job and are not damage."""
+    gone = [f"missing: {path}" for path in before if path not in after]
+    shrunk = [f"shrank: {path} ({before[path]} -> {after[path]} bytes)"
+              for path in before if path in after and after[path] < before[path]]
+    return gone + shrunk
+
+
+_REAL_BEFORE: dict[str, int] = {}
+
+
+def pytest_sessionstart(session):
+    _REAL_BEFORE.clear()
+    _REAL_BEFORE.update(snapshot_real_data())
+
+
+def pytest_sessionfinish(session, exitstatus):
+    damage = damage_between(_REAL_BEFORE, snapshot_real_data())
+    if damage:
+        print("\n\nTHE TEST SUITE TOUCHED THE REAL DATA DIRECTORY (HOME is meant to be a temp dir "
+              "for every test):\n  " + "\n  ".join(damage[:20]), flush=True)
+        session.exitstatus = 1
+
+
+@pytest.fixture(autouse=True)
+def isolate_home(monkeypatch, tmp_path_factory, request):
+    """Every test runs with HOME and the XDG dirs inside its own temp dir, so a command that
+    resolves `~` (a default history path, `load_config()` with no path, `sayso wipe` with no
+    --config) can only ever touch a throwaway. The real Hugging Face model cache is preserved by
+    pointing HF_HOME at the real cache and fixing whisper_local.HF_HUB_DIR."""
+    home = tmp_path_factory.mktemp("home")   # beside tmp_path, so a test listing tmp_path is unaffected
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local" / "share"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
+    monkeypatch.setenv("HF_HOME", str(REAL_HF_HOME))
+    from sayso.stt import whisper_local
+    monkeypatch.setattr(whisper_local, "HF_HUB_DIR", REAL_HF_HOME / "hub")
+
+
+@pytest.fixture(autouse=True)
+def no_force_exit(monkeypatch):
+    """cmd_run arms an os._exit fallback for the real terminal. A live one inside the test
+    session would hard-kill pytest three seconds later, so it is off by default; the tests that
+    cover it patch it back themselves."""
+    monkeypatch.setattr(cli, "force_exit_after", lambda seconds, code, **kw: None)
+
+
+@pytest.fixture(autouse=True)
+def isolate_vocabulary_default(monkeypatch, tmp_path):
+    """SttCfg.vocabulary_path defaults to the user's real, live
+    ~/.config/sayso/vocabulary.txt, and `cmd_run` seeds that file on first run. Most
+    `cli.main(["run", ...])` tests do not override the path, so without this a plain test run
+    would create or write the user's real vocabulary file.
+
+    Only that one default moves. The vocabulary default is patched so the file lives in the test's
+    own temp dir; `isolate_home` moves HOME itself."""
+    from sayso import config
+
+    monkeypatch.setattr(config, "DEFAULT_VOCABULARY_PATH", tmp_path / "vocabulary.txt")
+
+
+@pytest.fixture(autouse=True)
+def isolate_config_default(monkeypatch, tmp_path):
+    """`load_config(None, ...)` reads `config.DEFAULT_CONFIG_PATH` when no explicit path is
+    given, and several tests (server app tests among them) call it exactly that way to get a
+    Config with just their overrides applied. On this Mac that default path is a real, live
+    ~/.config/sayso/config.toml, so without this the suite would pick up whatever is
+    in it (a different stt.backend, a different refine.model, ...) and stop being hermetic.
+    Pointing the default at a path in `tmp_path` that never exists makes `load_config(None)`
+    fall through to pure code defaults plus whatever overrides the test passed."""
+    from sayso import config
+
+    monkeypatch.setattr(config, "DEFAULT_CONFIG_PATH", tmp_path / "config.toml")
+
+
+@pytest.fixture(autouse=True)
+def no_real_globe_key_probe(monkeypatch):
+    """`doctor` reads the Mac's Globe key setting through `defaults` whenever the chord uses
+    <fn>, which the default chord does. A test that leaves that probe out of its own probes
+    would run the real command and read the developer's own setting. The default probe answers
+    "Do Nothing" here instead; the Globe tests inject their own values."""
+    from sayso import doctor
+
+    def fake_globe_key_usage():
+        return 0
+
+    monkeypatch.setitem(doctor.DEFAULT_PROBES, "globe_key_usage", fake_globe_key_usage)
+
+
+@pytest.fixture
+def tone_audio():
+    """1.0 s of a 440 Hz tone at 16 kHz, float32 mono. Stands in for speech."""
+    sr = 16000
+    t = np.arange(sr, dtype=np.float32) / sr
+    return (0.3 * np.sin(2 * np.pi * 440 * t)).astype(np.float32), sr

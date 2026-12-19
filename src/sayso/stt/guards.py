@@ -1,0 +1,386 @@
+"""Text-level guards for two whisper failures that no decode option fixes.
+
+1. Doubling. On a short clip whisper sometimes writes the sentence twice inside ONE segment, at
+   high confidence, so none of its own guards (compression ratio, logprob, no-speech) can see it.
+   Whether it happens depends on the prompt, and no prompt shape is safe. `collapse_repeat` is a
+   deterministic fix on the final text, independent of the prompt.
+2. Short English as Devanagari. Under a forced `hi`, a short English clip can come out as
+   Devanagari gibberish. `all_devanagari`, `latin_only_prompt` and `retry_echoes_prompt` are the text helpers the
+   transcriber's one-shot English retry is built from (the decision itself lives in
+   `whisper_local.py`, next to the model calls).
+
+3. Stock phrases on silence. On a clip with next to no speech whisper writes an outro it learned
+   from subtitles ("Thank you for watching."), or an assistant-style "Sorry, I didn't catch
+   that.", at a confidence its own guards accept (a click and then
+   silence was typed into the focus window).
+   `is_silence_hallucination` needs BOTH the whole transcript to be one of a handful of those
+   phrases AND the clip to be mostly silent, so a clearly said "Thank you." still pastes.
+   The same outro also lands at the edge of real speech, as an extra first or last segment
+   over a silent stretch. `drop_edge_stock_phrases` drops such a segment
+   on the same two tests, judged on that segment's own stretch of audio. The assistant-style
+   lines are whole-clip only: they are ordinary things to dictate, and an edge segment's
+   timing can stretch over a pause, so they never drop a segment of a longer dictation.
+
+4. Words in a third script. With Hindi and English the only languages a dictation carries,
+   a word in any other script (a Cyrillic word mid-line) is a decoder slip,
+   whatever language was forced. `drop_foreign_script` removes it.
+
+Nothing here logs, and nothing here keeps text: the callers surface counts and flags only.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+
+import numpy as np
+
+from ..config import HINGLISH_PROMPT
+from ..textstats import _is_number_token
+from .base import WHISPER_SR
+
+# The smallest block that counts as a repeated copy. A doubling is only collapsed when the
+# whole text is made of repeated blocks this long or longer (see collapse_repeat), so a short
+# phrase inside a longer sentence ("thank you so much, thank you so much for coming") is never
+# touched, however it is repeated.
+MIN_BLOCK_WORDS = 3
+
+# Devanagari block, by code point and never by `\w` or `\b` (house style).
+_DEVANAGARI = re.compile(r"[\u0900-\u097f]")
+# Latin letters: ASCII plus Latin-1 Supplement (minus the multiplication and division signs) and
+# Latin Extended-A/B.
+_LATIN = re.compile(r"[A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f]")
+
+# Sentence-end characters that may survive from the first copy when the last copy has no mark.
+_SENTENCE_END = frozenset(".!?\u0964\u0965\u2026")
+
+
+# Whole-transcript stock phrases, in `_norm` form (case, punctuation and spacing already gone).
+# English: the subtitle outros whisper is documented to emit on silence. Hindi: only the two
+# thanks-words whisper's Hindi decoder falls back on for the same reason (the same outro in
+# the language of the forced `hi`); "धन्यवाद दोस्तों" style longer phrases are left out, and a
+# bare "bye"/"you" is only ever dropped when the clip is also silent.
+SILENCE_PHRASES = frozenset({
+    "thank you for watching", "thanks for watching", "thank you", "thanks",
+    "thank you so much for watching", "please subscribe", "subscribe", "like and subscribe",
+    "bye", "you", "धन्यवाद", "शुक्रिया",
+})
+# Whole-clip only (never an edge segment, see the module docstring): written by whisper as the
+# whole transcript of a 10 s clip with 0.24 s of voice. Keys drop apostrophes, so
+# "didn't" is written "didnt".
+WHOLE_CLIP_ONLY_PHRASES = frozenset({"sorry i didnt catch that", "i didnt catch that"})
+# Everything the whole-clip check (`is_silence_hallucination`) accepts.
+WHOLE_CLIP_PHRASES = SILENCE_PHRASES | WHOLE_CLIP_ONLY_PHRASES
+
+# "Mostly silent" is judged on the audio itself, 30 ms frames at a fixed RMS, because whisper's
+# own no_speech_prob did not catch such a clip. A frame is voiced at or above -40 dBFS
+# (mic noise floors sit well under 0.005, speech well over 0.02). The clip is mostly silent when
+# under a tenth of it is voiced AND under a second in total: a clear 0.6 s "Thank you." in a
+# short clip is 40% or more voiced, and the second cap stops a long clip from qualifying on
+# the fraction alone. Whisper's own no_speech_prob at or over its decoding default (0.6) is
+# the second, independent signal.
+VOICED_FRAME_S = 0.03
+VOICED_RMS = 0.01
+SILENT_MAX_FRACTION = 0.10
+SILENT_MAX_VOICED_S = 1.0
+NO_SPEECH_PROB_SILENT = 0.6
+# The same stock phrase repeated this many times still counts as one ("Thank you. Thank you.").
+MAX_PHRASE_REPEATS = 3
+
+
+def _norm(word: str) -> str:
+    """Case- and punctuation-insensitive key for one word. NFC first, then only letters, marks
+    and numbers survive: a Devanagari vowel sign is a mark (category M), so it stays."""
+    folded = unicodedata.normalize("NFC", word).casefold()
+    return "".join(ch for ch in folded if unicodedata.category(ch)[0] in "LMN")
+
+
+def _is_primitive_block(keys: list[str]) -> bool:
+    """False when the block is one shorter unit repeated ("no no no no", "tell me tell me").
+
+    That shape is a short-phrase loop, which `textstats.trim_repetition_loops` already owns.
+    Leaving it alone here is what keeps the two from double-handling one text: collapsing the
+    first few copies could leave a residue the trim no longer recognises as a loop."""
+    size = len(keys)
+    for unit in range(1, size // 2 + 1):
+        if size % unit == 0 and keys[:unit] * (size // unit) == keys:
+            return False
+    return True
+
+
+def _collapsible(keys: list[str]) -> bool:
+    """A block of real words, not a loop unit and not a number reading."""
+    if not all(keys) or not _is_primitive_block(keys):
+        return False
+    # A PIN or a phone number read out twice is intentional repetition, exactly as
+    # trim_repetition_loops treats it.
+    return not all(_is_number_token(k) for k in keys)
+
+
+def _trailing_mark(word: str) -> str:
+    """The non-letter tail of a word: the "," of "up," and the "।" of "है।"."""
+    end = len(word)
+    while end and unicodedata.category(word[end - 1])[0] not in "LMN":
+        end -= 1
+    return word[end:]
+
+
+def _with_final_mark(first: str, last: str) -> str:
+    """`first` ending in the closing mark of `last` (the same word), or in its own mark when
+    `last` has none. A doubling often leaves the sentence-final mark on the second copy only.
+    When `last` has no mark, only a sentence end (`.`, `!`, `?`, danda, double danda, ellipsis)
+    survives from `first`; any dangling joiner (comma, semicolon, dash, colon) is dropped."""
+    mark = _trailing_mark(last)
+    own = _trailing_mark(first)
+    chosen = mark or own
+    stripped = first[:len(first) - len(own)]
+    if not mark:
+        if not any(ch in _SENTENCE_END for ch in own):
+            chosen = ""
+    return stripped + chosen
+
+
+def _unit_at(keys: list[str], i: int) -> tuple[int, int] | None:
+    """`(size, copies)` of the longest repeated block that starts at `i`, or None."""
+    count = len(keys)
+    for size in range((count - i) // 2, MIN_BLOCK_WORDS - 1, -1):
+        # Two cheap probes first: almost every candidate fails on its first or last word, so the
+        # slices below (and the cost that grows with them) are reached only by a real match.
+        if keys[i] != keys[i + size] or keys[i + size - 1] != keys[i + 2 * size - 1]:
+            continue
+        block = keys[i:i + size]
+        if block != keys[i + size:i + 2 * size] or not _collapsible(block):
+            continue
+        copies = 2
+        while keys[i + copies * size:i + (copies + 1) * size] == block:
+            copies += 1
+        return size, copies
+    return None
+
+
+def collapse_repeat(text: str) -> tuple[str, bool]:
+    """Drop the extra copies when the whole text is one block said again, or a run of such
+    blocks ("A A B B"). Returns `(text, changed)`.
+
+    The rule is narrow on purpose. Every word of the text must sit inside a block of
+    MIN_BLOCK_WORDS (3) or more words that is immediately repeated; one word outside any
+    repeated block and the text is returned untouched. A doubling (the decoder writing the
+    sentence twice) covers the whole clip, so all 28 measured doublings have nothing left
+    over; a repeat inside a real sentence ("Thank you so much, thank you so much for
+    coming.", "I really want this, I really want this, please.") always has.
+
+    Words are whitespace-separated tokens, compared NFC-normalised, casefolded, with
+    punctuation ignored ("Do you need it? Do you need It?" is one doubling). A standalone mark
+    ("है ।") belongs to the word before it. A block that is one shorter unit repeated ("no no
+    no no", "tell me tell me") and a block of only number words are never collapsed here: the
+    first is `trim_repetition_loops`'s, the second is a PIN or a phone number read out.
+
+    The first copy of each block is kept with its own spelling. When the last block runs to the
+    end of the text, its closing mark is the last copy's (or the first copy's own if the last
+    has none): "Never give up, never give up, never give up." keeps the full stop.
+    `text` comes back unchanged, byte for byte, when nothing matched."""
+    words: list[str] = []
+    for token in text.split():
+        if words and not _norm(token):
+            words[-1] += " " + token
+        else:
+            words.append(token)
+    keys = [_norm(w) for w in words]
+    count = len(words)
+
+    out: list[str] = []
+    i = 0
+    while i < count:
+        unit = _unit_at(keys, i)
+        if unit is None:
+            return text, False
+        size, copies = unit
+        end = i + size * copies
+        block = words[i:i + size]
+        if end == count:
+            block[-1] = _with_final_mark(block[-1], words[end - 1])
+        out.extend(block)
+        i = end
+    return " ".join(out), bool(out)
+
+
+def all_devanagari(text: str) -> bool:
+    """True when `text` has Devanagari letters and no Latin letter at all.
+
+    A danda or a Devanagari digit alone does not count as Devanagari text, and a mixed-script
+    output ("या much better.") is not all-Devanagari: only the wholly wrong-script output is a
+    candidate for the English retry."""
+    if _LATIN.search(text):
+        return False
+    return any(unicodedata.category(ch)[0] in "LM" and _DEVANAGARI.match(ch) for ch in text)
+
+
+def latin_only_prompt(prompt: str) -> str:
+    """`prompt` with every whitespace-separated word that contains Devanagari removed.
+
+    The server only ever has the prompt as one flat string, so this works on words, not on the
+    vocabulary entries it was built from."""
+    return " ".join(tok for tok in prompt.split() if not _DEVANAGARI.search(tok))
+
+
+def has_latin(text: str) -> bool:
+    return bool(_LATIN.search(text))
+
+
+def _squash_key(text: str) -> str:
+    """Letters, marks, numbers and single spaces only, casefolded: for substring comparison."""
+    folded = unicodedata.normalize("NFC", text).casefold()
+    for apostrophe in "'\u2019\u02bc":  # "Let's" and "Lets" are the same word here
+        folded = folded.replace(apostrophe, "")
+    kept = "".join(ch if unicodedata.category(ch)[0] in "LMN" else " " for ch in folded)
+    return " ".join(kept.split())
+
+
+def inside_prompt(text: str, prompt: str) -> bool:
+    """True when `text` is a contiguous piece of `prompt` (case and punctuation aside)."""
+    heard, seen = _squash_key(text), _squash_key(prompt)
+    if not heard or not seen:
+        return False
+    return f" {heard} " in f" {seen} "
+
+
+def _base_prompt_sentences() -> frozenset[str]:
+    """The Latin-only sentences of the default prompt ("Let's get started.", "Okay, done.")."""
+    sentences = re.split(r"(?<=[.!?\u0964])\s+", HINGLISH_PROMPT)
+    return frozenset(_squash_key(sent) for sent in sentences
+                     if _LATIN.search(sent) and not _DEVANAGARI.search(sent))
+
+
+_BASE_PROMPT_SENTENCES = _base_prompt_sentences()
+# Below this many words a piece of the prompt is an ordinary answer ("Approve.", "Merged.",
+# "Syahi.": every word of the vocabulary is in the prompt, and a one-word dictation of one is
+# real), so only a longer run of the prompt counts as the prompt handed back.
+ECHO_MIN_WORDS = 3
+
+
+def retry_echoes_prompt(text: str, *prompts: str) -> bool:
+    """True when a retry's text is the prompt handed back rather than a transcript.
+
+    With the prompt as its only context, a decoder that finds little speech returns a prompt
+    sentence ("Let's get started."). Two cases count: the text is exactly one of the default
+    prompt's own sentences, or it is ECHO_MIN_WORDS or more words and a contiguous piece of any
+    of `prompts`. A short piece of the vocabulary list is a real one-word answer, not an echo."""
+    if _squash_key(text) in _BASE_PROMPT_SENTENCES:
+        return True
+    return len(text.split()) >= ECHO_MIN_WORDS and any(inside_prompt(text, p) for p in prompts)
+
+
+def _phrase_key(text: str) -> str:
+    # U+02BC (modifier-letter apostrophe) is a letter to `_norm`; dropped here as `_squash_key`
+    # does, so "didnʼt" keys like "didn't" and "didn’t".
+    return " ".join(w for w in (_norm(word) for word in text.replace("\u02bc", "").split()) if w)
+
+
+def is_stock_phrase(text: str, phrases: frozenset[str] = SILENCE_PHRASES) -> bool:
+    """True when the WHOLE text is one of `phrases`, said up to MAX_PHRASE_REPEATS times."""
+    key = _phrase_key(text)
+    if not key:
+        return False
+    for phrase in phrases:
+        if key == phrase:
+            return True
+        parts = phrase.split()
+        words = key.split()
+        n, rem = divmod(len(words), len(parts))
+        if rem == 0 and 2 <= n <= MAX_PHRASE_REPEATS and words == parts * n:
+            return True
+    return False
+
+
+def voiced_seconds(audio16: np.ndarray) -> float:
+    """Seconds of the 16 kHz clip whose 30 ms frames are at or over VOICED_RMS."""
+    frame = int(VOICED_FRAME_S * WHISPER_SR)
+    n = len(audio16) // frame
+    if n == 0:
+        return 0.0
+    frames = np.asarray(audio16[: n * frame], dtype=np.float32).reshape(n, frame)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    return float(np.count_nonzero(rms >= VOICED_RMS)) * VOICED_FRAME_S
+
+
+def is_mostly_silent(audio16: np.ndarray, no_speech_prob: float | None = None) -> bool:
+    if no_speech_prob is not None and no_speech_prob >= NO_SPEECH_PROB_SILENT:
+        return True
+    duration = len(audio16) / WHISPER_SR
+    if duration <= 0:
+        return True
+    voiced = voiced_seconds(audio16)
+    return voiced < SILENT_MAX_VOICED_S and voiced / duration < SILENT_MAX_FRACTION
+
+
+def is_silence_hallucination(text: str, audio16: np.ndarray,
+                             no_speech_prob: float | None = None) -> bool:
+    """A stock phrase as the whole transcript of a clip that is mostly silent."""
+    return is_stock_phrase(text, WHOLE_CLIP_PHRASES) and is_mostly_silent(audio16, no_speech_prob)
+
+
+def _seg_window(audio16: np.ndarray, seg) -> np.ndarray | None:
+    """The stretch of `audio16` a segment covers, by its start/end seconds, or None when the
+    segment carries no usable timing."""
+    start, end = getattr(seg, "start", None), getattr(seg, "end", None)
+    if start is None or end is None:
+        return None
+    a = max(0, int(float(start) * WHISPER_SR))
+    b = min(len(audio16), int(float(end) * WHISPER_SR))
+    return audio16[a:b] if b > a else None
+
+
+def _is_edge_filler(seg, audio16: np.ndarray) -> bool:
+    if not is_stock_phrase(getattr(seg, "text", "")):
+        return False
+    window = _seg_window(audio16, seg)
+    if window is None:
+        return False
+    return is_mostly_silent(window, getattr(seg, "no_speech_prob", None))
+
+
+def drop_edge_stock_phrases(segs: list, audio16: np.ndarray) -> tuple[list, int]:
+    """Drop a stock-phrase segment from the start or end of `segs` when the audio under it is
+    mostly silent. Only ever the edges, and only while a segment with other text remains, so a
+    clip that is nothing but the phrase stays `is_silence_hallucination`'s call (it reports the
+    silence_phrase reason). `audio16` is the audio the segment times refer to. Returns the kept
+    segments and how many were dropped."""
+    spoken = [s for s in segs if getattr(s, "text", "").strip()]
+    dropped = 0
+    while len(spoken) > 1 and _is_edge_filler(spoken[-1], audio16):
+        spoken.pop()
+        dropped += 1
+    while len(spoken) > 1 and _is_edge_filler(spoken[0], audio16):
+        spoken.pop(0)
+        dropped += 1
+    if not dropped:
+        return segs, 0
+    keep = {id(s) for s in spoken}
+    return [s for s in segs if id(s) in keep or not getattr(s, "text", "").strip()], dropped
+
+
+def _foreign_letter(ch: str) -> bool:
+    """A letter that is neither Latin nor Devanagari (Cyrillic, Arabic, Han, ...)."""
+    if unicodedata.category(ch)[0] != "L":
+        return False
+    return not (_LATIN.match(ch) or _DEVANAGARI.match(ch))
+
+
+def drop_foreign_script(text: str) -> tuple[str, int]:
+    """Remove every whitespace word that holds a letter in a third script, keeping the rest
+    byte for byte apart from the joining spaces. A comma left dangling before the end is
+    tidied by normalize later; nothing here rewrites what it keeps. Returns `(text, dropped)`;
+    `text` is returned unchanged when nothing was dropped."""
+    words = text.split()
+    kept = [w for w in words if not any(_foreign_letter(ch) for ch in w)]
+    if len(kept) == len(words):
+        return text, 0
+    out = " ".join(kept)
+    # "payment, <dropped>" would end on a joiner: close on the dropped word's own mark instead.
+    if kept and words[-1] not in kept:
+        mark = _trailing_mark(words[-1])
+        tail = _trailing_mark(out)
+        if tail and set(tail) <= set(",;:-\u2013"):
+            out = out[: len(out) - len(tail)]
+        if mark and set(mark) <= _SENTENCE_END and not _trailing_mark(out):
+            out += mark
+    return out, len(words) - len(kept)

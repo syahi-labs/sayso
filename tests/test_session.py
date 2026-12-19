@@ -1,0 +1,1370 @@
+import threading
+import time
+
+import numpy as np
+from fakes import (
+    FakeHistory,
+    FakeInjector,
+    FakeRecorder,
+    FakeRefiner,
+    FakeSounds,
+    FakeTranscriber,
+    StalledRecorder,
+    YieldingRefiner,
+    build,
+)
+
+from sayso.config import Config, load_config
+from sayso.recorder import Recorder
+from sayso.session import MIC_READY_SECONDS, MIC_STALL_HINT, Session
+from sayso.stt.base import Transcript
+
+
+def test_two_toggles_run_the_pipeline_and_paste_normalised_text():
+    s, p = build()
+    assert s.state == "IDLE"
+    s.toggle()
+    assert s.state == "RECORDING" and p["recorder"].started == 1
+    s.toggle()
+    assert s.state == "IDLE"
+    assert p["injector"].texts == ["Hello there."]
+    assert p["sounds"].events == ["start", "stop", "done"]
+    rec = p["history"].records[0]
+    assert rec["raw"] == "um hello there" and rec["refined"] == "Hello there."
+    assert rec["stt_backend"] == "fake-stt" and rec["refine_backend"] == "fake-ref"
+    assert rec["status"] == "ok" and rec["audio_s"] == 2.0
+    assert set(rec["latency_ms"]) == {"stt", "refine", "inject", "total"}
+    assert "avg_logprob" not in rec and "no_speech_prob" not in rec
+    assert rec["injected"] is True
+
+
+def test_wait_idle_returns_promptly_once_the_worker_finishes():
+    """wait_idle must return as soon as the worker's own finally notifies it, not sit out its
+    full timeout regardless of when PROCESSING actually cleared. Uses a real background thread
+    (not build()'s synchronous run_async) and a transcriber slow enough to make PROCESSING
+    genuinely still be true when wait_idle is first called."""
+    class SlowTranscriber:
+        name = "fake"
+        last_reason = ""
+
+        def transcribe(self, audio, sr, language):
+            time.sleep(0.2)
+            return Transcript("hello there", "en", len(audio) / sr, "fake")
+
+        def warmup(self):
+            return 0.0
+
+    s = Session(Config(), FakeRecorder(np.ones(16000, dtype=np.float32) * 0.01),
+               SlowTranscriber(), FakeRefiner(), FakeInjector(), FakeHistory(), FakeSounds())
+    s.start_recording()
+    s.stop_recording()
+    assert s.state == "PROCESSING"
+
+    t0 = time.perf_counter()
+    result = s.wait_idle(5.0)
+    elapsed = time.perf_counter() - t0
+
+    assert result is True
+    assert elapsed < 1.0  # well under the 5s timeout: returned as soon as notified, not polled
+
+
+def test_close_before_processing_finishes_skips_the_paste_but_keeps_the_history():
+    """The safety decision this pins: a Ctrl+C landing while a dictation is still being
+    transcribed and refined must not let its text reach the paste once processing catches up,
+    because it would land in whatever has focus (a shell, among other things, where multi-line
+    text can execute rather than merely appear). The record, and the text it produced, is still
+    worth keeping."""
+    s, p = build()
+    s.close()  # stands in for shutdown() calling this mid-dictation, from another thread
+    s.toggle(); s.toggle()  # build()'s run_async is synchronous, so this still runs to completion
+    assert p["injector"].texts == []  # never pasted
+    rec = p["history"].records[0]
+    assert rec["status"] == "ok"
+    assert rec["refined"] == "Hello there."  # the text was still produced
+    assert rec["inject_skipped"] == "shutdown"
+    assert rec["injected"] is False
+    assert "inject" not in rec["latency_ms"]  # no paste means no paste latency to report
+
+
+def test_close_arriving_mid_inject_lets_the_paste_finish_but_nothing_starts_after():
+    """The exact rule (not "never pasted" -- that would be false): a paste already in progress
+    when close() is called completes; nothing new starts once close() has returned. Uses a
+    real background thread and a slow injector so close() genuinely has to wait for the
+    in-progress inject() call to finish, proving _inject_lock actually serializes the two
+    rather than leaving a race window."""
+    inject_started = threading.Event()
+    release_inject = threading.Event()
+
+    class SlowInjector:
+        def __init__(self):
+            self.texts = []
+
+        def inject(self, text):
+            inject_started.set()
+            release_inject.wait(2.0)
+            self.texts.append(text)
+
+    parts = dict(recorder=FakeRecorder(np.ones(16000, dtype=np.float32) * 0.01),
+                transcriber=FakeTranscriber(), refiner=FakeRefiner(), injector=SlowInjector(),
+                history=FakeHistory(), sounds=FakeSounds())
+    s = Session(Config(), **parts)  # real run_async: a real background worker thread
+    s.start_recording()
+    s.stop_recording()
+
+    assert inject_started.wait(2.0), "worker never reached inject()"
+
+    close_done = threading.Event()
+
+    def do_close():
+        s.close()
+        close_done.set()
+
+    closer = threading.Thread(target=do_close)
+    closer.start()
+    time.sleep(0.1)
+    assert not close_done.is_set(), "close() must block while a paste is already in progress"
+
+    release_inject.set()  # let the in-progress paste finish
+    closer.join(2.0)
+
+    assert close_done.is_set()
+    assert parts["injector"].texts == ["Hello there."]  # the in-progress paste DID complete
+    assert s._closing is True  # and nothing after this point will ever paste again
+
+
+def test_explicit_start_and_stop_methods():
+    s, p = build()
+    s.start_recording()
+    assert s.state == "RECORDING"
+    s.start_recording()  # already recording: no-op
+    assert p["recorder"].started == 1
+    s.stop_recording()
+    assert s.state == "IDLE" and p["injector"].texts == ["Hello there."]
+    s.stop_recording()  # idle: no-op, nothing appended
+    assert len(p["history"].records) == 1
+
+
+def test_stt_language_comes_from_config(tmp_path):
+    s, p = build(cfg=load_config(tmp_path / "none.toml", overrides={"stt.language": "en"}))
+    s.toggle(); s.toggle()
+    assert p["transcriber"].calls == ["en"]
+    assert p["refiner"].modes == ["clean"]
+
+
+def test_short_audio_is_empty_no_paste():
+    s, p = build(audio_seconds=0.2)
+    s.toggle(); s.toggle()
+    assert p["injector"].texts == []
+    assert p["history"].records[0]["status"] == "empty"
+    assert p["sounds"].events[-1] == "error"
+
+
+def test_empty_transcript_is_empty():
+    s, p = build(transcriber=FakeTranscriber(text="   "))
+    s.toggle(); s.toggle()
+    assert p["injector"].texts == [] and p["history"].records[0]["status"] == "empty"
+    assert "fallback_reason" not in p["history"].records[0]
+
+
+def test_prompt_echo_reason_is_recorded():
+    s, p = build(transcriber=FakeTranscriber(text="", last_reason="prompt_echo"))
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert rec["status"] == "empty" and rec["fallback_reason"] == "prompt_echo"
+    assert p["injector"].texts == []
+
+
+def test_transcript_probabilities_are_recorded_when_present():
+    s, p = build(transcriber=FakeTranscriber(avg_logprob=-0.31, no_speech_prob=0.07))
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert rec["avg_logprob"] == -0.31 and rec["no_speech_prob"] == 0.07
+
+
+def test_refiner_fallback_pastes_raw_and_records_reason():
+    s, p = build(refiner=FakeRefiner(fallback=True))
+    s.toggle(); s.toggle()
+    assert p["injector"].texts == ["um hello there"]
+    rec = p["history"].records[0]
+    assert rec["used_fallback"] is True and rec["fallback_reason"] == "boom"
+
+
+def test_short_clean_transcript_skips_the_refiner():
+    s, p = build(transcriber=FakeTranscriber(text="vendor से कोई mail आया?"))
+    s.toggle(); s.toggle()
+    assert p["refiner"].modes == []  # never called
+    rec = p["history"].records[0]
+    assert rec["refine_skipped"] == "short_clean"
+    assert rec["latency_ms"]["refine"] == 0
+    assert rec["used_fallback"] is False and rec["fallback_reason"] == ""  # key present, empty
+    assert p["injector"].texts == ["vendor से कोई mail आया?"]
+    assert rec["refined"] == "vendor से कोई mail आया?"
+
+
+def test_a_yielding_refiner_pastes_raw_text_and_records_the_skip():
+    """Mirrors the server's own SKIP_YIELD_GPU_BUSY path (pipeline.finalize() is shared): the
+    Mac's own local refine goes through the same check, and history/format_record must show it
+    the same way as any other skip."""
+    long_text = "client से कोई reply आया इस बारे में मुझे नहीं पता चला अभी तक"
+    s, p = build(transcriber=FakeTranscriber(text=long_text), refiner=YieldingRefiner())
+    s.toggle(); s.toggle()
+    assert p["refiner"].modes == []  # never actually asked to refine
+    rec = p["history"].records[0]
+    assert rec["refine_skipped"] == "yield:gpu_busy"
+    assert rec["latency_ms"]["refine"] == 0
+    assert rec["used_fallback"] is False
+    assert p["injector"].texts == [long_text]
+
+
+def test_a_long_transcript_still_calls_the_refiner():
+    long_text = "client से कोई reply आया इस बारे में मुझे नहीं पता चला अभी तक"  # 14 tokens, over the default 8-word limit
+    s, p = build(transcriber=FakeTranscriber(text=long_text))
+    s.toggle(); s.toggle()
+    assert p["refiner"].modes == ["clean"]
+    rec = p["history"].records[0]
+    assert "refine_skipped" not in rec
+    assert p["injector"].texts == ["Hello there."]
+
+
+def test_skip_short_words_zero_always_calls_the_refiner(tmp_path):
+    cfg = load_config(tmp_path / "none.toml", overrides={"refine.skip_short_words": 0})
+    s, p = build(cfg=cfg, transcriber=FakeTranscriber(text="vendor से कोई mail आया?"))
+    s.toggle(); s.toggle()
+    assert p["refiner"].modes == ["clean"]
+    assert "refine_skipped" not in p["history"].records[0]
+
+
+def test_toggle_during_processing_is_ignored_and_logged():
+    calls = []
+
+    def deferred(fn):
+        calls.append(fn)  # do not run yet: simulates the worker thread still busy
+
+    s, p = build()
+    s.run_async = deferred
+    s.toggle(); s.toggle()
+    assert s.state == "PROCESSING"
+    s.toggle()
+    assert s.state == "PROCESSING"
+    assert p["history"].records[-1]["status"] == "ignored_toggle"
+    calls[0]()
+    assert s.state == "IDLE"
+
+
+def test_exception_in_pipeline_returns_to_idle_with_error_record():
+    class Bad(FakeTranscriber):
+        def transcribe(self, *a):
+            raise RuntimeError("model missing")
+
+    s, p = build(transcriber=Bad())
+    s.toggle(); s.toggle()
+    assert s.state == "IDLE"
+    rec = p["history"].records[0]
+    assert rec["status"] == "error" and "model missing" in rec["error"]
+    assert p["sounds"].events[-1] == "error"
+
+
+def test_recorder_start_failure_stays_idle_and_never_raises():
+    s, p = build(recorder=FakeRecorder(np.zeros(16000, dtype=np.float32), start_exc=RuntimeError("no mic")))
+    s.toggle()  # must not raise into the hotkey listener
+    assert s.state == "IDLE"
+    rec = p["history"].records[0]
+    assert rec["status"] == "error" and "no mic" in rec["error"]
+    assert p["sounds"].events == ["error"]
+
+
+def test_recorder_stop_failure_returns_to_idle_with_error():
+    class BadStop(FakeRecorder):
+        def stop(self):
+            raise RuntimeError("stream gone")
+
+    s, p = build(recorder=BadStop(np.zeros(16000, dtype=np.float32)))
+    s.start_recording()
+    s.stop_recording()
+    assert s.state == "IDLE"
+    assert p["history"].records[0]["status"] == "error"
+    assert p["injector"].texts == []
+
+
+def test_cancel_while_recording_discards_audio():
+    s, p = build()
+    s.start_recording()
+    s.cancel()
+    assert s.state == "IDLE"
+    assert p["recorder"].stopped == 1
+    assert p["injector"].texts == []
+    assert p["history"].records == [{"status": "cancelled", "audio_s": 2.0}]
+    assert p["sounds"].events == ["start", "error"]
+
+
+def test_cancel_when_idle_or_processing_is_a_noop():
+    s, p = build()
+    s.cancel()
+    assert p["history"].records == [] and s.state == "IDLE"
+    calls = []
+    s.run_async = calls.append
+    s.toggle(); s.toggle()
+    assert s.state == "PROCESSING"
+    s.cancel()
+    assert s.state == "PROCESSING" and p["history"].records == []
+    calls[0]()
+    assert s.state == "IDLE"
+
+
+def test_recorder_limit_is_wired_to_stop_recording():
+    s, p = build()
+    assert p["recorder"].on_limit == s.stop_recording
+    s.start_recording()
+    p["recorder"].on_limit()
+    assert s.state == "IDLE" and p["injector"].texts == ["Hello there."]
+
+
+def test_on_record_sees_every_record_and_may_fail():
+    seen = []
+
+    def printer(rec):
+        seen.append(rec["status"])
+        raise RuntimeError("broken printer")
+
+    s, p = build(on_record=printer)
+    s.toggle(); s.toggle()
+    s.run_async = lambda fn: None
+    s.toggle(); s.toggle(); s.toggle()
+    assert seen == ["ok", "ignored_toggle"]
+    assert [r["status"] for r in p["history"].records] == ["ok", "ignored_toggle"]
+
+
+def arm(session, recorder):
+    """Run start_recording the way the dispatcher does and wait until the recording is armed.
+
+    start_recording blocks until the first block lands, so the feeding has to happen from
+    another thread; in production that thread is PortAudio's."""
+    t = threading.Thread(target=session.start_recording, daemon=True)
+    t.start()
+    deadline = time.monotonic() + 2.0
+    while not recorder.is_recording and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert recorder.is_recording, "start_recording never armed the recorder"
+    return t
+
+
+def test_real_recorder_cap_drives_the_pipeline_end_to_end():
+    """A real Recorder on a FakeStream: the cap fires on_limit on its own thread, which stops the
+    session, which runs the pipeline on the default daemon-thread run_async."""
+    from test_recorder import make_factory
+
+    streams = []
+    recorder = Recorder(16000, max_seconds=1.0, stream_factory=make_factory(streams))
+    finished = threading.Event()
+    parts = dict(recorder=recorder, transcriber=FakeTranscriber(), refiner=FakeRefiner(),
+                 injector=FakeInjector(), history=FakeHistory(), sounds=FakeSounds())
+    s = Session(Config(), on_record=lambda rec: finished.set(), **parts)
+    recorder.open()
+    starting = arm(s, recorder)
+    streams[0].feed(8000)  # the block start_recording is waiting on
+    starting.join(2.0)
+    assert s.state == "RECORDING"
+    streams[0].feed(8000)  # 1.0 s reached: cap fires here
+    streams[0].feed(8000)  # late block, dropped
+    assert finished.wait(2.0), "pipeline did not finish after the cap"
+    deadline = time.monotonic() + 1.0
+    while s.state != "IDLE" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert s.state == "IDLE"
+    assert streams[0].stop_calls == 0 and not streams[0].closed  # the device is still ours
+    assert parts["injector"].texts == ["Hello there."]
+    rec = parts["history"].records[0]
+    assert rec["status"] == "ok" and rec["audio_s"] == 1.0
+    assert parts["sounds"].events == ["start", "stop", "done"]
+    s.close()
+    assert streams[0].stop_calls == 1 and streams[0].closed
+
+
+class DeadStopCue(FakeSounds):
+    """afplay is gone or the process is out of file descriptors when the stop cue fires."""
+
+    def stop(self):
+        super().stop()
+        raise OSError(24, "Too many open files")
+
+
+class DeadStartCue(FakeSounds):
+    def start(self):
+        super().start()
+        raise OSError(24, "Too many open files")
+
+
+def test_a_failing_stop_cue_still_processes_and_returns_to_idle():
+    """The cue used to run between the flip to PROCESSING and the scheduling of the worker.
+    A raise there left PROCESSING set with nobody to clear it, so every later press was
+    ignored_toggle until Ctrl+C."""
+    s, p = build(sounds=DeadStopCue())
+    s.toggle(); s.toggle()
+    assert s.state == "IDLE"
+    assert p["injector"].texts == ["Hello there."]
+    assert p["history"].records[0]["status"] == "ok"
+    assert p["sounds"].events == ["start", "stop", "done"]
+
+
+def test_a_failing_start_cue_leaves_the_recorder_stopped_and_the_state_idle():
+    """A cue that raises after the recording is armed must not leave it armed: the mic would
+    keep filling a buffer nobody is ever going to read."""
+    s, p = build(sounds=DeadStartCue())
+    s.toggle()  # must not raise into the hotkey listener
+    assert s.state == "IDLE"
+    assert p["recorder"].started == 1 and p["recorder"].stopped == 1
+    assert p["history"].records[0]["status"] == "error"
+    s.toggle()  # idle for real: the next press reaches the recorder rather than being a no-op
+    assert p["recorder"].started == 2 and p["recorder"].stopped == 2
+
+
+def test_a_failing_run_async_returns_to_idle_instead_of_wedging_processing():
+    def cannot_schedule(fn):
+        raise RuntimeError("can't start new thread")
+
+    s, p = build()
+    s.run_async = cannot_schedule
+    s.toggle()
+    s.toggle()  # must not raise, and must not leave PROCESSING owned by nobody
+    assert s.state == "IDLE"
+    assert p["history"].records[-1]["status"] == "error"
+    s.run_async = lambda fn: fn()
+    s.toggle(); s.toggle()
+    assert p["injector"].texts == ["Hello there."]
+
+
+class BrokenHistory:
+    """History on a full or read-only disk: append does mkdir + os.open + write, any of which can fail."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def append(self, r):
+        self.calls += 1
+        raise OSError(28, "No space left on device")
+
+
+class BrokenSounds(FakeSounds):
+    """The error cue itself fails, so the recovery path of the recovery path is exercised."""
+
+    def error(self):
+        super().error()
+        raise RuntimeError("afplay missing")
+
+
+def test_history_write_failure_never_reaches_the_caller():
+    s, p = build(history=BrokenHistory())
+    s.toggle()
+    s.toggle()  # must not raise into the hotkey listener
+    assert s.state == "IDLE"
+    assert p["injector"].texts == ["Hello there."]  # the paste still happened
+    assert p["sounds"].events == ["start", "stop", "done"]
+    assert p["history"].calls == 1
+
+
+def test_failing_pipeline_with_failing_history_and_sounds_stays_silent(capsys):
+    class Bad(FakeTranscriber):
+        def transcribe(self, *a):
+            raise RuntimeError("model missing")
+
+    s, p = build(transcriber=Bad(), history=BrokenHistory(), sounds=BrokenSounds())
+    s.toggle()
+    s.toggle()  # the recovery path raises too; nothing may escape or print
+    assert s.state == "IDLE"
+    assert p["injector"].texts == []
+    out = capsys.readouterr()
+    assert out.err == "" and out.out == ""
+
+
+def test_toggle_during_processing_with_broken_history_keeps_processing():
+    calls = []
+    s, p = build(history=BrokenHistory())
+    s.run_async = calls.append
+    s.toggle(); s.toggle()
+    assert s.state == "PROCESSING"
+    s.toggle()  # ignored_toggle, and its history write fails
+    assert s.state == "PROCESSING"  # the worker still owns the state
+    calls[0]()
+    assert s.state == "IDLE"
+
+
+def test_guard_does_not_steal_the_processing_state():
+    """Defence in depth: whatever fails inside a guarded method, PROCESSING belongs to the worker."""
+    s, p = build()
+    calls = []
+    s.run_async = calls.append
+    s.toggle(); s.toggle()
+    assert s.state == "PROCESSING"
+
+    def boom():
+        raise RuntimeError("anything at all")
+
+    s._guarded(boom)
+    assert s.state == "PROCESSING"
+    assert p["history"].records[-1]["status"] == "error"
+    calls[0]()
+    assert s.state == "IDLE"
+
+
+def test_a_microphone_that_never_delivered_a_frame_reads_as_a_permission_error():
+    """Whisper would only report an empty transcript, which reads like a bad take rather than
+    a missing grant, and the state machine used to sit in RECORDING forever."""
+    s, p = build(recorder=StalledRecorder())
+    s.start_recording()
+    assert s.state == "RECORDING"
+    p["recorder"].trip_watchdog()
+    s.stop_recording()
+    assert s.state == "IDLE"
+    rec = p["history"].records[0]
+    assert rec["status"] == "error"
+    assert rec["error"] == ("no audio from the microphone in 5.0s: "
+                            "System Settings > Privacy & Security > Microphone, "
+                            "add your terminal app")
+    assert p["sounds"].events == ["start", "error"]
+    assert p["injector"].texts == []          # nothing was transcribed or pasted
+    assert "latency_ms" not in rec
+
+
+def test_the_stall_message_uses_the_configured_seconds():
+    cfg = load_config(None, overrides={"audio.stall_seconds": 2.5})
+    s, p = build(cfg=cfg, recorder=StalledRecorder())
+    s.toggle()
+    p["recorder"].trip_watchdog()
+    s.toggle()
+    assert p["history"].records[0]["error"] == MIC_STALL_HINT.format(seconds=2.5)
+
+
+def test_a_short_press_on_a_dead_mic_does_not_wait_for_the_watchdog():
+    """A push-to-talk tap with no Microphone grant used to print `[empty] nothing heard (0.0s
+    of audio)`, which sends the user to look at their diction instead of at System Settings."""
+    s, p = build(recorder=StalledRecorder(elapsed_seconds=0.8, seconds_recorded=0))
+    s.start_recording()
+    s.stop_recording()
+    assert s.state == "IDLE"
+    rec = p["history"].records[0]
+    assert rec["status"] == "error"
+    assert rec["error"] == MIC_STALL_HINT.format(seconds=0.8)  # the real open time, not 5.0
+    assert p["sounds"].events == ["start", "error"]
+
+
+def test_a_press_too_short_to_judge_is_still_just_empty():
+    """Under half a second of open stream is a tap, not evidence of a broken microphone."""
+    s, p = build(recorder=StalledRecorder(elapsed_seconds=0.2, seconds_recorded=0))
+    s.start_recording()
+    s.stop_recording()
+    assert p["history"].records[0]["status"] == "empty"
+
+
+def test_an_empty_recording_from_a_healthy_mic_is_still_just_empty():
+    """Only a stalled recorder gets the permission line; a short take is not a broken mic."""
+    s, p = build(audio_seconds=0.1)
+    s.start_recording()
+    s.stop_recording()
+    assert p["history"].records[0]["status"] == "empty"
+
+
+def test_real_recorder_that_goes_quiet_after_opening_reports_the_grant_end_to_end(monkeypatch):
+    """The mirror of the cap test: a real Recorder whose device delivered the opening block and
+    then nothing. Arming succeeds, no frame follows, and the press itself reports the grant."""
+    from test_recorder import make_factory
+    from sayso import session as session_module
+
+    monkeypatch.setattr(session_module, "MIC_READY_SECONDS", 0.3)
+    streams = []
+    recorder = Recorder(16000, max_seconds=60.0, stream_factory=make_factory(streams))
+    parts = dict(recorder=recorder, transcriber=FakeTranscriber(), refiner=FakeRefiner(),
+                 injector=FakeInjector(), history=FakeHistory(), sounds=FakeSounds())
+    s = Session(Config(), **parts)
+    recorder.open()          # the device answered once, so open() itself was happy
+    s.start_recording()      # and then nothing came
+    assert s.state == "IDLE"
+    rec = parts["history"].records[0]
+    assert rec["status"] == "error"
+    assert rec["error"] == MIC_STALL_HINT.format(seconds=0.3)
+    assert parts["sounds"].events == ["error"]    # no start cue: it would have been a lie
+    assert parts["injector"].texts == []          # nothing transcribed, nothing pasted
+    assert not recorder.is_recording
+    assert recorder.is_open                       # a quiet mic is not a reason to drop the device
+    s.close()
+    assert streams[0].stop_calls == 1 and streams[0].closed
+
+
+def test_a_mic_stalled_at_open_time_surfaces_as_an_error_record():
+    """A press before the stream was ever opened: start() opens it lazily and MicStalled comes
+    back through the guard rather than out of the hotkey listener."""
+    from test_recorder import make_factory
+
+    streams = []
+    recorder = Recorder(16000, max_seconds=60.0, stall_seconds=0.2,
+                        stream_factory=make_factory(streams, autofeed=0))
+    parts = dict(recorder=recorder, transcriber=FakeTranscriber(), refiner=FakeRefiner(),
+                 injector=FakeInjector(), history=FakeHistory(), sounds=FakeSounds())
+    s = Session(Config(), **parts)
+    s.start_recording()   # must not raise into the listener
+    assert s.state == "IDLE"
+    rec = parts["history"].records[0]
+    assert rec["status"] == "error" and "no audio from the microphone in 0.2s" in rec["error"]
+    assert parts["sounds"].events == ["error"]
+    # The dead stream is closed off-thread, so open() cannot be wedged by Pa_StopStream.
+    deadline = time.monotonic() + 2.0
+    while not streams[0].closed and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert streams[0].closed
+
+
+# ---- the start cue means frames are flowing ----------------------------------------------------
+
+def test_the_start_cue_waits_for_the_first_frame():
+    """The chime fires on the first real input callback, not on the press. Ours
+    used to fire the moment a stream object existed, which is why `aaj ka kya plan hai` came back
+    as `प्लान है` -- the first three words were spoken into a stream with nothing in it yet."""
+    s, p = build()
+    s.start_recording()
+    assert p["recorder"].ready_waits == [MIC_READY_SECONDS]
+    assert p["sounds"].events == ["start"]
+
+
+def test_the_ready_timeout_is_one_second():
+    assert MIC_READY_SECONDS == 1.0
+
+
+def test_an_armed_recording_that_never_gets_a_frame_reports_the_grant_and_goes_idle():
+    s, p = build(recorder=FakeRecorder(np.zeros(16000, dtype=np.float32), ready=False))
+    s.start_recording()   # must not raise into the hotkey listener
+    assert s.state == "IDLE"
+    assert p["recorder"].stopped == 1          # disarmed, not left taping into the void
+    assert p["sounds"].events == ["error"]     # and no start cue: it would have been a lie
+    rec = p["history"].records[0]
+    assert rec["status"] == "error"
+    assert rec["error"] == MIC_STALL_HINT.format(seconds=MIC_READY_SECONDS)
+    assert p["injector"].texts == []
+
+
+def test_a_dead_press_leaves_the_session_usable():
+    recorder = FakeRecorder(np.zeros(32000, dtype=np.float32), ready=False)
+    s, p = build(recorder=recorder)
+    s.toggle()
+    assert s.state == "IDLE"
+    recorder.ready = True   # the device came back
+    s.toggle(); s.toggle()
+    assert p["injector"].texts == ["Hello there."]
+    assert [r["status"] for r in p["history"].records] == ["error", "ok"]
+
+
+def test_a_stop_while_the_start_is_still_waiting_for_a_frame_does_not_wedge_processing():
+    """The dispatcher serialises presses, but a cap or an on_limit can arrive from its own
+    thread while start_recording is still in wait_ready."""
+    gate = threading.Event()
+    entered = threading.Event()
+
+    class SlowReady(FakeRecorder):
+        def wait_ready(self, timeout):
+            entered.set()
+            try:
+                gate.wait(30)             # held open until the test releases it
+            finally:
+                gate.set()
+            return True
+
+    s, p = build(recorder=SlowReady(np.zeros(32000, dtype=np.float32)))
+    t = threading.Thread(target=s.start_recording, daemon=True)
+    t.start()
+    assert entered.wait(5), "start_recording never reached wait_ready"
+    assert s.state == "RECORDING"
+    s.stop_recording()          # the whole pipeline runs on this thread (run_async is inline)
+    gate.set()
+    t.join(2.0)
+    assert s.state == "IDLE"
+    assert p["injector"].texts == ["Hello there."]
+    # No start cue at all: by the time the frame arrived the recording was already over.
+    assert p["sounds"].events == ["stop", "done"]
+
+
+# ---- close -------------------------------------------------------------------------------------
+
+def test_close_hands_the_microphone_back():
+    s, p = build()
+    s.close()
+    assert p["recorder"].closed == 1
+    s.close()
+    assert p["recorder"].closed == 2   # idempotent for the caller: shutdown may run twice
+
+
+def test_close_swallows_a_recorder_that_refuses_to_close():
+    class Wedged(FakeRecorder):
+        def close(self):
+            raise RuntimeError("PortAudio: stream is not stoppable")
+
+    s, _ = build(recorder=Wedged(np.zeros(0, dtype=np.float32)))
+    s.close()   # must not raise: the force-exit fallback is the guarantee, not this
+
+
+# ---- the audio is kept beside the receipt -------------------------------------------------------
+
+def test_a_dictation_records_the_path_of_its_own_audio():
+    s, p = build()
+    s.toggle(); s.toggle()
+    assert p["history"].saved == [(32000, 16000)]
+    assert p["history"].records[0]["audio_path"] == "recordings/take-1.wav"
+
+
+def test_an_empty_take_is_saved_too():
+    """These are the ones worth listening to: `[empty] nothing heard` with no wav is a dead end."""
+    s, p = build(audio_seconds=0.2)
+    s.toggle(); s.toggle()
+    assert p["history"].records[0]["status"] == "empty"
+    assert p["history"].records[0]["audio_path"] == "recordings/take-1.wav"
+    assert p["history"].saved == [(3200, 16000)]
+
+
+def test_a_failed_dictation_keeps_its_audio():
+    class Bad(FakeTranscriber):
+        def transcribe(self, *a):
+            raise RuntimeError("model missing")
+
+    s, p = build(transcriber=Bad())
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert rec["status"] == "error" and rec["audio_path"] == "recordings/take-1.wav"
+
+
+def test_a_cancelled_recording_is_not_saved():
+    s, p = build()
+    s.start_recording()
+    s.cancel()
+    assert p["history"].saved == []
+    assert p["history"].records == [{"status": "cancelled", "audio_s": 2.0}]
+
+
+def test_a_dead_microphone_is_not_saved():
+    s, p = build(recorder=StalledRecorder())
+    s.start_recording()
+    p["recorder"].trip_watchdog()
+    s.stop_recording()
+    assert p["history"].saved == []
+    assert "audio_path" not in p["history"].records[0]
+
+
+def test_save_audio_false_writes_nothing():
+    """`once --file` already has the file; re-saving it under a new name is just clutter."""
+    s, p = build()
+    rec = s.process_audio(np.zeros(16000, dtype=np.float32), save_audio=False)
+    assert p["history"].saved == [] and "audio_path" not in rec
+
+
+def test_a_full_disk_costs_the_recording_not_the_dictation():
+    s, p = build(history=FakeHistory(save_exc=OSError(28, "No space left on device")))
+    s.toggle(); s.toggle()
+    assert p["injector"].texts == ["Hello there."]
+    rec = p["history"].records[0]
+    assert rec["status"] == "ok" and "audio_path" not in rec
+
+
+def test_a_history_without_retention_is_fine():
+    class NoSave:
+        def __init__(self):
+            self.records = []
+
+        def append(self, r):
+            self.records.append(r)
+
+    s, p = build(history=NoSave())
+    s.toggle(); s.toggle()
+    assert "audio_path" not in p["history"].records[0]
+
+
+# ---- a transcriber that answered under a different name fell back ----------------------------
+
+class FallenBackTranscriber:
+    """What RemoteTranscriber looks like from the session's side after an outage: the
+    configured name, but a Transcript stamped with the backend that actually answered."""
+
+    name = "remote"
+
+    def __init__(self, text="local text", reason="remote_unreachable:TimeoutError"):
+        self.text, self.last_reason = text, reason
+
+    def transcribe(self, audio, sr, language):
+        return Transcript(self.text, "hi", len(audio) / sr, "whisper(fallback)")
+
+    def warmup(self):
+        return 0.0
+
+
+def test_a_fallen_back_dictation_records_the_backend_that_answered():
+    s, p = build(transcriber=FallenBackTranscriber())
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert rec["status"] == "ok"
+    assert rec["stt_backend"] == "whisper(fallback)"
+    assert rec["stt_fallback_reason"] == "remote_unreachable:TimeoutError"
+    # used_fallback is the refiner's flag. Overloading it would make a dead box read
+    # as a dead Ollama, and the terminal line would blame the wrong thing.
+    assert rec["used_fallback"] is False and rec["fallback_reason"] == ""  # key present, empty
+
+
+def test_a_healthy_remote_dictation_records_no_stt_fallback():
+    class RemoteOk(FallenBackTranscriber):
+        def transcribe(self, audio, sr, language):
+            return Transcript(self.text, "hi", len(audio) / sr, "remote")
+
+    s, p = build(transcriber=RemoteOk(reason=""))
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert rec["stt_backend"] == "remote" and "stt_fallback_reason" not in rec
+
+
+def test_the_local_backend_never_grows_an_stt_fallback_field():
+    s, p = build()
+    s.toggle(); s.toggle()
+    assert "stt_fallback_reason" not in p["history"].records[0]
+
+
+# ---- the post-release buffer and the idle callback ---------------------------------------------
+
+
+class FakeClock:
+    """A clock that only moves when the fake sleep moves it. No test may wait on a real one."""
+
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def test_the_post_release_buffer_keeps_recording_in_25_ms_slices():
+    """A push-to-talk release lands slightly before the last word is finished, so the recorder
+    stays armed for the configured buffer. Sliced, never one long sleep: Esc must still land."""
+    clock, slept = FakeClock(), []
+
+    def sleep(seconds):
+        slept.append(round(seconds, 6))
+        clock.t += seconds
+
+    s, p = build(clock=clock, sleep=sleep)
+    s.start_recording()
+    s.stop_recording(post_release_ms=100)
+    assert slept == [0.025, 0.025, 0.025, 0.025]
+    assert p["recorder"].stopped == 1          # stopped once, after the buffer
+    assert s.state == "IDLE" and p["injector"].texts == ["Hello there."]
+
+
+def test_esc_inside_the_post_release_buffer_abandons_it_within_one_slice():
+    clock, slept, holder = FakeClock(), [], {}
+
+    def sleep(seconds):
+        slept.append(seconds)
+        clock.t += seconds
+        if len(slept) == 2:
+            holder["s"].cancel()  # Esc, two slices into a 1000 ms buffer
+
+    s, p = build(clock=clock, sleep=sleep)
+    holder["s"] = s
+    s.start_recording()
+    s.stop_recording(post_release_ms=1000)
+    assert len(slept) == 2                     # not the 40 slices the buffer asked for
+    assert s.state == "IDLE"
+    assert p["recorder"].stopped == 1          # the cancel stopped it; the buffer did not again
+    assert p["injector"].texts == []           # and nothing was transcribed or pasted
+    assert p["history"].records[-1]["status"] == "cancelled"
+
+
+def test_a_stop_with_no_buffer_never_sleeps():
+    slept = []
+    s, p = build(sleep=slept.append)
+    s.start_recording()
+    s.stop_recording()                         # the cap, Esc, toggle and a tap-to-stop
+    assert slept == []
+    s.start_recording()
+    s.stop_recording(post_release_ms=0)        # and the default config value
+    assert slept == []
+    assert p["injector"].texts == ["Hello there.", "Hello there."]
+
+
+def test_a_buffered_stop_while_not_recording_is_still_a_no_op():
+    """The guard comes first: a buffer must never arm a recording that is already over, nor
+    sleep 1.5 s before finding that out."""
+    slept = []
+    s, p = build(sleep=slept.append)
+    s.stop_recording(post_release_ms=1500)
+    assert slept == [] and p["recorder"].stopped == 0 and p["history"].records == []
+
+
+def test_on_idle_fires_once_the_worker_has_put_the_session_back_to_idle():
+    s, p = build()
+    seen = []
+    s.on_idle = lambda: seen.append(s.state)
+    s.toggle()
+    s.toggle()
+    assert seen == ["IDLE"]
+
+
+def test_on_idle_does_not_fire_for_a_cancel():
+    """Cancel returns to IDLE from RECORDING, not from PROCESSING; there is no press to replay."""
+    s, p = build()
+    calls = []
+    s.on_idle = lambda: calls.append(1)
+    s.start_recording()
+    s.cancel()
+    assert calls == [] and s.state == "IDLE"
+
+
+def test_a_failing_on_idle_never_costs_the_dictation():
+    def boom():
+        raise RuntimeError("no")
+
+    s, p = build()
+    s.on_idle = boom
+    s.toggle()
+    s.toggle()
+    assert s.state == "IDLE" and p["injector"].texts == ["Hello there."]
+    assert p["history"].records[0]["status"] == "ok"
+
+
+def test_on_idle_fires_when_a_dead_microphone_ends_the_press():
+    """Every way back to IDLE has to say so, or the hotkey binding goes on believing the
+    recording this press started is still running."""
+    s, p = build(recorder=FakeRecorder(np.zeros(16000, dtype=np.float32), ready=False))
+    calls = []
+    s.on_idle = lambda: calls.append(s.state)
+    s.start_recording()
+    assert s.state == "IDLE" and calls == ["IDLE"]
+
+
+def test_on_idle_fires_when_the_stop_finds_a_silent_microphone():
+    s, p = build(recorder=StalledRecorder(elapsed_seconds=0.8, seconds_recorded=0))
+    calls = []
+    s.on_idle = lambda: calls.append(s.state)
+    s.start_recording()
+    s.stop_recording()
+    assert p["history"].records[-1]["status"] == "error"
+    assert calls == ["IDLE"]                   # no worker ran, so this is the only announcement
+
+
+def test_on_idle_fires_when_there_is_no_worker_to_run_the_pipeline():
+    def no_thread(fn):
+        raise RuntimeError("cannot start a thread")
+
+    s, p = build()
+    s.run_async = no_thread
+    calls = []
+    s.on_idle = lambda: calls.append(s.state)
+    s.start_recording()
+    s.stop_recording()
+    assert s.state == "IDLE" and calls == ["IDLE"]  # once: _guarded's recovery owns it
+
+
+def test_on_idle_fires_when_the_guard_recovers_a_failed_press():
+    s, p = build(recorder=FakeRecorder(np.zeros(0, dtype=np.float32),
+                                       start_exc=RuntimeError("PortAudio said no")))
+    calls = []
+    s.on_idle = lambda: calls.append(s.state)
+    s.start_recording()
+    assert s.state == "IDLE" and calls == ["IDLE"]
+
+
+def test_the_post_release_buffer_gives_way_to_an_abort_signal():
+    """Esc cannot reach the session through the dispatcher while this wait holds it, so the
+    hotkey layer hands in a predicate instead."""
+    clock, slept, aborted = FakeClock(), [], []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        clock.t += seconds
+
+    s, p = build(clock=clock, sleep=sleep)
+    s.start_recording()
+    s.stop_recording(post_release_ms=1000, should_abort=lambda: len(slept) >= 2)
+    assert len(slept) == 2
+    assert s.state == "RECORDING"              # left armed on purpose: the canceller ends it
+    assert p["recorder"].stopped == 0 and p["injector"].texts == []
+    s.cancel()                                 # which is what the queued Esc job then does
+    assert s.state == "IDLE" and p["history"].records[-1]["status"] == "cancelled"
+    assert aborted == []
+
+
+def test_a_server_finalized_transcript_is_pasted_without_a_local_refine():
+    from sayso.stt.base import Transcript
+
+    class ServerStt:
+        name = "remote"
+        last_reason = ""
+
+        def transcribe(self, audio, sr, language):
+            return Transcript("um hello there", "hi", 2.0, "remote", final_text="Hello there.",
+                              used_fallback=False, refine_reason="", refine_skipped="",
+                              refine_ms=210, refine_backend="ollama")
+
+        def warmup(self):
+            return 0.0
+
+    s, p = build(transcriber=ServerStt())
+    s.toggle(); s.toggle()
+    rec = p["history"].records[-1]
+    assert p["injector"].texts == ["Hello there."]
+    assert rec["raw"] == "um hello there" and rec["refined"] == "Hello there."
+    assert rec["refine_backend"] == "server:ollama" and rec["latency_ms"]["refine"] == 210
+    assert rec["used_fallback"] is False and rec["fallback_reason"] == ""  # key present, empty
+    assert "refine_skipped" not in rec
+    assert p["refiner"].modes == []  # the local refiner never ran
+
+
+def test_a_local_path_repetition_loop_trim_is_recorded_and_shown():
+    """The transcriber's own raw text can loop even though the (fake) refiner faithfully
+    returns something else entirely and never looks at it: the fact that finalize() trimmed a
+    loop out of the raw input must still reach the history record (refine_reason,
+    loop_trimmed) and the terminal line, regardless of what the refiner itself does with it.
+    Confirmed this actually depends on the fix: removing the "rec["loop_trimmed"] = fin.
+    loop_trimmed" assignment in session.py makes this test fail."""
+    from sayso.cli import format_record
+
+    text = ("start " + "loop loop loop loop loop loop "
+           + "end so this stays long enough to actually reach the refiner and not be skipped")
+    s, p = build(transcriber=FakeTranscriber(text=text))
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert rec["refine_reason"] == "repetition_loop"
+    assert rec["loop_trimmed"] is True
+    assert "loop:trimmed" in format_record(rec)
+
+
+def test_a_server_side_repetition_loop_trim_is_recorded_and_shown_for_a_remote_dictation():
+    """The bug this pins: a server-finalized (remote) dictation used to drop any refine reason
+    that was not paired with used_fallback, so a repetition-loop trim that happened on the server,
+    not on the Mac, never reached format_record's loop:trimmed tag at all. refine_reason is
+    recorded regardless of used_fallback; fallback_reason stays reserved for an actual
+    fallback, so it must NOT be set here."""
+    from sayso.cli import format_record
+    from sayso.stt.base import Transcript
+
+    class ServerStt:
+        name = "remote"
+        last_reason = ""
+
+        def transcribe(self, audio, sr, language):
+            return Transcript("um loop loop loop loop loop loop", "hi", 2.0, "remote",
+                              final_text="loop", used_fallback=False,
+                              refine_reason="repetition_loop", refine_skipped="",
+                              refine_ms=90, refine_backend="ollama", loop_trimmed=True)
+
+        def warmup(self):
+            return 0.0
+
+    s, p = build(transcriber=ServerStt())
+    s.toggle(); s.toggle()
+    rec = p["history"].records[-1]
+    assert rec["used_fallback"] is False
+    assert rec["refine_reason"] == "repetition_loop"
+    assert rec["fallback_reason"] == ""  # key present, empty: reserved for a real fallback
+    assert rec["loop_trimmed"] is True
+    assert "loop:trimmed" in format_record(rec)
+
+
+def test_a_server_fallback_and_skip_are_recorded_like_local_ones():
+    from sayso.cli import format_record
+    from sayso.stt.base import Transcript
+
+    class ServerStt:
+        name = "remote"
+        last_reason = ""
+
+        def __init__(self, **kw):
+            self.kw = kw
+
+        def transcribe(self, audio, sr, language):
+            return Transcript("raw words here", "hi", 2.0, "remote", final_text="raw words here", **self.kw)
+
+        def warmup(self):
+            return 0.0
+
+    s, p = build(transcriber=ServerStt(used_fallback=True, refine_reason="word_drift", refine_backend="ollama"))
+    s.toggle(); s.toggle()
+    rec = p["history"].records[-1]
+    assert rec["used_fallback"] is True and rec["fallback_reason"] == "word_drift"
+
+    s, p = build(transcriber=ServerStt(refine_skipped="short_clean", refine_backend="ollama"))
+    s.toggle(); s.toggle()
+    rec = p["history"].records[-1]
+    assert rec["refine_skipped"] == "short_clean" and rec["latency_ms"]["refine"] == 0
+
+    # A server-side yield skip (the server's refiner gave way to another GPU job) reads the same
+    # way: nothing here is specific to short_clean.
+    s, p = build(transcriber=ServerStt(refine_skipped="yield:gpu_busy", refine_backend="ollama"))
+    s.toggle(); s.toggle()
+    rec = p["history"].records[-1]
+    assert rec["refine_skipped"] == "yield:gpu_busy"
+    assert "skip:yield:gpu_busy" in format_record(rec)
+
+
+def test_an_implausible_rate_is_recorded_and_shown_but_the_text_is_unchanged():
+    from sayso.cli import format_record
+
+    text = "one two three four five six seven eight nine ten eleven twelve"  # 2 s clip: 6 words/s
+    s, p = build(transcriber=FakeTranscriber(text=text), refiner=FakeRefiner(out=text))
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert rec["implausible_rate"] is True
+    assert p["injector"].texts == [text]
+    assert "rate:implausible" in format_record(rec)
+
+
+def test_a_normal_rate_leaves_no_implausible_rate_key_on_the_record():
+    s, p = build()
+    s.toggle(); s.toggle()
+    assert "implausible_rate" not in p["history"].records[0]
+
+
+def test_a_rate_driven_collapse_is_recorded_and_shows_the_flag():
+    from sayso.cli import format_record
+
+    doubled = "The courier is running late. We can wait. The courier is running late. We can wait."
+    once = "The courier is running late. We can wait."
+    s, p = build(audio_seconds=2.58, transcriber=FakeTranscriber(text=doubled),
+                 refiner=FakeRefiner(out=once))
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert rec["raw"] == doubled and p["injector"].texts == [once]
+    assert rec["loop_trimmed"] is True
+    assert rec["collapsed_implausible_rate"] is True
+    assert rec["implausible_rate"] is True  # measured on the raw text, before the collapse
+    assert "rate:implausible" in format_record(rec)
+
+
+def test_a_chant_at_a_plausible_rate_is_pasted_whole():
+    chant = "जय श्री राम जय श्री राम"
+    s, p = build(audio_seconds=2.0, transcriber=FakeTranscriber(text=chant),
+                 refiner=FakeRefiner(out=chant))
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert p["injector"].texts == [chant]
+    assert rec["loop_trimmed"] is False
+    assert "collapsed_implausible_rate" not in rec and "implausible_rate" not in rec
+
+
+class BusyRetryTranscriber:
+    """Stands in for a RemoteTranscriber that exposes last_busy_retry."""
+
+    name = "remote"
+    last_reason = ""
+
+    def __init__(self, retried):
+        # Starts False and is set inside transcribe(), like the real RemoteTranscriber, so a
+        # session that read the flag before the call would record False and fail.
+        self.retried, self.last_busy_retry = retried, False
+
+    def transcribe(self, audio, sr, language):
+        self.last_busy_retry = self.retried
+        return Transcript("hello there", "en", len(audio) / sr, "remote")
+
+    def warmup(self):
+        return 0.0
+
+
+def test_a_busy_retry_is_recorded_in_history_as_a_bool():
+    s, p = build(transcriber=BusyRetryTranscriber(True))
+    s.toggle(); s.toggle()
+    assert p["history"].records[0]["busy_retry"] is True
+
+
+def test_a_remote_dictation_without_a_retry_records_busy_retry_false():
+    s, p = build(transcriber=BusyRetryTranscriber(False))
+    s.toggle(); s.toggle()
+    assert p["history"].records[0]["busy_retry"] is False
+
+
+def test_a_transcriber_without_the_attribute_grows_no_busy_retry_field():
+    s, p = build()
+    s.toggle(); s.toggle()
+    assert "busy_retry" not in p["history"].records[0]
+
+
+def test_a_busy_retry_is_recorded_on_the_error_record_when_the_transcribe_raises():
+    """remote_fallback = false and the retry failed too: the transcribe raises, the dictation
+    is an error record, and it must still say a busy retry happened."""
+    class Raises(BusyRetryTranscriber):
+        def transcribe(self, audio, sr, language):
+            self.last_busy_retry = True
+            raise RuntimeError("HTTPError")
+
+    s, p = build(transcriber=Raises(True))
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert rec["status"] == "error" and rec["busy_retry"] is True
+    assert p["injector"].texts == []
+
+
+# ---- the wait-for-ready flag, and the confidence gate on a local fallback ----------------------
+
+class ReadyWaitTranscriber(BusyRetryTranscriber):
+    """Stands in for a RemoteTranscriber that exposes last_ready_wait."""
+
+    def __init__(self, waited):
+        super().__init__(False)
+        self.waited, self.last_ready_wait = waited, False
+
+    def transcribe(self, audio, sr, language):
+        self.last_ready_wait = self.waited
+        return super().transcribe(audio, sr, language)
+
+
+def test_a_ready_wait_is_recorded_in_history_as_a_bool_and_never_as_text():
+    s, p = build(transcriber=ReadyWaitTranscriber(True))
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert rec["ready_wait"] is True and rec["busy_retry"] is False
+
+
+def test_a_dictation_that_did_not_wait_records_ready_wait_false():
+    s, p = build(transcriber=ReadyWaitTranscriber(False))
+    s.toggle(); s.toggle()
+    assert p["history"].records[0]["ready_wait"] is False
+
+
+def test_a_transcriber_without_the_ready_wait_attribute_grows_no_such_field():
+    s, p = build()
+    s.toggle(); s.toggle()
+    assert "ready_wait" not in p["history"].records[0]
+
+
+def test_a_ready_wait_is_recorded_on_the_error_record_when_the_transcribe_raises():
+    class Raises(ReadyWaitTranscriber):
+        def transcribe(self, audio, sr, language):
+            self.last_ready_wait = True
+            raise RuntimeError("HTTPError")
+
+    s, p = build(transcriber=Raises(True))
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert rec["status"] == "error" and rec["ready_wait"] is True
+
+
+class FallbackTranscriber:
+    """Answers the way a RemoteTranscriber does when the server was down: under the fallback's
+    name, with the local model's score."""
+
+    name = "remote"
+
+    def __init__(self, avg_logprob, text="गलत सा कुछ text", backend="whisper(fallback)"):
+        self.avg_logprob, self.text, self.backend = avg_logprob, text, backend
+        self.last_reason = "remote_error:503"
+
+    def transcribe(self, audio, sr, language):
+        return Transcript(self.text, "hi", len(audio) / sr, self.backend,
+                          avg_logprob=self.avg_logprob, no_speech_prob=0.1)
+
+    def warmup(self):
+        return 0.0
+
+
+def test_an_unreliable_local_fallback_is_saved_but_not_pasted():
+    """A known failure shape: avg_logprob about -1.5 on a long clip, pasted as nonsense."""
+    refiner = FakeRefiner()
+    s, p = build(transcriber=FallbackTranscriber(-1.51), refiner=refiner)
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert p["injector"].texts == []
+    assert rec["status"] == "low_confidence" and rec["injected"] is False
+    assert rec["raw"] == "गलत सा कुछ text"               # kept for the user, in history only
+    assert rec["avg_logprob"] == -1.51
+    assert rec["stt_backend"] == "whisper(fallback)"
+    assert rec["stt_fallback_reason"] == "remote_error:503"
+    assert "refined" not in rec and refiner.modes == []   # nothing polished, nothing pasted
+    assert p["sounds"].events[-1] == "error"
+
+
+def test_a_good_local_fallback_is_still_pasted():
+    s, p = build(transcriber=FallbackTranscriber(-0.62, text="um hello there"))
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert p["injector"].texts == ["Hello there."]
+    assert rec["status"] == "ok" and rec["injected"] is True
+    assert rec["stt_backend"] == "whisper(fallback)"
+
+
+def test_a_fallback_exactly_at_the_threshold_is_pasted():
+    s, p = build(transcriber=FallbackTranscriber(-1.0, text="um hello there"))
+    s.toggle(); s.toggle()
+    assert p["history"].records[0]["status"] == "ok"
+
+
+def test_a_fallback_with_no_score_is_not_gated():
+    s, p = build(transcriber=FallbackTranscriber(None, text="um hello there"))
+    s.toggle(); s.toggle()
+    assert p["history"].records[0]["status"] == "ok" and p["injector"].texts == ["Hello there."]
+
+
+def test_the_threshold_is_configurable_and_can_be_switched_off():
+    off = load_config(None, {"stt.fallback_min_avg_logprob": -100.0})
+    s, p = build(cfg=off, transcriber=FallbackTranscriber(-2.8, text="um hello there"))
+    s.toggle(); s.toggle()
+    assert p["history"].records[0]["status"] == "ok"
+    strict = load_config(None, {"stt.fallback_min_avg_logprob": -0.5})
+    s, p = build(cfg=strict, transcriber=FallbackTranscriber(-0.6, text="um hello there"))
+    s.toggle(); s.toggle()
+    assert p["history"].records[0]["status"] == "low_confidence"
+
+
+def test_a_low_score_from_the_server_or_a_local_only_backend_is_never_gated():
+    """Only the fallback of a remote backend is gated: a remote answer is the server's, and a
+    Mac that is local-only has nothing better to paste than its own decode."""
+    for backend in ("remote", "fake-stt"):
+        s, p = build(transcriber=FallbackTranscriber(-2.0, text="um hello there", backend=backend))
+        s.toggle(); s.toggle()
+        assert p["history"].records[0]["status"] == "ok", backend
+
+
+def test_the_low_confidence_record_never_puts_the_text_in_the_terminal_line():
+    s, p = build(transcriber=FallbackTranscriber(-1.51, text="secret words"))
+    s.toggle(); s.toggle()
+    from sayso import cli
+    line = cli.format_record(p["history"].records[0])
+    assert "secret" not in line
+    assert line == ("[low_confidence] server unavailable and the local guess looked unreliable; "
+                    "not pasted, saved to history")
+
+
+def test_a_low_confidence_record_says_whether_history_kept_it():
+    s, p = build(transcriber=FallbackTranscriber(-1.51))
+    s.toggle(); s.toggle()
+    assert p["history"].records[0]["history_saved"] is True      # FakeHistory has no switch
+
+    class OffHistory(FakeHistory):
+        enabled = False
+
+    s, p = build(transcriber=FallbackTranscriber(-1.51), history=OffHistory())
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert rec["status"] == "low_confidence" and rec["history_saved"] is False
+    from sayso import cli
+    assert "discarded" in cli.format_record(rec) and "saved" not in cli.format_record(rec)
+
+
+def test_the_real_local_only_shape_is_never_gated():
+    """What a Mac with stt.backend = "whisper" actually produces: the transcriber's name and the
+    transcript's backend are both "whisper", whatever the score."""
+    s, p = build(transcriber=FallbackTranscriber(-2.0, text="um hello there", backend="whisper"))
+    s.transcriber.name = "whisper"
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert rec["status"] == "ok" and rec["injected"] is True
+    assert rec["stt_backend"] == "whisper" and "stt_fallback_reason" not in rec
+
+
+# ---- the warning before the recording cap ------------------------------------------------------
+
+def test_cap_warning_plays_the_cue_and_prints_one_stderr_line(capsys):
+    s, p = build()
+    s.start_recording()
+    s._cap_warning()
+    assert p["sounds"].events == ["start", "warn"]
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert out.err.strip() == "recording stops at 120s, 10s left"
+
+
+def test_cap_warning_is_wired_to_the_recorder_and_is_silent_when_not_recording(capsys):
+    s, p = build()
+    assert p["recorder"].on_warn == s._cap_warning
+    s._cap_warning()  # IDLE: the recording already ended
+    assert p["sounds"].events == [] and capsys.readouterr().err == ""

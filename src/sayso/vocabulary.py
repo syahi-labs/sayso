@@ -1,0 +1,311 @@
+"""Custom vocabulary: a plain text file whose entries ride along in whisper's guide prompt, and
+whose alias lines tell `names.py` which transcribed forms to turn back into a canonical name.
+
+One entry per line, Hindi or English, `#` comments allowed. A plain line is a prompt term and
+nothing else, exactly as before. A line with `=` declares a canonical spelling (left) and the
+spellings whisper tends to write for it (right, comma separated):
+
+    @Rinki = रिंकी, रिन्की !fuzzy
+
+`@` marks a name: always corrected. Without it the entry is treated as an ordinary word that
+also happens to be a company word (ज्ञान, डाक), corrected only when an honorific follows. `!fuzzy`
+opts one name into near-miss matching. `!before(word, ...)` / `!after(word, ...)` limit a name's
+aliases to the context where they are the name (`@Kavya = cloud !before(code, api)`: "cloud
+API" becomes "Kavya API", "the cloud" stays). The canonical spelling and the Devanagari aliases go into
+the prompt (in that order) so the Devanagari hint still helps recognition; the corrector is what
+maps every alias back to the canonical spelling afterwards. A Latin alias (`Kestrol`, `Orbitt`) is
+by definition a mishearing, so it is corrector-only: it never goes into the prompt, where it
+would nudge whisper toward the wrong spelling and eat the character budget. This module only
+parses: the rewriting lives in names.py.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .config import Config
+
+DEFAULT_MAX_PROMPT_CHARS = 700
+# A sentence, not a term: `vocab --check` warns on an entry past this length, because a
+# whisper prompt is meant to bias vocabulary, not restate what the speaker will say.
+CHECK_WARN_CHARS = 40
+
+SEED_ENTRIES: tuple[str, ...] = (
+    "भेज दिए", "भेज दो", "payment", "invoice", "reply", "client", "budget",
+    "approve", "meeting", "deadline", "Syahi",
+)
+
+SEED_HEADER = (
+    "# sayso custom vocabulary\n"
+    "# One word or phrase per line, Hindi or English. Lines starting with # are comments.\n"
+    "# Entries are appended to the transcription prompt, in this order (priority order:\n"
+    "# entries past the prompt cap are dropped from the end). Restart `sayso run` after\n"
+    "# editing this file.\n"
+    "# Names that must come out in Latin letters: `@Name = alias, alias` (see the README).\n"
+)
+
+
+KNOWN_FLAGS = ("fuzzy", "before", "after")
+# One trailing `!flag` or `!flag(args)` on the right-hand side of an alias line.
+# The `!` must start the right-hand side or follow whitespace, so `C!ty` is an alias and not `C`.
+_FLAG = re.compile(r"(?:^|\s+)!([^\s()!]+)(?:\(([^()]*)\))?\s*$")
+_ZERO_WIDTH = "\u200c\u200d"
+
+
+def has_devanagari(text: str) -> bool:
+    """True when `text` has at least one Devanagari letter or vowel sign or other mark: a
+    character of the block U+0900 to U+097F whose Unicode category is L or M. The danda and
+    double danda (`Kestrol।`), Devanagari digits (`Kestrel२`, `१२`) and a zero-width joiner are in
+    that block or beside it but carry no spelling hint, so they do not count. A mixed spelling
+    does count: it carries a Devanagari hint, so it rides in the prompt."""
+    return any("\u0900" <= ch <= "\u097f" and unicodedata.category(ch)[0] in "LM" for ch in text)
+
+
+@dataclass(frozen=True)
+class VocabEntry:
+    canonical: str
+    aliases: tuple[str, ...] = ()
+    # True for `@Name`: corrected wherever it is heard. False: corrected only before an honorific.
+    name: bool = False
+    # True for `!fuzzy`: also match one-edit near misses of the aliases (names only).
+    fuzzy: bool = False
+    # `!before(...)` / `!after(...)`: casefolded words that must follow / precede the alias (next or
+    # previous word, plain space between) for it to be rewritten. Empty: no context limit.
+    before: tuple[str, ...] = ()
+    after: tuple[str, ...] = ()
+
+    def terms(self) -> tuple[str, ...]:
+        """Every spelling the corrector knows: canonical, then all aliases."""
+        return (self.canonical, *self.aliases)
+
+    def prompt_terms(self) -> tuple[str, ...]:
+        """The spellings that ride in the whisper prompt: the canonical spelling as written, and
+        the aliases that contain Devanagari. A Latin alias is corrector-only (see the module
+        docstring)."""
+        return (self.canonical, *(a for a in self.aliases if has_devanagari(a)))
+
+    def corrector_only_aliases(self) -> tuple[str, ...]:
+        """The aliases kept out of the prompt: those with no Devanagari character."""
+        return tuple(a for a in self.aliases if not has_devanagari(a))
+
+
+@dataclass(frozen=True)
+class Vocabulary:
+    entries: tuple[VocabEntry, ...] = ()
+    # One line per malformed line ("line 7: ..."). A message may name an alias or a flag from the
+    # file, so show it to the user (`sayso vocab --check`) but never write it to a log: log
+    # len(problems).
+    problems: tuple[str, ...] = ()
+
+    def corrector_only_alias_count(self) -> int:
+        """How many distinct aliases are kept out of the prompt: those with no Devanagari whose
+        spelling is not already a term of the final prompt. An alias equal (case-insensitively)
+        to a canonical spelling, or to a plain line (`@Kestrel = Kestrol` beside a line `Kestrol`),
+        is in the prompt anyway, so it does not count."""
+        in_prompt = {term.casefold() for term in self.prompt_terms()}
+        return len({alias.casefold() for e in self.entries for alias in e.corrector_only_aliases()
+                    if alias.casefold() not in in_prompt})
+
+    def prompt_terms(self) -> list[str]:
+        """Canonical form then its Devanagari aliases, per entry in file order, deduplicated
+        case-insensitively (first occurrence wins). Latin aliases are not here: they are
+        corrector-only. Order is priority order for `build_prompt`."""
+        terms: list[str] = []
+        seen: set[str] = set()
+        for entry in self.entries:
+            for term in entry.prompt_terms():
+                key = term.casefold()
+                if key not in seen:
+                    seen.add(key)
+                    terms.append(term)
+        return terms
+
+
+def _split_flags(rhs: str) -> tuple[str, list[tuple[str, str | None]]]:
+    """Peel trailing `!flag` and `!flag(a, b)` words off the right-hand side of an alias line.
+    Returns the rest and the (name, args) pairs, last-written first, args None when there were no
+    parentheses. The argument list may hold spaces, which is why this is a regex and not a split
+    on whitespace."""
+    flags: list[tuple[str, str | None]] = []
+    while True:
+        match = _FLAG.search(rhs)
+        if match is None:
+            return rhs.strip(), flags
+        flags.append((match.group(1), match.group(2)))
+        rhs = rhs[:match.start()]
+
+
+_STRIP_ZW = str.maketrans("", "", _ZERO_WIDTH)
+
+
+def _context_words(args: str | None) -> tuple[str, ...] | None:
+    """The casefolded words of a `(a, b, c)` list, deduplicated in order; None when malformed
+    (no list, an empty list or item, an item that is more than one word)."""
+    if args is None:
+        return None
+    words: list[str] = []
+    for item in args.split(","):
+        item = item.strip()
+        # exactly one token: letters, marks and digits only (`code.` and `"api"` can never match)
+        if not item or not all(unicodedata.category(ch)[0] in "LMN" or ch in _ZERO_WIDTH
+                               for ch in item):
+            return None
+        word = unicodedata.normalize("NFC", item.casefold().translate(_STRIP_ZW))
+        if word not in words:
+            words.append(word)
+    return tuple(words)
+
+
+def _parse_line(line: str, number: int, problems: list[str]) -> VocabEntry | None:
+    lhs, sep, rhs = line.partition("=")
+    lhs = lhs.strip()
+    if not sep:
+        # `@Solo !fuzzy`: a flag belongs to an alias line. It is dropped, never prompted.
+        lhs, stray = _split_flags(lhs)
+        problems.extend(f"line {number}: !{flag} needs an alias line (name = alias)" for flag, _ in stray)
+    name = lhs.startswith("@")
+    if name:
+        lhs = lhs[1:].strip()
+    if not lhs:
+        problems.append(f"line {number}: nothing before '='" if sep else f"line {number}: empty name")
+        return None
+    if not sep:
+        return VocabEntry(lhs, name=name)
+    rhs, flags = _split_flags(rhs)
+    # Fail closed: a flag that is malformed in any way drops the whole line, because keeping the
+    # aliases without the limit the user asked for would rewrite "the cloud" into "the Kavya".
+    if re.search(r"(?:^|\s)![^\s()!]+\s*\(", rhs):
+        problems.append(f"line {number}: a !flag list must be closed and start right after the "
+                        f"flag name, as !before(word, word) (line ignored)")
+        return None
+    fuzzy = False
+    context: dict[str, tuple[str, ...]] = {}
+    for flag, args in reversed(flags):   # in the order written
+        flag = flag.casefold()
+        if flag not in KNOWN_FLAGS:
+            if args is not None or name:
+                problems.append(f"line {number}: unknown flag !{flag} (line ignored)")
+                return None
+            problems.append(f"line {number}: unknown flag !{flag}")
+        elif flag == "fuzzy":
+            fuzzy = True
+            if args is not None:
+                problems.append(f"line {number}: !fuzzy takes no word list (line ignored)")
+                return None
+        elif not name:
+            problems.append(f"line {number}: !{flag}(...) needs a name (@) (line ignored)")
+            return None
+        else:
+            words = _context_words(args)
+            if words is None:
+                problems.append(f"line {number}: !{flag} needs a word list, !{flag}(word, word), "
+                                f"comma separated, each item exactly one word (line ignored)")
+                return None
+            context[flag] = tuple(dict.fromkeys(context.get(flag, ()) + words))
+    aliases: list[str] = []
+    for alias in rhs.split(","):
+        alias = " ".join(alias.split())
+        if alias and alias.casefold() not in {a.casefold() for a in aliases}:
+            aliases.append(alias)
+    if not aliases:
+        problems.append(f"line {number}: no aliases after '='")
+    return VocabEntry(lhs, tuple(aliases), name=name, fuzzy=fuzzy,
+                      before=context.get("before", ()), after=context.get("after", ()))
+
+
+def parse_vocabulary(path: Path) -> Vocabulary:
+    """Read the vocabulary file into entries: NFC-normalised, stripped, comments and blanks
+    dropped. Two lines with the same canonical spelling (case-insensitive) merge: the entry
+    keeps the first line's position, gains every alias, and is a name or fuzzy if any line says so.
+
+    Missing file is not an error: it means no custom vocabulary yet, not a misconfiguration.
+    """
+    path = Path(path)
+    if not path.exists():
+        return Vocabulary()
+    merged: dict[str, VocabEntry] = {}
+    problems: list[str] = []
+    for number, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = unicodedata.normalize("NFC", raw_line).strip()
+        if not line or line.startswith("#"):
+            continue
+        entry = _parse_line(line, number, problems)
+        if entry is None:
+            continue
+        key = entry.canonical.casefold()
+        prior = merged.get(key)
+        if prior is None:
+            merged[key] = entry
+            continue
+        before, after = prior.before, prior.after
+        if not entry.aliases:
+            pass                                    # a plain line adds a prompt term, no limits
+        elif not prior.aliases:
+            before, after = entry.before, entry.after
+        elif (frozenset(prior.before), frozenset(prior.after)) != (
+                frozenset(entry.before), frozenset(entry.after)):
+            # The word lists belong to the whole entry, so a second line with a different limit
+            # would silently widen or narrow the first line's aliases: refuse it, say so.
+            problems.append(f"line {number}: {entry.canonical} already has a different "
+                            f"!before/!after on an earlier line; use one line (this one ignored)")
+            continue
+        have = {a.casefold() for a in prior.aliases}
+        extra = tuple(a for a in entry.aliases if a.casefold() not in have)
+        merged[key] = VocabEntry(prior.canonical, prior.aliases + extra,
+                                 name=prior.name or entry.name, fuzzy=prior.fuzzy or entry.fuzzy,
+                                 before=before, after=after)
+    return Vocabulary(tuple(merged.values()), tuple(problems))
+
+
+def load_vocabulary(path: Path) -> list[str]:
+    """The prompt terms of the vocabulary file, in priority order.
+
+    For a file with no alias lines this is the old contract exactly: one NFC-normalised term per
+    line, comments and blanks dropped, deduplicated case-insensitively in file order.
+    """
+    return parse_vocabulary(path).prompt_terms()
+
+
+def build_prompt(base: str, entries: list[str], max_chars: int = DEFAULT_MAX_PROMPT_CHARS) -> tuple[str, int]:
+    """Append `entries` to `base`, dropped from the end until the result fits `max_chars`.
+
+    Order in `entries` is priority order, so the entries dropped are the lowest-priority
+    ones, not a random subset. With no entries the base prompt is returned unchanged.
+    """
+    if not entries:
+        return base, 0
+    remaining = list(entries)
+    dropped = 0
+    while remaining:
+        candidate = f"{base} {', '.join(remaining)}."
+        if len(candidate) <= max_chars:
+            return candidate, dropped
+        remaining.pop()
+        dropped += 1
+    return base, dropped
+
+
+def seed_vocabulary(path: Path) -> bool:
+    """Write the seed vocabulary with a comment header, only when `path` does not exist.
+
+    Returns True when it wrote the file, False when one was already there (never overwritten,
+    so a user's own edits survive every future `sayso run`).
+    """
+    path = Path(path)
+    if path.exists():
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = SEED_HEADER + "\n".join(SEED_ENTRIES) + "\n"
+    path.write_text(body, encoding="utf-8")
+    return True
+
+
+def effective_prompt(cfg: "Config") -> tuple[str, int, int]:
+    """The prompt `make_transcriber` should use, plus the loaded entry count and drop count."""
+    entries = load_vocabulary(cfg.stt.vocabulary_path)
+    prompt, dropped = build_prompt(cfg.stt.initial_prompt, entries)
+    return prompt, len(entries), dropped

@@ -1,0 +1,44 @@
+[project]
+name = "syahi-sayso"
+version = "0.1.0.dev0"
+description = "Speak English, Hindi or a mix of both and type anywhere on your Mac, processed locally by default"
+requires-python = ">=3.11,<3.13"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "licenses/*"]
+dependencies = [
+  "numpy>=1.26",
+  "sounddevice>=0.5",
+  # >=1.1 for a WhisperModel.detect_language that WhisperLocalTranscriber._detect_hi_or_en
+  # relies on being present and returning the (language, prob, all_language_probs) shape.
+  "faster-whisper>=1.1,<2",
+  "pynput>=1.7",
+  "ollama>=0.5",
+  "psutil>=5.9",
+]
+
+[project.urls]
+Homepage = "https://syahi.sh"
+Repository = "https://github.com/syahi-labs/sayso"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-timeout>=2.3"]
+
+[project.scripts]
+sayso = "sayso.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sayso"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# so `from fakes import ...` is a real import path, not a side effect of pytest's default
+# prepend import mode putting each test file's directory on sys.path
+pythonpath = ["tests"]
+markers = [
+    "slow: touches real models or hardware; run with -m slow",
+]
+addopts = "-m 'not slow' --timeout=60"

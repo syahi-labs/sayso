@@ -1,0 +1,96 @@
+# Syahi Sayso
+
+Speak in English, Hindi or a mix of both, and type anywhere on your Mac. Everything runs locally by default.
+
+Hold a key, speak, and the text appears at your cursor. Hindi comes out in Devanagari. English stays in Latin letters. By default your voice never leaves your Mac.
+
+Status: early beta, version 0.1.0.dev0. Install from source for now.
+
+## What it does
+
+- Works in any app. Sayso pastes the text where your cursor is.
+- Handles Hinglish. A sentence that mixes Hindi and English keeps each word in its own script.
+- Runs on your Mac by default. Speech is turned into text on your machine with an open speech model. No account, no key, no server.
+- Guards against bad output. Sayso catches a sentence the speech model said twice, a stock phrase it made up over silence, and a clean-up step that would drop, add or reorder words. When a guard trips, you get the plain transcript, not a made-up one.
+- Keeps your own spellings. A short vocabulary file teaches it names and terms, and can make a name always come out in Latin letters.
+
+## Install from source
+
+You need a Mac, Python 3.11 or 3.12, and [uv](https://docs.astral.sh/uv/).
+
+    git clone https://github.com/syahi-labs/sayso.git
+    cd sayso
+    uv sync
+    uv run sayso doctor      # checks permissions and models, and prints a fix for anything missing
+    uv run sayso run
+
+Open System Settings > Privacy & Security. Under Microphone, Accessibility and Input Monitoring, add the terminal app you run Sayso from. Then restart that terminal app.
+
+The first run downloads the speech model from Hugging Face. After that, dictation works with the network off.
+
+The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-licensed FFmpeg codecs. Sayso never calls PyAV for decoding, and the Sayso.dmg app will not include it.
+
+## Use it
+
+| Gesture | What happens |
+| --- | --- |
+| Hold Fn (the Globe key) | Records while you hold. Lets go, and the text is pasted. |
+| Tap Fn | Starts a hands-free recording. Tap again to stop and paste. |
+| Esc | Cancels the recording. The audio is thrown away. |
+
+On a keyboard without Fn, use the right Option key the same way.
+
+If the Globe key also opens the emoji picker, go to System Settings > Keyboard and set "Press Globe key to" to "Do Nothing".
+
+Other commands:
+
+    uv run sayso last                            # copy your last dictation to the clipboard
+    uv run sayso once --file clip.wav --print    # transcribe a file, no microphone, no paste
+    uv run sayso vocab                           # show your vocabulary and the prompt built from it
+    uv run sayso wipe                            # delete your history and recordings
+    uv run sayso run --no-history                # write nothing to disk this session
+
+Settings live in `~/.config/sayso/config.toml`. Every key and its default is in `src/sayso/config.py`. Override one key for a single run with `--set`, for example `--set hotkey.mode=hold`.
+
+## Backends
+
+Sayso has two ways to turn speech into text.
+
+- **Local (the default).** `stt.backend = "whisper"`. Your audio stays on this Mac.
+- **Syahi API.** `stt.backend = "remote"`. Audio goes to a server you name in `stt.remote_url`. Sayso ships with no server address built in. If you choose this backend and leave the address empty, Sayso refuses to start and tells you why. The Syahi API is invite-only for now.
+
+Clean-up of the text is off by default (`refine.backend = "none"`). A built-in basic clean-up tier is planned. If you run [Ollama](https://ollama.com) yourself, you can set `refine.backend = "ollama"` and pick a model with `refine.model`.
+
+## Custom vocabulary
+
+`~/.config/sayso/vocabulary.txt` holds one word or phrase per line. These words are added to the speech model's prompt, so it spells them the way you do. Lines starting with `#` are comments.
+
+To make a name always come out in Latin letters, even inside a Hindi sentence, use an alias line:
+
+    @Meera Iyer = मीरा अय्यर, मीरा आयर
+    @Kavya Labs = काव्य लैब्स !fuzzy
+
+`!fuzzy` also accepts a spelling one edit away. `!before(word)` and `!after(word)` limit an alias to a context. Run `uv run sayso vocab --check` to see problems in the file. Sayso ships with no built-in list of people or companies. The list is yours.
+
+## Privacy
+
+Short version. The full text is in [PRIVACY.md](PRIVACY.md).
+
+- In local mode, your audio stays on this Mac.
+- No analytics, no crash reports, no update check.
+- `~/.local/share/sayso/history.jsonl` holds your dictated text, with file mode 0600. Turn it off with `history.enabled = false`. Wipe it with `sayso wipe`.
+- Recordings are kept for 3 days and history for 90 days on a new config. Change `recordings_days` and `history_days`, or set `keep_audio_days = 0` to save no audio.
+- `sayso doctor` prints a `privacy` line that names every machine your dictation can be sent to.
+
+## Development
+
+    uv sync
+    HOME=$(mktemp -d) uv run pytest -q
+    uv run python scripts/check_emdash.py
+    uv run python scripts/check_private.py
+
+Always run the tests with `HOME` pointing at a temp folder, so they never touch your real settings or history. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Licence
+
+Apache License 2.0. See [LICENSE](LICENSE), [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

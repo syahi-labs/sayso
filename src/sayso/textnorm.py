@@ -1,0 +1,122 @@
+"""Pure text post-processing applied after the refiner (or after STT when refine=none)."""
+import re
+
+_EM_DASH = "—"  # em-dash U+2014; en-dash U+2013 is deliberately left alone
+_WRAPPING = [('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’")]
+_QUOTE_CHARS = set("\"'“”‘’")
+_SPACE_BEFORE_PUNCT = re.compile(r"[ \t]+([।,.!?;:])")
+_EM_DASH_WITH_SPACES = re.compile(rf"[ \t]*{_EM_DASH}[ \t]*")
+_HSPACE = re.compile(r"[ \t]+")
+
+# Characters a "?"/"!" may be followed by before a stray danda: more "?"/"!", closing quotes
+# and closing brackets, as in `He said "ok?"।` or `(ok?)।`.
+_DANDA_LOOKAHEAD_SKIP = set("?!") | _QUOTE_CHARS | set(")]}")
+
+_ASCII_LETTER = re.compile(r"[A-Za-z]")
+_DEVANAGARI_LETTER = re.compile(r"[ऀ-ॿ]")
+
+# A trailing "." on one of these does not end a sentence, so it never triggers the
+# sentence-ender swap in the middle of an abbreviation.
+_ABBREVIATIONS = {
+    "e.g.", "i.e.", "etc.", "mr.", "mrs.", "ms.", "dr.", "vs.",
+    "no.", "approx.", "fig.", "vol.", "jr.", "sr.", "st.",
+}
+
+
+def _strip_wrapping_quotes(text: str) -> str:
+    if len(text) < 2:
+        return text
+    for left, right in _WRAPPING:
+        if text.startswith(left) and text.endswith(right):
+            inner = text[1:-1]
+            if _QUOTE_CHARS & set(inner):
+                return text  # a quote inside means the wrapping pair is part of the content
+            return inner.strip()
+    return text
+
+
+def _is_abbreviation_dot(text: str, index: int) -> bool:
+    """True when the "." at `index` closes an abbreviation like "e.g." rather than a sentence."""
+    start = index
+    while start > 0 and not text[start - 1].isspace():
+        start -= 1
+    return text[start:index + 1].lower() in _ABBREVIATIONS
+
+
+def _last_letter_token_scripts(sentence_text: str) -> tuple[bool, bool]:
+    """(has_latin, has_devanagari) for the last whitespace token of `sentence_text` that
+    contains a letter in either script, ignoring trailing punctuation and quotes. Tokens
+    with no letter at all (pure punctuation, numbers) are skipped when scanning backward.
+    Returns (False, False) when no token in the sentence contains a letter.
+    """
+    for token in reversed(sentence_text.split()):
+        has_latin = bool(_ASCII_LETTER.search(token))
+        has_devanagari = bool(_DEVANAGARI_LETTER.search(token))
+        if has_latin or has_devanagari:
+            return has_latin, has_devanagari
+    return False, False
+
+
+def fix_sentence_enders(text: str) -> str:
+    """Make a sentence's closing "।" or "." follow the script of that sentence's last word.
+
+    A sentence whose last word is Latin-script should end in ".", and one whose last word is
+    Devanagari should end in "।". The refiner is asked to do this but does not always obey,
+    so it is enforced here as a deterministic pass. "?" and "!" end a sentence too but are
+    script-neutral and never rewritten; a "." inside a number (`3.5`) or an abbreviation
+    (`e.g.`) is not a sentence end at all. A last word that mixes both scripts, and a sentence
+    with no letters in either script, are left unchanged.
+
+    A stray Devanagari danda that follows a Latin "?" or "!" (possibly with spaces before the
+    punctuation) is dropped: the Latin punctuation already closes the sentence and the danda was
+    never appropriate for a Latin-ending sentence. This only applies when the last letter token
+    of the sentence is Latin-script; a Devanagari-ending sentence keeps its danda.
+    """
+    chars = list(text)
+    n = len(text)
+    sentence_start = 0
+    i = 0
+    while i < n:
+        char = text[i]
+        if char in "।?!":
+            if char == "।":
+                has_latin, has_devanagari = _last_letter_token_scripts(text[sentence_start:i])
+                if has_latin and not has_devanagari:
+                    chars[i] = "."
+                    # "done।।" is one sentence end: the rest of the run goes in the same pass.
+                    j = i + 1
+                    while j < n and text[j] == "।":
+                        chars[j] = ""
+                        j += 1
+            if char in "?!":
+                # Drop every trailing danda when the sentence's last word is Latin-script.
+                has_latin, has_devanagari = _last_letter_token_scripts(text[sentence_start:i])
+                if has_latin and not has_devanagari:
+                    # Look ahead over "?"/"!" repetitions and closing quotes or brackets.
+                    j = i + 1
+                    while j < n and text[j] in _DANDA_LOOKAHEAD_SKIP:
+                        j += 1
+                    while j < n and text[j] == "।":
+                        chars[j] = ""
+                        j += 1
+            sentence_start = i + 1
+        elif char == ".":
+            is_boundary = i + 1 == n or text[i + 1].isspace()
+            if is_boundary and not _is_abbreviation_dot(text, i):
+                has_latin, has_devanagari = _last_letter_token_scripts(text[sentence_start:i])
+                if has_devanagari and not has_latin:
+                    chars[i] = "।"
+                sentence_start = i + 1
+        i += 1
+    return "".join(chars)
+
+
+def normalize(text: str) -> str:
+    out = _strip_wrapping_quotes(text.strip())
+    out = _EM_DASH_WITH_SPACES.sub(", ", out)
+    out = "\n".join(_HSPACE.sub(" ", line).strip() for line in out.split("\n"))
+    out = _SPACE_BEFORE_PUNCT.sub(r"\1", out)
+    out = fix_sentence_enders(out)
+    # Dropping a trailing danda can leave the whole text wrapped in quotes ('"ok?"' + danda);
+    # strip them again here so one pass is final and normalize stays idempotent.
+    return _strip_wrapping_quotes(out.strip()).strip()

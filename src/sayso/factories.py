@@ -1,0 +1,61 @@
+"""Build the transcriber and the refiner from config. Kept apart from cli.py so a host application
+built on this engine can import them: cli pulls in hotkey, which imports pynput, which needs a display."""
+from __future__ import annotations
+
+from .config import Config
+from .vocabulary import effective_prompt
+
+
+def make_local_transcriber(cfg: Config, prompt: str | None = None):
+    from .stt.whisper_local import WhisperLocalTranscriber, make_weights_model_factory
+
+    if prompt is None:
+        prompt, _, _ = effective_prompt(cfg)
+    # Empty whisper_weights passes no factory at all, so the stock call is exactly as before.
+    extra = ({"model_factory": make_weights_model_factory(cfg.stt.whisper_weights)}
+             if cfg.stt.whisper_weights else {})
+    return WhisperLocalTranscriber(cfg.stt.whisper_model, cfg.stt.compute_type,
+                                   prompt, cfg.stt.beam_size, device=cfg.stt.device,
+                                   chunk_language=cfg.stt.chunk_language, **extra)
+
+
+def make_transcriber(cfg: Config):
+    # Computed once so the local and remote paths (and a remote's local fallback) all see
+    # the same prompt from the same read of vocabulary.txt.
+    prompt, _, _ = effective_prompt(cfg)
+    if cfg.stt.backend == "whisper":
+        return make_local_transcriber(cfg, prompt)
+    if cfg.stt.backend == "remote":
+        from .stt.remote import RemoteTranscriber
+
+        # Constructed, not loaded: WhisperLocalTranscriber builds its model on first
+        # transcribe, so an idle fallback costs nothing.
+        fallback = make_local_transcriber(cfg, prompt) if cfg.stt.remote_fallback else None
+        return RemoteTranscriber(cfg.stt.remote_url, cfg.stt.remote_timeout_s,
+                                 prompt, cfg.stt.beam_size, fallback=fallback,
+                                 model=cfg.stt.remote_model, mode=cfg.refine.mode,
+                                 refine=cfg.refine.backend != "none",
+                                 timeout_per_audio_s=cfg.stt.remote_timeout_per_audio_s,
+                                 timeout_max_s=cfg.stt.remote_timeout_max_s,
+                                 ready_wait_s=cfg.stt.remote_ready_wait_s,
+                                 gpu_restart_wait_s=cfg.stt.remote_gpu_restart_wait_s)
+    raise ValueError(f"unknown stt backend: {cfg.stt.backend!r} (expected 'whisper' or 'remote')")
+
+
+def make_refiner(cfg: Config):
+    if cfg.refine.backend == "none":
+        from .refine.none import NoneRefiner
+
+        return NoneRefiner()
+    if cfg.refine.backend == "ollama":
+        from .refine.ollama_refiner import OllamaRefiner
+
+        return OllamaRefiner(cfg.refine.model, cfg.refine.host, cfg.refine.timeout_s,
+                             cfg.refine.keep_alive,
+                             yield_to_gpu_work=cfg.refine.yield_to_gpu_work,
+                             yield_min_free_margin_gb=cfg.refine.yield_min_free_margin_gb,
+                             refiner_vram_gb_default=cfg.refine.refiner_vram_gb_default,
+                             ollama_num_parallel=cfg.refine.ollama_num_parallel,
+                             num_ctx=cfg.refine.num_ctx,
+                             strict_word_guard=cfg.refine.strict_word_guard)
+    raise ValueError(f"unknown refine backend: {cfg.refine.backend}")

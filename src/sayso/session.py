@@ -1,0 +1,583 @@
+"""The state machine. Owns no hardware; everything is injected so it runs in tests without a mic.
+
+Public methods never raise: the caller is the pynput listener thread, and an exception there
+kills the hotkey silently. Every method body runs under _guarded."""
+from __future__ import annotations
+
+import sys
+import threading
+import time
+import traceback
+from typing import Callable
+
+import numpy as np
+
+from .config import Config
+from .names import NameCorrector
+from .pipeline import finalize
+from .recorder import MIC_STALL_HINT
+from .stt.remote import FALLBACK_NAME
+from .textnorm import normalize
+from .textstats import implausible_rate
+
+IDLE, RECORDING, PROCESSING = "IDLE", "RECORDING", "PROCESSING"
+
+__all__ = ["IDLE", "MIC_STALL_HINT", "PROCESSING", "RECORDING", "Session"]
+
+# How long a stream has to have been open before delivering nothing counts as broken rather
+# than as a press too quick to catch anything.
+MIN_MIC_OPEN_SECONDS = 0.5
+
+# How long arming may take to produce its first block before the press is called a dead mic.
+# The stream is already open and running by then, so this is a grace period for one buffer,
+# not for a device to spin up.
+MIC_READY_SECONDS = 1.0
+
+# The post-release buffer is waited out in slices this long, so an Esc during the buffer is
+# acted on within 25 ms instead of at the end of it.
+POST_RELEASE_SLICE_S = 0.025
+
+
+def _thread_runner(fn: Callable[[], None]) -> None:
+    threading.Thread(target=fn, name="sayso-pipeline", daemon=True).start()
+
+
+class Session:
+    def __init__(self, cfg: Config, recorder, transcriber, refiner, injector, history, sounds,
+                 run_async: Callable[[Callable[[], None]], None] | None = None,
+                 clock: Callable[[], float] = time.perf_counter,
+                 on_record: Callable[[dict], None] | None = None,
+                 on_idle: Callable[[], None] | None = None,
+                 sleep: Callable[[float], None] = time.sleep,
+                 names: NameCorrector | None = None) -> None:
+        self.cfg = cfg
+        # Corrects known names in the text this session pastes: its own finalize (local STT, or
+        # the local fallback when the remote server was down) and a server-finalized text too,
+        # since the server's vocabulary file can differ from this one.
+        self.names = names
+        self.recorder, self.transcriber, self.refiner = recorder, transcriber, refiner
+        self.injector, self.history, self.sounds = injector, history, sounds
+        self.run_async = run_async or _thread_runner
+        self.clock = clock
+        self.sleep = sleep
+        self.on_record = on_record
+        # Called once the worker has put the session back to IDLE. The auto hotkey binding uses
+        # it to replay a press that arrived while we were PROCESSING; it hands the work to its
+        # dispatcher, so nothing of the binding's runs on the pipeline thread.
+        self.on_idle = on_idle
+        self.state = IDLE
+        # Set once, by close(), and never cleared: a dictation still in flight when the
+        # process is shutting down must not START pasting. Checked right before process_audio
+        # would otherwise call the injector, so a Ctrl+C landing mid-dictation cannot land its
+        # text in whatever the user's terminal focus happens to be (a shell prompt among them,
+        # where multi-line text can execute rather than merely appear). The exact rule, and the
+        # reason for _inject_lock below: a paste already in progress when close() is called
+        # completes (inject() itself may not be interruptible, and cutting it off partway could
+        # be worse than letting it finish); nothing new starts once close() has returned.
+        self._closing = False
+        # Guards the read of _closing and the injector.inject() call together, and close() sets
+        # _closing under this same lock: without it, the worker could read _closing as False a
+        # moment before close() sets it true, then still call inject() after close() returned,
+        # exactly the paste-after-shutdown this flag exists to prevent. With it, close() either
+        # sets the flag before the worker's check (the common case) or blocks until an
+        # already-in-progress inject() call finishes first (the rule above), never in between.
+        self._inject_lock = threading.Lock()
+        # A Condition, not a plain Lock: `wait_idle` needs to block on the same lock every
+        # other method already takes for mutual exclusion, until the worker thread's own
+        # `finally` notifies it that PROCESSING has cleared. Every existing `with self._lock:`
+        # block keeps working unchanged, since Condition is a context manager over its own
+        # internal lock.
+        self._lock = threading.Condition()
+        recorder.on_limit = self.stop_recording
+        recorder.on_warn = self._cap_warning
+
+    # ---- public API: each one is guarded ----------------------------------------------------
+
+    def toggle(self) -> None:
+        self._guarded(self._toggle)
+
+    def start_recording(self, quiet_if: Callable[[], bool] | None = None,
+                        defer_cue: bool = False) -> None:
+        """Arm a recording. `quiet_if`, when it answers True once audio is flowing, skips the
+        start cue: the hotkey layer passes one so a press that turned into a keyboard shortcut
+        (Fn+arrow) does not announce a recording it is about to discard. `defer_cue` skips it
+        here altogether; the caller plays it later with `start_cue`."""
+        self._guarded(lambda: self._start_recording(quiet_if, defer_cue))
+
+    def start_cue(self, quiet_if: Callable[[], bool] | None = None) -> None:
+        """The start cue a `defer_cue` start left out, if that recording is still running and
+        `quiet_if` does not object."""
+        self._guarded(lambda: self._start_cue(quiet_if))
+
+    def stop_recording(self, post_release_ms: float | None = None,
+                       should_abort: Callable[[], bool] | None = None) -> None:
+        """Stop and process. `post_release_ms` keeps capturing for that long first.
+
+        Push-to-talk ends on a key release the user reliably performs a little early, which
+        clips the last word; the buffer is the smallest fix for that. Default
+        None means the caller wants no buffer at all, which is every caller but a push-to-talk
+        stop: the duration cap, Esc, toggle mode and a deliberate tap-to-stop all mean "now".
+
+        `should_abort` is polled during the buffer and abandons it (leaving the recording
+        armed for whoever asked) when it answers True. The hotkey layer passes one because Esc
+        cannot reach this session any other way while the buffer is running: the wait happens
+        on the dispatcher's single worker thread, which is the thread the queued cancel would
+        have to run on."""
+        self._guarded(lambda: self._stop_recording(post_release_ms, should_abort))
+
+    def cancel(self) -> None:
+        self._guarded(self._cancel)
+
+    def discard(self) -> None:
+        """Drop a live recording without a trace: no cue, no history line, no output.
+
+        For a press that was never a dictation, such as Fn+arrow under a one-key chord. Esc is
+        a decision the user wants confirmed, so it stays `cancel`; this is the quiet path."""
+        self._guarded(self._discard)
+
+    def close(self) -> None:
+        """Hand the microphone back. Best effort, and safe to call on any state.
+
+        Also the one-way switch that tells a dictation still PROCESSING on another thread not
+        to START pasting once it gets there (see _closing and _inject_lock in __init__ for the
+        exact rule: an already-in-progress paste still completes). Set under the same lock
+        process_audio checks and injects under, before recorder.close() below, so it takes
+        effect even if that call raises or blocks."""
+        with self._inject_lock:
+            self._closing = True
+        try:
+            self.recorder.close()
+        except Exception:  # noqa: BLE001 - shutdown must not raise; the force-exit is the guarantee
+            pass
+
+    def wait_idle(self, timeout: float | None = None) -> bool:
+        """Block until PROCESSING has cleared, or `timeout` seconds pass; True either way
+        except on a timeout that ran out first.
+
+        `cmd_run` calls this on its way out. A daemon pipeline thread is killed outright the
+        instant the interpreter starts finalizing the process, before its own `finally` gets a
+        chance to run: a Ctrl+C that reaches `run_hotkey_loop` while a long dictation is still
+        PROCESSING on that thread used to let `cmd_run` return, and the process exit that
+        followed, right out from under it, discarding a history record the worker had not
+        written yet even though the server had already finished and logged the request. This
+        blocks the thread that is about to let the process die instead, until the worker's own
+        `finally` (see `_stop_recording`) notifies it that PROCESSING has cleared -- bounded, so
+        a genuinely wedged pipeline still lets the process go instead of hanging it forever."""
+        with self._lock:
+            return self._lock.wait_for(lambda: self.state != PROCESSING, timeout=timeout)
+
+    def process_audio(self, audio: np.ndarray, save_audio: bool = True) -> dict:
+        t0 = self.clock()
+        sr = self.cfg.audio.sample_rate
+        audio_s = round(len(audio) / sr, 3)
+        rec: dict = {"audio_s": audio_s, "mode": self.cfg.refine.mode,
+                     "stt_backend": getattr(self.transcriber, "name", "?"),
+                     "refine_backend": getattr(self.refiner, "name", "?"),
+                     "latency_ms": {}}
+        if save_audio:
+            self._keep_audio(rec, audio, sr)
+        try:
+            if audio_s < self.cfg.audio.min_seconds:
+                return self._finish(rec, "empty", t0)
+            t = self.clock()
+            try:
+                transcript = self.transcriber.transcribe(audio, sr, self.cfg.stt.language)
+            finally:
+                # Only a remote transcriber has last_busy_retry, so a local-only record never
+                # grows the key. A flag, never text: True when the server answered 503
+                # server_busy and the client waited and retried once. In a `finally` so it is
+                # also on the record when the transcribe raised (remote_fallback = false and
+                # the retry failed too): the error record still says a retry happened.
+                busy = getattr(self.transcriber, "last_busy_retry", None)
+                if isinstance(busy, bool):
+                    rec["busy_retry"] = busy
+                # Same rule for the wait-for-ready after a loading or restarting server
+                # (stt/remote.py): a bool, True when /health was polled, whatever came of it.
+                waited = getattr(self.transcriber, "last_ready_wait", None)
+                if isinstance(waited, bool):
+                    rec["ready_wait"] = waited
+            rec["latency_ms"]["stt"] = int((self.clock() - t) * 1000)
+            rec["raw"], rec["language"] = transcript.text, transcript.language
+            if transcript.backend and transcript.backend != rec["stt_backend"]:
+                # A transcriber that answered under a different name fell back (remote
+                # whisper to local). Say so on the record, with the reason, or an outage
+                # reads as an ordinary dictation that was merely slow. Its own field:
+                # used_fallback/fallback_reason belong to the refiner and overloading them
+                # would make a dead box look like a dead Ollama.
+                rec["stt_backend"] = transcript.backend
+                stt_reason = getattr(self.transcriber, "last_reason", "")
+                if stt_reason:
+                    rec["stt_fallback_reason"] = stt_reason
+            if transcript.avg_logprob is not None:
+                rec["avg_logprob"] = transcript.avg_logprob
+            if transcript.no_speech_prob is not None:
+                rec["no_speech_prob"] = transcript.no_speech_prob
+            if not transcript.text.strip():
+                reason = getattr(self.transcriber, "last_reason", "")
+                if reason:
+                    rec["fallback_reason"] = reason
+                return self._finish(rec, "empty", t0)
+            # The local model stood in for an unavailable server and is unsure of what it heard
+            # (for example a long clip decoded slowly on the CPU and pasted nonsense, at an
+            # avg_logprob of about -1.5). Pasting a guess that bad is worse than pasting
+            # nothing: the transcript stays in history (rec["raw"]) and the paste is skipped.
+            # Before the refiner, which would only polish it. Only the fallback of a remote
+            # backend is gated; a transcript with no score cannot be judged and goes through.
+            floor = self.cfg.stt.fallback_min_avg_logprob
+            if (transcript.backend == FALLBACK_NAME and transcript.avg_logprob is not None
+                    and transcript.avg_logprob < floor):
+                rec["injected"] = False
+                # With history off nothing is saved, and the terminal line must not say it was.
+                rec["history_saved"] = bool(getattr(self.history, "enabled", True))
+                return self._finish(rec, "low_confidence", t0)
+            if transcript.final_text is not None:
+                # The server already ran the refiner and normalized. Record its outcome under
+                # the same field names as a local refine, so history reads the same either way.
+                rec["latency_ms"]["refine"] = transcript.refine_ms
+                rec["used_fallback"] = transcript.used_fallback
+                # refine_reason is recorded regardless of used_fallback: a repetition-loop trim
+                # is a successful refine (used_fallback stays False) but still has a reason
+                # worth keeping on the record and showing in the terminal line (format_record's
+                # loop:trimmed tag). fallback_reason keeps its original meaning (non-empty only
+                # on an actual fallback), but on an "ok" record (this branch and the matching
+                # one below) the key itself is always written, empty string otherwise, so a
+                # history.jsonl consumer that does rec["fallback_reason"] instead of rec.get(...)
+                # still works on an ok record that never fell back. An "empty" or "error" record
+                # (the earlier return paths above) still only sets this key when there is a
+                # reason to report; this scoping is deliberate, not an oversight.
+                rec["refine_reason"] = transcript.refine_reason
+                rec["fallback_reason"] = transcript.refine_reason if transcript.used_fallback else ""
+                rec["loop_trimmed"] = transcript.loop_trimmed
+                collapsed_rate = transcript.collapsed_implausible_rate
+                if transcript.refine_skipped:
+                    rec["refine_skipped"] = transcript.refine_skipped
+                rec["refine_backend"] = f"server:{transcript.refine_backend or '-'}"
+                final = transcript.final_text
+                # The local vocabulary file is authoritative for local dictations: the server
+                # may be running a different (older or shorter) file. Idempotent, so a text the
+                # server already corrected passes through unchanged and is counted once (the
+                # server's count); normalized again only when something changed, because a new
+                # Latin last word changes which sentence-final mark is right.
+                names_corrected = transcript.names_corrected
+                if self.names:
+                    final, local = self.names.correct(final)
+                    if local:
+                        final = normalize(final)
+                        names_corrected += local
+                rec["names_corrected"] = names_corrected
+            else:
+                fin = finalize(transcript.text, self.cfg.refine, self.refiner, self.clock,
+                               audio_s=audio_s, names=self.names)
+                rec["latency_ms"]["refine"] = fin.refine_ms
+                rec["used_fallback"] = fin.used_fallback
+                rec["refine_reason"] = fin.reason
+                rec["fallback_reason"] = fin.reason if fin.used_fallback else ""
+                rec["loop_trimmed"] = fin.loop_trimmed
+                collapsed_rate = fin.collapsed_implausible_rate
+                rec["names_corrected"] = fin.names_corrected
+                if fin.skipped:
+                    rec["refine_skipped"] = fin.skipped
+                final = fin.text
+            rec["refined"] = final
+            # Computed here from what is about to be pasted, so it covers a local and a remote
+            # dictation alike. A warning only: the text is never altered because of it.
+            # Measured on the raw text as well as the pasted one: a whole-utterance collapse
+            # shortens the latter and would hide the rate that licensed it.
+            if collapsed_rate:
+                rec["collapsed_implausible_rate"] = True
+            if collapsed_rate or implausible_rate(audio_s, transcript.text) \
+                    or implausible_rate(audio_s, final):
+                rec["implausible_rate"] = True
+            # The check and the inject() call share close()'s lock: this is what makes the rule
+            # exact rather than a best-effort race. close() either sets _closing before this is
+            # reached (the common Ctrl+C case: pasting now would land in whatever has focus, a
+            # shell prompt among them, where multi-line text can execute rather than merely
+            # appear -- skipped, the record is still worth keeping) or, if a paste was already
+            # under way, waits for this block to finish first. Either way, nothing new ever
+            # starts after close() has returned.
+            with self._inject_lock:
+                if self._closing:
+                    rec["inject_skipped"] = "shutdown"
+                    rec["injected"] = False
+                else:
+                    t = self.clock()
+                    self.injector.inject(final)
+                    rec["latency_ms"]["inject"] = int((self.clock() - t) * 1000)
+                    rec["injected"] = True
+            return self._finish(rec, "ok", t0)
+        except Exception as e:  # noqa: BLE001 - must return to IDLE no matter what
+            rec["error"] = f"{type(e).__name__}: {e}"
+            rec["trace"] = traceback.format_exc(limit=3)
+            return self._finish(rec, "error", t0)
+
+    # ---- internals --------------------------------------------------------------------------
+
+    def _guarded(self, fn: Callable[[], None]) -> None:
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 - nothing may reach the hotkey listener
+            with self._lock:
+                # A worker thread owns PROCESSING and clears it itself; stealing the state here
+                # would let a new recording overlap an in-flight inject.
+                recovered = self.state != PROCESSING
+                if recovered:
+                    self.state = IDLE
+            if recovered:
+                # Same rule as every other way back to IDLE: say so, or a press remembered
+                # during this dictation would sit unreplayed until the user pressed again.
+                self._went_idle()
+            try:
+                self.sounds.error()
+            except Exception:  # noqa: BLE001 - the recovery path may not raise either
+                pass
+            self._record({"status": "error", "error": f"{type(e).__name__}: {e}",
+                          "trace": traceback.format_exc(limit=3)})
+
+    def _cap_warning(self) -> None:
+        """Runs on the recorder's own thread, a few seconds before the duration cap. A cue and
+        one stderr line (stdout may be piped, as in `once --print`); never raises."""
+        try:
+            with self._lock:
+                if self.state != RECORDING:
+                    return  # stopped or cancelled in the meantime: nothing left to warn about
+            print(f"recording stops at {self.cfg.audio.max_seconds:.0f}s, "
+                  f"{self.cfg.audio.cap_warning_s:.0f}s left", file=sys.stderr, flush=True)
+            warn = getattr(self.sounds, "warn", None)
+            if warn is not None:
+                warn()
+        except Exception:  # noqa: BLE001 - a missed warning is cosmetic
+            pass
+
+    def _toggle(self) -> None:
+        with self._lock:
+            state = self.state
+        if state == IDLE:
+            self._start_recording()
+        elif state == RECORDING:
+            self._stop_recording()
+        else:
+            self._record({"status": "ignored_toggle"})
+
+    def _start_recording(self, quiet_if: Callable[[], bool] | None = None,
+                         defer_cue: bool = False) -> None:
+        with self._lock:
+            if self.state != IDLE:
+                return
+            self.recorder.start()  # if this raises, state stays IDLE
+            self.state = RECORDING
+        # The stream is already open and running, but arming is not the same as capturing: the
+        # cue has to wait for a block to actually land, or it says "go" while the buffer is
+        # still empty and the first words of the sentence are lost. Off the listener thread by
+        # construction (the dispatcher owns this call), so a second of waiting is affordable.
+        if not self._wait_for_frames():
+            return
+        with self._lock:
+            if self.state != RECORDING:
+                # A cap, an Esc or a release landed while we were waiting. Whoever did that owns
+                # the outcome; a start cue now would announce a recording that is already over.
+                return
+        if defer_cue or (quiet_if is not None and quiet_if()):
+            return  # cue later, or never: a combo key landed and the discard is silent
+        self._play_start_cue()
+
+    def _start_cue(self, quiet_if: Callable[[], bool] | None = None) -> None:
+        with self._lock:
+            if self.state != RECORDING:
+                return  # cancelled, discarded, capped or stopped: nothing to announce
+        if quiet_if is not None and quiet_if():
+            return
+        self._play_start_cue()
+
+    def _play_start_cue(self) -> None:
+        try:
+            self.sounds.start()
+        except Exception:
+            # _guarded is about to reset the state to IDLE. A recording left armed would keep
+            # filling with audio nobody will read, so disarm it first and hand the original
+            # failure on with a clean recorder.
+            try:
+                self.recorder.stop()
+            except Exception:  # noqa: BLE001 - the recovery path may not raise either
+                pass
+            raise
+
+    def _wait_for_frames(self) -> bool:
+        """True once the armed recording is really capturing; otherwise report and go IDLE.
+
+        Same diagnosis as the old stall path: nothing is coming out of the microphone, which is
+        the Microphone grant nine times out of ten. It just arrives on the press now, instead of
+        after the user has finished a sentence into a dead stream."""
+        wait_ready = getattr(self.recorder, "wait_ready", None)
+        if wait_ready is None or wait_ready(MIC_READY_SECONDS):
+            return True
+        with self._lock:
+            if self.state != RECORDING:
+                return False  # already stopped or cancelled; that path owns the record
+            self.state = IDLE
+        try:
+            self.recorder.stop()
+        except Exception:  # noqa: BLE001 - the diagnosis matters more than the disarm
+            pass
+        try:
+            self.sounds.error()
+        except Exception:  # noqa: BLE001 - a dead cue must not cost the diagnosis
+            pass
+        self._record({"status": "error", "error": MIC_STALL_HINT.format(seconds=MIC_READY_SECONDS)})
+        self._went_idle()  # a press died here: whoever waits on IDLE must hear about it
+        return False
+
+    def _silent_for(self) -> float | None:
+        """Seconds the mic was open with nothing coming out of it, or None if it looked fine.
+
+        Two ways to know, and a short press needs the second one. Either the recorder is marked
+        stalled (its open-time check found a device delivering nothing), or the recording had
+        been armed long enough that a working mic would have produced something. Without that
+        second test a quick push-to-talk with no Microphone grant reports `[empty] nothing heard
+        (0.0s of audio)`, which sends the user to look at their diction instead of at System
+        Settings. The press-time `wait_for_frames` check catches most of this first; this stays
+        as the backstop for a mic that dies between the first block and the release."""
+        if getattr(self.recorder, "stalled", False):
+            return self.cfg.audio.stall_seconds
+        open_for = getattr(self.recorder, "elapsed_seconds", 0.0)
+        if getattr(self.recorder, "seconds_recorded", None) == 0 and open_for >= MIN_MIC_OPEN_SECONDS:
+            return round(open_for, 1)
+        return None
+
+    def _wait_post_release(self, post_release_ms: float,
+                           should_abort: Callable[[], bool] | None = None) -> bool:
+        """Keep the armed recording running for `post_release_ms`. False if it ended meanwhile.
+
+        Sliced rather than slept in one go so Esc still cancels inside the buffer: `should_abort`
+        and the state are re-read every 25 ms, and a cancel (or the duration cap, which stops the
+        recording from its own thread) ends the wait at once. Returning False leaves the
+        recording armed on purpose: the caller that asked to abort is the one that ends it.
+        Runs on the dispatcher thread, never on the listener thread and never holding the lock
+        across a sleep."""
+        deadline = self.clock() + post_release_ms / 1000.0
+        while True:
+            if should_abort is not None and should_abort():
+                return False  # Esc, seen on the listener thread before its job could get here
+            with self._lock:
+                if self.state != RECORDING:
+                    return False  # cancelled, capped, or already stopped: that path owns it
+            remaining = deadline - self.clock()
+            if remaining <= 0:
+                return True
+            self.sleep(min(POST_RELEASE_SLICE_S, remaining))
+
+    def _stop_recording(self, post_release_ms: float | None = None,
+                        should_abort: Callable[[], bool] | None = None) -> None:
+        if post_release_ms and not self._wait_post_release(post_release_ms, should_abort):
+            return
+        with self._lock:
+            if self.state != RECORDING:
+                return
+            # Read before stop(): stopping clears the recorder's clock. Whisper would only
+            # report an empty transcript here, which reads like a bad take, not a missing grant.
+            silent_for = self._silent_for()
+            audio = self.recorder.stop()
+            if len(audio):
+                silent_for = None  # frames arrived after all
+            self.state = IDLE if silent_for is not None else PROCESSING
+        if silent_for is not None:
+            try:
+                self.sounds.error()
+            except Exception:  # noqa: BLE001 - a dead cue must not cost the diagnosis
+                pass
+            self._record({"status": "error", "error": MIC_STALL_HINT.format(seconds=silent_for)})
+            self._went_idle()  # no worker will run, so this is the only exit back to IDLE
+            return
+
+        def work() -> None:
+            try:
+                # The stop cue rides on the worker on purpose. Nothing between the flip to
+                # PROCESSING and the scheduling call below may raise: _guarded refuses to
+                # clear PROCESSING, so a failed cue there would wedge every later press.
+                try:
+                    self.sounds.stop()
+                except Exception:  # noqa: BLE001 - a dead cue must not cost the dictation
+                    pass
+                self.process_audio(audio)
+            except Exception:  # noqa: BLE001 - best effort: never reach threading.excepthook
+                pass
+            finally:
+                with self._lock:
+                    self.state = IDLE
+                    self._lock.notify_all()  # wakes anyone in wait_idle()
+                self._went_idle()
+
+        try:
+            self.run_async(work)
+        except Exception:
+            # No worker exists, so nobody would ever clear PROCESSING. Own the reset here and
+            # let it raise: _guarded's recovery is what announces the idle, once.
+            with self._lock:
+                self.state = IDLE
+                self._lock.notify_all()
+            raise
+
+    def _went_idle(self) -> None:
+        """Tell whoever is waiting that PROCESSING is over. Outside the lock, and it may not raise.
+
+        It runs on the pipeline thread, which is why the only listener (the auto binding) does
+        nothing here but queue a job on its dispatcher."""
+        if self.on_idle is None:
+            return
+        try:
+            self.on_idle()
+        except Exception:  # noqa: BLE001 - a broken listener must not break the next dictation
+            pass
+
+    def _cancel(self) -> None:
+        with self._lock:
+            if self.state != RECORDING:
+                return
+            audio = self.recorder.stop()
+            self.state = IDLE
+        self.sounds.error()
+        self._record({"status": "cancelled", "audio_s": round(len(audio) / self.cfg.audio.sample_rate, 3)})
+
+    def _discard(self) -> None:
+        with self._lock:
+            if self.state != RECORDING:
+                return
+            self.recorder.stop()
+            self.state = IDLE
+
+    def _keep_audio(self, rec: dict, audio: np.ndarray, sr: int) -> None:
+        """Park the wav beside the history line, before the pipeline runs.
+
+        Before, deliberately: the takes worth keeping are the ones whose dictation went wrong,
+        including the ones that come back empty, and an exception later must not lose the audio
+        that caused it. Best effort like the history write itself: a full disk costs the
+        recording, not the dictation."""
+        keep = getattr(self.history, "save_audio", None)
+        if keep is None:
+            return
+        try:
+            path = keep(audio, sr)
+        except Exception:  # noqa: BLE001 - a full or read-only disk must not break dictation
+            return
+        if path:
+            rec["audio_path"] = path
+
+    def _record(self, rec: dict) -> dict:
+        try:
+            self.history.append(rec)
+        except Exception:  # noqa: BLE001 - a full or read-only disk must not break dictation
+            pass
+        if self.on_record is not None:
+            try:
+                self.on_record(rec)
+            except Exception:  # noqa: BLE001 - a broken printer must not break dictation
+                pass
+        return rec
+
+    def _finish(self, rec: dict, status: str, t0: float) -> dict:
+        rec["status"] = status
+        rec["latency_ms"]["total"] = int((self.clock() - t0) * 1000)
+        if status == "ok":
+            self.sounds.done()
+        else:
+            self.sounds.error()
+        return self._record(rec)

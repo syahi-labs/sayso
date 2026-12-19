@@ -1,0 +1,381 @@
+"""Environment checks with a fix line for each failure. Non-fatal checks have an empty fix."""
+from __future__ import annotations
+
+import ctypes
+import re
+import subprocess
+import threading
+import time
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+import numpy as np
+
+from .config import Config
+from .history import describe_retention
+from .keylayout import resolve_paste_keycode
+from .stt.whisper_local import whisper_cache_present as _whisper_cached, weights_dir, weights_label
+
+ACCESSIBILITY_FIX = ("System Settings > Privacy & Security > Accessibility: add your terminal app "
+                     "(Terminal or iTerm), then restart it.")
+INPUT_MONITORING_FIX = ("System Settings > Privacy & Security > Input Monitoring: add your terminal app, "
+                        "then restart it.")
+MIC_FIX = "System Settings > Privacy & Security > Microphone: allow your terminal app."
+SECURE_INPUT_FIX = "Turn off Secure Keyboard Entry in Terminal/iTerm, close password prompts"
+GLOBE_KEY_FIX = 'System Settings > Keyboard > "Press Globe key to" > Do Nothing'
+# com.apple.HIToolbox AppleFnUsageType: what macOS does on its own when Fn (Globe) is pressed.
+GLOBE_KEY_ACTIONS = {0: "Do Nothing", 1: "Change Input Source", 2: "Show Emoji & Symbols",
+                     3: "Start Dictation"}
+REMOTE_STT_FIX = ("check that the server is running and reachable "
+                  "(or wait: /health says ready=false while it is loading or waiting for GPU memory)")
+REMOTE_STT_TIMEOUT_S = 3.0
+MIC_RMS_FLOOR = 1e-4
+MIC_PROBE_TIMEOUT_S = 5.0
+# Shorter than the probe's own join, so a dead mic comes back as a named MicStalled
+# rather than as the blunter "capture did not complete" timeout.
+MIC_PROBE_STALL_S = 2.0
+KIOHID_REQUEST_TYPE_LISTEN_EVENT = 1
+KIOHID_ACCESS_TYPE_GRANTED = 0
+
+
+class _MicProbeTimeout:
+    """Sentinel: the real mic capture thread did not finish inside MIC_PROBE_TIMEOUT_S."""
+
+    def __repr__(self) -> str:
+        return "MIC_PROBE_TIMEOUT"
+
+
+MIC_PROBE_TIMEOUT = _MicProbeTimeout()
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    ok: bool
+    detail: str
+    fix: str = ""
+
+
+def _free_ram_gb() -> float:
+    import psutil
+
+    return psutil.virtual_memory().available / 1e9
+
+
+def _ollama_models(host: str) -> list[str]:
+    import ollama
+
+    resp = ollama.Client(host=host, timeout=3).list()
+    models = resp["models"] if isinstance(resp, dict) else resp.models
+    return [m["model"] if isinstance(m, dict) else m.model for m in models]
+
+
+def _remote_health(url: str, timeout_s: float) -> dict:
+    from .stt.remote import RemoteTranscriber
+
+    return RemoteTranscriber(url, timeout_s, "", 1).health(timeout_s)
+
+
+def _input_devices() -> list[str]:
+    import sounddevice as sd
+
+    return [d["name"] for d in sd.query_devices() if d["max_input_channels"] > 0]
+
+
+def _mic_rms():
+    """Capture 0.5 s through the real Recorder and return its RMS.
+
+    The capture (open the stream, record, close it) runs on a daemon thread with a bounded
+    join. Opening a real audio stream can block forever inside PortAudio/CoreAudio while a
+    microphone TCC decision is undetermined -- exactly the moment this check exists to catch
+    -- so the whole probe must not be allowed to hang the rest of `doctor`. If the thread has
+    not finished within MIC_PROBE_TIMEOUT_S this returns MIC_PROBE_TIMEOUT instead of blocking;
+    the daemon thread is left to die with the process rather than trying to force PortAudio to
+    unblock. Re-raises any exception the capture itself hit, MicStalled included.
+
+    The stream is closed in a finally: `stop()` only disarms now, because a Recorder keeps its
+    stream for its whole life, and this one's life is this function.
+    """
+    from .recorder import Recorder
+
+    result: dict = {}
+
+    def _capture() -> None:
+        rec = Recorder(16000, max_seconds=0.5, stall_seconds=MIC_PROBE_STALL_S)
+        try:
+            rec.open()
+            rec.start()
+            deadline = time.monotonic() + 2.0
+            while rec.is_recording and time.monotonic() < deadline:
+                time.sleep(0.05)
+            audio = rec.stop()
+            result["rms"] = 0.0 if len(audio) == 0 else float(
+                np.sqrt(np.mean(np.square(audio, dtype=np.float64))))
+        except Exception as e:  # noqa: BLE001 - handed back to the caller's thread below
+            result["error"] = e
+        finally:
+            rec.close()
+
+    thread = threading.Thread(target=_capture, daemon=True)
+    thread.start()
+    thread.join(MIC_PROBE_TIMEOUT_S)
+    if thread.is_alive():
+        return MIC_PROBE_TIMEOUT
+    if "error" in result:
+        raise result["error"]
+    return result["rms"]
+
+
+def _accessibility_trusted() -> bool:
+    lib = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+    lib.AXIsProcessTrusted.restype = ctypes.c_bool
+    return bool(lib.AXIsProcessTrusted())
+
+
+def _input_monitoring() -> bool:
+    lib = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/IOKit.framework/IOKit")
+    lib.IOHIDCheckAccess.argtypes = [ctypes.c_uint]
+    lib.IOHIDCheckAccess.restype = ctypes.c_uint
+    return lib.IOHIDCheckAccess(KIOHID_REQUEST_TYPE_LISTEN_EVENT) == KIOHID_ACCESS_TYPE_GRANTED
+
+
+def _globe_key_usage() -> int | None:
+    """AppleFnUsageType, or None when it was never set (macOS then uses its own default, which
+    is not Do Nothing)."""
+    out = subprocess.run(["defaults", "read", "com.apple.HIToolbox", "AppleFnUsageType"],
+                         capture_output=True, text=True, check=False, timeout=5)
+    if out.returncode != 0:
+        return None
+    return int(out.stdout.strip())
+
+
+def _secure_input_pid() -> int | None:
+    out = subprocess.run(["ioreg", "-l", "-w", "0"], capture_output=True, text=True, check=False).stdout
+    m = re.search(r'"kCGSSessionSecureInputPID"\s*=\s*(\d+)', out)
+    return int(m.group(1)) if m else None
+
+
+DEFAULT_PROBES = {
+    "free_ram_gb": _free_ram_gb,
+    "ollama_models": _ollama_models,
+    "whisper_cached": _whisper_cached,
+    "remote_health": _remote_health,
+    "input_devices": _input_devices,
+    "mic_rms": _mic_rms,
+    "accessibility_trusted": _accessibility_trusted,
+    "paste_keycode": resolve_paste_keycode,
+    "input_monitoring": _input_monitoring,
+    "secure_input_pid": _secure_input_pid,
+    "globe_key_usage": _globe_key_usage,
+}
+
+
+def _hostname_of(url: str) -> str:
+    stripped = url.strip()
+    if not stripped:
+        return ""
+    try:
+        host = urlsplit(stripped if "//" in stripped else "//" + stripped).hostname
+    except ValueError:
+        return stripped.lower()
+    return (host or stripped).lower()
+
+
+def _is_local(host: str) -> bool:
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        import ipaddress
+        addr = ipaddress.ip_address(host)
+        return addr.is_loopback or int(addr) == 0
+    except ValueError:
+        pass
+    return False
+
+
+def remote_hosts(cfg: Config) -> list[str]:
+    """Every machine other than this one that dictation can be sent to."""
+    hosts: list[str] = []
+    seen: set[str] = set()
+    if cfg.stt.backend == "remote":
+        h = _hostname_of(cfg.stt.remote_url)
+        if h and not _is_local(h) and h not in seen:
+            hosts.append(h)
+            seen.add(h)
+    if cfg.refine.backend == "ollama":
+        h = _hostname_of(cfg.refine.host)
+        if h and not _is_local(h) and h not in seen:
+            hosts.append(h)
+            seen.add(h)
+    return hosts
+
+
+def privacy_detail(cfg: Config) -> str:
+    """The exact string for the privacy check's detail."""
+    hosts = remote_hosts(cfg)
+    if hosts:
+        label = "remote hosts" if len(hosts) > 1 else "remote host"
+        where = ", ".join(hosts)
+    else:
+        label = "remote host"
+        where = "none: local only"
+    recordings, history = describe_retention(
+        cfg.history.enabled,
+        cfg.history.keep_audio_days,
+        cfg.history.recordings_days,
+        cfg.history.history_days,
+    )
+    return f"{label}: {where}; recordings: {recordings}; history: {history}"
+
+
+
+def run_checks(cfg: Config, probes: dict | None = None) -> list[Check]:
+    p = {**DEFAULT_PROBES, **(probes or {})}
+    out: list[Check] = []
+
+    free = p["free_ram_gb"]()
+    out.append(Check("ram", free >= cfg.safety.min_free_ram_gb, f"{free:.1f} GB free",
+                     "" if free >= cfg.safety.min_free_ram_gb else "close VoxCPM2 or other renders"))
+
+    needs_ollama = cfg.refine.backend == "ollama"
+    try:
+        models = p["ollama_models"](cfg.refine.host)
+        out.append(Check("ollama", True, f"{len(models)} models at {cfg.refine.host}"))
+        has = cfg.refine.model in models
+        out.append(Check("ollama_model", has, cfg.refine.model,
+                         "" if has or not needs_ollama else f"ollama pull {cfg.refine.model}"))
+    except Exception as e:  # noqa: BLE001
+        out.append(Check("ollama", False, f"unreachable: {type(e).__name__}",
+                         "start it with: ollama serve" if needs_ollama else ""))
+        out.append(Check("ollama_model", not needs_ollama, "skipped", ""))
+
+    if cfg.stt.whisper_weights:
+        # Fine-tuned weights are configured: the directory is what loads, so it is what to check.
+        # A bad path still dictates (on the stock weights) but is not what was asked for.
+        has = weights_dir(cfg.stt.whisper_weights) is not None
+        out.append(Check("whisper_cache", has,
+                         f"fine-tuned weights {weights_label(cfg.stt.whisper_weights)}"
+                         if has else f"no model.bin at {cfg.stt.whisper_weights}",
+                         "" if has else "fix stt.whisper_weights or remove it; until then the "
+                                        "stock weights load"))
+    else:
+        cached = p["whisper_cached"](cfg.stt.whisper_model)
+        out.append(Check("whisper_cache", cached, f"faster-whisper-{cfg.stt.whisper_model}",
+                         "" if cached else "first run downloads it; small is about 480 MB"))
+
+    # Only when the transcript is supposed to come from the server. On the local backend the
+    # box is irrelevant, and a check that fails for a service you are not using is noise.
+    if cfg.stt.backend == "remote":
+        try:
+            health = p["remote_health"](cfg.stt.remote_url, REMOTE_STT_TIMEOUT_S)
+            ready = bool(health.get("ok")) and bool(health.get("ready", True))
+            refiner = health.get("refiner") or {}
+            state = refiner.get("state")
+            if state == "yielding":
+                holding = refiner.get("holding")
+                if isinstance(holding, str) and holding:
+                    holding = [holding]
+                elif not isinstance(holding, list):
+                    holding = []
+                names = ", ".join(str(h) for h in holding)
+                if names:
+                    refiner_note = (f"; refiner yielding to other GPU work: {names}, "
+                                    "cleanup skipped until the GPU frees")
+                else:
+                    refiner_note = ("; refiner yielding to other GPU work (not an Ollama "
+                                    "model), cleanup skipped until the GPU frees")
+            # An older server has no `state` at all, only the raw `ok` flag; treat that
+            # the same as `cold` so an older server reads byte-for-byte as it always has.
+            elif state == "cold" or (state != "ok" and not refiner.get("ok", True)):
+                refiner_note = f"; refiner {refiner.get('model', '?')} not responding on the server"
+            else:
+                refiner_note = ""
+            detail = (f"{health.get('model', '?')} on {health.get('device', '?')} "
+                      f"at {cfg.stt.remote_url}{refiner_note}")
+            out.append(Check("remote_stt", ready, detail if ready else f"not ready: {health}",
+                             "" if ready else REMOTE_STT_FIX))
+        except Exception as e:  # noqa: BLE001 - an unreachable box is a finding, not a crash
+            out.append(Check("remote_stt", False,
+                             f"unreachable at {cfg.stt.remote_url}: {type(e).__name__}",
+                             REMOTE_STT_FIX))
+
+    try:
+        devices = p["input_devices"]()
+        out.append(Check("microphone", bool(devices), ", ".join(devices) or "none", "" if devices else MIC_FIX))
+    except Exception as e:  # noqa: BLE001 - a failed device query is a finding, not a crash
+        devices = []
+        out.append(Check("microphone", False, f"device query failed: {type(e).__name__}: {e}", MIC_FIX))
+
+    if not devices:
+        # No point opening a stream with nothing to open it on.
+        out.append(Check("mic_rms", False, "no input devices", MIC_FIX))
+    else:
+        try:
+            rms = p["mic_rms"]()
+            if rms is MIC_PROBE_TIMEOUT:
+                out.append(Check("mic_rms", False,
+                                 f"capture did not complete in {MIC_PROBE_TIMEOUT_S:.0f}s", MIC_FIX))
+            else:
+                loud_enough = rms > MIC_RMS_FLOOR
+                out.append(Check("mic_rms", loud_enough, f"rms {rms:.5f} over 0.5 s",
+                                 "" if loud_enough else MIC_FIX + " If it is already allowed, unmute the input "
+                                                                  "device or pick another in Sound settings."))
+        except Exception as e:  # noqa: BLE001 - a failed capture is a finding, not a crash
+            out.append(Check("mic_rms", False, f"capture failed: {type(e).__name__}: {e}", MIC_FIX))
+
+    try:
+        trusted = p["accessibility_trusted"]()
+        out.append(Check("accessibility", trusted, "trusted" if trusted else "not trusted",
+                         "" if trusted else ACCESSIBILITY_FIX))
+    except Exception as e:  # noqa: BLE001 - a failed probe is a finding, not a crash
+        out.append(Check("accessibility", False, f"check failed: {type(e).__name__}: {e}", ACCESSIBILITY_FIX))
+
+    # A warning, never fatal: the fallback keycode 9 is right on every ANSI-descended
+    # layout, so "could not resolve" means "check this if pasting misbehaves", not "broken".
+    try:
+        res = p["paste_keycode"]()
+        out.append(Check("paste_keycode", not res.fallback_used,
+                         f"{res.source_name}: keycode {res.keycode}", ""))
+    except Exception as e:  # noqa: BLE001 - a failed probe is a finding, not a crash
+        out.append(Check("paste_keycode", False, f"check failed: {type(e).__name__}: {e}", ""))
+
+    try:
+        listening = p["input_monitoring"]()
+        out.append(Check("input_monitoring", listening, "granted" if listening else "not granted",
+                         "" if listening else INPUT_MONITORING_FIX))
+    except Exception as e:  # noqa: BLE001 - a failed probe is a finding, not a crash
+        out.append(Check("input_monitoring", False, f"check failed: {type(e).__name__}: {e}",
+                         INPUT_MONITORING_FIX))
+
+    try:
+        pid = p["secure_input_pid"]()
+        out.append(Check("secure_input", pid is None,
+                         "off" if pid is None else
+                         f"Secure Keyboard Entry is on (pid {pid}); the hotkey is silently dead",
+                         "" if pid is None else SECURE_INPUT_FIX))
+    except Exception as e:  # noqa: BLE001 - could not determine the state; not the same as
+        # knowing it is on, so this is a warning (empty fix), not a fatal finding: SECURE_INPUT_FIX
+        # would misdirect the user toward a problem we never actually observed.
+        out.append(Check("secure_input", False, f"check failed: {type(e).__name__}: {e}", ""))
+    # Only for a chord that uses Fn: with any other chord the Globe action is not ours to judge.
+    # A warning (empty fix) either way, because dictation still works; the detail carries the
+    # fix, since `doctor` prints a fix line only for a fatal finding.
+    from .hotkey import chord_has_fn
+
+    if chord_has_fn(cfg.hotkey.chord):
+        try:
+            usage = p["globe_key_usage"]()
+            if usage == 0:
+                out.append(Check("globe_key", True, "Press Globe key to: Do Nothing", ""))
+            else:
+                action = ("not set, so the macOS default" if usage is None
+                          else GLOBE_KEY_ACTIONS.get(usage, f"setting {usage}"))
+                out.append(Check("globe_key", False,
+                                 f"Press Globe key to: {action}. macOS may act on the same Fn "
+                                 f"press that starts a dictation. Fix: {GLOBE_KEY_FIX}", ""))
+        except Exception as e:  # noqa: BLE001 - a failed probe is a finding, not a crash
+            out.append(Check("globe_key", False, f"check failed: {type(e).__name__}: {e}", ""))
+    out.append(Check("privacy", True, privacy_detail(cfg), ""))
+    return out

@@ -1,0 +1,223 @@
+import json
+import os
+import stat
+import time
+import wave
+
+import numpy as np
+
+from sayso.history import History
+
+
+def test_append_writes_one_utf8_line_with_timestamp(tmp_path):
+    p = tmp_path / "deep" / "history.jsonl"
+    h = History(p)
+    h.append({"raw": "नमस्ते", "refined": "नमस्ते।"})
+    h.append({"raw": "two"})
+    lines = p.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    first = json.loads(lines[0])
+    assert first["raw"] == "नमस्ते"
+    assert "ts" in first
+    assert "नमस्ते" in lines[0]  # not escaped as \uXXXX
+
+
+def test_file_is_created_private_0600(tmp_path):
+    p = tmp_path / "history.jsonl"
+    History(p).append({"raw": "secret"})
+    assert stat.S_IMODE(p.stat().st_mode) == 0o600
+
+
+def test_disabled_writes_nothing(tmp_path):
+    p = tmp_path / "history.jsonl"
+    History(p, enabled=False).append({"raw": "x"})
+    assert not p.exists()
+
+
+def test_last_ok_returns_most_recent_ok_record(tmp_path):
+    p = tmp_path / "history.jsonl"
+    h = History(p)
+    h.append({"status": "ok", "refined": "पहला"})
+    h.append({"status": "ok", "refined": "दूसरा"})
+    h.append({"status": "empty"})
+    h.append({"status": "error", "error": "boom"})
+    assert h.last_ok()["refined"] == "दूसरा"
+
+
+def test_last_ok_is_none_when_missing_or_no_ok(tmp_path):
+    p = tmp_path / "history.jsonl"
+    assert History(p).last_ok() is None
+    h = History(p)
+    h.append({"status": "empty"})
+    assert h.last_ok() is None
+
+
+def test_last_ok_skips_corrupt_lines_and_reads_when_disabled(tmp_path):
+    p = tmp_path / "history.jsonl"
+    History(p).append({"status": "ok", "refined": "good"})
+    with p.open("a", encoding="utf-8") as f:
+        f.write("{not json\n")
+    assert History(p, enabled=False).last_ok()["refined"] == "good"
+
+
+# ---- the audio beside the receipt ---------------------------------------------------------------
+
+def tone(seconds=1.0, sr=16000):
+    t = np.arange(int(sr * seconds), dtype=np.float32) / sr
+    return (0.3 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
+
+
+def test_save_audio_writes_a_16k_mono_16bit_wav_at_0600_in_a_0700_directory(tmp_path):
+    audio = tone(0.75)
+    h = History(tmp_path / "deep" / "history.jsonl", keep_audio_days=3)
+    rel = h.save_audio(audio, 16000)
+    assert rel.startswith("recordings/") and rel.endswith(".wav")
+    f = h.path.parent / rel
+    assert f.exists()
+    assert stat.S_IMODE(f.stat().st_mode) == 0o600
+    assert stat.S_IMODE(h.audio_dir.stat().st_mode) == 0o700
+    with wave.open(str(f), "rb") as w:
+        assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, 16000)
+        assert w.getnframes() == len(audio)
+        back = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype(np.float32) / 32767
+    assert np.max(np.abs(back - audio)) < 1e-3   # it really is the take, not silence
+
+
+def test_save_audio_names_are_unique_within_the_same_second(tmp_path):
+    h = History(tmp_path / "history.jsonl", keep_audio_days=3)
+    names = {h.save_audio(tone(0.05), 16000) for _ in range(20)}
+    assert len(names) == 20
+    assert len(list(h.audio_dir.glob("*.wav"))) == 20
+
+
+def test_save_audio_handles_an_empty_take(tmp_path):
+    h = History(tmp_path / "history.jsonl", keep_audio_days=3)
+    rel = h.save_audio(np.zeros((0,), dtype=np.float32), 16000)
+    with wave.open(str(h.path.parent / rel), "rb") as w:
+        assert w.getnframes() == 0
+
+
+def test_keep_audio_days_zero_writes_nothing(tmp_path):
+    h = History(tmp_path / "history.jsonl")   # the default is off; only the config turns it on
+    assert h.keep_audio_days == 0
+    assert h.save_audio(tone(), 16000) is None
+    assert not h.audio_dir.exists()
+
+
+def test_disabled_history_saves_no_audio_either(tmp_path):
+    h = History(tmp_path / "history.jsonl", enabled=False, keep_audio_days=3)
+    assert h.save_audio(tone(), 16000) is None
+    assert not h.audio_dir.exists()
+
+
+def test_purge_removes_only_files_older_than_the_window(tmp_path):
+    h = History(tmp_path / "history.jsonl", keep_audio_days=3)
+    fresh = h.path.parent / h.save_audio(tone(0.05), 16000)
+    stale = h.path.parent / h.save_audio(tone(0.05), 16000)
+    edge = h.path.parent / h.save_audio(tone(0.05), 16000)
+    now = time.time()
+    os.utime(stale, (now - 4 * 86400, now - 4 * 86400))
+    os.utime(edge, (now - 2.9 * 86400, now - 2.9 * 86400))
+    assert h.purge_audio() == 1
+    assert fresh.exists() and edge.exists() and not stale.exists()
+
+
+def test_purge_leaves_everything_alone_when_retention_is_off(tmp_path):
+    h = History(tmp_path / "history.jsonl", keep_audio_days=3)
+    old = h.path.parent / h.save_audio(tone(0.05), 16000)
+    os.utime(old, (time.time() - 90 * 86400,) * 2)
+    off = History(h.path, keep_audio_days=0)
+    assert off.purge_audio() == 0
+    assert old.exists()   # turning retention off is not an instruction to delete the archive
+
+
+def test_purge_is_quiet_when_there_is_nothing_to_purge(tmp_path):
+    h = History(tmp_path / "nope" / "history.jsonl", keep_audio_days=3)
+    assert h.purge_audio() == 0   # no directory at all
+
+
+def test_purge_ignores_anything_that_is_not_a_wav(tmp_path):
+    h = History(tmp_path / "history.jsonl", keep_audio_days=1)
+    h.save_audio(tone(0.05), 16000)
+    note = h.audio_dir / "notes.txt"
+    note.write_text("keep me", encoding="utf-8")
+    os.utime(note, (time.time() - 90 * 86400,) * 2)
+    assert h.purge_audio() == 0
+    assert note.exists()
+
+
+def test_purge_never_follows_a_symlink(tmp_path):
+    """An old target behind a link in here must not be unlinked by age, and the link itself is
+    not something we wrote, so it is not something we delete."""
+    h = History(tmp_path / "history.jsonl", keep_audio_days=1)
+    fresh = h.path.parent / h.save_audio(tone(0.05), 16000)
+    target = tmp_path / "elsewhere.wav"
+    target.write_bytes(b"someone else's file")
+    old = time.time() - 90 * 86400
+    os.utime(target, (old, old))
+    link = h.audio_dir / "20200101T000000-abcdef.wav"
+    link.symlink_to(target)
+    os.utime(link, (old, old), follow_symlinks=False)
+    assert h.purge_audio() == 0
+    assert link.is_symlink() and target.exists() and fresh.exists()
+
+
+def test_purge_still_removes_the_real_files_beside_a_symlink(tmp_path):
+    h = History(tmp_path / "history.jsonl", keep_audio_days=1)
+    stale = h.path.parent / h.save_audio(tone(0.05), 16000)
+    old = time.time() - 90 * 86400
+    os.utime(stale, (old, old))
+    link = h.audio_dir / "00000000T000000-aaaaaa.wav"
+    link.symlink_to(tmp_path / "does-not-exist.wav")   # a broken link must not abort the sweep
+    os.utime(link, (old, old), follow_symlinks=False)
+    assert h.purge_audio() == 1
+    assert not stale.exists() and link.is_symlink()
+
+
+# ---- retention rewrite edge cases ---------------------------------
+
+def test_a_short_os_write_never_truncates_the_history_or_a_new_line(monkeypatch, tmp_path):
+    """A full disk makes os.write return a short count instead of raising. The rewrite and the
+    append must keep writing until every byte is out, or the replace would truncate the history."""
+    import json
+    from datetime import datetime
+
+    real = os.write
+    monkeypatch.setattr(os, "write", lambda fd, data: real(fd, bytes(data)[:7]))
+    now = time.time()
+    h = History(tmp_path / "history.jsonl", history_days=90)
+
+    def line(ts, n):
+        return json.dumps({"ts": datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds"),
+                           "n": n})
+
+    h.path.write_text("\n".join([line(now - 200 * 86400, 0), line(now, 1), line(now, 2)]) + "\n",
+                      encoding="utf-8")
+    assert h.purge_history(now) == 1
+    h.append({"status": "ok", "n": 3, "text": "a line much longer than seven bytes"})
+    rows = [json.loads(ln) for ln in h.path.read_text(encoding="utf-8").splitlines()]
+    assert [r["n"] for r in rows] == [1, 2, 3]
+    assert rows[-1]["text"] == "a line much longer than seven bytes"
+
+
+def test_a_stale_temp_file_is_only_removed_while_holding_the_cross_process_lock(tmp_path):
+    import fcntl
+    import threading
+
+    h = History(tmp_path / "history.jsonl", history_days=90)
+    h.append({"status": "ok"})
+    stale = tmp_path / "history.jsonl.prune-tmpabcd"
+    stale.write_bytes(b"another process's live rewrite")
+    fd = os.open(tmp_path / "history.jsonl.lock", os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    done = threading.Event()
+    thread = threading.Thread(target=lambda: (h.purge_history(), done.set()), daemon=True)
+    thread.start()
+    try:
+        assert not done.wait(0.4)
+        assert stale.exists()          # the other process still owns it
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+    assert done.wait(5)
+    assert not stale.exists()

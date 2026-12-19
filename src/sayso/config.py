@@ -1,0 +1,318 @@
+"""Configuration: defaults, then ~/.config/sayso/config.toml, then dotted overrides."""
+from __future__ import annotations
+
+import dataclasses
+import tomllib
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+DEFAULT_CONFIG_PATH = Path("~/.config/sayso/config.toml").expanduser()
+# Read by SttCfg's default_factory on every construction rather than baked into the dataclass,
+# so a test can redirect the vocabulary file (which `run` writes a seed into) by patching this
+# one name, and nothing else that resolves `~` moves with it.
+DEFAULT_VOCABULARY_PATH = Path("~/.config/sayso/vocabulary.txt").expanduser()
+
+RETENTION_KEYS = ("recordings_days", "history_days")
+# (section, key) pairs that must be a positive whole number
+POSITIVE_INT_KEYS = (("refine", "num_ctx"),)
+
+SEED_CONFIG = """# sayso starter config, privacy retention defaults.
+# 0 for either value below keeps everything forever.
+# `sayso run` prunes at start-up and every hour while it is up.
+# See PRIVACY.md for what is kept and where it goes.
+[history]
+recordings_days = 3
+history_days = 90
+"""
+
+HINGLISH_PROMPT = "हाँ, तो आज का plan यह है: पहले meeting, फिर client call. Let's get started. Okay, done. ठीक है।"
+
+
+@dataclass(frozen=True)
+class HotkeyCfg:
+    # Alternatives separated by `|`, any one of them triggers: hold Fn (Globe), or right Option
+    # on a keyboard that does not send Fn. A single chord such as "<ctrl>+<shift>+<space>" still
+    # works. `<fn>` needs mode auto or hold; toggle cannot see it.
+    chord: str = "<fn>|<alt_r>"
+    # auto (tap to lock, hold to talk) | toggle (press, press again) | hold (push-to-talk)
+    mode: str = "auto"
+    # auto only. A chord let go inside this many milliseconds was a tap, and a tap leaves the
+    # recording running; past it the gesture is a hold and the release stops the recording.
+    hold_threshold_ms: int = 300
+    # auto only. A chord-up is acted on only if no chord-down follows within this many
+    # milliseconds, so a key that bounces or a hand that shifts grip does not end the
+    # sentence. 0 acts on the release at once.
+    release_grace_ms: int = 50
+    # auto only. A second press inside this many milliseconds of the press that locked a tap,
+    # or of the press that stopped one, is absorbed, so a double-press locks or stops once
+    # rather than twice. 0 turns the rule off.
+    double_tap_ms: int = 500
+    # auto only, one-key chords only (Fn, right Option). The recording starts on the press, but
+    # its start cue waits this long, and is skipped if another key or Esc lands first, so
+    # Fn+arrow makes no sound at all. 0 cues at once.
+    combo_window_ms: int = 150
+
+
+@dataclass(frozen=True)
+class AudioCfg:
+    sample_rate: int = 16000
+    max_seconds: float = 120.0
+    # Warn this long before max_seconds (a cue and one stderr line) so the cap does not cut a
+    # sentence in half. 0 turns the warning off; one not shorter than the cap is ignored.
+    cap_warning_s: float = 10.0
+    min_seconds: float = 0.4
+    stall_seconds: float = 5.0  # no frames at all for this long means the mic never opened
+    # Keep capturing for this long after a push-to-talk release (hotkey.mode auto holding the
+    # chord, or mode hold), because a release lands a little before the last word is finished.
+    # 0 (the default) keeps the old behaviour. Esc inside the buffer still cancels.
+    post_release_ms: int = 0
+
+
+@dataclass(frozen=True)
+class SttCfg:
+    # whisper (local, on this machine) | remote (the Syahi API or a compatible server).
+    # The default stays local: the app is local-first and works with no account and no network.
+    backend: str = "whisper"
+    whisper_model: str = "medium"
+    # Optional path to a CTranslate2 Whisper directory: fine-tuned weights of the same
+    # architecture as whisper_model. Empty = the stock faster-whisper weights for whisper_model.
+    # `~` is expanded. whisper_model stays the model NAME for ids, logic and logs (so clients
+    # that ask for whisper-large-v3 keep working). A path that does not exist or has no
+    # model.bin logs one line and falls back to the stock weights; see stt/whisper_local.py.
+    whisper_weights: str = ""
+    compute_type: str = "int8"
+    # cpu | cuda, passed to faster-whisper. A Mac stays on cpu.
+    device: str = "cpu"
+    language: str = "hi"  # hi | en | auto
+    # A clip over stt.chunking's CHUNK_THRESHOLD_S (20s) is split at silences and each piece
+    # decoded on its own (see stt/chunking.py); this governs the language each piece gets.
+    # "auto": detect Hindi or English per piece, constrained to just those two (found
+    # to resolve most of the long-dictation garbling; the default). "configured":
+    # every piece uses `language` above, unchanged, which is the pre-chunking behaviour minus
+    # the garbling fix's language pick, for a setup that would rather keep the forced language
+    # than risk a wrong per-chunk pick -- except when `language` above is itself "auto": there
+    # is no forced language to fall back to, so each piece gets whisper's own unconstrained
+    # per-piece language detection (the ~99-language pick "configured" otherwise exists to
+    # avoid), not the hi/en-constrained one "auto" mode above uses.
+    chunk_language: str = "auto"  # auto | configured
+    initial_prompt: str = HINGLISH_PROMPT
+    beam_size: int = 5
+    # backend = "remote" only. The base URL of the server to send audio to. Empty by default:
+    # there is no built-in address, and the remote backend refuses to start without one.
+    remote_url: str = ""
+    # backend = "remote" only. Which server model to ask for: syahi-hinglish returns text the
+    # server has already refined and normalized; whisper-large-v3 returns whisper's text.
+    remote_model: str = "syahi-hinglish"
+    # Generous next to the ~0.2 s the GPU actually takes, because the cost of being
+    # wrong is a dictation that falls back to a 1.5 GB local model load. This is the
+    # flat part of the effective timeout; see remote_timeout_per_audio_s below for the
+    # part that grows with the clip.
+    remote_timeout_s: float = 6.0
+    # Added per second of audio, on top of remote_timeout_s, because server time grows with
+    # clip length (about 35 ms of STT per second of audio when idle, more under GPU
+    # contention, plus up to 1.5 s of refine). A fixed timeout that fits a short clip is too
+    # short for a long one, and a long dictation falling back to the local model is the worst
+    # outcome this backend has: local is 50 to 100 times slower than the server.
+    remote_timeout_per_audio_s: float = 0.25
+    # The effective timeout (remote_timeout_s + remote_timeout_per_audio_s * audio_seconds)
+    # is capped here so a very long clip still fails fast instead of hanging indefinitely.
+    remote_timeout_max_s: float = 60.0
+    remote_fallback: bool = True
+    # backend = "remote" only. How long to wait for a server that answered "not ready" (503
+    # server_loading, or an empty-body 502/504 from the proxy while the port is closed in a
+    # restart): /health is polled once a second for up to this many seconds, then the request is
+    # retried once, and the dictation falls back to the local model only if it is still not
+    # ready. Ordinary server restarts take 10 to 15 s.
+    remote_ready_wait_s: float = 30.0
+    # The same for a 503 gpu_unavailable (a fatal GPU error, the unit restarts): the fatal
+    # restart can take about 30 s, so it gets longer.
+    remote_gpu_restart_wait_s: float = 45.0
+    # backend = "remote" with remote_fallback only. A dictation the local model produced because
+    # the server was unavailable is NOT pasted when its average log-probability is below this:
+    # it is saved to history with status `low_confidence` instead. On a sample of local history: every remote answer scored -0.87 or better and every ordinary local
+    # one -0.72 or better, while the three bad local fallbacks (a 19 s clip that ran 164 s on the
+    # CPU and pasted nonsense among them) scored -1.30, -1.51 and -2.82. -1.0 sits in that gap.
+    # The score is the unweighted mean of the local model's per-segment avg_logprob (each
+    # segment counts once, whatever its length). Applies only to the fallback of a remote
+    # backend (a Mac that is local-only has nothing better to paste). -100 switches the gate
+    # off; a transcript with no score is never gated.
+    fallback_min_avg_logprob: float = -1.0
+    # One word or phrase per line, `#` comments allowed. Appended to `initial_prompt` for
+    # every transcription, local or remote. See vocabulary.py.
+    vocabulary_path: Path = field(default_factory=lambda: DEFAULT_VOCABULARY_PATH)
+
+
+@dataclass(frozen=True)
+class RefineCfg:
+    backend: str = "none"  # none | ollama (a built-in Basic tier comes later)
+    model: str = "qwen2.5-coder:7b"
+    mode: str = "clean"  # clean | hindi | english | formal
+    timeout_s: float = 10.0
+    host: str = "http://127.0.0.1:11434"
+    keep_alive: str = "10m"  # 7B resident for half an hour is half an hour of swap on a 16 GB Mac
+    # A transcript at or under this many words, with no filler token, skips the refiner
+    # entirely: on an already-clean short transcript the model can only hurt or waste time.
+    # 0 disables the skip and always refines.
+    skip_short_words: int = 8
+    # Before asking Ollama to (re)load the refiner (a real refine, or the keepalive's warm-up),
+    # check whether another model already holds the GPU and whether loading would evict it; if
+    # so, skip instead of thrashing against it. Another job on a shared GPU must stay possible,
+    # so dictation yields, not the other way round. Default on: on a machine with no
+    # `nvidia-smi` (a Mac) the free-memory read simply fails and this becomes a no-op.
+    yield_to_gpu_work: bool = True
+    # Safety margin, on top of the refiner's own needed VRAM, that free GPU memory must clear
+    # before loading is considered safe rather than a likely eviction of whatever else is
+    # running. GiB (1024^3 bytes), like refiner_vram_gb_default below, despite the "_gb" name.
+    yield_min_free_margin_gb: float = 2.0
+    # Used when the refiner's own VRAM footprint has never actually been observed resident (a
+    # cold start): about what qwen3-coder:30b takes at this refiner's num_ctx. GiB, not GB.
+    refiner_vram_gb_default: float = 20.0
+    # Ollama's own OLLAMA_NUM_PARALLEL for the refiner model: the yield gate only recognizes a
+    # resident entry as ours when its context_length equals num_ctx times this exactly (a "whole multiple" match was tried and rejected, since a same-named model loaded
+    # at a genuinely different context for someone else's purpose would then be misidentified as
+    # resident). Default 1 matches Ollama's own live /api/ps (context_length == num_ctx); set
+    # this explicitly if Ollama is ever configured to serve the refiner at more than one
+    # parallel slot.
+    ollama_num_parallel: int = 1
+    # The context window the refiner asks Ollama for, on every refine and on the warm-up. Ollama
+    # keeps one runner per model and option set, so every other caller of the same model on the
+    # same Ollama has to ask for this same value (and a long keep_alive), or it loads a second
+    # copy and the yield gate stops seeing the refiner as resident (its match is an exact
+    # context_length == num_ctx * ollama_num_parallel). 4096 fits a 120 s Hinglish dictation; a
+    # larger value costs about 53 KB of KV cache per token, allocated up front.
+    num_ctx: int = 4096
+    # In clean mode, the refiner's reply is pasted only when it keeps the transcript's words in
+    # the same order and count, apart from dropped fillers and collapsed back-to-back repeats of
+    # one to three words; anything else pastes the raw text (raw:word_drift). False goes back to
+    # the older presence-only check, which let a moved, dropped or doubled copy of a word
+    # through. See word_sequence_changed.
+    strict_word_guard: bool = True
+
+
+@dataclass(frozen=True)
+class InjectCfg:
+    restore_clipboard: bool = False
+    paste_delay_ms: int = 300
+
+
+@dataclass(frozen=True)
+class HistoryCfg:
+    enabled: bool = True
+    path: Path = field(
+        default_factory=lambda: Path("~/.local/share/sayso/history.jsonl").expanduser()
+    )
+    # Master off switch for audio. keep_audio_days <= 0 means no recordings are saved and no
+    # recordings are pruned; this always wins over recordings_days.
+    keep_audio_days: int = 3
+    # How long recordings are kept, in days. 0 keeps them forever. None (unset) means
+    # keep_audio_days still decides, so every config written before this key existed behaves
+    # exactly as before.
+    recordings_days: int | None = None
+    # How long history.jsonl lines are kept, in days. 0 keeps them forever (the default).
+    history_days: int = 0
+
+
+@dataclass(frozen=True)
+class SafetyCfg:
+    min_free_ram_gb: float = 3.0
+
+
+@dataclass(frozen=True)
+class Config:
+    hotkey: HotkeyCfg = field(default_factory=HotkeyCfg)
+    audio: AudioCfg = field(default_factory=AudioCfg)
+    stt: SttCfg = field(default_factory=SttCfg)
+    refine: RefineCfg = field(default_factory=RefineCfg)
+    inject: InjectCfg = field(default_factory=InjectCfg)
+    history: HistoryCfg = field(default_factory=HistoryCfg)
+    safety: SafetyCfg = field(default_factory=SafetyCfg)
+
+
+def _type_name(ftype: Any) -> str:
+    # With `from __future__ import annotations` field types are strings ("int", "Path").
+    return ftype if isinstance(ftype, str) else getattr(ftype, "__name__", str(ftype))
+
+
+def _coerce(section: Any, where: str, key: str, value: Any) -> Any:
+    tname = _type_name({f.name: f.type for f in fields(section)}[key])
+    # int | None: an explicit config value must be an int (None is only the unset default).
+    if "|" in tname and "None" in tname:
+        base = tname.split("|")[0].strip()
+        if base == "int":
+            if isinstance(value, bool):
+                raise ValueError(f"{where} must be a number, got {value!r}")
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                raise ValueError(f"bad value for {where}: {value!r} is not a valid int") from None
+    if tname == "bool":
+        if not isinstance(value, bool):
+            raise ValueError(f"{where} must be true or false, got {value!r}")
+        return value
+    if isinstance(value, bool) and tname in ("int", "float"):
+        raise ValueError(f"{where} must be a number, got {value!r}")
+    try:
+        if tname == "int":
+            return int(value)
+        if tname == "float":
+            return float(value)
+        if tname == "str":
+            return str(value)
+        if tname == "Path":
+            return Path(str(value)).expanduser()
+    except (TypeError, ValueError):
+        raise ValueError(f"bad value for {where}: {value!r} is not a valid {tname}") from None
+    raise ValueError(f"unsupported field type for {where}: {tname}")
+
+
+def _apply(cfg: Config, section_name: str, key: str, value: Any) -> Config:
+    if section_name not in {f.name for f in fields(cfg)}:
+        raise ValueError(f"unknown config section: {section_name}")
+    section = getattr(cfg, section_name)
+    where = f"{section_name}.{key}"
+    if key not in {f.name for f in fields(section)}:
+        raise ValueError(f"unknown config key: {where}")
+    if section_name == "history" and key in RETENTION_KEYS and isinstance(value, float) and not value.is_integer():
+        raise ValueError(f"{where} must be a whole number of days, got {value!r}")
+    if (section_name, key) in POSITIVE_INT_KEYS and isinstance(value, float) and not value.is_integer():
+        raise ValueError(f"{where} must be a positive whole number, got {value!r}")
+    coerced = _coerce(section, where, key, value)
+    if (section_name, key) in POSITIVE_INT_KEYS and coerced < 1:
+        raise ValueError(f"{where} must be a positive whole number, got {coerced}")
+    # Negative retention is rejected once, at config load, for every command.
+    if section_name == "history" and key in RETENTION_KEYS and coerced is not None and coerced < 0:
+        raise ValueError(f"{where} must be 0 or more, got {coerced}")
+    # history.path must be absolute: relative paths land data nobody looks for.
+    if section_name == "history" and key == "path" and not coerced.is_absolute():
+        raise ValueError(f"{where} must be an absolute path, got {value!r}")
+    new_section = dataclasses.replace(section, **{key: coerced})
+    return dataclasses.replace(cfg, **{section_name: new_section})
+
+
+def load_config(path: Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
+    path = DEFAULT_CONFIG_PATH if path is None else Path(path)
+    cfg = Config()
+    if path.exists():
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        for section_name, section in data.items():
+            if not isinstance(section, dict):
+                raise ValueError(f"top-level key must be a table: {section_name}")
+            for key, value in section.items():
+                cfg = _apply(cfg, section_name, key, value)
+    for dotted, value in (overrides or {}).items():
+        section_name, _, key = dotted.partition(".")
+        cfg = _apply(cfg, section_name, key, value)
+    return cfg
+
+
+def seed_config(path: Path | None = None) -> bool:
+    """Write the starter config if it does not exist. Return True if it was written."""
+    target = DEFAULT_CONFIG_PATH if path is None else Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(target, "x", encoding="utf-8") as f:
+            f.write(SEED_CONFIG)
+        return True
+    except FileExistsError:
+        return False

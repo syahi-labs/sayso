@@ -1,0 +1,173 @@
+"""Which physical key produces `v` under Command on the active macOS input source.
+
+Pasting is done with Cmd+V, and pynput needs a virtual keycode for the V key. Hardcoding
+kVK_ANSI_V (9) is right for every layout that descends from the ANSI keyboard, which is
+nearly all of them, but it is an assumption, not a fact: Dvorak, AZERTY and friends put `v`
+on a different physical key, and there Cmd+9-the-keycode is not Cmd+V at all.
+
+So ask the system. Carbon's `TISCopyCurrentKeyboardLayoutInputSource` hands back the layout
+behind whatever input source is active (for an IME such as Devanagari or Japanese that is the
+parent keyboard layout, not the IME itself), and `UCKeyTranslate` maps a keycode to the
+character it produces. Scan the keycodes, keep the one that yields `v`, and fall back to 9
+with a single stderr warning if any of that fails.
+
+The ctypes setup lives inside the default lookup, so importing this module costs nothing and
+works on a machine with no Carbon framework at all (Linux CI, a test run).
+"""
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass
+from typing import Callable, Optional, Tuple
+
+KVK_ANSI_V = 9  # the V key on an ANSI keyboard; the fallback and the overwhelmingly common answer
+
+# UCKeyTranslate arguments that never vary for this question.
+_KEY_ACTION_DOWN = 3  # kUCKeyActionDisplay: what the key shows, with no dead-key state carried in
+_KEYBOARD_TYPE = 3  # a sane constant type; the V key does not move between keyboard types
+_CMD_MODIFIER = 0x01  # cmdKey >> 8, the form UCKeyTranslate wants
+_NO_MODIFIER = 0x00
+_MAX_KEYCODE = 128
+_CF_STRING_ENCODING_UTF8 = 0x08000100
+
+WARNING_TEMPLATE = ("paste keycode: could not resolve Cmd+V on input source {source}; "
+                    "using ANSI keycode {keycode}")
+
+Lookup = Callable[[], Tuple[str, Optional[int]]]
+
+
+@dataclass(frozen=True)
+class KeycodeResolution:
+    """The answer for one paste: which input source was asked, and what it said."""
+
+    source_name: str
+    keycode: int
+    fallback_used: bool
+
+
+_warned = False
+
+
+def warn_once(message: str) -> None:
+    """Print `message` to stderr at most once per process.
+
+    Resolution runs on every paste, so an input source that cannot answer would otherwise
+    print a line per dictation forever. One line is a finding; a hundred is noise.
+    """
+    global _warned
+    if _warned:
+        return
+    _warned = True
+    try:
+        print(message, file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001 - a closed stderr must never break a paste
+        pass
+
+
+def reset_warn_once() -> None:
+    """Forget that the warning was printed. For tests only."""
+    global _warned
+    _warned = False
+
+
+def fallback_resolution(source_name: str) -> KeycodeResolution:
+    """The ANSI answer, plus the one warning that says we are guessing."""
+    warn_once(WARNING_TEMPLATE.format(source=source_name, keycode=KVK_ANSI_V))
+    return KeycodeResolution(source_name, KVK_ANSI_V, True)
+
+
+def _carbon_lookup() -> tuple[str, int | None]:
+    """Ask Carbon for the active keyboard layout's name and its `v` keycode.
+
+    Returns `(name, None)` when the input source carries no `kTISPropertyUnicodeKeyLayoutData`
+    (it can be null) or when no keycode in range produces `v`. Raises if the frameworks are
+    not there at all, which the caller turns into the same fallback.
+    """
+    import ctypes
+
+    carbon = ctypes.cdll.LoadLibrary(
+        "/System/Library/Frameworks/Carbon.framework/Carbon")
+    cf = ctypes.cdll.LoadLibrary(
+        "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+
+    carbon.TISCopyCurrentKeyboardLayoutInputSource.restype = ctypes.c_void_p
+    carbon.TISGetInputSourceProperty.restype = ctypes.c_void_p
+    carbon.TISGetInputSourceProperty.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    carbon.UCKeyTranslate.restype = ctypes.c_int32
+    # The last four are UniCharCount, which is UInt32, not a machine word: declaring them
+    # c_ulong passes 8 bytes where Carbon reads 4, and reads the length back out of the wrong
+    # half. It happens to work on a little-endian machine with a zeroed variable, which is the
+    # worst kind of bug to leave in place.
+    carbon.UCKeyTranslate.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint16)]
+    cf.CFDataGetBytePtr.restype = ctypes.c_void_p
+    cf.CFDataGetBytePtr.argtypes = [ctypes.c_void_p]
+    cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long,
+                                      ctypes.c_uint32]
+    cf.CFStringGetCString.restype = ctypes.c_bool
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+
+    layout_data_key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyUnicodeKeyLayoutData")
+    name_key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyLocalizedName")
+
+    source = carbon.TISCopyCurrentKeyboardLayoutInputSource()
+    if not source:
+        return "unknown", None
+    try:
+        name_ref = carbon.TISGetInputSourceProperty(source, name_key)
+        buf = ctypes.create_string_buffer(256)
+        name = ""
+        if name_ref and cf.CFStringGetCString(name_ref, buf, 256, _CF_STRING_ENCODING_UTF8):
+            name = buf.value.decode("utf-8", errors="replace")
+        name = name or "unknown"
+
+        data = carbon.TISGetInputSourceProperty(source, layout_data_key)
+        if not data:
+            # Some input sources (a Japanese or Devanagari IME) keep no layout data of their
+            # own. TISCopyCurrentKeyboardLayout... should already have handed us the parent
+            # layout, so this is rare, but null is null: say so and let the caller fall back.
+            return name, None
+        layout = cf.CFDataGetBytePtr(data)
+        if not layout:
+            return name, None
+
+        dead_keys = ctypes.c_uint32(0)
+        length = ctypes.c_uint32(0)  # UniCharCount
+        chars = (ctypes.c_uint16 * 4)()
+        # Keycode 9 first: on the many layouts where more than one key can yield `v`, the
+        # ANSI V key is the one a user means by "Cmd+V". Then the rest, ascending.
+        candidates = [KVK_ANSI_V] + [vk for vk in range(_MAX_KEYCODE) if vk != KVK_ANSI_V]
+        for keycode in candidates:
+            # Command first: on a layout where Cmd remaps the key (Cmd+Dvorak-Qwerty does
+            # exactly this) the Command-modified answer is the one Cmd+V will actually send.
+            for modifiers in (_CMD_MODIFIER, _NO_MODIFIER):
+                dead_keys.value = 0
+                status = carbon.UCKeyTranslate(
+                    layout, keycode, _KEY_ACTION_DOWN, modifiers, _KEYBOARD_TYPE, 0,
+                    ctypes.byref(dead_keys), 4, ctypes.byref(length), chars)
+                if status == 0 and length.value == 1 and chars[0] == ord("v"):
+                    return name, keycode
+        return name, None
+    finally:
+        cf.CFRelease(source)
+
+
+def resolve_paste_keycode(lookup: Lookup | None = None) -> KeycodeResolution:
+    """Resolve the Cmd+V keycode for the active input source, never raising.
+
+    `lookup()` returns `(source name, keycode or None)` and defaults to the Carbon probe.
+    Anything that goes wrong (no keycode found, no layout data, no Carbon at all) becomes
+    the ANSI fallback plus one warning, because a paste that guesses 9 is far better than a
+    paste that raises.
+    """
+    lookup = lookup or _carbon_lookup
+    try:
+        name, keycode = lookup()
+    except Exception as e:  # noqa: BLE001 - a dead probe must not take the paste with it
+        return fallback_resolution(f"unknown ({type(e).__name__})")
+    name = name or "unknown"
+    if keycode is None:
+        return fallback_resolution(name)
+    return KeycodeResolution(name, int(keycode), False)

@@ -1,0 +1,1520 @@
+import json
+import threading
+import wave
+
+import numpy as np
+import pytest
+
+from fakes import with_ollama_refiner
+
+from sayso import cli, hotkey
+from sayso import recorder as recorder_mod
+from sayso.cli import force_exit_after as real_force_exit_after  # bound before conftest
+from sayso.refine.base import RefineResult
+from sayso.sounds import NullSounds
+from sayso.stt.base import Transcript
+from sayso.stt.remote import BUSY_RETRY_MAX_S
+
+
+def write_wav(path, seconds=1.0, sr=16000):
+    x = (0.2 * np.sin(2 * np.pi * 440 * np.arange(int(sr * seconds)) / sr)).astype(np.float32)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr)
+        w.writeframes((x * 32767).astype(np.int16).tobytes())
+
+
+class FakeT:
+    name = "fake"
+    last_reason = ""
+
+    def transcribe(self, audio, sr, language):
+        return Transcript("um नमस्ते world", "hi", len(audio) / sr, "fake")
+
+    def warmup(self):
+        return 0.3
+
+
+class FakeR:
+    name = "fake"
+    last_warmup_error = ""
+
+    def __init__(self, warmup_error=""):
+        self.last_warmup_error = warmup_error
+
+    def refine(self, text, mode):
+        return RefineResult("नमस्ते world.", False, "", "fake")
+
+    def warmup(self):
+        return 0.5
+
+
+def test_once_prints_refined_text_and_writes_history(tmp_path, monkeypatch, capsys):
+    wav = tmp_path / "a.wav"
+    write_wav(wav)
+    hist = tmp_path / "h.jsonl"
+    monkeypatch.setattr(cli, "make_transcriber", lambda cfg: FakeT())
+    monkeypatch.setattr(cli, "make_refiner", lambda cfg: FakeR())
+    code = cli.main(["once", "--file", str(wav), "--print", "--config", str(tmp_path / "none.toml"),
+                     "--set", f"history.path={hist}"])
+    assert code == 0
+    assert capsys.readouterr().out.strip() == "नमस्ते world."
+    rec = json.loads(hist.read_text(encoding="utf-8").splitlines()[0])
+    assert rec["status"] == "ok" and rec["refined"] == "नमस्ते world."
+
+
+def test_once_never_writes_a_recording(tmp_path, monkeypatch, capsys):
+    """It was handed a file; a second copy under a random name is clutter, not a receipt."""
+    wav = tmp_path / "a.wav"
+    write_wav(wav)
+    hist = tmp_path / "h.jsonl"
+    monkeypatch.setattr(cli, "make_transcriber", lambda cfg: FakeT())
+    monkeypatch.setattr(cli, "make_refiner", lambda cfg: FakeR())
+    assert cli.main(["once", "--file", str(wav), "--print", "--config", str(tmp_path / "none.toml"),
+                     "--set", f"history.path={hist}", "--set", "history.keep_audio_days=3"]) == 0
+    capsys.readouterr()
+    assert not (tmp_path / "recordings").exists()
+    assert "audio_path" not in json.loads(hist.read_text(encoding="utf-8").splitlines()[0])
+
+
+def test_run_purges_expired_recordings_before_it_listens(monkeypatch, tmp_path):
+    session = StubSession()
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+    purged_before_loop = []
+    monkeypatch.setattr(cli, "run_hotkey_loop",
+                        lambda chord, mode, s: purged_before_loop.append(s.history.purges))
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 0
+    assert purged_before_loop == [1]
+
+
+def test_build_session_hands_the_retention_window_to_history(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "make_transcriber", lambda cfg: FakeT())
+    monkeypatch.setattr(cli, "make_refiner", lambda cfg: FakeR())
+    monkeypatch.setattr(cli, "Recorder", StubRecorder)
+    cfg = cli.load_config(tmp_path / "none.toml", overrides={"history.keep_audio_days": 7})
+    assert cli.build_session(cfg, injector=cli.PrintInjector(),
+                             sounds=NullSounds()).history.keep_audio_days == 7
+
+
+def test_read_wav_resamples_to_16k(tmp_path):
+    wav = tmp_path / "b.wav"
+    write_wav(wav, seconds=0.5, sr=44100)
+    audio, sr = cli.read_wav(wav)
+    assert sr == 16000 and abs(len(audio) - 8000) <= 2
+
+
+def test_set_overrides_parse_types():
+    assert cli.parse_overrides(["audio.max_seconds=30", "refine.backend=none", "inject.restore_clipboard=false"]) == {
+        "audio.max_seconds": 30, "refine.backend": "none", "inject.restore_clipboard": False}
+
+
+def test_run_refuses_when_low_ram(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 1.0)
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
+    assert code == 2
+    assert "3.0 GB" in capsys.readouterr().err
+
+
+def test_run_warms_up_prints_ready_and_honours_no_history(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "make_transcriber", lambda cfg: FakeT())
+    monkeypatch.setattr(cli, "make_refiner", lambda cfg: FakeR())
+    loops = []
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: loops.append((chord, mode, session)))
+    real_build = cli.build_session
+    built = {}
+
+    def quiet_build(cfg, injector=None, sounds=None, on_record=None):
+        built["cfg"] = cfg
+        return real_build(cfg, injector=cli.PrintInjector(), sounds=NullSounds(), on_record=on_record)
+
+    monkeypatch.setattr(cli, "Recorder", StubRecorder)  # a real one would open the real mic
+    monkeypatch.setattr(cli, "build_session", quiet_build)
+    hist = tmp_path / "h.jsonl"
+    code = cli.main(["run", "--no-history", "--config", str(tmp_path / "none.toml"),
+                     "--set", f"history.path={hist}"])
+    assert code == 0
+    assert built["cfg"].history.enabled is False
+    out = capsys.readouterr().out
+    assert "warm-up: stt 0.3s, refine 0.5s" in out
+    assert "ready" in out and "history=off" in out
+    chord, mode, session = loops[0]
+    assert chord == "<fn>|<alt_r>" and mode == "auto"
+    session.process_audio(np.zeros(16000, dtype=np.float32))  # the run session prints one line per record
+    printed = capsys.readouterr().out
+    assert "[ok 0." in printed and "नमस्ते world." in printed
+    assert not hist.exists()
+
+
+class StubRecorder:
+    """Stands in for the PortAudio-backed Recorder. No test may open a real input stream."""
+
+    def __init__(self, *args, open_exc=None, **kwargs):
+        self.opened = self.closed = 0
+        self.open_exc = open_exc
+        self.on_limit = None
+
+    def open(self):
+        if self.open_exc is not None:
+            raise self.open_exc
+        self.opened += 1
+
+    def close(self):
+        self.closed += 1
+
+    def start(self):
+        pass
+
+    def wait_ready(self, timeout):
+        return True
+
+    def stop(self):
+        return np.zeros((0,), dtype=np.float32)
+
+
+class StubHistory:
+    """`run` purges expired recordings at start-up before it listens for anything."""
+
+    def __init__(self):
+        self.purges = 0
+
+
+    def prune(self):
+        self.purges += 1
+        return (0, 0)
+
+
+class StubSession:
+    """Enough of a Session for cmd_run: it warms up, opens the mic, and goes to the hotkey loop."""
+
+    def __init__(self, transcriber=None, refiner=None, recorder=None):
+        self.transcriber = transcriber or FakeT()
+        self.refiner = refiner or FakeR()
+        self.recorder = recorder or StubRecorder()
+        self.history = StubHistory()
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
+
+
+def test_run_opens_the_microphone_once_at_startup_and_closes_it_on_the_way_out(monkeypatch, tmp_path):
+    """One stream for the whole session: opening it on the press is what ate the first words."""
+    session = StubSession()
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+    opened_before_loop = []
+    monkeypatch.setattr(cli, "run_hotkey_loop",
+                        lambda chord, mode, s: opened_before_loop.append(s.recorder.opened))
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 0
+    assert opened_before_loop == [1]   # open, then listen: the first press has a live stream
+    assert session.closed == 1
+
+
+def test_run_exits_2_and_prints_the_hint_when_the_microphone_delivers_nothing(monkeypatch, tmp_path,
+                                                                              capsys):
+    """Better here, in one line before the banner, than as a dictation the user finds out later
+    was never recorded."""
+    hint = recorder_mod.MIC_STALL_HINT.format(seconds=5.0)
+    session = StubSession(recorder=StubRecorder(open_exc=recorder_mod.MicStalled(hint)))
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: pytest.fail("must not listen"))
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 2
+    err = capsys.readouterr().err
+    assert err.strip() == hint
+    assert "Privacy & Security > Microphone" in err
+
+
+def test_a_stalled_microphone_at_startup_still_arms_the_force_exit_and_hands_the_mic_back(
+        monkeypatch, tmp_path, capsys):
+    """Recorder.open()'s own failure path closes a device that never delivered a frame, and
+    shutdown closes it again; both are Pa_StopStream on the main thread, where Ctrl+C is gone.
+    An early `return 2` would have run all of that with no fallback armed."""
+    hint = recorder_mod.MIC_STALL_HINT.format(seconds=5.0)
+    session = StubSession(recorder=StubRecorder(open_exc=recorder_mod.MicStalled(hint)))
+    armed = []
+    monkeypatch.setattr(cli, "force_exit_after", lambda seconds, code, **kw: armed.append((seconds, code)))
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: pytest.fail("must not listen"))
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 2
+    assert capsys.readouterr().err.strip() == hint
+    assert armed == [(cli.FORCE_EXIT_SECONDS, 2)]   # once, and with the exit code it will use
+    assert session.closed == 1
+
+
+def test_the_force_exit_is_armed_before_the_shutdown_that_can_block_on_the_stalled_path(
+        monkeypatch, tmp_path, capsys):
+    """Same guarantee as the hotkey-loop path, on the path a dead microphone takes."""
+    order = []
+    armed_event = threading.Event()
+
+    class Blocking(StubSession):
+        def close(self):
+            order.append("shutdown-start")
+            armed_event.wait(0.5)   # stands in for a blocking Pa_StopStream
+            super().close()
+            order.append("shutdown-done")
+
+    session = Blocking(recorder=StubRecorder(open_exc=recorder_mod.MicStalled("mic is dead")))
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: pytest.fail("must not listen"))
+
+    def arm(seconds, code, **kw):
+        order.append("armed")
+        armed_event.set()   # releases the blocked shutdown, so a wrong order fails fast
+        return None
+
+    monkeypatch.setattr(cli, "force_exit_after", arm)
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 2
+    capsys.readouterr()
+    assert order == ["armed", "shutdown-start", "shutdown-done"]
+    assert session.closed == 1
+
+
+def test_the_ram_recheck_and_the_ready_line_come_after_the_microphone_is_open(monkeypatch, tmp_path,
+                                                                             capsys):
+    frees = iter([8.0, 1.2])
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: next(frees))
+    session = StubSession(recorder=StubRecorder(open_exc=recorder_mod.MicStalled("mic is dead")))
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: pytest.fail("must not listen"))
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 2
+    out, err = capsys.readouterr()
+    assert "ready" not in out
+    assert err.strip() == "mic is dead"   # and not the low-memory warning the second free would give
+
+
+def test_run_exits_2_when_the_hotkey_never_arms(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
+
+    def never_arms(chord, mode, session):
+        raise cli.HotkeyPermissionError(hotkey.PERMISSION_HINT)
+
+    monkeypatch.setattr(cli, "run_hotkey_loop", never_arms)
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "Accessibility" in err and "Input Monitoring" in err and "Secure Keyboard Entry" in err
+
+
+@pytest.mark.parametrize("override, expected", [
+    ("hotkey.mode=hodl", "hotkey.mode is 'hodl'"),
+    ("refine.mode=clena", "refine.mode is 'clena'"),
+    ("stt.language=hindi", "stt.language is 'hindi'"),
+    ("stt.chunk_language=autox", "stt.chunk_language is 'autox'"),
+])
+def test_run_rejects_a_bad_enum_value_before_building_anything(monkeypatch, tmp_path, capsys,
+                                                               override, expected):
+    """refine.mode and stt.language used to cost a full model warm-up and then fail once per
+    dictation, or transcribe under a language whisper does not know."""
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+
+    def must_not_build(*a, **kw):
+        raise AssertionError("a config typo must not cost a model warm-up")
+
+    monkeypatch.setattr(cli, "build_session", must_not_build)
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml"), "--set", override])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert expected in err and "expected one of" in err
+
+
+def test_run_warns_once_when_the_refiner_never_reached_ollama(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session",
+                        lambda cfg, **kw: StubSession(refiner=FakeR(warmup_error="ConnectionError")))
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
+    assert code == 0
+    assert capsys.readouterr().err.strip() == (
+        "refiner unreachable (ConnectionError); pasting raw text until Ollama is up")
+
+
+def test_run_warns_when_the_models_ate_the_ram_it_checked_for(monkeypatch, tmp_path, capsys):
+    """The gate runs before anything is loaded, so it can pass and still leave the Mac swapping
+    once whisper and a 7B refiner are resident. Warn, do not refuse: the session is already warm."""
+    frees = iter([8.0, 1.2])
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: next(frees))
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
+    assert code == 0  # a warning, not a refusal
+    err = capsys.readouterr().err
+    assert "1.2 GB free after warm-up" in err and "3.0 GB floor" in err
+    assert "ollama stop qwen2.5-coder:7b" in err and "refine.backend=none" in err
+
+
+def test_run_says_nothing_when_the_refiner_is_healthy(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_run_exits_130_when_ctrl_c_interrupts_the_first_run_download(monkeypatch, tmp_path, capsys):
+    class Interrupted(FakeT):
+        def warmup(self):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession(transcriber=Interrupted()))
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: pytest.fail("must not listen"))
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
+    assert code == 130
+    assert capsys.readouterr().err.strip() == "interrupted"
+
+
+def test_a_broken_config_file_is_one_line_not_a_traceback(tmp_path, capsys):
+    bad = tmp_path / "config.toml"
+    bad.write_text("[refine]\nmode = clean\n", encoding="utf-8")  # unquoted string
+    code = cli.main(["run", "--config", str(bad)])
+    assert code == 2
+    assert capsys.readouterr().err.startswith("config error: ")
+
+
+def test_an_unknown_config_key_is_one_line_not_a_traceback(tmp_path, capsys):
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml"), "--set", "stt.langauge=hi"])
+    assert code == 2
+    assert "config error: unknown config key: stt.langauge" in capsys.readouterr().err
+
+
+def test_run_exits_2_when_warmup_fails(monkeypatch, tmp_path, capsys):
+    class BoomT(FakeT):
+        def warmup(self):
+            raise RuntimeError("model 'small' not found in cache")
+
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "make_transcriber", lambda cfg: BoomT())
+    monkeypatch.setattr(cli, "make_refiner", lambda cfg: FakeR())
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: pytest.fail("must not listen"))
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
+    assert code == 2
+    assert "startup failed: RuntimeError: model 'small' not found in cache" in capsys.readouterr().err
+
+
+def test_run_exits_2_when_the_session_cannot_be_built(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+
+    def boom(cfg, **kw):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(cli, "build_session", boom)
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: pytest.fail("must not listen"))
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
+    assert code == 2
+    assert "startup failed: OSError: no space left on device" in capsys.readouterr().err
+
+
+class RecordingSession(StubSession):
+    """A session that is mid-recording when the hotkey loop ends."""
+
+    def __init__(self, state="RECORDING"):
+        super().__init__()
+        self.state = state
+        self.cancelled = 0
+
+    def cancel(self):
+        self.cancelled += 1
+        self.state = "IDLE"
+
+
+@pytest.mark.parametrize("ending", ["ctrl_c", "permission", "clean", "crash"])
+def test_run_hands_the_microphone_back_however_the_hotkey_loop_ends(monkeypatch, tmp_path, ending):
+    """A stream left open makes sounddevice's atexit handler block inside Pa_Terminate, and the
+    user is left with a process that ignores Ctrl+C."""
+    session = RecordingSession()
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+
+    def loop(chord, mode, s):
+        if ending == "ctrl_c":
+            raise KeyboardInterrupt
+        if ending == "permission":
+            raise cli.HotkeyPermissionError(hotkey.PERMISSION_HINT)
+        if ending == "crash":
+            raise RuntimeError("the listener fell over")
+
+    monkeypatch.setattr(cli, "run_hotkey_loop", loop)
+    argv = ["run", "--config", str(tmp_path / "none.toml")]
+    if ending == "crash":
+        with pytest.raises(RuntimeError, match="fell over"):
+            cli.main(argv)
+    else:
+        assert cli.main(argv) == (2 if ending == "permission" else 0)
+    assert session.cancelled == 1
+    assert session.state == "IDLE"
+    assert session.closed == 1   # the stream outlives the recording now, so shutdown closes it
+
+
+def test_shutdown_leaves_an_idle_session_alone_but_still_closes_the_stream():
+    session = RecordingSession(state="IDLE")
+    cli.shutdown(session)
+    assert session.cancelled == 0
+    assert session.closed == 1
+    cli.shutdown(StubSession())  # a session without cancel or state must not raise either
+
+
+def test_shutdown_survives_a_close_that_raises():
+    class Wedged(RecordingSession):
+        def close(self):
+            raise RuntimeError("PortAudio: Pa_StopStream blocked")
+
+    cli.shutdown(Wedged())  # the force-exit fallback is the guarantee, not this
+
+
+def test_shutdown_closes_the_stream_even_when_the_cancel_failed():
+    class Wedged(RecordingSession):
+        def cancel(self):
+            raise RuntimeError("PortAudio: stream is not stoppable")
+
+    session = Wedged()
+    cli.shutdown(session)
+    assert session.closed == 1
+
+
+def test_shutdown_survives_a_cancel_that_raises():
+    class Wedged(RecordingSession):
+        def cancel(self):
+            raise RuntimeError("PortAudio: stream is not stoppable")
+
+    cli.shutdown(Wedged())  # the force-exit fallback is the guarantee, not this
+
+
+def test_the_force_exit_is_armed_before_the_shutdown_that_can_block(monkeypatch, tmp_path):
+    """shutdown -> cancel -> Recorder.stop -> Pa_StopStream is the call that can block, and it
+    runs on the main thread where Ctrl+C is no longer delivered. Armed after it, the fallback
+    could never rescue the case it was written for."""
+    order = []
+    armed = threading.Event()
+
+    class Blocking(RecordingSession):
+        def cancel(self):
+            order.append("shutdown-start")
+            armed.wait(0.5)   # stands in for a blocking Pa_StopStream
+            super().cancel()
+            order.append("shutdown-done")
+
+    session = Blocking()
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+
+    def interrupted(chord, mode, s):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "run_hotkey_loop", interrupted)
+
+    def arm(seconds, code, **kw):
+        order.append("armed")
+        armed.set()   # releases the blocked shutdown, so a wrong order fails fast instead of hanging
+        return None
+
+    monkeypatch.setattr(cli, "force_exit_after", arm)
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 0
+    assert order == ["armed", "shutdown-start", "shutdown-done"]
+    assert session.cancelled == 1
+
+
+def test_an_exception_on_the_way_out_does_not_arm_a_zero_exit(monkeypatch, tmp_path):
+    """The traceback is still on its way up; force-exiting 0 for it would hide the failure."""
+    armed = []
+    monkeypatch.setattr(cli, "force_exit_after", lambda seconds, code, **kw: armed.append(code))
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: RecordingSession())
+
+    def boom(chord, mode, s):
+        raise RuntimeError("the listener fell over")
+
+    monkeypatch.setattr(cli, "run_hotkey_loop", boom)
+    with pytest.raises(RuntimeError, match="fell over"):
+        cli.main(["run", "--config", str(tmp_path / "none.toml")])
+    assert armed == [1]
+
+
+def test_force_exit_after_hard_exits_with_the_return_code(monkeypatch):
+    """os._exit skips atexit, which is where the blocked Pa_Terminate lives."""
+    exits, flushed = [], []
+    monkeypatch.setattr(cli.os, "_exit", exits.append)
+
+    class Recording:
+        def flush(self):
+            flushed.append(1)
+
+    monkeypatch.setattr(cli.sys, "stdout", Recording())
+    monkeypatch.setattr(cli.sys, "stderr", Recording())
+    real_force_exit_after(0.01, 7).join(5)
+    assert exits == [7]
+    assert len(flushed) == 2  # stdout and stderr both flushed before the hard exit
+
+
+# ---- force_exit_after's still_working grace (the history-gap fix) ------------------
+# A dictation the server had already finished and logged never reached the Mac's
+# history.jsonl at all: force_exit_after fired at a flat 3 s with no idea a worker thread was
+# still writing the record for a long clip. still_working gives that worker a bounded grace
+# period instead. sleep/now are injected here so the grace period (up to 30 s in production)
+# costs the test nothing real: `sleep` advances a fake clock instead of blocking.
+
+
+def test_still_working_none_behaves_exactly_as_before(monkeypatch):
+    """The default (no still_working) case: one flat sleep, then exit. Pins the pre-fix
+    behaviour for the ordinary wedged-mic-stream path, which never goes PROCESSING."""
+    exits = []
+    monkeypatch.setattr(cli.os, "_exit", exits.append)
+    sleeps = []
+    real_force_exit_after(1.0, 3, sleep=sleeps.append, now=lambda: 0.0).join(5)
+    assert exits == [3]
+    assert sleeps == [1.0]
+
+
+def test_grace_extends_while_still_working_then_exits_once_it_clears(monkeypatch):
+    exits = []
+    monkeypatch.setattr(cli.os, "_exit", exits.append)
+    clock = {"t": 0.0}
+    polls = {"n": 0}
+
+    def still_working():
+        polls["n"] += 1
+        return polls["n"] <= 3  # answers True for three polls, then False
+
+    def advancing_sleep(seconds):
+        clock["t"] += seconds
+
+    real_force_exit_after(1.0, 5, still_working=still_working, max_grace_s=10.0,
+                          sleep=advancing_sleep, now=lambda: clock["t"]).join(5)
+    assert exits == [5]
+    assert polls["n"] == 4  # kept polling until still_working finally answered False
+
+
+def test_grace_gives_up_at_the_max_even_if_still_working_never_clears(monkeypatch):
+    """A genuinely wedged pipeline, not just a slow round trip, must still die: the grace is
+    bounded, or this exact safety valve stops meaning anything."""
+    exits = []
+    monkeypatch.setattr(cli.os, "_exit", exits.append)
+    clock = {"t": 0.0}
+
+    def advancing_sleep(seconds):
+        clock["t"] += seconds
+
+    real_force_exit_after(1.0, 9, still_working=lambda: True, max_grace_s=2.0,
+                          sleep=advancing_sleep, now=lambda: clock["t"]).join(5)
+    assert exits == [9]
+    assert clock["t"] >= 3.0  # the base second plus at least the full grace window
+
+
+def test_run_arms_force_exit_with_a_still_working_check_on_the_live_session_state(monkeypatch,
+                                                                                  tmp_path):
+    """cmd_run must pass a callable that reads session.state at call time, not a state
+    snapshot taken when force_exit_after was armed: PROCESSING can still be running when
+    Ctrl+C lands and can clear before the grace period elapses."""
+    from sayso.session import IDLE, PROCESSING
+
+    session = StubSession()
+    session.state = PROCESSING
+    captured = {}
+
+    def arm(seconds, code, **kw):
+        captured["still_working"] = kw.get("still_working")
+        return None
+
+    monkeypatch.setattr(cli, "force_exit_after", arm)
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: None)
+    cli.main(["run", "--config", str(tmp_path / "none.toml")])
+
+    still_working = captured["still_working"]
+    assert still_working() is True
+    session.state = IDLE
+    assert still_working() is False
+
+
+def test_max_grace_s_covers_a_full_valid_remote_request_with_no_local_fallback():
+    """The grace must be long enough that a dictation still within a normal request's own
+    budget (the remote path's own worst-case timeout, plus the refiner's) is never cut off by
+    a shorter, unrelated constant: FORCE_EXIT_MAX_GRACE_S (30s, kept only as a fallback for a
+    caller with no config to derive from) is itself under the default remote_timeout_max_s
+    (60s) alone, let alone plus the refiner's own timeout on top -- max_grace_s(cfg) replaces
+    it with a value actually derived from the config for every real call site.
+    remote_fallback=False isolates the remote-only budget from the local-decode allowance
+    tested separately below."""
+    cfg = cli.load_config(None, {"stt.backend": "remote", "stt.remote_url": "https://api.example.com", "stt.remote_fallback": False})
+    grace = cli.max_grace_s(cfg)
+    assert grace >= cfg.stt.remote_timeout_max_s + cfg.refine.timeout_s
+    # Two requests (one retry after a busy or not-ready refusal) and the longest wait between.
+    wait = max(cfg.stt.remote_ready_wait_s, cfg.stt.remote_gpu_restart_wait_s,
+               BUSY_RETRY_MAX_S)
+    assert wait == 45.0
+    assert grace == 2 * cfg.stt.remote_timeout_max_s + wait + cfg.refine.timeout_s \
+        + cli.GRACE_MARGIN_S
+
+
+def test_max_grace_s_uses_the_larger_of_remote_timeout_s_and_remote_timeout_max_s():
+    """Matches the floor RemoteTranscriber itself applies: remote_timeout_max_s alone would be
+    wrong if a misconfigured max ever ended up below the flat base timeout."""
+    cfg = cli.load_config(None, {"stt.backend": "remote", "stt.remote_url": "https://api.example.com", "stt.remote_fallback": False,
+                                 "stt.remote_timeout_s": 6.0, "stt.remote_timeout_max_s": 3.0})
+    grace = cli.max_grace_s(cfg)
+    assert grace == 2 * 6.0 + 45.0 + cfg.refine.timeout_s + cli.GRACE_MARGIN_S
+
+
+def test_max_grace_s_covers_a_local_whisper_backend_decode():
+    """A whisper-backend (local-only) config has no remote timeout to speak of, but a local
+    CPU decode can run far longer than real-time (a minute of audio can take minutes) and has no timeout of its own at all, so the grace must scale with how long a
+    dictation is allowed to be, not with the (irrelevant here) remote defaults."""
+    cfg = cli.load_config(None, {"stt.backend": "whisper", "audio.max_seconds": 30.0})
+    grace = cli.max_grace_s(cfg)
+    expected = 30.0 * cli.LOCAL_CPU_RTF + cfg.refine.timeout_s + cli.GRACE_MARGIN_S
+    assert grace == expected
+    assert grace > cfg.stt.remote_timeout_max_s  # well past the now-irrelevant remote default
+
+
+def test_max_grace_s_covers_local_fallback_even_on_a_remote_backend():
+    """remote_fallback (on by default) means a remote failure falls through to the same local
+    CPU decode, and the two run one after another, not at the same time: the remote request has
+    to actually time out first before the local decode ever starts. The worst case is therefore
+    the SUM of both budgets, not whichever one happens to be bigger."""
+    cfg = cli.load_config(None, {"stt.backend": "remote", "stt.remote_url": "https://api.example.com", "stt.remote_fallback": True,
+                                 "audio.max_seconds": 200.0})
+    grace = cli.max_grace_s(cfg)
+    remote_budget = max(cfg.stt.remote_timeout_s, cfg.stt.remote_timeout_max_s)
+    remote_total = 2 * remote_budget + max(cfg.stt.remote_ready_wait_s,
+                                           cfg.stt.remote_gpu_restart_wait_s, BUSY_RETRY_MAX_S)
+    expected = remote_total + 200.0 * cli.LOCAL_CPU_RTF + cfg.refine.timeout_s + cli.GRACE_MARGIN_S
+    assert grace == expected
+
+
+def test_run_prints_a_notice_and_waits_when_still_processing_at_shutdown(monkeypatch, tmp_path,
+                                                                         capsys):
+    session = StubSession()
+    session.state = "PROCESSING"
+    waited = []
+    session.wait_idle = lambda timeout: waited.append(timeout) or True
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: None)
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 0
+    err = capsys.readouterr().err
+    assert "finishing the dictation in flight" in err
+    assert "Ctrl+C again to abandon" in err
+    assert waited  # wait_idle was actually called
+
+
+def test_run_prints_no_notice_when_nothing_is_processing_at_shutdown(monkeypatch, tmp_path,
+                                                                     capsys):
+    session = StubSession()  # default state: not PROCESSING
+    waited = []
+    session.wait_idle = lambda timeout: waited.append(timeout) or True
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: None)
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 0
+    assert "finishing the dictation in flight" not in capsys.readouterr().err
+    assert waited  # still called (it returns instantly when nothing is in flight)
+
+
+def test_a_second_ctrl_c_during_the_wait_is_caught_quietly(monkeypatch, tmp_path, capsys):
+    """A second Ctrl+C while cmd_run is waiting for an in-flight dictation must abandon the
+    wait, not propagate a traceback out of cmd_run. The cli.main call is wrapped in its own
+    try/except here, and a caught escape turned into pytest.fail, so a regression (the
+    KeyboardInterrupt escaping cmd_run) reports as an ordinary FAILED test rather than
+    propagating out of the test function: pytest's own runner treats an escaped
+    KeyboardInterrupt as "the user asked to stop", which would abort the whole run instead of
+    just failing this one test."""
+    session = StubSession()
+    session.state = "PROCESSING"
+
+    def wait_idle(timeout):
+        raise KeyboardInterrupt
+
+    session.wait_idle = wait_idle
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: None)
+    try:
+        code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
+    except KeyboardInterrupt:
+        pytest.fail("a second Ctrl+C during wait_idle escaped cmd_run instead of being caught")
+    assert code == 0
+    assert "finishing the dictation in flight" in capsys.readouterr().err
+
+
+def test_run_derives_the_same_grace_for_force_exit_and_wait_idle_from_config(monkeypatch,
+                                                                             tmp_path):
+    captured = {}
+
+    def arm(seconds, code, **kw):
+        captured["force_exit_grace"] = kw.get("max_grace_s")
+        return None
+
+    class WaitIdleSession(StubSession):
+        def wait_idle(self, timeout):
+            captured["wait_idle_grace"] = timeout
+            return True
+
+    session = WaitIdleSession()
+    monkeypatch.setattr(cli, "force_exit_after", arm)
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: None)
+    cfg = cli.load_config(tmp_path / "none.toml",
+                          overrides={"stt.backend": "remote", "stt.remote_url": "https://api.example.com", "stt.remote_fallback": False,
+                                    "stt.remote_timeout_max_s": 45.0, "refine.timeout_s": 8.0})
+    monkeypatch.setattr(cli, "_cfg_from_args", lambda args: cfg)
+    cli.main(["run", "--config", str(tmp_path / "none.toml")])
+
+    expected = 2 * 45.0 + 45.0 + 8.0 + cli.GRACE_MARGIN_S
+    assert captured["force_exit_grace"] == expected
+    assert captured["wait_idle_grace"] == expected
+
+
+def test_run_arms_force_exit_with_a_false_check_when_the_session_was_never_processing(
+        monkeypatch, tmp_path):
+    session = StubSession()  # no .state at all, like the real stalled-microphone startup path
+    captured = {}
+
+    def arm(seconds, code, **kw):
+        captured["still_working"] = kw.get("still_working")
+        return None
+
+    monkeypatch.setattr(cli, "force_exit_after", arm)
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: None)
+    cli.main(["run", "--config", str(tmp_path / "none.toml")])
+
+    assert captured["still_working"]() is False
+
+
+def test_a_dictation_still_processing_when_the_hotkey_loop_returns_is_still_written_to_history(
+        monkeypatch, tmp_path):
+    """A known bug, reproduced with a real Session (not a stub): a Ctrl+C landing
+    while the pipeline's worker thread is still transcribing and refining a dictation used to
+    let cmd_run return (and, in the real binary, the process exit and the daemon worker thread
+    be killed with it) before that thread finished writing its history record. A daemon thread
+    is not killed just because a function it is unrelated to returns inside a test process, so
+    the meaningful, testable claim is narrower and exactly what force_exit_after's still_working
+    grace and Session.wait_idle both exist to guarantee: cli.main itself must not return while
+    the session is still PROCESSING (bounded), which is what makes the record land before the
+    real binary's process-exit killer switch even gets a chance to run."""
+    from sayso.history import History
+    from sayso.session import PROCESSING, Session
+    from sayso.sounds import NullSounds
+
+    release = threading.Event()
+
+    class SlowFakeT:
+        name = "fake"
+        last_reason = ""
+
+        def transcribe(self, audio, sr, language):
+            # Stands in for a slow remote round trip: still running when the hotkey loop
+            # below returns, exactly like a Ctrl+C landing mid-dictation.
+            release.wait(2.0)
+            return Transcript("hello world", "en", len(audio) / sr, "fake")
+
+        def warmup(self):
+            return 0.0
+
+    class RecorderWithRealAudio(StubRecorder):
+        def stop(self):
+            return np.ones(16000, dtype=np.float32) * 0.01  # 1s, over min_seconds
+
+    class RecordingInjector:
+        def __init__(self):
+            self.texts = []
+
+        def inject(self, text):
+            self.texts.append(text)
+
+    hist_path = tmp_path / "h.jsonl"
+    injector = RecordingInjector()
+    session = Session(with_ollama_refiner(cli.Config()), RecorderWithRealAudio(), SlowFakeT(), FakeR(),
+                      injector, History(hist_path, enabled=True), NullSounds())
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+
+    def run_and_return(chord, mode, s):
+        s.start_recording()
+        s.stop_recording()
+        assert s.state == PROCESSING  # still running: the worker is blocked on `release`
+        threading.Timer(0.2, release.set).start()  # unblocks it shortly after this returns
+
+    monkeypatch.setattr(cli, "run_hotkey_loop", run_and_return)
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml"),
+                     "--set", f"history.path={hist_path}"]) == 0
+
+    # cmd_run's finally calls shutdown(session) (which closes the session, marking it as
+    # shutting down) BEFORE wait_idle blocks for the still-PROCESSING worker above: by the
+    # time that worker reaches the paste step, the session already knows it must not paste.
+    assert injector.texts == []  # never injected, whatever the outcome would have been
+
+    lines = hist_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    rec = json.loads(lines[0])
+    # Short and clean, so finalize() skips the refiner entirely (FakeR's fixed reply is not
+    # what lands): the point under test is that the record exists at all, not what it says.
+    assert rec["status"] == "ok" and rec["refined"] == "hello world"
+    assert rec["injected"] is False
+    assert rec["inject_skipped"] == "shutdown"
+
+
+def test_only_run_arms_the_force_exit_fallback(monkeypatch, tmp_path, capsys):
+    armed = []
+    monkeypatch.setattr(cli, "force_exit_after", lambda seconds, code, **kw: armed.append((seconds, code)))
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 0
+    assert armed == [(cli.FORCE_EXIT_SECONDS, 0)]
+    armed.clear()
+    cli.main(["last", "--config", str(tmp_path / "none.toml"), "--set",
+              f"history.path={tmp_path / 'h.jsonl'}"])
+    capsys.readouterr()
+    assert armed == []  # only `run` opens an audio stream, so only `run` needs the guarantee
+
+
+def test_the_autouse_fixture_keeps_run_tests_from_arming_a_real_hard_exit(monkeypatch, tmp_path):
+    """Without conftest's no_force_exit, every cli.main(["run", ...]) test would arm a real 3 s
+    os._exit and kill the pytest session. cmd_run resolves force_exit_after from module globals,
+    so patching the module attribute is enough; this pins that."""
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 0
+    assert [t for t in threading.enumerate() if t.name == "sayso-force-exit"] == []
+
+
+def test_a_stalled_microphone_prints_as_an_error_line():
+    rec = {"status": "error",
+           "error": "no audio from the microphone in 5.0s: "
+                    "System Settings > Privacy & Security > Microphone, add your terminal app"}
+    assert cli.format_record(rec) == (
+        "[error] no audio from the microphone in 5.0s: "
+        "System Settings > Privacy & Security > Microphone, add your terminal app")
+
+
+def test_format_record_lines():
+    assert cli.format_record({"status": "ok", "refined": "नमस्ते world.", "latency_ms": {"total": 4120}}) \
+        == "[ok 4.1s] नमस्ते world."
+    assert cli.format_record({"status": "empty", "audio_s": 0.2}) == "[empty] nothing heard (0.2s of audio)"
+    assert cli.format_record({"status": "empty", "audio_s": 3.0, "fallback_reason": "prompt_echo"}) \
+        == "[empty] prompt_echo (3.0s of audio)"
+    assert cli.format_record({"status": "error", "error": "RuntimeError: boom"}) == "[error] RuntimeError: boom"
+    assert cli.format_record({"status": "cancelled", "audio_s": 1.5}) == "[cancelled] 1.5s discarded"
+    assert cli.format_record({"status": "ignored_toggle"}) == "[ignored_toggle]"
+
+
+def test_format_record_shows_when_cleanup_fell_back_to_raw():
+    """Without this a dead Ollama reads exactly like a healthy dictation that kept its fillers."""
+    assert cli.format_record({"status": "ok", "refined": "um hello", "used_fallback": True,
+                              "fallback_reason": "timeout", "latency_ms": {"total": 2100}}) \
+        == "[ok 2.1s raw:timeout] um hello"
+    assert cli.format_record({"status": "ok", "refined": "um hello", "used_fallback": True,
+                              "latency_ms": {"total": 2100}}) == "[ok 2.1s raw:fallback] um hello"
+    assert cli.format_record({"status": "ok", "refined": "hello", "used_fallback": False,
+                              "fallback_reason": "", "latency_ms": {"total": 2100}}) \
+        == "[ok 2.1s] hello"
+
+
+def test_format_record_shows_a_trimmed_repetition_loop():
+    """A repetition-loop trim is a successful refine (used_fallback stays False, the pasted
+    text is the trimmed one), but it changed the text on its own initiative and deserves its
+    own visible tag rather than reading as an ordinary quiet dictation."""
+    assert cli.format_record({"status": "ok", "refined": "start end", "used_fallback": False,
+                              "refine_reason": "repetition_loop", "loop_trimmed": True,
+                              "latency_ms": {"total": 900}}) == "[ok 0.9s loop:trimmed] start end"
+
+
+def test_format_record_combines_a_trimmed_loop_with_a_skipped_refiner():
+    """A whisper-side loop can be trimmed on the short-clean skip path too (it is caught ahead
+    of that check); both facts are true at once and both tags must show."""
+    assert cli.format_record({"status": "ok", "refined": "loop", "refine_skipped": "short_clean",
+                              "refine_reason": "repetition_loop", "loop_trimmed": True,
+                              "latency_ms": {"total": 300}}) \
+        == "[ok 0.3s skip:short_clean loop:trimmed] loop"
+
+
+def test_format_record_shows_a_yield_skip_the_same_way_as_short_clean():
+    """A yielding refiner is a skip like any other: format_record does not special-case its
+    reason string, it just prefixes whatever refine_skipped holds with "skip:"."""
+    assert cli.format_record({"status": "ok", "refined": "hello there", "used_fallback": False,
+                              "refine_skipped": "yield:gpu_busy", "fallback_reason": "",
+                              "latency_ms": {"total": 1000}}) \
+        == "[ok 1.0s skip:yield:gpu_busy] hello there"
+
+
+def test_format_record_does_not_show_loop_trimmed_when_nothing_was_trimmed():
+    """No loop_trimmed key at all (the ordinary case for a ordinary fallback with no loop in
+    play) means no tag; format_record reads loop_trimmed, not refine_reason, so a bare
+    "word_drift" reason with no loop_trimmed flag never shows loop:trimmed on its own."""
+    assert cli.format_record({"status": "ok", "refined": "loop", "used_fallback": True,
+                              "fallback_reason": "word_drift", "refine_reason": "word_drift",
+                              "latency_ms": {"total": 300}}) \
+        == "[ok 0.3s raw:word_drift] loop"
+
+
+def test_format_record_shows_loop_trimmed_alongside_raw_reason_when_both_are_true():
+    """refine_reason can only ever report one thing, and a
+    real fallback reason (word_drift here) wins that slot over "repetition_loop" -- but
+    loop_trimmed is independent of that slot, and must still show, next to raw:<reason>, when
+    a loop really was trimmed out of the pasted text alongside an unrelated fallback."""
+    assert cli.format_record({"status": "ok", "refined": "loop", "used_fallback": True,
+                              "fallback_reason": "word_drift", "refine_reason": "word_drift",
+                              "loop_trimmed": True, "latency_ms": {"total": 300}}) \
+        == "[ok 0.3s raw:word_drift loop:trimmed] loop"
+
+
+def test_format_record_shows_a_skipped_paste():
+    """A skipped paste (Ctrl+C landed while the dictation was still PROCESSING) is otherwise
+    indistinguishable from an ordinary successful dictation in this line: same "ok" status,
+    same refined text. Without this tag it would read as a normal paste that simply happened."""
+    assert cli.format_record({"status": "ok", "refined": "hello there", "injected": False,
+                              "inject_skipped": "shutdown",
+                              "latency_ms": {"total": 500}}) == "[ok 0.5s paste:skipped] hello there"
+
+
+def test_format_record_combines_a_skipped_paste_with_a_raw_fallback():
+    assert cli.format_record({"status": "ok", "refined": "hello", "used_fallback": True,
+                              "fallback_reason": "timeout", "injected": False,
+                              "inject_skipped": "shutdown",
+                              "latency_ms": {"total": 500}}) \
+        == "[ok 0.5s raw:timeout paste:skipped] hello"
+
+
+def test_format_record_shows_when_the_transcript_came_from_the_local_fallback():
+    """A dictation that took 5 s instead of 0.4 s because the server was down must say so.
+    Without the tag it reads as an ordinary dictation that happened to be slow, and the
+    outage is only findable by grepping history.jsonl afterwards."""
+    assert cli.format_record({"status": "ok", "refined": "नमस्ते world.",
+                              "stt_backend": "whisper(fallback)",
+                              "stt_fallback_reason": "remote_unreachable:URLError",
+                              "used_fallback": False, "fallback_reason": "",
+                              "latency_ms": {"total": 5100}}) \
+        == "[ok 5.1s stt:local remote_unreachable:URLError] नमस्ते world."
+
+
+def test_format_record_shows_a_refused_service_by_its_status():
+    assert cli.format_record({"status": "ok", "refined": "hello",
+                              "stt_fallback_reason": "remote_error:503",
+                              "latency_ms": {"total": 5100}}) \
+        == "[ok 5.1s stt:local remote_error:503] hello"
+
+
+def test_format_record_shows_both_fallbacks_when_both_happened():
+    """the server being down and Ollama rewriting badly are unrelated failures on different
+    boxes. A line that showed only one of them would send the reader to the wrong one."""
+    assert cli.format_record({"status": "ok", "refined": "um hello",
+                              "stt_fallback_reason": "remote_unreachable:URLError",
+                              "used_fallback": True, "fallback_reason": "word_drift",
+                              "latency_ms": {"total": 5100}}) \
+        == "[ok 5.1s stt:local remote_unreachable:URLError raw:word_drift] um hello"
+
+
+def test_format_record_combines_a_stt_fallback_with_a_skipped_refiner():
+    assert cli.format_record({"status": "ok", "refined": "hello",
+                              "stt_fallback_reason": "remote_unreachable:TimeoutError",
+                              "refine_skipped": "short_clean",
+                              "latency_ms": {"total": 5100}}) \
+        == "[ok 5.1s stt:local remote_unreachable:TimeoutError skip:short_clean] hello"
+
+
+def test_format_record_shows_no_stt_tag_on_a_healthy_remote_dictation():
+    assert cli.format_record({"status": "ok", "refined": "hello", "stt_backend": "remote",
+                              "latency_ms": {"total": 400}}) == "[ok 0.4s] hello"
+
+
+def test_format_record_shows_when_the_refiner_was_skipped_for_a_short_clean_transcript():
+    assert cli.format_record({"status": "ok", "refined": "vendor से कोई mail आया?",
+                              "used_fallback": False, "fallback_reason": "",
+                              "refine_skipped": "short_clean", "latency_ms": {"total": 3400}}) \
+        == "[ok 3.4s skip:short_clean] vendor से कोई mail आया?"
+
+
+def test_last_copies_most_recent_ok_record_to_clipboard(tmp_path, monkeypatch, capsys):
+    hist = tmp_path / "h.jsonl"
+    hist.write_text('{"status": "ok", "refined": "पहला"}\n{"status": "ok", "refined": "दूसरा"}\n'
+                    '{"status": "empty"}\n', encoding="utf-8")
+    written = []
+
+    class FakeClipboard:
+        def read(self):
+            return ""
+
+        def write(self, text):
+            written.append(text)
+
+    monkeypatch.setattr(cli, "MacClipboard", FakeClipboard)
+    code = cli.main(["last", "--config", str(tmp_path / "none.toml"), "--set", f"history.path={hist}"])
+    assert code == 0
+    assert written == ["दूसरा"]
+    assert capsys.readouterr().out.strip() == "दूसरा"
+
+
+def test_last_without_ok_record_exits_1_and_leaves_clipboard_alone(tmp_path, monkeypatch, capsys):
+    class Untouchable:
+        def __init__(self):
+            raise AssertionError("must not touch the clipboard")
+
+    monkeypatch.setattr(cli, "MacClipboard", Untouchable)
+    code = cli.main(["last", "--config", str(tmp_path / "none.toml"),
+                     "--set", f"history.path={tmp_path / 'none.jsonl'}"])
+    assert code == 1
+    assert "no successful dictation" in capsys.readouterr().err
+
+
+# ---- stt.backend = "remote" ------------------------------------------------------------------
+
+def remote_cfg(tmp_path, **overrides):
+    return cli.load_config(tmp_path / "none.toml", overrides={"stt.backend": "remote", "stt.remote_url": "https://api.example.com", **overrides})
+
+
+def test_make_transcriber_remote_wires_the_url_timeout_and_a_local_fallback(tmp_path):
+    from sayso.stt.remote import RemoteTranscriber
+    from sayso.stt.whisper_local import WhisperLocalTranscriber
+
+    t = cli.make_transcriber(remote_cfg(tmp_path, **{"stt.remote_timeout_s": 4.5}))
+    assert isinstance(t, RemoteTranscriber)
+    assert t.url == "https://api.example.com"
+    assert t.timeout_s == 4.5
+    assert t.beam_size == 5 and t.initial_prompt.startswith("हाँ")
+    assert isinstance(t.fallback, WhisperLocalTranscriber)
+
+
+def test_the_local_fallback_does_not_load_a_model_while_server_is_up(tmp_path):
+    """1.5 GB of insurance against an outage that has not happened is exactly what a
+    16 GB Mac cannot spare. The model builds on the first transcribe, not before."""
+    t = cli.make_transcriber(remote_cfg(tmp_path))
+    assert t.fallback._model is None
+
+
+def test_make_transcriber_remote_without_fallback_has_none(tmp_path):
+    assert cli.make_transcriber(remote_cfg(tmp_path, **{"stt.remote_fallback": False})).fallback is None
+
+
+def test_make_transcriber_local_is_still_the_default(tmp_path):
+    from sayso.stt.whisper_local import WhisperLocalTranscriber
+
+    cfg = cli.load_config(tmp_path / "none.toml")
+    assert cfg.stt.backend == "whisper"
+    assert isinstance(cli.make_transcriber(cfg), WhisperLocalTranscriber)
+
+
+def test_make_transcriber_rejects_an_unknown_backend(tmp_path):
+    with pytest.raises(ValueError, match="othercloud"):
+        cli.make_transcriber(cli.load_config(tmp_path / "none.toml",
+                                             overrides={"stt.backend": "othercloud"}))
+
+
+class FakeRemoteT(FakeT):
+    name = "remote"
+
+    def __init__(self, warmup_error=""):
+        self.last_warmup_error = warmup_error
+
+
+def test_run_warns_once_when_server_is_unreachable(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session",
+                        lambda cfg, **kw: StubSession(transcriber=FakeRemoteT("URLError")))
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml"),
+                     "--set", "stt.backend=remote", "--set", "stt.remote_url=https://api.example.com"]) == 0
+    assert capsys.readouterr().err.strip() == (
+        "transcriber remote unreachable (URLError); using local whisper")
+
+
+def test_the_warning_says_so_when_there_is_no_fallback_to_fall_back_to(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session",
+                        lambda cfg, **kw: StubSession(transcriber=FakeRemoteT("URLError")))
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    cli.main(["run", "--config", str(tmp_path / "none.toml"), "--set", "stt.backend=remote", "--set", "stt.remote_url=https://api.example.com",
+              "--set", "stt.remote_fallback=false"])
+    assert "dictation will fail until it is back" in capsys.readouterr().err
+
+
+def test_run_says_nothing_about_the_transcriber_when_server_is_up(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession(transcriber=FakeRemoteT()))
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    cli.main(["run", "--config", str(tmp_path / "none.toml"), "--set", "stt.backend=remote", "--set", "stt.remote_url=https://api.example.com"])
+    assert capsys.readouterr().err == ""
+
+
+# ---- custom vocabulary ------------------------------------------------------------------------
+
+def test_make_transcriber_local_passes_the_effective_prompt_not_the_bare_one(monkeypatch, tmp_path):
+    calls = {}
+
+    class RecordingT:
+        def __init__(self, model_size, compute_type, initial_prompt, beam_size, device="cpu", chunk_language="auto"):
+            calls["prompt"] = initial_prompt
+
+        def warmup(self):
+            return 0.0
+
+    monkeypatch.setattr("sayso.stt.whisper_local.WhisperLocalTranscriber", RecordingT)
+    vocab = tmp_path / "vocabulary.txt"
+    vocab.write_text("payment\ninvoice\n", encoding="utf-8")
+    cfg = cli.load_config(tmp_path / "none.toml", overrides={"stt.vocabulary_path": str(vocab)})
+    cli.make_transcriber(cfg)
+    assert calls["prompt"] == f"{cfg.stt.initial_prompt} payment, invoice."
+
+
+def test_make_transcriber_remote_and_its_fallback_share_the_effective_prompt(monkeypatch, tmp_path):
+    remote_calls = {}
+    local_calls = {}
+
+    class RecordingRemote:
+        def __init__(self, url, timeout_s, initial_prompt, beam_size, fallback=None, model=None,
+                    mode=None, refine=None, timeout_per_audio_s=None, timeout_max_s=None,
+                    ready_wait_s=None, gpu_restart_wait_s=None):
+            remote_calls["prompt"] = initial_prompt
+            remote_calls["waits"] = (ready_wait_s, gpu_restart_wait_s)
+            self.fallback = fallback
+
+    class RecordingLocal:
+        def __init__(self, model_size, compute_type, initial_prompt, beam_size, device="cpu", chunk_language="auto"):
+            local_calls["prompt"] = initial_prompt
+
+        def warmup(self):
+            return 0.0
+
+    monkeypatch.setattr("sayso.stt.remote.RemoteTranscriber", RecordingRemote)
+    monkeypatch.setattr("sayso.stt.whisper_local.WhisperLocalTranscriber", RecordingLocal)
+    vocab = tmp_path / "vocabulary.txt"
+    vocab.write_text("client\n", encoding="utf-8")
+    cfg = cli.load_config(tmp_path / "none.toml",
+                          overrides={"stt.backend": "remote", "stt.remote_url": "https://api.example.com", "stt.vocabulary_path": str(vocab)})
+    cli.make_transcriber(cfg)
+    expected = f"{cfg.stt.initial_prompt} client."
+    assert remote_calls["prompt"] == expected
+    assert remote_calls["waits"] == (30.0, 45.0)    # the config's budgets reach the transcriber
+    assert local_calls["prompt"] == expected
+
+
+def test_run_seeds_the_vocabulary_file_once_and_says_so(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    vocab = tmp_path / "config" / "vocabulary.txt"
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml"),
+                     "--set", f"stt.vocabulary_path={vocab}"])
+    assert code == 0
+    assert vocab.exists()
+    out = capsys.readouterr().out
+    assert f"seeded custom vocabulary at {vocab}" in out
+
+    # Second run must not print the seed line again, and must not touch the user's own edits.
+    vocab.write_text("my own word\n", encoding="utf-8")
+    cli.main(["run", "--config", str(tmp_path / "none.toml"), "--set", f"stt.vocabulary_path={vocab}"])
+    assert "seeded custom vocabulary" not in capsys.readouterr().out
+    assert vocab.read_text(encoding="utf-8") == "my own word\n"
+
+
+def test_run_warns_on_stderr_when_vocabulary_entries_are_dropped(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    vocab = tmp_path / "vocabulary.txt"
+    lines = "\n".join(f"{'x' * 96}{i:04d}" for i in range(10))  # 10 distinct 100-char entries
+    vocab.write_text(lines + "\n", encoding="utf-8")  # ~1000 chars, well past the 700 cap
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml"),
+                     "--set", f"stt.vocabulary_path={vocab}"])
+    assert code == 0
+    assert "dropped" in capsys.readouterr().err
+
+
+def test_vocab_subcommand_prints_counts_and_the_effective_prompt(tmp_path, capsys):
+    vocab = tmp_path / "vocabulary.txt"
+    vocab.write_text("payment\ninvoice\n", encoding="utf-8")
+    code = cli.main(["vocab", "--config", str(tmp_path / "none.toml"),
+                     "--set", f"stt.vocabulary_path={vocab}"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "prompt terms: 2" in out
+    assert "dropped: 0" in out
+    assert "payment, invoice." in out
+
+
+def test_vocab_check_warns_about_long_entries(tmp_path, capsys):
+    vocab = tmp_path / "vocabulary.txt"
+    long_entry = "this vocabulary entry is definitely a full sentence, not a term"
+    vocab.write_text(f"payment\n{long_entry}\n", encoding="utf-8")
+    code = cli.main(["vocab", "--check", "--config", str(tmp_path / "none.toml"),
+                     "--set", f"stt.vocabulary_path={vocab}"])
+    assert code == 0
+    err = capsys.readouterr().err
+    assert long_entry in err
+    assert "payment" not in err
+
+
+def test_vocab_check_is_quiet_when_every_entry_is_short(tmp_path, capsys):
+    vocab = tmp_path / "vocabulary.txt"
+    vocab.write_text("payment\ninvoice\n", encoding="utf-8")
+    code = cli.main(["vocab", "--check", "--config", str(tmp_path / "none.toml"),
+                     "--set", f"stt.vocabulary_path={vocab}"])
+    assert code == 0
+    assert capsys.readouterr().err == ""
+
+
+# ---- the ready line and the auto-mode config bounds -------------------------------------------
+
+
+def _cfg(**hotkey_values):
+    from dataclasses import replace
+
+    from sayso.config import Config
+
+    cfg = Config()
+    return replace(cfg, hotkey=replace(cfg.hotkey, **hotkey_values))
+
+
+def test_the_ready_line_says_the_auto_gesture_in_words():
+    """`auto` as a mode name tells the person holding the key nothing about what to do."""
+    line = cli.format_ready_line(_cfg(), version="9.9")
+    assert line == ("sayso 9.9 ready: stt=whisper refine=none/clean. "
+                    "Fn or right Option: hold to talk, tap to lock. "
+                    "Esc cancels a recording. Ctrl+C to quit.")
+
+
+def test_the_ready_line_names_an_old_style_chord_in_words_too():
+    line = cli.format_ready_line(_cfg(chord="<ctrl>+<shift>+<space>"), version="9.9")
+    assert "Ctrl+Shift+Space: hold to talk, tap to lock. " in line
+
+
+def test_the_ready_line_for_toggle_and_hold_is_unchanged():
+    for mode in ("toggle", "hold"):
+        line = cli.format_ready_line(_cfg(mode=mode, chord="<ctrl>+<shift>+<space>"),
+                                     version="9.9")
+        assert line == (f"sayso 9.9 ready: <ctrl>+<shift>+<space> ({mode}) "
+                        "stt=whisper refine=none/clean. Esc cancels a recording. "
+                        "Ctrl+C to quit.")
+
+
+def test_the_ready_line_still_reports_history_off():
+    from dataclasses import replace
+
+    cfg = _cfg()
+    cfg = replace(cfg, history=replace(cfg.history, enabled=False))
+    assert " history=off. " in cli.format_ready_line(cfg)
+
+
+@pytest.mark.parametrize("override, expected", [
+    ("hotkey.hold_threshold_ms=49", "hotkey.hold_threshold_ms is 49, expected 50 to 2000"),
+    ("hotkey.hold_threshold_ms=2001", "hotkey.hold_threshold_ms is 2001, expected 50 to 2000"),
+    ("hotkey.release_grace_ms=-1", "hotkey.release_grace_ms is -1, expected 0 to 500"),
+    ("hotkey.release_grace_ms=501", "hotkey.release_grace_ms is 501, expected 0 to 500"),
+    ("hotkey.double_tap_ms=-1", "hotkey.double_tap_ms is -1, expected 0 to 1000"),
+    ("hotkey.double_tap_ms=1001", "hotkey.double_tap_ms is 1001, expected 0 to 1000"),
+    ("hotkey.combo_window_ms=-1", "hotkey.combo_window_ms is -1, expected 0 to 500"),
+    ("hotkey.combo_window_ms=501", "hotkey.combo_window_ms is 501, expected 0 to 500"),
+    ("audio.post_release_ms=1501", "audio.post_release_ms is 1501, expected 0 to 1500"),
+])
+def test_run_rejects_an_out_of_range_gesture_timing_before_building_anything(
+        monkeypatch, tmp_path, capsys, override, expected):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+
+    def must_not_build(*a, **kw):
+        raise AssertionError("a config typo must not cost a model warm-up")
+
+    monkeypatch.setattr(cli, "build_session", must_not_build)
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml"), "--set", override])
+    assert code == 2
+    assert expected in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("override", [
+    # The combo window must stay under the hold threshold, so each low threshold and each high
+    # window bound is paired with a value of the other that lets it through.
+    ("hotkey.hold_threshold_ms=50", "hotkey.combo_window_ms=0"), ("hotkey.hold_threshold_ms=2000",),
+    ("hotkey.release_grace_ms=0",), ("audio.post_release_ms=1500",),
+    ("hotkey.double_tap_ms=0",), ("hotkey.double_tap_ms=1000",),
+    ("hotkey.combo_window_ms=0",),
+    ("hotkey.combo_window_ms=500", "hotkey.hold_threshold_ms=2000")])
+def test_the_bounds_themselves_are_allowed(monkeypatch, tmp_path, capsys, override):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    sets = [arg for item in override for arg in ("--set", item)]
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml"), *sets]) == 0
+
+
+def _must_not_build(*a, **kw):
+    raise AssertionError("a config typo must not cost a model warm-up")
+
+
+def test_run_refuses_fn_in_toggle_mode_before_building_anything(monkeypatch, tmp_path, capsys):
+    """pynput's GlobalHotKeys never sees Fn: a toggle chord with <fn> would just never fire."""
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", _must_not_build)
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml"), "--set", "hotkey.mode=toggle"])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "bad config: hotkey.chord '<fn>|<alt_r>' uses <fn>" in err
+    assert "hotkey.mode toggle cannot see" in err
+    assert 'set hotkey.chord = "<ctrl>+<shift>+<space>"' in err   # the exact way out
+
+
+def test_run_refuses_one_side_of_a_modifier_in_toggle_mode(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", _must_not_build)
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml"), "--set", "hotkey.mode=toggle",
+                     "--set", "hotkey.chord=<alt_r>+d"])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "bad config: hotkey.chord '<alt_r>+d' uses <alt_r>" in err
+    assert "cannot tell the sides apart" in err
+
+
+def test_run_takes_a_toggle_chord_without_fn(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml"), "--set", "hotkey.mode=toggle",
+                     "--set", "hotkey.chord=<ctrl>+<shift>+<space>"]) == 0
+
+
+@pytest.mark.parametrize("mode", ["auto", "hold"])
+def test_run_takes_fn_in_auto_and_hold(monkeypatch, tmp_path, mode):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml"),
+                     "--set", f"hotkey.mode={mode}"]) == 0
+
+
+@pytest.mark.parametrize("window, threshold", [(300, 300), (400, 300), (60, 50)])
+def test_run_refuses_a_combo_window_at_or_over_the_hold_threshold(monkeypatch, tmp_path, capsys,
+                                                                  window, threshold):
+    """A hold shorter than the window would stop before its own start cue ever played."""
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", _must_not_build)
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml"),
+                     "--set", f"hotkey.combo_window_ms={window}",
+                     "--set", f"hotkey.hold_threshold_ms={threshold}"])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1
+    assert (f"bad config: hotkey.combo_window_ms is {window}, expected 0 or under "
+            f"hotkey.hold_threshold_ms ({threshold})") in err
+
+
+@pytest.mark.parametrize("window, threshold", [(0, 50), (49, 50), (150, 300)])
+def test_a_combo_window_under_the_threshold_or_zero_is_allowed(monkeypatch, tmp_path,
+                                                              window, threshold):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml"),
+                     "--set", f"hotkey.combo_window_ms={window}",
+                     "--set", f"hotkey.hold_threshold_ms={threshold}"]) == 0
+
+
+def test_run_refuses_a_chord_it_cannot_parse(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", _must_not_build)
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml"),
+                     "--set", "hotkey.chord=<fn>|<nokey>"])
+    assert code == 2
+    assert "bad config: hotkey.chord '<fn>|<nokey>' cannot be parsed" in capsys.readouterr().err
+
+
+def test_format_record_shows_an_implausible_rate_tag():
+    assert cli.format_record({"status": "ok", "refined": "one two three four five six",
+                              "implausible_rate": True, "latency_ms": {"total": 900}}) \
+        == "[ok 0.9s rate:implausible] one two three four five six"
+
+
+def test_format_record_never_shows_a_busy_retry():
+    """busy_retry is a history field for diagnosis, not something the terminal line tells the user
+    about: a retried dictation reads like any other, with or without a fallback after it."""
+    assert cli.format_record({"status": "ok", "refined": "hello", "busy_retry": True,
+                              "latency_ms": {"total": 1700}}) == "[ok 1.7s] hello"
+    assert cli.format_record({"status": "ok", "refined": "hello", "busy_retry": True,
+                              "stt_fallback_reason": "remote_error:503",
+                              "latency_ms": {"total": 9000}}) \
+        == "[ok 9.0s stt:local remote_error:503] hello"
+
+
+def test_format_record_for_a_low_confidence_fallback_is_one_line_and_has_no_text():
+    line = cli.format_record({"status": "low_confidence", "raw": "do not print this",
+                              "avg_logprob": -1.5, "latency_ms": {"total": 164000}})
+    assert line == ("[low_confidence] server unavailable and the local guess looked unreliable; "
+                    "not pasted, saved to history")
+    assert "\n" not in line and "print this" not in line
+
+
+def test_the_fallback_threshold_defaults_to_minus_one():
+    assert cli.load_config(None, {}).stt.fallback_min_avg_logprob == -1.0
+
+
+def test_the_wait_line_is_neutral_and_names_no_cause():
+    line = cli.format_wait_line(30.0)
+    assert line == "waiting for the server (up to 30 s)..."
+    assert cli.format_wait_line(45.0) == "waiting for the server (up to 45 s)..."
+    for cause in ("load", "restart", "gpu", "busy", "503", "502", "error", "ready", "down"):
+        assert cause not in line.lower()
+
+
+def test_print_wait_line_goes_to_stderr_so_piped_output_stays_clean(capsys):
+    cli.print_wait_line(30.0)
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == "waiting for the server (up to 30 s)...\n"
+
+
+def test_build_session_wires_the_wait_line_to_a_transcriber_that_can_wait(tmp_path, monkeypatch):
+    class Waits(FakeT):
+        on_wait = None
+
+    waits = Waits()
+    monkeypatch.setattr(cli, "make_transcriber", lambda cfg: waits)
+    monkeypatch.setattr(cli, "make_refiner", lambda cfg: FakeR())
+    monkeypatch.setattr(cli, "Recorder", StubRecorder)
+    cfg = cli.load_config(tmp_path / "none.toml")
+    cli.build_session(cfg, injector=cli.PrintInjector(), sounds=NullSounds())
+    assert waits.on_wait is cli.print_wait_line
+    plain = FakeT()                       # a local-only transcriber has nothing to wait for
+    monkeypatch.setattr(cli, "make_transcriber", lambda cfg: plain)
+    cli.build_session(cfg, injector=cli.PrintInjector(), sounds=NullSounds())
+    assert not hasattr(plain, "on_wait")
+
+
+def test_the_low_confidence_line_says_discarded_when_history_is_off():
+    line = cli.format_record({"status": "low_confidence", "history_saved": False})
+    assert line == ("[low_confidence] server unavailable and the local guess looked unreliable; "
+                    "not pasted, discarded, history is off")
+    assert "saved" not in line
+    saved = cli.format_record({"status": "low_confidence", "history_saved": True})
+    assert saved.endswith("not pasted, saved to history")
+
+
+def test_a_low_confidence_record_is_never_what_dictate_last_returns(tmp_path, monkeypatch, capsys):
+    """`last_ok` only looks at status ok: a low-confidence guess recorded after a good dictation
+    leaves the good one as the answer, and on its own it is "no successful dictation"."""
+    written = []
+
+    class FakeClipboard:
+        def write(self, text):
+            written.append(text)
+
+    monkeypatch.setattr(cli, "MacClipboard", FakeClipboard)
+    hist = tmp_path / "h.jsonl"
+    hist.write_text('{"status": "ok", "refined": "अच्छा"}\n'
+                    '{"status": "low_confidence", "raw": "गलत", "refined": "गलत", '
+                    '"history_saved": true}\n', encoding="utf-8")
+    cfg = ["last", "--config", str(tmp_path / "none.toml"), "--set", f"history.path={hist}"]
+    assert cli.main(cfg) == 0
+    assert written == ["अच्छा"]
+    only = tmp_path / "only.jsonl"
+    only.write_text('{"status": "low_confidence", "raw": "गलत", "refined": "गलत"}\n',
+                    encoding="utf-8")
+    written.clear()
+    assert cli.main(["last", "--config", str(tmp_path / "none.toml"),
+                     "--set", f"history.path={only}"]) == 1
+    assert written == []
+    assert "no successful dictation" in capsys.readouterr().err

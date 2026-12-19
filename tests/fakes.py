@@ -1,0 +1,172 @@
+"""The doubles the session and hotkey tests share. No hardware, no threads of their own.
+
+They live here rather than in one of the test modules because two modules need them and an
+`import test_session` would be relying on how pytest happens to lay out sys.path. `pythonpath`
+in pyproject puts this directory on the path explicitly.
+"""
+import dataclasses
+
+import numpy as np
+
+from sayso.config import Config
+from sayso.refine.base import RefineResult
+from sayso.session import Session
+from sayso.stt.base import Transcript
+
+
+class FakeRecorder:
+    def __init__(self, audio, start_exc=None, ready=True):
+        self.audio, self.started, self.stopped = audio, 0, 0
+        self.opened = self.closed = 0
+        self.start_exc = start_exc
+        self.ready = ready            # does a block land after arming?
+        self.ready_waits = []
+
+    def open(self):
+        self.opened += 1
+
+    def start(self):
+        if self.start_exc:
+            raise self.start_exc
+        self.started += 1
+
+    def wait_ready(self, timeout):
+        self.ready_waits.append(timeout)
+        return self.ready
+
+    def stop(self):
+        self.stopped += 1
+        return self.audio
+
+    def close(self):
+        self.closed += 1
+
+
+class FakeTranscriber:
+    name = "fake-stt"
+
+    def __init__(self, text="um hello there", last_reason="", avg_logprob=None, no_speech_prob=None):
+        self.text, self.calls = text, []
+        self.last_reason = last_reason
+        self.avg_logprob, self.no_speech_prob = avg_logprob, no_speech_prob
+
+    def transcribe(self, audio, sr, language, initial_prompt=None, vad_filter=None):
+        self.calls.append(language)
+        return Transcript(self.text, "hi", len(audio) / sr, self.name,
+                          avg_logprob=self.avg_logprob, no_speech_prob=self.no_speech_prob)
+
+    def probe(self):
+        self.calls.append("probe")
+
+    def warmup(self):
+        return 0.0
+
+
+class FakeRefiner:
+    name = "fake-ref"
+
+    def __init__(self, out="Hello there.", fallback=False, reason="boom"):
+        self.out, self.fallback, self.reason, self.modes = out, fallback, reason, []
+        self.last_warmup_error = ""
+
+    def refine(self, text, mode):
+        self.modes.append(mode)
+        return RefineResult(self.out if not self.fallback else text, self.fallback,
+                            self.reason if self.fallback else "", self.name)
+
+    def warmup(self, timeout_s=None):
+        return 0.0
+
+
+class YieldingRefiner(FakeRefiner):
+    """A refiner that reports should_yield() itself, standing in for OllamaRefiner's own gate
+    without any real /api/ps or nvidia-smi behind it. Shared by test_pipeline.py,
+    test_server_run.py and test_server_app.py, which all need the same double for the same
+    "give way to other GPU work" behaviour."""
+
+    def __init__(self, yielding=True, holding=("qwen3-coder:30b-64k",), **kw):
+        super().__init__(**kw)
+        self.yielding, self.holding, self.yield_calls, self.warmups = \
+            yielding, list(holding), 0, 0
+
+    def should_yield(self):
+        self.yield_calls += 1
+        return self.yielding, self.holding
+
+    def warmup(self, timeout_s=None):
+        self.warmups += 1
+        return 0.0
+
+
+class FakeInjector:
+    def __init__(self):
+        self.texts = []
+
+    def inject(self, text):
+        self.texts.append(text)
+
+
+class FakeHistory:
+    def __init__(self, save_exc=None):
+        self.records = []
+        self.saved = []
+        self.save_exc = save_exc
+
+    def append(self, r):
+        self.records.append(r)
+
+    def save_audio(self, audio, sample_rate):
+        if self.save_exc is not None:
+            raise self.save_exc
+        self.saved.append((len(audio), sample_rate))
+        return f"recordings/take-{len(self.saved)}.wav"
+
+
+class FakeSounds:
+    def __init__(self):
+        self.events = []
+
+    def start(self):
+        self.events.append("start")
+
+    def stop(self):
+        self.events.append("stop")
+
+    def done(self):
+        self.events.append("done")
+
+    def error(self):
+        self.events.append("error")
+
+    def warn(self):
+        self.events.append("warn")
+
+
+def with_ollama_refiner(cfg):
+    """The shipped default is refine.backend = none; these tests drive a fake refiner through
+    the path a real refiner takes, so they ask for the ollama backend."""
+    return dataclasses.replace(cfg, refine=dataclasses.replace(cfg.refine, backend="ollama"))
+
+
+def build(audio_seconds=2.0, cfg=None, **kw):
+    audio = np.zeros(int(16000 * audio_seconds), dtype=np.float32)
+    parts = dict(recorder=FakeRecorder(audio), transcriber=FakeTranscriber(), refiner=FakeRefiner(),
+                 injector=FakeInjector(), history=FakeHistory(), sounds=FakeSounds())
+    parts.update(kw)
+    s = Session(cfg or with_ollama_refiner(Config()), run_async=lambda fn: fn(), **parts)
+    return s, parts
+
+
+class StalledRecorder(FakeRecorder):
+    """A mic that opened and never delivered a frame, handing back an empty array."""
+
+    def __init__(self, elapsed_seconds=0.0, seconds_recorded=None):
+        super().__init__(np.zeros((0,), dtype=np.float32))
+        self.stalled = False
+        self.elapsed_seconds = elapsed_seconds
+        if seconds_recorded is not None:
+            self.seconds_recorded = seconds_recorded
+
+    def trip_watchdog(self):
+        """What Recorder's stall watchdog sets just before it fires on_limit."""
+        self.stalled = True

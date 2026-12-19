@@ -1,0 +1,455 @@
+"""faster-whisper, CPU int8 on the Mac and CUDA fp16 on the server. Hinglish bias comes from language='hi' plus a code-switched prompt."""
+from __future__ import annotations
+
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+
+from ..gpu_fatal import is_fatal_gpu_error
+from .base import WHISPER_SR, Transcript, is_prompt_echo, to_16k
+from .chunking import (
+    CHUNK_COMPRESSION_RATIO_THRESHOLD,
+    _CUDA_DEVICE,
+    CHUNK_NO_SPEECH_THRESHOLD,
+    get_chunks,
+    majority_language,
+    should_chunk,
+)
+from .guards import (all_devanagari, collapse_repeat, drop_edge_stock_phrases,
+                     drop_foreign_script, has_latin, is_silence_hallucination,
+                     latin_only_prompt, retry_echoes_prompt)
+
+HF_HUB_DIR = Path("~/.cache/huggingface/hub")
+CHUNK_LANGUAGE_MODES = ("auto", "configured")
+
+# The one-shot English retry (see WhisperLocalTranscriber._english_retry). Measured on
+# a set of clips under 20 s, on large-v3 fp16 on CUDA: for every clip that came out
+# all-Devanagari, p(hi) + p(ur) was 0.29 or less on the English clips and 0.91 and 0.94 on
+# the Hindi ones. Urdu counts with Hindi because whisper splits spoken Hindi between
+# the two (a 0.61 Hindi clip has p(ur) 0.30, so p(hi) alone left a thin margin). 0.5 sits in
+# the middle of that gap.
+ENGLISH_RETRY_MAX_S = 20.0
+ENGLISH_RETRY_P_HINDI_BELOW = 0.5
+
+# Cap on the decoder tokens of `WhisperLocalTranscriber.probe`. The old probe went through the
+# request path: on noise whisper hallucinates ~220 tokens, and the temperature fallback ladder
+# re-decoded them up to six times (measured on a Mac CPU base model: 6 generate calls, ~17-45 s,
+# against 1 call, ~0.25-0.37 s now; 4.1-4.7 s per probe on the server).
+# A few tokens are enough to prove the encoder and the decoder ran on the device.
+PROBE_MAX_NEW_TOKENS = 4
+
+
+def whisper_cache_present(model_size: str, hub_dir: Path | None = None) -> bool:
+    """True when faster-whisper's snapshot for `model_size` is fully on disk.
+
+    faster-whisper hands an uncached-looking model id to huggingface_hub, which then calls
+    huggingface.co to resolve the revision even when every file is present. Passing
+    local_files_only for a model we can see on disk is what keeps `run` off the network.
+
+    huggingface_hub creates the repo directory (and `refs/`) before any model bytes are
+    fetched, so a bare `models--Systran--faster-whisper-<size>` directory is not proof of a
+    usable cache: a first-run download interrupted a second in can leave exactly that. Only
+    a snapshot that actually contains the CTranslate2 weights file counts. huggingface_hub
+    lays snapshots out as symlinks into a `blobs/` cache, so `model.bin` being a symlink is
+    the normal case, not a corruption sign; a broken symlink (missing blob) still reports
+    absent, which is correct.
+    """
+    root = HF_HUB_DIR.expanduser() if hub_dir is None else Path(hub_dir)
+    snapshots = root / f"models--Systran--faster-whisper-{model_size}" / "snapshots"
+    if not snapshots.is_dir():
+        return False
+    return any((snapshot / "model.bin").exists() for snapshot in snapshots.iterdir())
+
+
+def _default_model_factory(model_size: str, compute_type: str, device: str = "cpu"):
+    from faster_whisper import WhisperModel
+
+    local_files_only = whisper_cache_present(model_size)
+    try:
+        return WhisperModel(model_size, device=device, compute_type=compute_type,
+                            local_files_only=local_files_only)
+    except Exception as exc:
+        # A cache we believed was complete turned out stale or half-written (e.g. an
+        # interrupted first-run download). Retry once over the network so it self-heals
+        # instead of failing `run` forever. Never retry a first-run attempt that was
+        # already online: that failure is real and retrying it would hide it.
+        # A fatal GPU error (a CUDA OOM on a full GPU, a lost device) is not a stale cache:
+        # retrying online would load into the same GPU a second time.
+        if not local_files_only or is_fatal_gpu_error(exc):
+            raise
+        return WhisperModel(model_size, device=device, compute_type=compute_type,
+                            local_files_only=False)
+
+
+def weights_dir(weights: str) -> Path | None:
+    """The fine-tuned CTranslate2 directory `weights` names (`~` expanded), or None when it is
+    unset, missing or has no model.bin. One check shared by the loader, /health and doctor, so
+    they cannot disagree about which weights are really in use."""
+    if not weights:
+        return None
+    path = Path(weights).expanduser()
+    return path if (path / "model.bin").is_file() else None
+
+
+def weights_label(weights: str) -> str:
+    """"stock" for the hub weights (unset, or a path that fell back), else the directory name."""
+    path = weights_dir(weights)
+    return "stock" if path is None else path.name
+
+
+def make_weights_model_factory(weights: str, loader: Callable | None = None) -> Callable:
+    """A model factory that loads the fine-tuned directory `weights` instead of the hub name.
+
+    Fail-safe: a path that is missing or lacks model.bin logs one line and takes the stock
+    loader, so a bad path can never take dictation down. `loader` is WhisperModel's stand-in
+    for tests."""
+    def factory(model_size: str, compute_type: str, device: str = "cpu"):
+        path = weights_dir(weights)
+        if path is None:
+            print(f"stt.whisper_weights {weights!r} has no model.bin; falling back to the stock "
+                  f"{model_size} weights", file=sys.stderr, flush=True)
+            return _default_model_factory(model_size, compute_type, device)
+        load = loader
+        if load is None:
+            from faster_whisper import WhisperModel as load
+        return load(str(path), device=device, compute_type=compute_type)
+    return factory
+
+
+def _mean(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+class WhisperLocalTranscriber:
+    name = "whisper"
+
+    def __init__(
+        self,
+        model_size: str,
+        compute_type: str,
+        initial_prompt: str,
+        beam_size: int,
+        model_factory: Callable | None = None,
+        device: str = "cpu",
+        chunk_language: str = "auto",
+    ) -> None:
+        self.model_size = model_size
+        self.compute_type = compute_type
+        self.initial_prompt = initial_prompt
+        self.beam_size = beam_size
+        self.device = device
+        # "auto": detect hi/en per chunk (_detect_hi_or_en), the measured fix for the
+        # long-dictation garbling. "configured": every chunk keeps the caller's own requested
+        # language instead, for a setup that would rather keep the forced language than risk a
+        # wrong per-chunk pick, at the cost of reintroducing the garbling risk on that
+        # language -- except when the caller's own language is itself "auto": there is no
+        # forced language to keep, so "configured" falls through to whisper's own unconstrained
+        # per-chunk detection (see _transcribe_chunked), not the hi/en-constrained one.
+        # Validated here too, not just at the CLI's own config check, so a caller that
+        # constructs this class directly (the server, a script) fails loudly at construction
+        # rather than silently taking the wrong path on every long dictation.
+        if chunk_language not in CHUNK_LANGUAGE_MODES:
+            raise ValueError(f"chunk_language must be one of {CHUNK_LANGUAGE_MODES}, "
+                             f"got {chunk_language!r}")
+        self.chunk_language = chunk_language
+        self.last_reason = ""
+        self._factory = model_factory or _default_model_factory
+        self._model = None
+        # `_get_model` is the lazy load: two first callers must not each put a model on the GPU.
+        self._model_lock = threading.Lock()
+        # Logged once, not on every chunk: a broken detect_language would otherwise print one
+        # line per chunk for the rest of the process's life, and the fallback (default "hi")
+        # already keeps the dictation working either way.
+        self._detect_language_failure_logged = False
+        # Same idea for the whole-clip English retry's own detection (_english_retry).
+        self._retry_failure_logged = False
+
+    def _get_model(self):
+        if self._model is None:
+            with self._model_lock:
+                if self._model is None:
+                    self._model = self._factory(self.model_size, self.compute_type, self.device)
+        return self._model
+
+    def transcribe(self, audio: np.ndarray, sample_rate: int, language: str,
+                   initial_prompt: str | None = None, vad_filter: bool = True) -> Transcript:
+        self.last_reason = ""
+        # A caller may bring its own prompt (the server, on behalf of a client that sent one).
+        # The echo guard has to judge against the prompt whisper actually saw.
+        prompt = self.initial_prompt if initial_prompt is None else initial_prompt
+        audio16 = to_16k(audio, sample_rate)
+        duration = float(len(audio16)) / WHISPER_SR
+        chunks = (get_chunks(audio16, WHISPER_SR)
+                 if should_chunk(duration, vad_filter, language, self.device) else [])
+        repeat_collapsed = lang_retry = False
+        if chunks:
+            segs, out_language, all_chunks_echoed, pieces, repeat_collapsed, edge_dropped = \
+                self._transcribe_chunked(audio16, chunks, language, prompt)
+            text = " ".join(pieces)
+        else:
+            # Either chunking was not worth trying at all (should_chunk was False: short clip,
+            # forced "en"), or it was worth trying but the VAD found no usable speech to
+            # split on -- both fall back to the one whole-clip, VAD-filtered
+            # call in the caller's own configured language: forcing an unconstrained per-chunk
+            # language pick onto audio the VAD itself could not find speech in would be a
+            # hallucination risk of its own, not a fix for one.
+            segs, out_language = self._transcribe_whole(audio16, language, prompt, vad_filter)
+            # Segment times are on the original clip's timeline (faster-whisper restores them
+            # after its VAD), so each segment is judged on the audio it actually covers.
+            segs, edge_dropped = drop_edge_stock_phrases(segs, audio16)
+            all_chunks_echoed = False
+            text = " ".join(seg.text.strip() for seg in segs if seg.text.strip())
+            text, repeat_collapsed = collapse_repeat(text)
+            retried = (self._english_retry(audio16, duration, language, prompt, text)
+                       if vad_filter else None)
+            if retried is not None:
+                segs, text, repeat_again = retried
+                out_language, lang_retry = "en", True
+                repeat_collapsed = repeat_collapsed or repeat_again
+        # After the English retry, so a retried text is checked too. Before the echo and
+        # silence checks, which then judge only the Hindi and English that is left.
+        text, foreign_dropped = drop_foreign_script(text)
+        logprobs = [float(v) for v in (getattr(s, "avg_logprob", None) for s in segs) if v is not None]
+        no_speech = [float(v) for v in (getattr(s, "no_speech_prob", None) for s in segs) if v is not None]
+        if all_chunks_echoed or is_prompt_echo(prompt, text):
+            self.last_reason = "prompt_echo"
+            text = ""
+            repeat_collapsed = lang_retry = False  # nothing survived, so nothing was applied
+        elif is_silence_hallucination(text, audio16, _mean(no_speech)):
+            # A subtitle outro ("Thank you for watching.") written over a click and silence.
+            # Same treatment as an echo: empty, so neither the Mac nor the server pastes it.
+            self.last_reason = "silence_phrase"
+            text = ""
+            repeat_collapsed = lang_retry = False
+        elif not text and foreign_dropped:
+            # Every word was in a third script: nothing left worth pasting.
+            self.last_reason = "foreign_script"
+        return Transcript(text=text, language=out_language or language,
+                          duration_s=duration, backend=self.name,
+                          avg_logprob=_mean(logprobs), no_speech_prob=_mean(no_speech),
+                          repeat_collapsed=repeat_collapsed, lang_retry=lang_retry,
+                          edge_phrases_dropped=edge_dropped, foreign_dropped=foreign_dropped)
+
+    def _transcribe_whole(self, audio16: np.ndarray, language: str, prompt: str,
+                          vad_filter: bool):
+        """One decode over the whole clip: the original, still-default path for anything
+        short enough, for a caller that asked for `language="en"`, for a caller that turned
+        the VAD off (`vad_filter=False`), or for a long clip the VAD found no usable speech
+        to chunk."""
+        segments, info = self._get_model().transcribe(
+            audio16,
+            language=None if language == "auto" else language,
+            initial_prompt=prompt,
+            beam_size=self.beam_size,
+            vad_filter=vad_filter,
+            condition_on_previous_text=False,
+        )
+        return list(segments), getattr(info, "language", None)
+
+    def _english_retry(self, audio16: np.ndarray, duration: float, language: str, prompt: str,
+                       text: str):
+        """One English re-decode of a short clip that came out as Devanagari gibberish.
+
+        Under a forced `hi`, short English ("Shall I merge the PR?") is sometimes written in
+        Devanagari ("शेले मोज़ दो पियार।"), and the Devanagari words in the prompt make it more
+        likely. Language detection cannot choose the language up front (on these clips both
+        p(hi) and p(en) are tiny and within 0.02 of each other), but it can tell a clip that is
+        clearly NOT Hindi from one that is: so this is a retry, not a selector.
+
+        Only when all of these hold: the model runs on CUDA (the rule was measured on
+        large-v3 fp16 there; the Mac's CPU fallback keeps the collapse but not the retry), the
+        caller forced `hi` (an explicit `en` or `auto` is left alone), the clip is at most
+        ENGLISH_RETRY_MAX_S long, the text is all-Devanagari (a mixed-script output such as
+        "या much better." is left alone: extending the trigger to it also flipped a deliberate
+        Hinglish clip), and VAD-filtered detection puts p(hi) + p(ur) below
+        ENGLISH_RETRY_P_HINDI_BELOW. The decode then runs once with `language="en"` and the
+        prompt with its Devanagari words removed. The caller only reaches this with the VAD on.
+
+        Returns `(segments, text, repeat_collapsed)` for an accepted retry, else None, in which
+        case the caller keeps the original. A retry is refused when it is empty, has no Latin
+        letter, or is the prompt handed back (`guards.retry_echoes_prompt`: what a decoder does
+        when it finds little speech and only the prompt for context). Any non-fatal error is a
+        refused retry: the original text is still a transcript. A fatal GPU error is
+        re-raised, because the server must see it to replace the process."""
+        if not _CUDA_DEVICE.match(self.device):
+            return None
+        if language != "hi" or duration > ENGLISH_RETRY_MAX_S:
+            return None
+        if not all_devanagari(text) or is_prompt_echo(prompt, text):
+            return None
+        retry_prompt = latin_only_prompt(prompt)
+        try:
+            model = self._get_model()
+            _, _, all_probs = model.detect_language(audio16, vad_filter=True)
+            probs = dict(all_probs)
+            if float(probs.get("hi", 0.0)) + float(probs.get("ur", 0.0)) >= ENGLISH_RETRY_P_HINDI_BELOW:
+                return None
+            segments, _ = model.transcribe(
+                audio16,
+                language="en",
+                # An empty string would reach the model as a single space token.
+                initial_prompt=retry_prompt or None,
+                beam_size=self.beam_size,
+                vad_filter=True,
+                condition_on_previous_text=False,
+            )
+            segs = list(segments)
+        except Exception as e:  # noqa: BLE001 - a best-effort repair must not lose the clip
+            if is_fatal_gpu_error(e):
+                raise
+            if not self._retry_failure_logged:
+                self._retry_failure_logged = True
+                # The type name only: a message can carry anything the model saw.
+                print(f"whole-clip English retry failed ({type(e).__name__}); "
+                      f"keeping the original text until this clears",
+                      file=sys.stderr, flush=True)
+            return None
+        retried = " ".join(seg.text.strip() for seg in segs if seg.text.strip())
+        retried, collapsed = collapse_repeat(retried)
+        if not retried or not has_latin(retried):
+            return None
+        if retry_echoes_prompt(retried, retry_prompt, prompt):
+            return None
+        return segs, retried, collapsed
+
+    def _detect_hi_or_en(self, piece: np.ndarray) -> str:
+        """Constrain a chunk's language pick to Hindi or English: the only two settings the
+        caller's forced modes ("hi", "auto") ever mean here. Whisper's own language detection
+        is unconstrained across the ~99 languages it knows, and on a short or accented chunk
+        can land on a close relative instead of the right one -- Urdu (Perso-Arabic script) for
+        Hindi, or English for a Hindi-heavy chunk it then romanizes or translates rather than
+        transcribes. Argmax over just the two real candidates costs one extra mel-spectrogram
+        extraction and a separate `detect_language` call versus the unconstrained per-chunk
+        auto-detect design measured in the experiment (that design's own `language=None`
+        already made whisper detect a language internally as part of one `transcribe()` call,
+        so this does not add an extra encoder pass on top of it); versus `chunk_language ==
+        "configured"`, which skips detection entirely, it does cost one real encoder pass more.
+
+        Falls back to "hi" (the existing Hinglish bias) if detection itself raises: a broken
+        detector must not lose the chunk. The first such failure is logged (once, not once per
+        chunk, so a broken detector for the rest of the process's life prints one line, not
+        one per dictation); the fallback keeps every later chunk working either way."""
+        try:
+            _, _, all_probs = self._get_model().detect_language(piece)
+        except Exception as e:  # noqa: BLE001 - detection is a means to a language pick, not a gate
+            if not self._detect_language_failure_logged:
+                self._detect_language_failure_logged = True
+                print(f"detect_language failed ({type(e).__name__}); "
+                     f"chunked long dictations default to hi until this clears",
+                     file=sys.stderr, flush=True)
+            return "hi"
+        probs = dict(all_probs)
+        return "hi" if probs.get("hi", 0.0) >= probs.get("en", 0.0) else "en"
+
+    def _transcribe_chunked(self, audio16: np.ndarray, chunks: list, language: str, prompt: str):
+        """Decode each chunk (`chunking.get_chunks`) on its own. By default (`chunk_language ==
+        "auto"`) each chunk is constrained to whichever of Hindi or English it actually is
+        (`_detect_hi_or_en`) instead of the one forced language the whole clip would otherwise
+        get; see chunking.py for why this is the fix for the long-dictation English-tail-turns-
+        to-Devanagari-garbage failure. `chunk_language == "configured"` keeps the caller's own
+        `language` on every chunk instead, for a setup that would rather keep the chunking
+        latency and hallucination benefits without the per-chunk language pick.
+
+        A chunk that only echoes the prompt (whisper's usual near-silence failure, now scoped
+        to a much smaller window) is dropped on its own rather than blanking the whole
+        transcript; `all_chunks_echoed` is True only when every chunk that said anything at all
+        turned out to be an echo, which is the caller's signal to report `prompt_echo` instead
+        of a merely short result.
+
+        Returns `(segs, language, all_chunks_echoed, pieces, repeat_collapsed, edge_dropped)`:
+        `edge_dropped` counts stock-phrase segments dropped from a chunk's edges
+        (`guards.drop_edge_stock_phrases`), and `pieces` is the
+        text of each surviving chunk with a doubled block collapsed (`guards.collapse_repeat`),
+        and is what the caller joins, while `segs` still carries every segment for the logprob
+        and no-speech averages."""
+        segs = []
+        pieces: list[str] = []
+        repeat_collapsed = False
+        edge_dropped = 0
+        weighted_languages: list[tuple[str | None, float]] = []
+        any_content = False
+        any_survived = False
+        configured_language = None if language == "auto" else language
+        for chunk in chunks:
+            piece = audio16[chunk.start:chunk.end]
+            chunk_language = (self._detect_hi_or_en(piece) if self.chunk_language == "auto"
+                             else configured_language)
+            chunk_segments, info = self._get_model().transcribe(
+                piece,
+                language=chunk_language,
+                initial_prompt=prompt,
+                beam_size=self.beam_size,
+                # get_chunks already found the speech boundaries; re-running VAD on a chunk
+                # that may itself contain a short internal silence (two merged VAD spans, up to
+                # MAX_MERGE_GAP_S apart) would just waste time re-finding what it already knows.
+                vad_filter=False,
+                condition_on_previous_text=False,
+                compression_ratio_threshold=CHUNK_COMPRESSION_RATIO_THRESHOLD,
+                no_speech_threshold=CHUNK_NO_SPEECH_THRESHOLD,
+            )
+            # Segment times here are relative to this chunk, so judged against `piece`.
+            chunk_segs, chunk_edge = drop_edge_stock_phrases(list(chunk_segments), piece)
+            chunk_text = " ".join(s.text.strip() for s in chunk_segs if s.text.strip())
+            if not chunk_text:
+                continue
+            any_content = True
+            # Per chunk, never across chunks: a chunk is decoded on its own, so it can double
+            # on its own (the whole-clip failure, same shape), while two neighbouring chunks
+            # that say similar things are two real utterances.
+            chunk_text, chunk_collapsed = collapse_repeat(chunk_text)
+            if is_prompt_echo(prompt, chunk_text):
+                continue  # this one chunk echoed the prompt; the rest of the clip still counts
+            any_survived = True
+            edge_dropped += chunk_edge
+            segs.extend(chunk_segs)
+            pieces.append(chunk_text)
+            repeat_collapsed = repeat_collapsed or chunk_collapsed
+            # chunk_language itself, when set (the usual case): whisper was told exactly what
+            # to decode as. Falls back to what whisper itself reported only for "configured"
+            # mode with the caller's own language set to "auto" (chunk_language is then None,
+            # an unconstrained per-chunk pick this class never chooses on its own).
+            reported_language = chunk_language or getattr(info, "language", None)
+            weighted_languages.append((reported_language, (chunk.end - chunk.start) / WHISPER_SR))
+        all_chunks_echoed = any_content and not any_survived
+        return (segs, majority_language(weighted_languages), all_chunks_echoed, pieces,
+                repeat_collapsed, edge_dropped)
+
+    def probe(self) -> None:
+        """Half a second of low-level noise with VAD off, so the encoder and a few decoder
+        steps actually run. Silence with VAD on (the old warm-up) is filtered down to zero
+        content frames before the encoder ever sees it: a "ready" that never touched the GPU
+        (a known readiness gap).
+
+        A dedicated path, not `transcribe`: whisper hallucinates on noise and, left alone,
+        decodes to its token limit and, through the temperature fallback ladder, re-decodes it
+        several times: 4.1-4.7 s on the server while the watchdog held the GPU lock (every 30 s, so
+        a request landing in that window waited out `busy_timeout_s` and got 503
+        `server_busy`). So the decode is capped at PROBE_MAX_NEW_TOKENS, with one
+        temperature (no fallback ladder), greedy search and no timestamps. The output is
+        thrown away; none of the request path's guards, English retry or collapse apply.
+
+        The segment generator is lazy: the encoder and decoder only run as it is consumed,
+        so it is drained here. Errors (a CUDA fault above all, which `classify_gpu_error`
+        must see) propagate; an empty result is not an error, since noise may yield no text."""
+        noise = np.random.default_rng(0).normal(0, 0.01, WHISPER_SR // 2).astype(np.float32)
+        segments, _ = self._get_model().transcribe(
+            noise,
+            language="hi",          # fixed: no language-detection pass
+            beam_size=1,
+            temperature=0.0,        # a single value, so no temperature fallback re-decodes
+            vad_filter=False,
+            without_timestamps=True,
+            condition_on_previous_text=False,
+            max_new_tokens=PROBE_MAX_NEW_TOKENS,
+        )
+        for _ in segments:
+            pass
+
+    def warmup(self) -> float:
+        t0 = time.perf_counter()
+        self.probe()
+        return time.perf_counter() - t0

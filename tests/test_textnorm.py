@@ -1,0 +1,122 @@
+from sayso.textnorm import normalize
+
+
+def test_strips_wrapping_quotes():
+    assert normalize('"hello there"') == "hello there"
+    assert normalize("'नमस्ते'") == "नमस्ते"
+    assert normalize("“quoted”") == "quoted"
+
+
+def test_keeps_quotes_when_another_quote_is_inside():
+    assert normalize('"she said "hi" to me"') == '"she said "hi" to me"'
+    assert normalize("'it's fine'") == "'it's fine'"
+
+
+def test_keeps_mismatched_wrapping_quotes():
+    assert normalize("\"hello'") == "\"hello'"
+
+
+def test_replaces_em_dash_with_comma_space():
+    assert normalize("कल—आज") == "कल, आज"
+    assert normalize("a — b") == "a, b"
+
+
+def test_keeps_en_dash():
+    assert normalize("2019–2021") == "2019–2021"
+
+
+def test_collapses_horizontal_whitespace_but_keeps_newlines():
+    assert normalize("  a   b \t c  ") == "a b c"
+    assert normalize("line one  \n   line two\n\nline three") == "line one\nline two\n\nline three"
+
+
+def test_no_space_before_danda_or_period():
+    assert normalize("मैं आई ।") == "मैं आई।"
+    assert normalize("done .") == "done."
+    assert normalize("ok ,") == "ok,"
+
+
+def test_empty_stays_empty():
+    assert normalize("") == ""
+    assert normalize("   ") == ""
+
+
+def test_sentence_ender_follows_last_word_script_live_examples():
+    assert (
+        normalize("Yes, it's ready। आगे कोई काम बाकी नहीं है।")
+        == "Yes, it's ready. आगे कोई काम बाकी नहीं है।"
+    )
+    assert (
+        normalize("Yes, honestly, it's nothing like a problem।")
+        == "Yes, honestly, it's nothing like a problem."
+    )
+    assert (
+        normalize("अक्सर तो मैं लिख रहा हूँ, it's late.")
+        == "अक्सर तो मैं लिख रहा हूँ, it's late."
+    )
+    assert (
+        normalize("हाँ, वह ऐसे चलता है, I mean, I've done that.")
+        == "हाँ, वह ऐसे चलता है, I mean, I've done that."
+    )
+
+
+def test_hindi_sentence_ending_in_period_becomes_danda():
+    assert normalize("यह ठीक है.") == "यह ठीक है।"
+
+
+def test_sentence_ender_follows_last_word_script():
+    assert normalize("यह okay।") == "यह okay."
+
+
+def test_mixed_script_last_word_is_unchanged():
+    assert normalize("कल की मीटिंगroom.") == "कल की मीटिंगroom."
+    assert normalize("कल की मीटिंगroom।") == "कल की मीटिंगroom।"
+
+
+def test_decimal_point_and_danda_survive_together():
+    assert normalize("3.5 kg भेज दो।") == "3.5 kg भेज दो।"
+
+
+def test_number_last_token_falls_back_to_last_word_with_a_letter():
+    assert normalize("Total is 45.") == "Total is 45."
+
+
+def test_hindi_last_word_with_english_middle_stays_danda():
+    assert (
+        normalize("कल की meeting में client ने budget approve कर दिया।")
+        == "कल की meeting में client ने budget approve कर दिया।"
+    )
+
+
+def test_english_last_word_with_hindi_middle_becomes_period():
+    assert normalize("यह document submit कर दो.") == "यह document submit कर दो।"
+
+
+def test_abbreviation_period_is_not_a_sentence_split():
+    assert normalize("e.g. this one।") == "e.g. this one."
+
+
+def test_mixed_sentence_follows_last_word_script():
+    raw = "Look, normally वह यहाँ नहीं आता है, but मुझे नहीं पता आज वह क्यों आ गया."
+    assert normalize(raw) == "Look, normally वह यहाँ नहीं आता है, but मुझे नहीं पता आज वह क्यों आ गया।"
+
+
+def test_sentence_ender_fix_is_idempotent():
+    raw = "Look, normally वह यहाँ नहीं आता है, but मुझे नहीं पता आज वह क्यों आ गया."
+    once = normalize(raw)
+    assert normalize(once) == once
+
+
+def test_sentence_ender_fix_keeps_multiple_lines():
+    raw = "Line one is english.\nदूसरी पंक्ति हिंदी में है."
+    assert normalize(raw) == "Line one is english.\nदूसरी पंक्ति हिंदी में है।"
+
+
+def test_quote_wrapped_latin_text_with_a_trailing_danda_is_idempotent():
+    # Validation case: dropping the danda left the text fully quoted, and only a second pass
+    # stripped the quotes.
+    danda = "।"
+    for raw, want in [('"Is it ok?"' + danda, "Is it ok?"), ("'Really?'" + danda, "Really?")]:
+        once = normalize(raw)
+        assert once == want
+        assert normalize(once) == once
