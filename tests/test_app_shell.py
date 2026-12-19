@@ -37,6 +37,7 @@ def test_any_argument_still_goes_to_the_cli():
 
 def fake_ui(monkeypatch, **attrs):
     attrs.setdefault("window_server_available", lambda: True)
+    attrs.setdefault("framework_problems", lambda: [])
     mod = types.ModuleType("sayso.app.ui")
     for k, v in attrs.items():
         setattr(mod, k, v)
@@ -62,10 +63,30 @@ def test_selftest_ui_passes_when_the_build_check_finds_nothing(monkeypatch, caps
 
 
 def test_selftest_ui_skips_cleanly_without_a_window_server(monkeypatch, capsys):
-    fake_ui(monkeypatch, window_server_available=lambda: False,
+    fake_ui(monkeypatch, window_server_available=lambda: False, framework_problems=lambda: [],
             build_for_selftest=lambda: pytest.fail("built windows with no window server"))
     assert cli.main(["selftest", "--ui"]) == 0
-    assert "skipped: no window server" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "skipped (windows)" in out and "selftest ui ok" not in out
+
+
+def test_selftest_ui_without_a_window_server_still_fails_on_a_missing_framework(monkeypatch, capsys):
+    fake_ui(monkeypatch, window_server_available=lambda: False,
+            framework_problems=lambda: ["cannot import AVFoundation (ImportError)"],
+            build_for_selftest=lambda: pytest.fail("built windows with no window server"))
+    assert cli.main(["selftest", "--ui"]) == 1
+    assert "AVFoundation" in capsys.readouterr().err
+
+
+def test_the_ci_step_requires_the_ok_line():
+    text = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    assert 'grep -q "selftest ui ok" ui.txt' in text
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="PyObjC is macOS only")
+def test_the_real_framework_check_finds_nothing_missing():
+    from sayso.app.ui import framework_problems
+    assert framework_problems() == []
 
 
 def test_selftest_ui_names_every_problem_and_fails(monkeypatch, capsys):

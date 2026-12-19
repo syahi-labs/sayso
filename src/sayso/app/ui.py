@@ -448,6 +448,30 @@ def window_server_available() -> bool:
     return CGSessionCopyCurrentDictionary() is not None
 
 
+FRAMEWORKS = ("AppKit", "AVFoundation", "ServiceManagement", "Quartz", "ApplicationServices")
+
+
+def framework_problems() -> list[str]:
+    """What the app needs from PyObjC that is missing: a framework that does not import, a symbol
+    the permission code calls, the login item class. Needs no window server and shows nothing."""
+    import importlib
+
+    from .permissions import MacPermissions
+
+    problems = []
+    for name in FRAMEWORKS:
+        try:
+            importlib.import_module(name)
+        except Exception as exc:  # noqa: BLE001 - name the framework, not the traceback
+            problems.append(f"cannot import {name} ({type(exc).__name__})")
+    if problems:
+        return problems
+    problems += [f"missing PyObjC symbol {name}" for name in MacPermissions().self_check()]
+    if objc.lookUpClass("SMAppService") is None:
+        problems.append("SMAppService is not available")
+    return problems
+
+
 def build_for_selftest() -> list[str]:
     """Make the menu, the icons and both windows without showing any of them, and read the
     permission statuses (which never prompt). Returns problems; empty means fine."""
