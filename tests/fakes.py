@@ -147,9 +147,10 @@ class FakeSounds:
 
 
 def with_ollama_refiner(cfg):
-    """The shipped default is refine.backend = none; these tests drive a fake refiner through
-    the path a real refiner takes, so they ask for the ollama backend."""
-    return dataclasses.replace(cfg, refine=dataclasses.replace(cfg.refine, backend="ollama"))
+    """The shipped default is refine.backend = basic; these tests drive a fake refiner through
+    the path a real refiner takes, so they ask for the ollama backend, and for the raw fallback (the Basic fallback has its own tests)."""
+    return dataclasses.replace(cfg, refine=dataclasses.replace(cfg.refine, backend="ollama",
+                                                               fallback="raw"))
 
 
 def build(audio_seconds=2.0, cfg=None, **kw):

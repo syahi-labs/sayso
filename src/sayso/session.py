@@ -273,6 +273,7 @@ class Session:
                 rec["refine_reason"] = fin.reason
                 rec["fallback_reason"] = fin.reason if fin.used_fallback else ""
                 rec["loop_trimmed"] = fin.loop_trimmed
+                rec["fallback_basic"] = fin.fallback_basic
                 collapsed_rate = fin.collapsed_implausible_rate
                 rec["names_corrected"] = fin.names_corrected
                 if fin.skipped:

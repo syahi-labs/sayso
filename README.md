@@ -59,7 +59,29 @@ Sayso has two ways to turn speech into text.
 - **Local (the default).** `stt.backend = "whisper"`. Your audio stays on this Mac.
 - **Syahi API.** `stt.backend = "remote"`. Audio goes to a server you name in `stt.remote_url`. Sayso ships with no server address built in. If you choose this backend and leave the address empty, Sayso refuses to start and tells you why. The Syahi API is invite-only for now.
 
-Clean-up of the text is off by default (`refine.backend = "none"`). A built-in basic clean-up tier is planned. If you run [Ollama](https://ollama.com) yourself, you can set `refine.backend = "ollama"` and pick a model with `refine.model`.
+## Clean-up
+
+After speech becomes text, Sayso cleans it up. There are three tiers, picked with `refine.backend`.
+
+- **Basic (the default).** `refine.backend = "basic"`. Built in, rules only, no model, no download. It does four things, in this order, and nothing else:
+  1. Removes standalone filler sounds: um, umm, uh, uhh, er, erm, ah, hmm, mm, and the Hindi अं, अम्म, उम्म, हम्म, हं. Whole tokens only, with any comma stuck to them.
+  2. Tidies spacing and punctuation: no space before `, . ? ! ।`, one space after, doubled marks collapsed, and the English word "i" written as "I".
+  3. Capitalises the first letter of each sentence when it starts with a plain Latin word. Devanagari is never changed.
+  4. Adds a closing mark when there is none: `।` if the last sentence is mostly Devanagari, otherwise `.`. An existing `?` or `!` is kept.
+
+  Words that are only sometimes fillers (like, you know, matlab, toh, basically, so, na) are left alone, because telling the two uses apart needs a model. Basic cannot add, drop or reorder a word: it checks its own output against the input, and if the words differ in any way it pastes the input unchanged.
+- **Power.** `refine.backend = "ollama"`. If you run [Ollama](https://ollama.com), pick a model with `refine.model`. It has the same word checks. When it rejects a model reply, or the model times out, Sayso pastes the Basic clean-up of your words instead of the bare text. Set `refine.fallback = "raw"` to paste the bare text instead.
+- **Off.** `refine.backend = "none"` pastes what the speech model wrote, plus spacing fixes and the repetition trim.
+
+The settings for Basic, in `~/.config/sayso/config.toml`:
+
+    [refine]
+    backend = "basic"                        # basic | ollama | none
+    fallback = "basic"                       # basic | raw, used by the ollama tier only
+    basic_fillers_extra = ["arre", "ehh"]    # more filler tokens to remove
+    basic_keep = ["ah"]                      # tokens to never remove, built in or extra
+
+Basic works on the clean-up mode only. The `hindi`, `english` and `formal` modes need a model and do nothing under Basic beyond the same four steps.
 
 ## Custom vocabulary
 

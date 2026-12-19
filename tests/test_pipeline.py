@@ -40,7 +40,8 @@ def test_short_clean_transcript_skips_the_refiner():
 
 def test_refiner_fallback_keeps_raw_text_and_names_the_reason():
     ref = FakeRefiner(fallback=True)
-    fin = finalize("um hello there client is asking about the budget again today", RefineCfg(backend="ollama"), ref)
+    fin = finalize("um hello there client is asking about the budget again today",
+                   RefineCfg(backend="ollama", fallback="raw"), ref)
     assert fin.used_fallback is True and fin.reason == "boom"
     assert fin.text == "um hello there client is asking about the budget again today"
 
