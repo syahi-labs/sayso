@@ -126,6 +126,9 @@ def _mean(values: list[float]) -> float | None:
 
 class WhisperLocalTranscriber:
     name = "whisper"
+    # True when this backend's avg_logprob is the quantity `stt.fallback_min_avg_logprob` was
+    # calibrated on (faster-whisper's). Another backend sets False; see RemoteTranscriber.
+    logprob_calibrated = True
 
     def __init__(
         self,
@@ -184,7 +187,7 @@ class WhisperLocalTranscriber:
         audio16 = to_16k(audio, sample_rate)
         duration = float(len(audio16)) / WHISPER_SR
         chunks = (get_chunks(audio16, WHISPER_SR)
-                 if should_chunk(duration, vad_filter, language, self.device) else [])
+                 if should_chunk(duration, vad_filter, language, self._rule_device()) else [])
         repeat_collapsed = lang_retry = False
         if chunks:
             segs, out_language, all_chunks_echoed, pieces, repeat_collapsed, edge_dropped = \
@@ -240,15 +243,42 @@ class WhisperLocalTranscriber:
         short enough, for a caller that asked for `language="en"`, for a caller that turned
         the VAD off (`vad_filter=False`), or for a long clip the VAD found no usable speech
         to chunk."""
-        segments, info = self._get_model().transcribe(
-            audio16,
-            language=None if language == "auto" else language,
+        return self._decode(audio16, language=None if language == "auto" else language,
+                            prompt=prompt, vad_filter=vad_filter)
+
+    # The two calls below are the whole of the model-specific surface. Everything else in this
+    # class (chunking, the guards, the English retry, the language vote) is shared with the
+    # whisper.cpp backend (stt/whispercpp.py), which overrides only these hooks.
+
+    def _rule_device(self) -> str:
+        """The device string chunking and the English retry judge their GPU-only rules by:
+        "cuda" or "cuda:N" counts as a GPU, anything else does not (see chunking.should_chunk)."""
+        return self.device
+
+    def _decode(self, audio16: np.ndarray, *, language: str | None, prompt: str | None,
+                vad_filter: bool, chunk: bool = False):
+        """One decode: `(segments, detected language)`. `language=None` lets the model pick.
+        Segments carry `text`, `start`, `end` (seconds on `audio16`'s own timeline) and, when
+        the model has them, `avg_logprob` and `no_speech_prob`. `chunk` marks one piece of a
+        chunked dictation, which takes the tighter hallucination thresholds."""
+        kwargs = dict(
+            language=language,
             initial_prompt=prompt,
             beam_size=self.beam_size,
             vad_filter=vad_filter,
             condition_on_previous_text=False,
         )
+        if chunk:
+            kwargs.update(compression_ratio_threshold=CHUNK_COMPRESSION_RATIO_THRESHOLD,
+                          no_speech_threshold=CHUNK_NO_SPEECH_THRESHOLD)
+        segments, info = self._get_model().transcribe(audio16, **kwargs)
         return list(segments), getattr(info, "language", None)
+
+    def _language_probs(self, audio16: np.ndarray, vad_filter: bool = False) -> dict:
+        """Language probabilities for `audio16` (`{"hi": 0.9, "en": 0.04, ...}`)."""
+        extra = {"vad_filter": True} if vad_filter else {}
+        _, _, all_probs = self._get_model().detect_language(audio16, **extra)
+        return dict(all_probs)
 
     def _english_retry(self, audio16: np.ndarray, duration: float, language: str, prompt: str,
                        text: str):
@@ -275,7 +305,7 @@ class WhisperLocalTranscriber:
         when it finds little speech and only the prompt for context). Any non-fatal error is a
         refused retry: the original text is still a transcript. A fatal GPU error is
         re-raised, because the server must see it to replace the process."""
-        if not _CUDA_DEVICE.match(self.device):
+        if not _CUDA_DEVICE.match(self._rule_device()):
             return None
         if language != "hi" or duration > ENGLISH_RETRY_MAX_S:
             return None
@@ -283,21 +313,16 @@ class WhisperLocalTranscriber:
             return None
         retry_prompt = latin_only_prompt(prompt)
         try:
-            model = self._get_model()
-            _, _, all_probs = model.detect_language(audio16, vad_filter=True)
-            probs = dict(all_probs)
+            probs = self._language_probs(audio16, vad_filter=True)
             if float(probs.get("hi", 0.0)) + float(probs.get("ur", 0.0)) >= ENGLISH_RETRY_P_HINDI_BELOW:
                 return None
-            segments, _ = model.transcribe(
+            segs, _ = self._decode(
                 audio16,
                 language="en",
                 # An empty string would reach the model as a single space token.
-                initial_prompt=retry_prompt or None,
-                beam_size=self.beam_size,
+                prompt=retry_prompt or None,
                 vad_filter=True,
-                condition_on_previous_text=False,
             )
-            segs = list(segments)
         except Exception as e:  # noqa: BLE001 - a best-effort repair must not lose the clip
             if is_fatal_gpu_error(e):
                 raise
@@ -334,7 +359,7 @@ class WhisperLocalTranscriber:
         chunk, so a broken detector for the rest of the process's life prints one line, not
         one per dictation); the fallback keeps every later chunk working either way."""
         try:
-            _, _, all_probs = self._get_model().detect_language(piece)
+            probs = self._language_probs(piece)
         except Exception as e:  # noqa: BLE001 - detection is a means to a language pick, not a gate
             if not self._detect_language_failure_logged:
                 self._detect_language_failure_logged = True
@@ -342,7 +367,6 @@ class WhisperLocalTranscriber:
                      f"chunked long dictations default to hi until this clears",
                      file=sys.stderr, flush=True)
             return "hi"
-        probs = dict(all_probs)
         return "hi" if probs.get("hi", 0.0) >= probs.get("en", 0.0) else "en"
 
     def _transcribe_chunked(self, audio16: np.ndarray, chunks: list, language: str, prompt: str):
@@ -378,21 +402,18 @@ class WhisperLocalTranscriber:
             piece = audio16[chunk.start:chunk.end]
             chunk_language = (self._detect_hi_or_en(piece) if self.chunk_language == "auto"
                              else configured_language)
-            chunk_segments, info = self._get_model().transcribe(
+            chunk_segments, info_language = self._decode(
                 piece,
                 language=chunk_language,
-                initial_prompt=prompt,
-                beam_size=self.beam_size,
+                prompt=prompt,
                 # get_chunks already found the speech boundaries; re-running VAD on a chunk
                 # that may itself contain a short internal silence (two merged VAD spans, up to
                 # MAX_MERGE_GAP_S apart) would just waste time re-finding what it already knows.
                 vad_filter=False,
-                condition_on_previous_text=False,
-                compression_ratio_threshold=CHUNK_COMPRESSION_RATIO_THRESHOLD,
-                no_speech_threshold=CHUNK_NO_SPEECH_THRESHOLD,
+                chunk=True,
             )
             # Segment times here are relative to this chunk, so judged against `piece`.
-            chunk_segs, chunk_edge = drop_edge_stock_phrases(list(chunk_segments), piece)
+            chunk_segs, chunk_edge = drop_edge_stock_phrases(chunk_segments, piece)
             chunk_text = " ".join(s.text.strip() for s in chunk_segs if s.text.strip())
             if not chunk_text:
                 continue
@@ -412,7 +433,7 @@ class WhisperLocalTranscriber:
             # to decode as. Falls back to what whisper itself reported only for "configured"
             # mode with the caller's own language set to "auto" (chunk_language is then None,
             # an unconstrained per-chunk pick this class never chooses on its own).
-            reported_language = chunk_language or getattr(info, "language", None)
+            reported_language = chunk_language or info_language
             weighted_languages.append((reported_language, (chunk.end - chunk.start) / WHISPER_SR))
         all_chunks_echoed = any_content and not any_survived
         return (segs, majority_language(weighted_languages), all_chunks_echoed, pieces,

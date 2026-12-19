@@ -1525,3 +1525,24 @@ def test_selftest_imports_without_loading_a_model(capsys):
 
     assert main(["selftest"]) == 0
     assert "selftest ok" in capsys.readouterr().out
+
+
+def test_max_grace_s_treats_whispercpp_as_a_local_backend_like_whisper():
+    local = cli.max_grace_s(cli.load_config(None, {"stt.backend": "whisper"}))
+    assert cli.max_grace_s(cli.load_config(None, {"stt.backend": "whispercpp"})) == local
+
+
+def test_run_says_when_whispercpp_is_not_on_the_gpu(monkeypatch, tmp_path, capsys):
+    class CpuOnlyT(FakeT):
+        def gpu_note(self):
+            return "whisper.cpp is on the CPU: Metal did not initialise, so dictation will be slow"
+
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "make_transcriber", lambda cfg: CpuOnlyT())
+    monkeypatch.setattr(cli, "make_refiner", lambda cfg: FakeR())
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    monkeypatch.setattr(cli, "Recorder", StubRecorder)
+    code = cli.main(["run", "--no-history", "--config", str(tmp_path / "none.toml"),
+                     "--set", f"history.path={tmp_path / 'h.jsonl'}"])
+    assert code == 0
+    assert "Metal did not initialise" in capsys.readouterr().err

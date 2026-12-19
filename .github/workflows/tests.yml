@@ -19,7 +19,7 @@ jobs:
         with:
           enable-cache: true
       - name: Sync
-        run: uv sync --locked --python 3.11
+        run: uv sync --locked --python 3.11 --extra whispercpp
       - name: Unit tests
         # HOME in a temp folder so no test can touch a real config or history.
         run: HOME="$(mktemp -d)" uv run pytest -q

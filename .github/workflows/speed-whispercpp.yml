@@ -1,0 +1,37 @@
+name: speed-whispercpp
+
+# Speed of the whisper.cpp backend on a GitHub macOS runner, on the same synthetic clips as the
+# faster-whisper job. Manual only: it downloads a speech model. Whether Metal initialised on the
+# runner is part of the report (GitHub's macOS runners are virtual machines).
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Space-separated ggml model names"
+        default: "large-v3-turbo-q5_0 medium-q5_0"
+
+jobs:
+  speed:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - name: Sync
+        run: uv sync --python 3.11 --extra whispercpp
+      - name: Time the models
+        env:
+          MODELS: ${{ inputs.models || 'large-v3-turbo-q5_0 medium-q5_0' }}
+        run: |
+          # shellcheck disable=SC2086
+          uv run python scripts/speed_whispercpp.py --models $MODELS --out speed.md
+          {
+            echo "## Mac speed, whisper.cpp"
+            cat speed.md
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: speed-whispercpp
+          path: speed.md

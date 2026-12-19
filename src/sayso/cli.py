@@ -53,9 +53,9 @@ def max_grace_s(cfg: Config) -> float:
     bound, the same value for both, because they exist to guard the exact same window (a
     dictation still PROCESSING when the process is asked to exit).
 
-    Which budget applies depends on what can actually run: `stt.backend == "whisper"` never
-    touches the remote path at all, so only the local-CPU budget (`audio.max_seconds *
-    LOCAL_CPU_RTF`) counts. A pure `remote` backend with `stt.remote_fallback` off never falls
+    Which budget applies depends on what can actually run: a local `stt.backend` (whisper or
+    whispercpp) never touches the remote path at all, so only the local-CPU budget
+    (`audio.max_seconds * LOCAL_CPU_RTF`) counts. A pure `remote` backend with `stt.remote_fallback` off never falls
     through to a local decode, so only the remote path's own worst-case timeout
     (`max(remote_timeout_s, remote_timeout_max_s)`, matching the floor RemoteTranscriber itself
     applies -- remote_timeout_max_s alone would be wrong if a misconfigured max ever ends up
@@ -73,7 +73,7 @@ def max_grace_s(cfg: Config) -> float:
                      BUSY_RETRY_MAX_S)
     remote_total = 2 * remote_budget + retry_wait
     local_budget = cfg.audio.max_seconds * LOCAL_CPU_RTF
-    if cfg.stt.backend == "whisper":
+    if cfg.stt.backend in ("whisper", "whispercpp"):
         stt_budget = local_budget
     elif cfg.stt.remote_fallback:
         stt_budget = remote_total + local_budget
@@ -402,6 +402,9 @@ def cmd_run(args) -> int:
         print(f"startup failed: {type(e).__name__}: {e}", file=sys.stderr)
         return 2
     print(f"warm-up: stt {stt_s:.1f}s, refine {refine_s:.1f}s", flush=True)
+    gpu_note = getattr(session.transcriber, "gpu_note", None)
+    if callable(gpu_note) and gpu_note():
+        print(gpu_note(), file=sys.stderr, flush=True)
     try:
         session.history.prune()  # bounded retention is only bounded if something enforces it
     except Exception as e:

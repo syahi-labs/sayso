@@ -27,6 +27,10 @@ So the bundle contains `packaging/stubs/av/__init__.py` instead. It lets the imp
 
 `packaging/check_bundle.py` is the guard. It fails the build if the `.app` holds any file from the real PyAV (`av.libs`, `av-*.dist-info`, compiled `av` modules, an `av` folder that is not our stub) or any `libx264`, `libx265` or `libav*` library, and it checks that exactly one stub is present. Run it by hand with `uv run python packaging/check_bundle.py dist/Sayso.app`.
 
+## whisper.cpp is not in the app
+
+The `whispercpp` speech backend (`stt.backend = "whispercpp"`, see the main README) is a source-install feature for now. `pywhispercpp` is an optional extra that the build does not install (`uv sync --group build` only), so `Sayso.app` carries faster-whisper alone, and `Sayso doctor` inside the app says so and suggests `stt.backend = whisper`. Bundling it later means adding the extra to the build, listing its libraries (`libwhisper`, `libggml*`, including the Metal one) in `ALLOWED_DYLIB`, and re-running the bundle check and the third-party notices.
+
 ## Signing and first launch
 
 Signing is ad hoc only (no Developer ID, no notarisation). Two consequences:

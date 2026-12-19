@@ -197,3 +197,17 @@ def test_stt_chunk_language_override_by_dotted_key():
     assert load_config(None, {"stt.chunk_language": "configured"}).stt.chunk_language == "configured"
 
 
+
+
+def test_whispercpp_defaults():
+    cfg = load_config(None)
+    assert cfg.stt.whispercpp_model == "large-v3-turbo-q5_0"
+    assert cfg.stt.whispercpp_models_dir == "" and cfg.stt.whispercpp_gpu is True
+    assert cfg.stt.whispercpp_threads == 0 and cfg.stt.backend == "whisper"
+
+
+def test_whispercpp_model_must_be_one_that_is_offered():
+    for name in ("large-v3-turbo-q5_0", "large-v3-turbo", "medium-q5_0"):
+        assert load_config(None, {"stt.whispercpp_model": name}).stt.whispercpp_model == name
+    with pytest.raises(ValueError, match="stt.whispercpp_model must be one of"):
+        load_config(None, {"stt.whispercpp_model": "huge"})

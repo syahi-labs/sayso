@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import re
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ import numpy as np
 from .config import Config
 from .history import describe_retention
 from .keylayout import resolve_paste_keycode
+from .stt.models import get_model, model_present, models_dir
 from .stt.whisper_local import whisper_cache_present as _whisper_cached, weights_dir, weights_label
 
 ACCESSIBILITY_FIX = ("System Settings > Privacy & Security > Accessibility: add your terminal app "
@@ -26,6 +28,14 @@ GLOBE_KEY_FIX = 'System Settings > Keyboard > "Press Globe key to" > Do Nothing'
 # com.apple.HIToolbox AppleFnUsageType: what macOS does on its own when Fn (Globe) is pressed.
 GLOBE_KEY_ACTIONS = {0: "Do Nothing", 1: "Change Input Source", 2: "Show Emoji & Symbols",
                      3: "Start Dictation"}
+WHISPERCPP_INSTALL_FIX = "uv sync --extra whispercpp (Apple Silicon, Python 3.11 or 3.12)"
+# The packaged app does not carry pywhispercpp yet, and there is nothing to `uv sync` in it.
+WHISPERCPP_FROZEN_FIX = ("the Sayso app does not include whisper.cpp yet: set stt.backend = whisper, "
+                         "or run Sayso from a source checkout with `uv sync --extra whispercpp`")
+
+
+def whispercpp_install_fix() -> str:
+    return WHISPERCPP_FROZEN_FIX if getattr(sys, "frozen", False) else WHISPERCPP_INSTALL_FIX
 REMOTE_STT_FIX = ("check that the server is running and reachable "
                   "(or wait: /health says ready=false while it is loading or waiting for GPU memory)")
 REMOTE_STT_TIMEOUT_S = 3.0
@@ -74,6 +84,35 @@ def _remote_health(url: str, timeout_s: float) -> dict:
     from .stt.remote import RemoteTranscriber
 
     return RemoteTranscriber(url, timeout_s, "", 1).health(timeout_s)
+
+
+def _whispercpp_model_present(name: str, override: str) -> bool:
+    return model_present(name, models_dir(override))
+
+
+def _whispercpp_runtime() -> dict:
+    """What can be known about whisper.cpp without loading a model or starting the GPU: is
+    pywhispercpp installed, and does its wheel carry the ggml Metal library. Nothing is imported
+    or initialised (starting Metal compiles kernels, several seconds), so this reads the
+    package's file list only."""
+    from importlib import metadata, util
+
+    try:
+        if util.find_spec("pywhispercpp") is None:
+            return {"installed": False, "error": "missing"}
+        files = metadata.files("pywhispercpp") or []
+    except Exception as e:  # noqa: BLE001 - a broken install is a finding, not a crash
+        return {"installed": False, "error": type(e).__name__}
+    from .stt.whispercpp import pywhispercpp_version
+
+    return {"installed": True, "version": pywhispercpp_version(),
+            "metal_built": any("ggml-metal" in f.name for f in files)}
+
+
+def _whispercpp_last_load(override: str) -> dict | None:
+    from .stt.whispercpp import read_load_status
+
+    return read_load_status(models_dir(override))
 
 
 def _input_devices() -> list[str]:
@@ -159,6 +198,9 @@ DEFAULT_PROBES = {
     "free_ram_gb": _free_ram_gb,
     "ollama_models": _ollama_models,
     "whisper_cached": _whisper_cached,
+    "whispercpp_model": _whispercpp_model_present,
+    "whispercpp_runtime": _whispercpp_runtime,
+    "whispercpp_last_load": _whispercpp_last_load,
     "remote_health": _remote_health,
     "input_devices": _input_devices,
     "mic_rms": _mic_rms,
@@ -231,6 +273,55 @@ def privacy_detail(cfg: Config) -> str:
 
 
 
+def _stt_backend_detail(cfg: Config) -> str:
+    if cfg.stt.backend == "whispercpp":
+        return f"whispercpp ({cfg.stt.whispercpp_model})"
+    if cfg.stt.backend == "remote":
+        return "remote"
+    return f"whisper ({cfg.stt.whisper_model}, {cfg.stt.compute_type} on {cfg.stt.device})"
+
+
+def _whispercpp_checks(cfg: Config, p: dict) -> list[Check]:
+    """The whisper.cpp backend: the pywhispercpp install, the model file, and Metal."""
+    out: list[Check] = []
+    name = cfg.stt.whispercpp_model
+    runtime = p["whispercpp_runtime"]()
+    installed = bool(runtime.get("installed"))
+    out.append(Check("whispercpp_install", installed,
+                     f"pywhispercpp {runtime.get('version') or ''}".strip() if installed
+                     else f"pywhispercpp not importable ({runtime.get('error', 'missing')})",
+                     "" if installed else whispercpp_install_fix()))
+    present = bool(p["whispercpp_model"](name, cfg.stt.whispercpp_models_dir))
+    size_mb = get_model(name).size // 1_000_000
+    out.append(Check("whispercpp_model", present,
+                     f"{name} ({size_mb} MB) in {models_dir(cfg.stt.whispercpp_models_dir)}"
+                     if present else f"{name} not downloaded yet",
+                     "" if present else f"first run downloads it (about {size_mb} MB from "
+                                        "Hugging Face, checked against a SHA256)"))
+    out.append(_metal_check(cfg, runtime, p["whispercpp_last_load"](cfg.stt.whispercpp_models_dir)))
+    return out
+
+
+def _metal_check(cfg: Config, runtime: dict, last: dict | None) -> Check:
+    """Whether Metal is in use. Without loading a model the best evidence is the last real load,
+    so that is what is reported, next to whether this build has Metal at all. A warning, never
+    fatal: dictation works on the CPU, only slowly."""
+    if not cfg.stt.whispercpp_gpu:
+        return Check("whispercpp_metal", False, "off: stt.whispercpp_gpu is false, so whisper.cpp "
+                     "runs on the CPU", "")
+    built = runtime.get("metal_built")
+    build = {True: "Metal is in this build", False: "this build has no Metal backend",
+             None: "Metal in this build: unknown"}[built if runtime.get("installed") else None]
+    if last is None:
+        return Check("whispercpp_metal", False, f"{build}; not loaded yet, so use is unconfirmed "
+                     "(`sayso run` warns at warm-up if it is not)", "")
+    gpu = last.get("gpu")
+    if gpu is True:
+        return Check("whispercpp_metal", True, f"in use at the last load; {build}", "")
+    state = "NOT in use at the last load (CPU)" if gpu is False else "not reported at the last load"
+    return Check("whispercpp_metal", False, f"{state}; {build}", "")
+
+
 def run_checks(cfg: Config, probes: dict | None = None) -> list[Check]:
     p = {**DEFAULT_PROBES, **(probes or {})}
     out: list[Check] = []
@@ -251,7 +342,11 @@ def run_checks(cfg: Config, probes: dict | None = None) -> list[Check]:
                          "start it with: ollama serve" if needs_ollama else ""))
         out.append(Check("ollama_model", not needs_ollama, "skipped", ""))
 
-    if cfg.stt.whisper_weights:
+    out.append(Check("stt_backend", True, _stt_backend_detail(cfg), ""))
+
+    if cfg.stt.backend == "whispercpp":
+        out.extend(_whispercpp_checks(cfg, p))
+    elif cfg.stt.whisper_weights:
         # Fine-tuned weights are configured: the directory is what loads, so it is what to check.
         # A bad path still dictates (on the stock weights) but is not what was asked for.
         has = weights_dir(cfg.stt.whisper_weights) is not None
