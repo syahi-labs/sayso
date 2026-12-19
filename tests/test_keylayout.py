@@ -71,3 +71,17 @@ def test_importing_the_module_loads_no_frameworks():
     assert "ctypes" in {alias.name
                         for node in ast.walk(tree) if isinstance(node, ast.Import)
                         for alias in node.names}  # it is imported, just not at module level
+
+
+def test_carbon_asks_the_ascii_capable_layout_first():
+    """Cmd shortcuts follow the ASCII-capable layout, so under Hindi INSCRIPT the question is
+    where `v` is on that one, not on the Devanagari layout that has no `v` at all."""
+    assert keylayout.SOURCE_GETTERS[0] == "TISCopyCurrentASCIICapableKeyboardLayoutInputSource"
+    assert keylayout.SOURCE_GETTERS[1] == "TISCopyCurrentKeyboardLayoutInputSource"
+
+
+def test_the_answer_follows_the_input_source_between_calls(capsys):
+    """No cache: the lookup is consulted on every resolve, so a switch is picked up."""
+    answers = iter([("ABC - India", 9), ("Dvorak", 47), ("Hindi - Devanagari", None)])
+    got = [resolve_paste_keycode(lookup=lambda: next(answers)).keycode for _ in range(3)]
+    assert got == [9, 47, KVK_ANSI_V]

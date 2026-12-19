@@ -418,6 +418,7 @@ class Session:
             self.recorder.stop()
         except Exception:  # noqa: BLE001 - the diagnosis matters more than the disarm
             pass
+        self._mark_mic_stale()
         try:
             self.sounds.error()
         except Exception:  # noqa: BLE001 - a dead cue must not cost the diagnosis
@@ -425,6 +426,17 @@ class Session:
         self._record({"status": "error", "error": MIC_STALL_HINT.format(seconds=MIC_READY_SECONDS)})
         self._went_idle()  # a press died here: whoever waits on IDLE must hear about it
         return False
+
+    def _mark_mic_stale(self) -> None:
+        """A press that heard nothing: have the recorder reopen its stream on the current
+        default input device next time, instead of failing the same way until a restart."""
+        mark = getattr(self.recorder, "mark_stale", None)
+        if mark is None:
+            return
+        try:
+            mark()
+        except Exception:  # noqa: BLE001 - a missed reopen hint is not worth a second failure
+            pass
 
     def _silent_for(self) -> float | None:
         """Seconds the mic was open with nothing coming out of it, or None if it looked fine.
@@ -480,6 +492,7 @@ class Session:
                 silent_for = None  # frames arrived after all
             self.state = IDLE if silent_for is not None else PROCESSING
         if silent_for is not None:
+            self._mark_mic_stale()
             try:
                 self.sounds.error()
             except Exception:  # noqa: BLE001 - a dead cue must not cost the diagnosis

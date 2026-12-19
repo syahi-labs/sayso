@@ -19,7 +19,11 @@ The cap counts frames, so it is no help when frames never arrive at all: without
 grant, or with a stalled CoreAudio, `Pa_OpenStream` succeeds and the callback is never called.
 `open()` covers that by wall clock instead, raising `MicStalled` when the first block does not
 land inside `stall_seconds`. `run` opens the recorder at start-up, so that now reads as one line
-before the ready banner rather than as a dictation the user discovers was never recorded."""
+before the ready banner rather than as a dictation the user discovers was never recorded.
+
+The stream is bound to the default input device it was opened on. Before arming, `start()` asks
+CoreAudio which device is the default now and reopens on the new one if it changed (AirPods,
+a USB mic), and also reopens a stream marked stale or no longer active. No app restart."""
 from __future__ import annotations
 
 import threading
@@ -32,6 +36,10 @@ MIC_STALL_HINT = ("no audio from the microphone in {seconds}s: "
                   "System Settings > Privacy & Security > Microphone, add your terminal app")
 
 
+# Longest start() will wait for an old stream to let go before it opens a new one.
+RELEASE_JOIN_SECONDS = 2.0
+
+
 class MicStalled(RuntimeError):
     """The stream opened and delivered nothing. Almost always a missing Microphone grant."""
 
@@ -40,6 +48,40 @@ def _default_stream_factory(sample_rate: int, callback):
     import sounddevice as sd
 
     return sd.InputStream(samplerate=sample_rate, channels=1, dtype="float32", callback=callback)
+
+
+def _default_input_device() -> object | None:
+    """The CoreAudio id of the system default input device, or None when it cannot be read.
+
+    Asked of CoreAudio directly, not PortAudio: PortAudio lists devices once, at initialisation,
+    so it keeps naming the old default after AirPods connect or a USB mic is unplugged. This is
+    one cheap property read, safe to make before every dictation."""
+    import ctypes
+    import struct
+
+    ca = ctypes.cdll.LoadLibrary(
+        "/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+    ca.AudioObjectGetPropertyData.restype = ctypes.c_int32
+    ca.AudioObjectGetPropertyData.argtypes = [
+        ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+    # kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal, main element
+    address = struct.pack("III", 0x64496E20, 0x676C6F62, 0)
+    buf = ctypes.create_string_buffer(address, len(address))
+    device = ctypes.c_uint32(0)
+    size = ctypes.c_uint32(ctypes.sizeof(device))
+    status = ca.AudioObjectGetPropertyData(1, buf, 0, None, ctypes.byref(size),
+                                           ctypes.byref(device))  # 1 = kAudioObjectSystemObject
+    return device.value if status == 0 and device.value else None
+
+
+def _refresh_portaudio_devices() -> None:
+    """Make PortAudio re-enumerate devices so a new default is visible. Only valid while no
+    stream is open, which is the only time the recorder calls it."""
+    import sounddevice as sd
+
+    sd._terminate()
+    sd._initialize()
 
 
 class Recorder:
@@ -51,6 +93,8 @@ class Recorder:
         stream_factory: Callable | None = None,
         clock: Callable[[], float] = time.monotonic,
         warn_seconds: float = 0.0,
+        device_probe: Callable[[], object] | None = None,
+        refresh_devices: Callable[[], None] | None = None,
     ) -> None:
         self.sample_rate = sample_rate
         self.max_frames = int(max_seconds * sample_rate)
@@ -77,6 +121,13 @@ class Recorder:
         self._started_at: float | None = None
         self._flowing = threading.Event()  # any block at all since the stream was opened
         self._lock = threading.Lock()
+        # Which default input device the open stream was bound to, and whether something has
+        # said the stream is no good. start() reopens on either, so a device change between two
+        # dictations costs nothing but the reopen, and never a restart of the app.
+        self._device_probe = device_probe or _default_input_device
+        self._refresh_devices = refresh_devices or _refresh_portaudio_devices
+        self._open_device: object | None = None
+        self._stale = False
 
     @property
     def is_open(self) -> bool:
@@ -149,6 +200,8 @@ class Recorder:
                 return
             self._flowing.clear()
             self.stalled = False
+            self._stale = False
+            self._open_device = self._probe_device()
             self._stream = stream = self._factory(self.sample_rate, self._callback)
         try:
             stream.start()
@@ -174,12 +227,52 @@ class Recorder:
                              name="recorder-release", daemon=True).start()
             raise MicStalled(MIC_STALL_HINT.format(seconds=self.stall_seconds))
 
+    def _probe_device(self) -> object | None:
+        try:
+            return self._device_probe()
+        except Exception:  # noqa: BLE001 - a probe that cannot answer means "no change known"
+            return None
+
+    def mark_stale(self) -> None:
+        """Say the open stream is not delivering (a dead press, a device that went away).
+
+        The next start() closes it and opens a fresh one on the current default device."""
+        self._stale = True
+
+    def _needs_reopen(self) -> bool:
+        stream = self._stream
+        if stream is None:
+            return False
+        if self._stale or getattr(stream, "active", True) is False:
+            return True
+        now = self._probe_device()
+        return now is not None and self._open_device is not None and now != self._open_device
+
+    def _reopen_if_needed(self) -> None:
+        if not self._needs_reopen():
+            return
+        stream = self._detach()
+        releaser = threading.Thread(target=self._finish, args=(stream,),
+                                    name="recorder-release", daemon=True)
+        releaser.start()
+        releaser.join(RELEASE_JOIN_SECONDS)
+        if not releaser.is_alive():  # re-enumerating under a still-open stream is not safe
+            try:
+                self._refresh_devices()
+            except Exception:  # noqa: BLE001 - the old device list is better than no recording
+                pass
+        self.open()
+
     def start(self) -> None:
         """Arm a recording. Instant, and it never opens a stream on the happy path.
+
+        Before arming it checks that the stream still belongs to the system default input
+        device and has not been marked stale; if not, it reopens (see `_reopen_if_needed`).
 
         The lazy open is for callers that never call open() themselves (`doctor`'s probe,
         `record-fixture`, tests); it can block and can raise MicStalled, which is exactly what
         open() would have done at start-up."""
+        self._reopen_if_needed()
         if self._stream is None:
             self.open()
         with self._lock:

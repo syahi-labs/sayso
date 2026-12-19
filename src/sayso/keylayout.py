@@ -5,9 +5,8 @@ kVK_ANSI_V (9) is right for every layout that descends from the ANSI keyboard, w
 nearly all of them, but it is an assumption, not a fact: Dvorak, AZERTY and friends put `v`
 on a different physical key, and there Cmd+9-the-keycode is not Cmd+V at all.
 
-So ask the system. Carbon's `TISCopyCurrentKeyboardLayoutInputSource` hands back the layout
-behind whatever input source is active (for an IME such as Devanagari or Japanese that is the
-parent keyboard layout, not the IME itself), and `UCKeyTranslate` maps a keycode to the
+So ask the system. Carbon's ASCII-capable layout source (what macOS itself uses to match Cmd shortcuts, so Hindi
+INSCRIPT resolves to the Latin layout behind it) is asked first, then the plain current layout, and `UCKeyTranslate` maps a keycode to the
 character it produces. Scan the keycodes, keep the one that yields `v`, and fall back to 9
 with a single stderr warning if any of that fails.
 
@@ -32,6 +31,13 @@ _CF_STRING_ENCODING_UTF8 = 0x08000100
 
 WARNING_TEMPLATE = ("paste keycode: could not resolve Cmd+V on input source {source}; "
                     "using ANSI keycode {keycode}")
+
+# Cmd shortcuts are matched against the ASCII-capable layout, not the active one. With Hindi
+# INSCRIPT (or any non-Latin source) active, the active layout has no `v` at all, but macOS still
+# sends Cmd+V to whatever key makes `v` on the ASCII-capable layout. Ask that one first, and the
+# plain current layout only when the system has no ASCII-capable answer.
+SOURCE_GETTERS = ("TISCopyCurrentASCIICapableKeyboardLayoutInputSource",
+                  "TISCopyCurrentKeyboardLayoutInputSource")
 
 Lookup = Callable[[], Tuple[str, Optional[int]]]
 
@@ -90,7 +96,8 @@ def _carbon_lookup() -> tuple[str, int | None]:
     cf = ctypes.cdll.LoadLibrary(
         "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
 
-    carbon.TISCopyCurrentKeyboardLayoutInputSource.restype = ctypes.c_void_p
+    for getter in SOURCE_GETTERS:
+        getattr(carbon, getter).restype = ctypes.c_void_p
     carbon.TISGetInputSourceProperty.restype = ctypes.c_void_p
     carbon.TISGetInputSourceProperty.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     carbon.UCKeyTranslate.restype = ctypes.c_int32
@@ -112,7 +119,11 @@ def _carbon_lookup() -> tuple[str, int | None]:
     layout_data_key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyUnicodeKeyLayoutData")
     name_key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyLocalizedName")
 
-    source = carbon.TISCopyCurrentKeyboardLayoutInputSource()
+    source = None
+    for getter in SOURCE_GETTERS:
+        source = getattr(carbon, getter)()
+        if source:
+            break
     if not source:
         return "unknown", None
     try:

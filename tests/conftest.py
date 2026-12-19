@@ -56,6 +56,15 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 @pytest.fixture(autouse=True)
+def no_real_audio_devices(monkeypatch):
+    """The recorder's default device probe talks to CoreAudio and the refresh talks to
+    PortAudio. Neither may run in the suite; tests that care pass their own fakes."""
+    from sayso import recorder
+    monkeypatch.setattr(recorder, "_default_input_device", lambda: None)
+    monkeypatch.setattr(recorder, "_refresh_portaudio_devices", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def isolate_home(monkeypatch, tmp_path_factory, request):
     """Every test runs with HOME and the XDG dirs inside its own temp dir, so a command that
     resolves `~` (a default history path, `load_config()` with no path, `sayso wipe` with no

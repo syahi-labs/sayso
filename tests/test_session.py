@@ -1368,3 +1368,23 @@ def test_cap_warning_is_wired_to_the_recorder_and_is_silent_when_not_recording(c
     assert p["recorder"].on_warn == s._cap_warning
     s._cap_warning()  # IDLE: the recording already ended
     assert p["sounds"].events == [] and capsys.readouterr().err == ""
+
+
+def test_a_dead_press_tells_the_recorder_to_reopen_on_the_next_default_device():
+    """AirPods unplugged mid-session: the press that heard nothing must not leave the same dead
+    stream in place for the next one."""
+    from fakes import FakeRecorder
+    rec = FakeRecorder(np.zeros((0,), dtype=np.float32), ready=False)
+    s, p = build(recorder=rec)
+    s.start_recording()
+    assert s.state == "IDLE"
+    assert rec.stale_marks == 1
+    assert p["sounds"].events == ["error"]          # no start cue for a mic that never spoke
+    assert p["history"].records[0]["error"].startswith("no audio from the microphone")
+
+
+def test_a_healthy_press_does_not_mark_the_recorder_stale():
+    s, p = build()
+    s.start_recording()
+    s.stop_recording()
+    assert getattr(p["recorder"], "stale_marks", 0) == 0

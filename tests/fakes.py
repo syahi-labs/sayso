@@ -21,6 +21,10 @@ class FakeRecorder:
         self.start_exc = start_exc
         self.ready = ready            # does a block land after arming?
         self.ready_waits = []
+        self.stale_marks = 0
+
+    def mark_stale(self):
+        self.stale_marks += 1
 
     def open(self):
         self.opened += 1
