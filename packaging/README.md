@@ -37,9 +37,9 @@ The pywhispercpp wheel puts its compiled module and `libwhisper`, `libggml`, `li
 
 ## Two installers
 
-`build_dmg.sh` always makes `dist/Sayso.dmg` (about 60 MB). The app inside downloads the speech model once on first run, from the official whisper.cpp repository at a pinned commit, and checks it against a pinned SHA256 before using it.
+`build_dmg.sh` always makes `dist/Sayso.dmg` (about 65 MB). The app inside downloads the speech model once on first run, from the official whisper.cpp repository at a pinned commit, and checks it against a pinned SHA256 before using it.
 
-With `OFFLINE_MODEL_DIR` set to a folder, it also makes `dist/Sayso-offline.dmg` (about 640 MB):
+With `OFFLINE_MODEL_DIR` set to a folder, it also makes `dist/Sayso-offline.dmg` (about 605 MB):
 
 ```
 OFFLINE_MODEL_DIR=$HOME/ggml-model ./packaging/build_dmg.sh
