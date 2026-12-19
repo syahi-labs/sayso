@@ -98,6 +98,10 @@ _GPU_ON = re.compile(r"GPU name:\s*\S|using MTL\d* backend|found GPU device", re
 # The first version blanked 3 of 200 short real gold clips (about 1.5 s, two-word references,
 # segment logprob -0.69 to -0.97). A blank for real speech is worse than an occasional
 # hallucination, so the proxy errs toward keeping:
+# - The whole-clip guard (`is_silence_hallucination`) is held to the same limit through
+#   `whole_clip_doubt_logprob`: it too needs the model's doubt, because without a no_speech_prob
+#   the audio test alone blanked a 1.5 s two-word stock-phrase reference (logprob -0.69, 7.9%
+#   voiced) in the gold parity run.
 # - The audio test is the guards' own `is_mostly_silent` (voiced under 10% AND under 1 s), not a
 #   looser copy. The old 30% fired on audio the guard itself calls speech.
 # - One strict limit for every segment, -1.1 (segment probability about 0.33). It is a bound
@@ -284,6 +288,10 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
     # fallback floor calibrated on faster-whisper does not apply to it. RemoteTranscriber refuses
     # a fallback that says False here.
     logprob_calibrated = False
+    # No no_speech_prob here, so the whole-clip stock-phrase guard needs the model's own doubt
+    # instead: the same limit as the segment proxy. A clip whose stock phrase was said with
+    # logprob -0.69 over 0.12 s of voice is short real speech, not a hallucination.
+    whole_clip_doubt_logprob = STOCK_LOW_LOGPROB
 
     def __init__(self, model_name: str, initial_prompt: str, beam_size: int, *,
                  model_factory: Callable | None = None, chunk_language: str = "auto",

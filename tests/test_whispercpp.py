@@ -518,6 +518,35 @@ def test_a_hindi_stock_phrase_follows_the_same_rule():
         assert not flagged(text, -1.3, voiced_clip(1.5, 9))     # 18% voiced: speech
 
 
+def test_a_confident_stock_phrase_over_a_short_mostly_quiet_clip_is_kept_by_the_whole_clip_guard():
+    """The gold-parity blank: 1.5 s, 0.12 s voiced (8%), a stock phrase as the whole transcript,
+    logprob -0.69. The segment proxy did not fire; the shared whole-clip guard did."""
+    audio = voiced_clip(1.5, 4)                      # 0.12 s voiced
+    t = make(Engine([raw(" Thank you.", 0, 150, p=math.exp(-0.69))])).transcribe(audio, SR, "en")
+    assert t.text == "Thank you." and t.no_speech_prob is None
+
+
+def test_the_same_clip_with_a_very_unsure_stock_phrase_is_blanked():
+    audio = voiced_clip(1.5, 4)
+    tr = make(Engine([raw(" Thank you.", 0, 150, p=math.exp(-1.5))]))
+    t = tr.transcribe(audio, SR, "en")
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def test_a_hindi_stock_phrase_gets_the_same_whole_clip_treatment():
+    audio = voiced_clip(1.5, 4)
+    assert make(Engine([raw(" शुक्रिया।", 0, 150, p=math.exp(-0.69))])).transcribe(
+        audio, SR, "hi").text == "शुक्रिया।"
+    assert make(Engine([raw(" शुक्रिया।", 0, 150, p=math.exp(-1.5))])).transcribe(
+        audio, SR, "hi").text == ""
+
+
+def test_faster_whisper_keeps_its_whole_clip_guard_without_a_doubt_requirement():
+    from sayso.stt.whisper_local import WhisperLocalTranscriber
+    assert WhisperLocalTranscriber.whole_clip_doubt_logprob is None
+    assert WhisperCppTranscriber.whole_clip_doubt_logprob == whispercpp.STOCK_LOW_LOGPROB
+
+
 def test_known_gap_stock_phrase_over_loud_non_speech_is_kept():
     """The residual gap, pinned: "Thank you." written over loud noise (a door slam, music) has
     plenty of voiced frames, so neither signal flags it. faster-whisper has the same gap whenever

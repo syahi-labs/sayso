@@ -129,6 +129,10 @@ class WhisperLocalTranscriber:
     # True when this backend's avg_logprob is the quantity `stt.fallback_min_avg_logprob` was
     # calibrated on (faster-whisper's). Another backend sets False; see RemoteTranscriber.
     logprob_calibrated = True
+    # The model's own doubt, required before the whole-clip stock-phrase guard blanks a clip: the
+    # transcript's mean avg_logprob must be under this. None (faster-whisper) keeps the guard on
+    # the audio test and no_speech_prob alone. A backend with no no_speech_prob sets a limit.
+    whole_clip_doubt_logprob: float | None = None
 
     def __init__(
         self,
@@ -222,7 +226,8 @@ class WhisperLocalTranscriber:
             self.last_reason = "prompt_echo"
             text = ""
             repeat_collapsed = lang_retry = False  # nothing survived, so nothing was applied
-        elif is_silence_hallucination(text, audio16, _mean(no_speech)):
+        elif (is_silence_hallucination(text, audio16, _mean(no_speech))
+              and self._model_doubts(_mean(logprobs))):
             # A subtitle outro ("Thank you for watching.") written over a click and silence.
             # Same treatment as an echo: empty, so neither the Mac nor the server pastes it.
             self.last_reason = "silence_phrase"
@@ -236,6 +241,11 @@ class WhisperLocalTranscriber:
                           avg_logprob=_mean(logprobs), no_speech_prob=_mean(no_speech),
                           repeat_collapsed=repeat_collapsed, lang_retry=lang_retry,
                           edge_phrases_dropped=edge_dropped, foreign_dropped=foreign_dropped)
+
+    def _model_doubts(self, mean_logprob: float | None) -> bool:
+        """False only when this backend asks for doubt and the model was sure of its text."""
+        limit = self.whole_clip_doubt_logprob
+        return limit is None or mean_logprob is None or mean_logprob < limit
 
     def _transcribe_whole(self, audio16: np.ndarray, language: str, prompt: str,
                           vad_filter: bool):
