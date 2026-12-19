@@ -386,10 +386,15 @@ class Session:
         with self._lock:
             if self.state != IDLE:
                 return
-            # Read before the recorder arms, while the app the user is dictating into is still
-            # in front: the paste happens later and the front app may have changed by then.
-            self._record_mode = self.styles.mode_now()
-            self.recorder.start()  # if this raises, state stays IDLE
+        # Read before the recorder arms, while the app the user is dictating into is still in
+        # front (the paste happens later), and outside the lock: the first lookup can take a
+        # moment, and the recorder must not be kept waiting for it.
+        mode = self.styles.mode_now()
+        with self._lock:
+            if self.state != IDLE:
+                return
+            self.recorder.start()  # if this raises, state stays IDLE and no mode is kept
+            self._record_mode = mode
             self.state = RECORDING
         # The stream is already open and running, but arming is not the same as capturing: the
         # cue has to wait for a block to actually land, or it says "go" while the buffer is

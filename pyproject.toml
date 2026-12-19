@@ -14,6 +14,10 @@ dependencies = [
   "pynput>=1.7",
   "ollama>=0.5",
   "psutil>=5.9",
+  # styles.py reads the front window (Quartz) and its app (AppKit); pynput pulls Quartz in
+  # already, but a direct import should be a declared dependency.
+  "pyobjc-framework-Cocoa>=10; sys_platform == 'darwin'",
+  "pyobjc-framework-Quartz>=10; sys_platform == 'darwin'",
 ]
 
 [project.optional-dependencies]

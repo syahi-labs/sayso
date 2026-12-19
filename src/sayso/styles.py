@@ -30,6 +30,14 @@ def validate_app_styles(table: object, where: str = "refine.apps") -> tuple[tupl
         raise ValueError(f"{where} must be a table of bundle id = mode, got {table!r}")
     out: dict[str, str] = {}
     for key, mode in table.items():
+        if isinstance(mode, Mapping):
+            path, node = [str(key)], mode
+            while isinstance(node, Mapping) and len(node) == 1:
+                (k, node), = node.items()
+                path.append(str(k))
+            shown = node if isinstance(node, str) else "formal"
+            raise ValueError(f"{where}: {key!r} is a table, probably an unquoted dotted key. "
+                             f"Quote it: \"{'.'.join(path)}\" = \"{shown}\"")
         bundle = normalize_bundle_id(key) if isinstance(key, str) else key
         if (not isinstance(bundle, str) or len(bundle) > MAX_BUNDLE_ID_LEN
                 or not BUNDLE_ID_RE.fullmatch(bundle)):
@@ -43,15 +51,51 @@ def validate_app_styles(table: object, where: str = "refine.apps") -> tuple[tupl
     return tuple(out.items())
 
 
+class FrontAppUnavailable(Exception):
+    """The frameworks that read the front app could not be imported."""
+
+
+def bundle_from_windows(windows, lookup: Callable[[int], str | None]) -> str | None:
+    """The bundle id that owns the front-most normal window, from a CGWindowList answer.
+
+    The list is ordered front to back. Layer 0 is the ordinary application layer; the menu bar,
+    the Dock and floating panels sit on other layers. Only the layer and the owner pid are read,
+    never a window title, so no Screen Recording permission is involved."""
+    for window in windows or ():
+        try:
+            if window.get("kCGWindowLayer", window.get("layer")) != 0:
+                continue
+            pid = window.get("kCGWindowOwnerPID", window.get("pid"))
+        except AttributeError:
+            continue
+        if not isinstance(pid, int):
+            return None
+        return lookup(pid)
+    return None
+
+
 def frontmost_bundle_id() -> str | None:
-    """The bundle id of the frontmost app, or None when it cannot be read. Needs no permission."""
+    """The bundle id of the app owning the front-most window, or None when there is none.
+
+    Not NSWorkspace.frontmostApplication: that value is KVO-backed and only refreshes while the
+    main run loop runs, and `sayso run` keeps the main thread in the keyboard listener, so it can
+    be stale. The window list is read from the window server on every call. Raises
+    FrontAppUnavailable when the frameworks are missing."""
     try:
-        from AppKit import NSWorkspace
-        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+        from AppKit import NSRunningApplication
+        from Quartz import (CGWindowListCopyWindowInfo, kCGNullWindowID,
+                            kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly)
+    except ImportError as e:
+        raise FrontAppUnavailable(str(e)) from e
+
+    def lookup(pid: int) -> str | None:
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
         bundle = app.bundleIdentifier() if app is not None else None
-    except Exception:  # noqa: BLE001 - not on a Mac, or AppKit missing: use the default mode
-        return None
-    return str(bundle) if bundle else None
+        return str(bundle) if bundle else None
+
+    windows = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID)
+    return bundle_from_windows(windows, lookup)
 
 
 def resolve_mode(table: Iterable[tuple[str, str]], bundle_id: str | None, default: str) -> str:
@@ -69,10 +113,11 @@ class StyleResolver:
     """Chooses the mode for one dictation, at the moment recording starts."""
 
     def __init__(self, table: Iterable[tuple[str, str]], default: str,
-                 provider: Callable[[], str | None] = frontmost_bundle_id) -> None:
+                 provider: Callable[[], str | None] | None = None) -> None:
         self.table = tuple(table)
         self.default = default
-        self.provider = provider
+        # Looked up by name at call time, so a test can replace styles.frontmost_bundle_id.
+        self.provider = provider or (lambda: frontmost_bundle_id())
 
     def mode_now(self) -> str:
         # With no table there is nothing to look up, so the frontmost app is not even read.
@@ -84,10 +129,21 @@ class StyleResolver:
             return self.default
         return resolve_mode(self.table, bundle, self.default)
 
-    def describe(self) -> tuple[str | None, str]:
-        """(frontmost bundle id or None, the mode it would get). For `sayso styles` only."""
+    def warmup(self) -> None:
+        """Pay the framework import and one lookup now, not on the first press."""
+        try:
+            self.provider()
+        except Exception:  # noqa: BLE001 - a missed warm-up costs time, never a dictation
+            pass
+
+    def describe(self) -> tuple[str | None, str, bool]:
+        """(frontmost bundle id or None, the mode it would get, frameworks missing). For
+        `sayso styles` only."""
+        missing = False
         try:
             bundle = self.provider()
+        except FrontAppUnavailable:
+            bundle, missing = None, True
         except Exception:  # noqa: BLE001
             bundle = None
-        return bundle, resolve_mode(self.table, bundle, self.default)
+        return bundle, resolve_mode(self.table, bundle, self.default), missing

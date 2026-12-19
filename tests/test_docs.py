@@ -54,7 +54,7 @@ def test_readme_covers_the_basics():
 
 def test_docs_cover_per_app_styles():
     readme, privacy = read("README.md"), read("PRIVACY.md")
-    for needle in ("[refine.apps]", "com.apple.mail", "sayso styles"):
+    for needle in ("[refine.apps]", "com.apple.mail", "sayso styles", "--wait", "sayso once"):
         assert needle in readme, needle
     assert "bundle id" in privacy and "not written to `history.jsonl`" in privacy
 

@@ -129,20 +129,73 @@ def test_a_broken_provider_falls_back_to_the_default():
 
     r = StyleResolver(TABLE, "hindi", provider=boom)
     assert r.mode_now() == "hindi"
-    assert r.describe() == (None, "hindi")
+    assert r.describe() == (None, "hindi", False)
 
 
-def test_the_real_provider_gives_none_when_appkit_cannot_be_used(monkeypatch):
+def win(layer, pid):
+    return {"kCGWindowLayer": layer, "kCGWindowOwnerPID": pid, "kCGWindowOwnerName": "x"}
+
+
+def test_the_front_window_on_layer_zero_decides_the_app():
+    apps = {10: "com.apple.mail", 20: "com.example.dock", 30: "com.example.other"}
+    windows = [win(25, 20), win(0, 10), win(0, 30)]     # a menu bar item, then two app windows
+    assert styles.bundle_from_windows(windows, apps.get) == "com.apple.mail"
+
+
+def test_windows_off_layer_zero_are_skipped():
+    assert styles.bundle_from_windows([win(24, 1), win(-1, 2)], lambda pid: "x.y") is None
+
+
+def test_an_empty_or_missing_window_list_is_no_app():
+    assert styles.bundle_from_windows([], lambda pid: "x.y") is None
+    assert styles.bundle_from_windows(None, lambda pid: "x.y") is None
+
+
+def test_a_pid_with_no_running_application_is_no_app():
+    assert styles.bundle_from_windows([win(0, 99)], lambda pid: None) is None
+
+
+def test_a_window_without_a_pid_is_no_app():
+    assert styles.bundle_from_windows([{"kCGWindowLayer": 0}], lambda pid: "x.y") is None
+
+
+def test_missing_frameworks_raise_a_named_error(monkeypatch):
     import builtins
     real = builtins.__import__
 
-    def no_appkit(name, *a, **k):
-        if name == "AppKit":
+    def no_frameworks(name, *a, **k):
+        if name in ("AppKit", "Quartz"):
             raise ImportError(name)
         return real(name, *a, **k)
 
-    monkeypatch.setattr(builtins, "__import__", no_appkit)
-    assert styles.frontmost_bundle_id() is None
+    monkeypatch.setattr(builtins, "__import__", no_frameworks)
+    with pytest.raises(styles.FrontAppUnavailable):
+        styles.frontmost_bundle_id()
+    r = StyleResolver(TABLE, "english")
+    assert r.mode_now() == "english"
+    assert r.describe() == (None, "english", True)
+
+
+def test_resolver_default_provider_is_looked_up_at_call_time(monkeypatch):
+    monkeypatch.setattr(styles, "frontmost_bundle_id", lambda: MAIL)
+    assert StyleResolver(TABLE, "clean").mode_now() == "formal"
+
+
+def test_warmup_reads_once_and_never_raises():
+    front = Front(MAIL)
+    StyleResolver(TABLE, "clean", provider=front).warmup()
+    assert front.reads == 1
+
+    def boom():
+        raise ImportError("x")
+
+    StyleResolver(TABLE, "clean", provider=boom).warmup()
+
+
+def test_an_unquoted_dotted_key_gets_a_hint_to_quote_it(tmp_path):
+    p = write(tmp_path, '[refine.apps]\ncom.apple.mail = "formal"\n')
+    with pytest.raises(ValueError, match=r'Quote it: "com\.apple\.mail" = "formal"'):
+        load_config(p)
 
 
 # ---- session -----------------------------------------------------------------------------------
@@ -297,3 +350,82 @@ def test_styles_command_with_no_table_and_no_readable_app(tmp_path, monkeypatch,
     out = capsys.readouterr().out
     assert "no per-app styles set" in out
     assert "frontmost app now: unknown -> clean" in out
+
+
+# ---- start-up and the lock ---------------------------------------------------------------------
+
+def test_the_front_app_is_not_read_while_the_session_lock_is_held():
+    held = []
+    holder = {}
+
+    def provider():
+        held.append(holder["s"]._lock._is_owned())
+        return MAIL
+
+    s, p = session_with(provider)
+    holder["s"] = s
+    s.toggle()
+    s.toggle()
+    assert held == [False]
+    assert p["refiner"].modes == ["formal"]
+
+
+def test_a_failed_recorder_start_keeps_no_mode():
+    from fakes import FakeRecorder
+    import numpy as np
+    front = Front(MAIL)
+    rec = FakeRecorder(np.zeros(32000, dtype=np.float32), start_exc=RuntimeError("no mic"))
+    s, p = session_with(front, recorder=rec)
+    s.toggle()
+    assert s.state == "IDLE" and s._record_mode is None
+    rec.start_exc = None
+    front.bundle = None
+    s.toggle()
+    s.toggle()
+    assert p["refiner"].modes == ["clean"]
+
+
+def run_with(monkeypatch, tmp_path, config_body):
+    from test_cli import FakeR, FakeT, StubRecorder
+    cfgfile = tmp_path / "c.toml"
+    cfgfile.write_text(config_body, encoding="utf-8")
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "make_transcriber", lambda cfg: FakeT())
+    monkeypatch.setattr(cli, "make_refiner", lambda cfg: FakeR())
+    monkeypatch.setattr(cli, "Recorder", StubRecorder)
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda *a: None)
+    reads = []
+    monkeypatch.setattr(styles, "frontmost_bundle_id", lambda: reads.append(1) or MAIL)
+    code = cli.main(["run", "--no-history", "--config", str(cfgfile),
+                     "--set", f"history.path={tmp_path / 'h.jsonl'}"])
+    return code, reads
+
+
+def test_run_warms_the_front_app_lookup_when_a_table_is_set(monkeypatch, tmp_path):
+    code, reads = run_with(monkeypatch, tmp_path, '[refine.apps]\n"com.apple.mail" = "formal"\n')
+    assert code == 0 and reads == [1]
+
+
+def test_run_does_not_touch_the_front_app_without_a_table(monkeypatch, tmp_path):
+    code, reads = run_with(monkeypatch, tmp_path, '[refine]\nmode = "clean"\n')
+    assert code == 0 and reads == []
+
+
+def test_styles_wait_sleeps_before_reading(tmp_path, monkeypatch, capsys):
+    order = []
+    monkeypatch.setattr(cli.time, "sleep", lambda s: order.append(("sleep", s)))
+    monkeypatch.setattr(cli, "StyleResolver", lambda t, d: StyleResolver(
+        t, d, provider=lambda: order.append("read") or MAIL))
+    cfg = write(tmp_path, '[refine.apps]\n"com.apple.mail" = "formal"\n')
+    assert cli.main(["styles", "--wait", "3", "--config", str(cfg)]) == 0
+    assert order == [("sleep", 3.0), "read"]
+    assert "switch to the app" in capsys.readouterr().out
+
+
+def test_styles_says_when_the_framework_is_missing(tmp_path, monkeypatch, capsys):
+    def missing():
+        raise styles.FrontAppUnavailable("x")
+
+    monkeypatch.setattr(cli, "StyleResolver", lambda t, d: StyleResolver(t, d, provider=missing))
+    assert cli.main(["styles", "--config", str(tmp_path / "none.toml")]) == 0
+    assert "front app unreadable (framework missing)" in capsys.readouterr().out

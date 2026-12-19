@@ -102,7 +102,7 @@ Pick a clean-up mode for each app. When a dictation starts, Sayso notes which ap
     "com.apple.mail" = "formal"
     "com.tinyspeck.slackmacgap" = "clean"
 
-Keys are macOS bundle ids. Values are `clean`, `hindi`, `english` or `formal`. A bad key or value is a config error. The app is read when recording starts, so switching windows before the text lands changes nothing. `sayso styles` lists the table and the app in front now, without recording. Basic treats every mode as `clean`, so styles change the text only with the Power tier (`refine.backend = "ollama"`) or a remote server that cleans up the text. `history.jsonl` records the mode that was used, never the app.
+Keys are macOS bundle ids. Values are `clean`, `hindi`, `english` or `formal`. A bad key or value is a config error. The app is read when recording starts, so switching windows before the text lands changes nothing. `sayso styles` lists the table and the app in front now, without recording; `sayso styles --wait 5` waits 5 seconds first so you can switch to the app you want to check. Quote each key, since an unquoted `com.apple.mail = ...` is read as nested tables. `sayso once` always uses `refine.mode`, because no app is involved. Basic treats every mode as `clean`, so styles change the text only with the Power tier (`refine.backend = "ollama"`) or a remote server that cleans up the text. `history.jsonl` records the mode that was used, never the app.
 
 ## Custom vocabulary
 
