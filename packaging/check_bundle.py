@@ -1,6 +1,6 @@
 """Build-time check: fail if PyAV or FFmpeg codecs ended up in Sayso.app.
 
-Usage: python packaging/check_bundle.py dist/Sayso.app
+Usage: python packaging/check_bundle.py dist/Sayso.app [--require-whispercpp]
 
 It is an allowlist, not a blocklist, so a renamed library cannot slip through:
   - every .dylib in the bundle (hidden `.dylibs` or PyInstaller's `__dot__dylibs` folders
@@ -8,6 +8,11 @@ It is an allowlist, not a blocklist, so a renamed library cannot slip through:
   - every Mach-O file is run through `otool -L`; a link to libav*, libx26*, libvpx, libSvtAv1,
     libopus, libmp3lame, libdav1d, libopencore, libwebp or libsharpyuv fails;
   - every Mach-O file is scanned for the byte strings x264, x265 and avcodec_;
+  - every @rpath, @loader_path and @executable_path link of every Mach-O resolves to a file inside
+    the bundle (through that file's own LC_RPATHs and the executable's), and any other link is in
+    /usr/lib or /System/Library; a dylib's own install-name ID is not a link;
+  - with --require-whispercpp, libwhisper, the ggml CPU, base and Metal libraries and the
+    compiled pywhispercpp module must all be there;
   - no real PyAV files (av.libs, av-*.dist-info, compiled av modules, an `av` folder that is
     not our stub), and exactly one stub `av` package.
 """
@@ -23,8 +28,13 @@ from typing import Callable
 # after checking what the new library is.
 ALLOWED_DYLIB = re.compile(
     r"^lib(bz2|crypto|ctranslate2|ffi|lzma|ncursesw|onnxruntime|portaudio|python3\.\d+|readline"
-    r"|sqlite3|ssl|tinfow|z)(?:\.[\d.]+)?(?:\.dylib)$"
+    r"|sqlite3|ssl|tinfow|z"
+    # whisper.cpp and ggml (MIT), from the pywhispercpp wheel: the CPU, BLAS (Accelerate) and Metal
+    # backends. None of them links a codec library, which the link and byte scans below confirm.
+    r"|whisper|ggml(?:-base|-blas|-cpu|-metal)?)(?:\.[\d.]+)?(?:\.dylib)$"
 )
+# What a bundle that ships whisper.cpp must contain (`--require-whispercpp`), by file name stem.
+REQUIRED_WHISPERCPP = ("libwhisper", "libggml-metal", "libggml-cpu", "libggml-base", "_pywhispercpp")
 BAD_LINK = re.compile(
     r"(libav\w*|libsw(?:scale|resample)|libpostproc|libx26[45]|libvpx|libSvtAv1\w*|libopus"
     r"|libmp3lame|libdav1d|libopencore\w*|libwebp\w*|libsharpyuv)", re.IGNORECASE)
@@ -42,18 +52,94 @@ def is_macho(path: Path) -> bool:
         return False
 
 
-def otool_links(path: Path) -> list[str]:
-    out = subprocess.run(["otool", "-L", str(path)], capture_output=True, text=True)
+def _otool(*args: str) -> str:
+    out = subprocess.run(["otool", *args], capture_output=True, text=True)
     if out.returncode != 0:
-        raise RuntimeError(f"otool failed on {path}: {out.stderr.strip()}")
-    return [line.split()[0] for line in out.stdout.splitlines()[1:] if line.strip()]
+        raise RuntimeError(f"otool failed on {args[-1]}: {out.stderr.strip()}")
+    return out.stdout
 
 
-def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links) -> list[str]:
+def otool_links(path: Path) -> list[str]:
+    """The libraries `path` links, without its own install-name ID (which `otool -L` lists first
+    for a dylib and which is a name, not a dependency)."""
+    own = [ln.strip() for ln in _otool("-D", str(path)).splitlines()[1:] if ln.strip()]
+    links = [line.split()[0] for line in _otool("-L", str(path)).splitlines()[1:] if line.strip()]
+    if own and own[0] in links:
+        links.remove(own[0])
+    return links
+
+
+def otool_rpaths(path: Path) -> list[str]:
+    """The LC_RPATH entries of `path`."""
+    found = []
+    lines = _otool("-l", str(path)).splitlines()
+    for i, line in enumerate(lines):
+        if line.strip() == "cmd LC_RPATH":
+            for follow in lines[i + 1:i + 4]:
+                m = re.match(r"\s*path (.+) \(offset \d+\)", follow)
+                if m:
+                    found.append(m.group(1))
+                    break
+    return found
+
+
+SYSTEM_PREFIXES = ("/usr/lib/", "/System/Library/")
+
+
+def unresolved_links(app: Path, path: Path, links: list[str], rpaths: list[str],
+                     exe_rpaths: list[str]) -> list[str]:
+    """The links of `path` that dyld could not resolve to a file inside `app` (or the system).
+    @rpath is tried against the file's own LC_RPATHs and the executable's; @loader_path is the
+    folder of the file and @executable_path is Contents/MacOS."""
+    exe_dir = app / "Contents" / "MacOS"
+    root = app.resolve()
+
+    def inside(candidate: Path) -> bool:
+        try:
+            return candidate.exists() and candidate.resolve().is_relative_to(root)
+        except OSError:
+            return False
+
+    def expand(rp: str) -> Path | None:
+        if rp.startswith("@loader_path"):
+            return path.parent / rp[len("@loader_path"):].lstrip("/")
+        if rp.startswith("@executable_path"):
+            return exe_dir / rp[len("@executable_path"):].lstrip("/")
+        return Path(rp) if rp.startswith("/") else None
+
+    bad = []
+    for lib in links:
+        if lib.startswith(SYSTEM_PREFIXES):
+            continue
+        if lib.startswith("@loader_path/"):
+            ok = inside(path.parent / lib[len("@loader_path/"):])
+        elif lib.startswith("@executable_path/"):
+            ok = inside(exe_dir / lib[len("@executable_path/"):])
+        elif lib.startswith("@rpath/"):
+            rest = lib[len("@rpath/"):]
+            ok = any((base := expand(rp)) is not None and inside(base / rest)
+                     for rp in [*rpaths, *exe_rpaths])
+        else:
+            ok = False
+        if not ok:
+            bad.append(lib)
+    return bad
+
+
+def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
+             require_whispercpp: bool = False,
+             rpaths_of: Callable[[Path], list[str]] = otool_rpaths) -> list[str]:
     found: list[str] = []
     if not app.is_dir():
         return [f"{app} is not a directory"]
     stubs = 0
+    exe_rpaths: list[str] = []
+    for exe in sorted((app / "Contents" / "MacOS").glob("*")):
+        if exe.is_file() and is_macho(exe):
+            try:
+                exe_rpaths += rpaths_of(exe)
+            except RuntimeError as exc:
+                found.append(str(exc))
     for path in sorted(app.rglob("*")):
         if path.is_symlink():
             continue  # PyInstaller links Frameworks/<x> to Resources/<x>; judge the real file once
@@ -77,10 +163,14 @@ def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links) -> li
         if not is_macho(path):
             continue
         try:
-            for lib in linked(path):
+            links = linked(path)
+            for lib in links:
                 m = BAD_LINK.search(Path(lib).name)
                 if m:
                     found.append(f"{rel} links {lib}")
+            if any(not lib.startswith(SYSTEM_PREFIXES) for lib in links):
+                for lib in unresolved_links(app, path, links, rpaths_of(path), exe_rpaths):
+                    found.append(f"{rel} links {lib}, which does not resolve inside the bundle")
         except RuntimeError as exc:
             found.append(str(exc))
         data = path.read_bytes()
@@ -89,14 +179,20 @@ def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links) -> li
                 found.append(f"{rel} contains the bytes {needle.decode()!r}")
     if stubs != 1:
         found.append(f"expected exactly one stub av package, found {stubs}")
+    if require_whispercpp:
+        names = [p.name for p in app.rglob("*") if not p.is_dir()]
+        for stem in REQUIRED_WHISPERCPP:
+            if not any(n.startswith(stem) for n in names):
+                found.append(f"whisper.cpp is missing from the bundle: no {stem}* file")
     return found
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
+    args = [a for a in argv[1:] if a != "--require-whispercpp"]
+    if len(args) != 1:
         print(__doc__)
         return 2
-    bad = problems(Path(argv[1]))
+    bad = problems(Path(args[0]), require_whispercpp="--require-whispercpp" in argv[1:])
     if bad:
         print("bundle check FAILED:")
         for line in bad:

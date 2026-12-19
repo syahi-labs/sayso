@@ -75,7 +75,8 @@ import numpy as np
 from .base import WHISPER_SR
 from .chunking import CHUNK_COMPRESSION_RATIO_THRESHOLD, CHUNK_NO_SPEECH_THRESHOLD
 from .guards import NO_SPEECH_PROB_SILENT, compression_ratio, is_mostly_silent, is_stock_phrase
-from .models import DEFAULT_MODEL, ProgressCallback, ensure_model, models_dir
+from .models import (DEFAULT_MODEL, ProgressCallback, bundled_model_path, ensure_model,
+                     models_dir)
 from .whisper_local import PROBE_MAX_NEW_TOKENS, WhisperLocalTranscriber
 
 BACKEND_NAME = "whispercpp"
@@ -237,6 +238,60 @@ class PyWhisperCppEngine:
         return {str(k): float(v) for k, v in probs.items()}
 
 
+def pywhispercpp_import_problem() -> str:
+    """"" when pywhispercpp's compiled module imports, else one short reason. Imports the module
+    (loads libwhisper and the ggml libraries) but never a model and never starts Metal."""
+    try:
+        import pywhispercpp.model  # noqa: F401
+    except Exception as e:  # noqa: BLE001 - any failure here means "use the other backend"
+        return f"{type(e).__name__}"
+    return ""
+
+
+def metal_library_present() -> bool | None:
+    """Whether the whisper.cpp libraries next to the compiled module include the Metal backend
+    (`libggml-metal*.dylib`). True or False from the files alone, so no GPU is started. None when
+    the compiled module is not found."""
+    from importlib import util
+
+    try:
+        spec = util.find_spec("_pywhispercpp")
+    except (ImportError, ValueError):
+        return None
+    if spec is None or not spec.origin:
+        return None
+    return any(Path(spec.origin).parent.glob("libggml-metal*.dylib"))
+
+
+def apple_silicon() -> bool:
+    import platform
+
+    return sys.platform == "darwin" and platform.machine() == "arm64"
+
+
+_FALLBACK_LOGGED: list[str] = []
+
+
+def log_fallback_once(reason: str) -> None:
+    """One line on stderr, the first time only, saying why the default backend fell back to
+    faster-whisper. `sayso doctor` repeats the reason."""
+    if not _FALLBACK_LOGGED:
+        _FALLBACK_LOGGED.append(reason)
+        print(f"sayso: using the slower faster-whisper speech backend: {reason}", file=sys.stderr)
+
+
+def default_backend_choice() -> tuple[str, str]:
+    """("whispercpp", "") when the default backend can run whisper.cpp here, else ("whisper",
+    reason). It runs on Apple Silicon only, and only when pywhispercpp imports. Cheap: no model
+    is loaded."""
+    if not apple_silicon():
+        return "whisper", "this Mac is not Apple Silicon, so whisper.cpp with Metal is not available"
+    problem = pywhispercpp_import_problem()
+    if problem:
+        return "whisper", f"pywhispercpp did not import ({problem})"
+    return "whispercpp", ""
+
+
 def pywhispercpp_version() -> str:
     try:
         from importlib.metadata import version
@@ -283,7 +338,15 @@ def make_engine_factory(*, directory: Path | None = None, use_gpu: bool = True, 
     SHA256), then load it. Same call shape as the faster-whisper factory."""
     def factory(model_name: str, compute_type: str, device: str = "cpu", *, beam_size: int = 5):
         folder = directory if directory is not None else models_dir()
-        path = ensure_model(model_name, folder, progress)
+        # The offline installer carries the model inside the app: found before any download.
+        path = bundled_model_path(model_name)
+        if path is not None:
+            try:
+                folder.mkdir(parents=True, exist_ok=True)  # for the load-status note only
+            except OSError:
+                pass
+        else:
+            path = ensure_model(model_name, folder, progress)
         engine = PyWhisperCppEngine(path, beam_size=beam_size, use_gpu=use_gpu, n_threads=n_threads)
         write_load_status(folder, model_name, engine.gpu)
         return engine

@@ -35,15 +35,31 @@ def make_whispercpp_transcriber(cfg: Config, prompt: str | None = None, progress
         progress=progress if progress is not None else say_progress())
 
 
+def resolve_backend(cfg: Config) -> tuple[str, str]:
+    """The backend that will run, and why when it is not the one the setting names. "auto" is
+    whisper.cpp on Apple Silicon and faster-whisper otherwise (Intel, or pywhispercpp does not
+    import). Anything else is returned as it is."""
+    if cfg.stt.backend != "auto":
+        return cfg.stt.backend, ""
+    from .stt.whispercpp import default_backend_choice
+
+    return default_backend_choice()
+
+
 def make_transcriber(cfg: Config):
     # Computed once so the local and remote paths (and a remote's local fallback) all see
     # the same prompt from the same read of vocabulary.txt.
     prompt, _, _ = effective_prompt(cfg)
-    if cfg.stt.backend == "whisper":
+    backend, why_not = resolve_backend(cfg)
+    if why_not:
+        from .stt.whispercpp import log_fallback_once
+
+        log_fallback_once(why_not)
+    if backend == "whisper":
         return make_local_transcriber(cfg, prompt)
-    if cfg.stt.backend == "whispercpp":
+    if backend == "whispercpp":
         return make_whispercpp_transcriber(cfg, prompt)
-    if cfg.stt.backend == "remote":
+    if backend == "remote":
         from .stt.remote import RemoteTranscriber
 
         # Constructed, not loaded: WhisperLocalTranscriber builds its model on first
@@ -57,7 +73,7 @@ def make_transcriber(cfg: Config):
                                  timeout_max_s=cfg.stt.remote_timeout_max_s,
                                  ready_wait_s=cfg.stt.remote_ready_wait_s,
                                  gpu_restart_wait_s=cfg.stt.remote_gpu_restart_wait_s)
-    raise ValueError(f"unknown stt backend: {cfg.stt.backend!r} (expected 'whisper', 'whispercpp' or 'remote')")
+    raise ValueError(f"unknown stt backend: {cfg.stt.backend!r} (expected 'auto', 'whisper', 'whispercpp' or 'remote')")
 
 
 def make_refiner(cfg: Config):

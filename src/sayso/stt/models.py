@@ -110,6 +110,34 @@ def models_dir(override: str = "") -> Path:
     return Path(chosen).expanduser() if chosen else default_models_dir()
 
 
+def bundled_models_dir() -> Path | None:
+    """The folder of ggml models shipped inside the app (the offline installer), or None.
+
+    Only a frozen app has one: `Sayso.app/Contents/Resources/models`, next to the executable in
+    `Contents/MacOS`. A source install never does. The build script puts a model there only after
+    checking its SHA256 (see packaging/build_dmg.sh), and the file is sealed at build time by
+    the app's code signature. The app uses it as it is: no download and no hash is read at run
+    time."""
+    if not getattr(sys, "frozen", False):
+        return None
+    try:
+        return Path(sys.executable).resolve().parent.parent / "Resources" / "models"
+    except OSError:
+        return None
+
+
+def bundled_model_path(name: str, directory: Path | None = None) -> Path | None:
+    """The path of model `name` inside the app, when it is there at its full size."""
+    folder = directory if directory is not None else bundled_models_dir()
+    if folder is None:
+        return None
+    path = model_path(name, folder)
+    try:
+        return path if path.is_file() and path.stat().st_size == get_model(name).size else None
+    except OSError:
+        return None
+
+
 def get_model(name: str) -> GgmlModel:
     try:
         return MODELS[name]

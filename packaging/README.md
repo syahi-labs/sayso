@@ -1,6 +1,6 @@
 # Packaging Sayso.app
 
-Sayso ships as a one-folder PyInstaller app, `Sayso.app`, inside `Sayso.dmg`. The app has no Dock icon (`LSUIElement`), bundle id `sh.syahi.sayso`, and the version in its Info.plist comes from `pyproject.toml`. Double-clicking it runs `sayso run`. Any argument is passed to the normal CLI, so `Sayso.app/Contents/MacOS/Sayso doctor` works like `sayso doctor`.
+Sayso ships as a one-folder PyInstaller app, `Sayso.app`, inside `Sayso.dmg` (model downloaded on first run) and `Sayso-offline.dmg` (model inside). The app has no Dock icon (`LSUIElement`), bundle id `sh.syahi.sayso`, and the version in its Info.plist comes from `pyproject.toml`. Double-clicking it runs `sayso run`. Any argument is passed to the normal CLI, so `Sayso.app/Contents/MacOS/Sayso doctor` works like `sayso doctor`.
 
 ## Build locally
 
@@ -8,7 +8,7 @@ Sayso ships as a one-folder PyInstaller app, `Sayso.app`, inside `Sayso.dmg`. Th
 ./packaging/build_dmg.sh
 ```
 
-It needs `uv` and the Xcode command line tools. It builds with PyInstaller (the `build` dependency group), runs the bundle check, signs ad hoc, makes `dist/Sayso.dmg` with an Applications shortcut, and prints the sizes. Build outputs go to `dist/` and `build/`, both gitignored.
+It needs `uv` and the Xcode command line tools. It builds with PyInstaller (the `build` dependency group plus the `whispercpp` extra), runs the bundle check, signs ad hoc, makes `dist/Sayso.dmg` with an Applications shortcut, and prints the sizes. Build outputs go to `dist/` and `build/`, both gitignored.
 
 Smoke test the result without touching your real config:
 
@@ -27,9 +27,27 @@ So the bundle contains `packaging/stubs/av/__init__.py` instead. It lets the imp
 
 `packaging/check_bundle.py` is the guard. It fails the build if the `.app` holds any file from the real PyAV (`av.libs`, `av-*.dist-info`, compiled `av` modules, an `av` folder that is not our stub) or any `libx264`, `libx265` or `libav*` library, and it checks that exactly one stub is present. Run it by hand with `uv run python packaging/check_bundle.py dist/Sayso.app`.
 
-## whisper.cpp is not in the app
+## whisper.cpp is in the app
 
-The `whispercpp` speech backend (`stt.backend = "whispercpp"`, see the main README) is a source-install feature for now. `pywhispercpp` is an optional extra that the build does not install (`uv sync --group build` only), so `Sayso.app` carries faster-whisper alone, and `Sayso doctor` inside the app says so and suggests `stt.backend = whisper`. Bundling it later means adding the extra to the build, listing its libraries (`libwhisper`, `libggml*`, including the Metal one) in `ALLOWED_DYLIB`, and re-running the bundle check and the third-party notices.
+The default speech backend (`stt.backend = "auto"`) is whisper.cpp through Metal on Apple Silicon, with faster-whisper as the fallback on an Intel Mac or when `pywhispercpp` does not import (one log line, and `Sayso doctor` explains it). So the build installs the `whispercpp` extra (`uv run --group build --extra whispercpp`) and the spec ships pywhispercpp and its libraries.
+
+The pywhispercpp wheel puts its compiled module and `libwhisper`, `libggml`, `libggml-base`, `libggml-cpu`, `libggml-blas` and `libggml-metal` at the top of site-packages, not inside the package, so `collect_dynamic_libs` finds none of them. `sayso.spec` lists them from the wheel's file list instead and puts them beside each other, which is where the module looks (`@loader_path`) and where ggml looks for its Metal backend. `libggml-metal` is listed explicitly because PyInstaller's analysis does not see it (otool shows the ggml libraries link it directly). Their MIT notice is in `THIRD_PARTY_NOTICES.md`.
+
+`check_bundle.py` also checks that every `@rpath`, `@loader_path` and `@executable_path` link of every Mach-O resolves to a file inside the bundle (through that file's `LC_RPATH`s and the executable's), and that any other link is in `/usr/lib` or `/System/Library`. It allows those names (and only those: a lookalike such as `libggml-cuda` fails) and `--require-whispercpp` fails the build if any of them is missing. `Sayso selftest --expect-whispercpp` imports pywhispercpp inside the frozen app and reports whether the Metal library is there. It loads no model and starts no GPU work.
+
+## Two installers
+
+`build_dmg.sh` always makes `dist/Sayso.dmg` (about 65 MB). The app inside downloads the speech model once on first run, from the official whisper.cpp repository at a pinned commit, and checks it against a pinned SHA256 before using it.
+
+With `OFFLINE_MODEL_DIR` set to a folder, it also makes `dist/Sayso-offline.dmg` (about 605 MB):
+
+```
+OFFLINE_MODEL_DIR=$HOME/ggml-model ./packaging/build_dmg.sh
+```
+
+`packaging/fetch_model.py` downloads the model into that folder if it is missing, then hashes the whole file against the pinned SHA256 and fails on a mismatch. The build runs it twice, the second time on its own right before the copy. The model goes to `Sayso.app/Contents/Resources/models/` in a second copy of the app (`dist/offline/Sayso.app`), which is then signed. The file is sealed at build time by the code signature. The app finds it there before it tries any download and uses it as it is. `Sayso selftest --expect-bundled-model` checks that the file is inside the app. Do not pass `OFFLINE_MODEL_DIR` on a machine that should not download 574 MB.
+
+CI (`build.yml`) builds both on a macOS runner, caches the model (a speed-up only, since the hash is checked whatever the cache holds), uploads both as artifacts, and on a `v*` tag attaches both to the DRAFT release.
 
 ## Signing and first launch
 
@@ -40,4 +58,14 @@ Signing is ad hoc only (no Developer ID, no notarisation). Two consequences:
 
 ## Checks
 
-`packaging/check_bundle.py` is an allowlist: every dylib must have an expected name, every Mach-O is run through `otool -L` and scanned for codec strings. If a legitimate new library appears, add its name to `ALLOWED_DYLIB` after looking at what it is. CI also runs `Sayso selftest --expect-stub` from inside the built app: it imports faster-whisper and confirms `av` is the stub. The Info.plist version drops pre-release suffixes (0.1.0.dev0 becomes 0.1.0) because macOS only accepts dotted numbers.
+`packaging/check_bundle.py` is an allowlist: every dylib must have an expected name, every Mach-O is run through `otool -L` and scanned for codec strings. If a legitimate new library appears, add its name to `ALLOWED_DYLIB` after looking at what it is. CI also runs `Sayso selftest --expect-stub --expect-whispercpp` from inside the built app: it imports faster-whisper, confirms `av` is the stub, and confirms pywhispercpp imports with its Metal library. The Info.plist version drops pre-release suffixes (0.1.0.dev0 becomes 0.1.0) because macOS only accepts dotted numbers.
+
+## Release checklist (real Mac)
+
+Before a release is published, on an Apple Silicon Mac, from the draft release (not a local build):
+
+- Install `Sayso-offline.dmg` and dictate in a few apps with the network off. The model must load from inside the app with no download.
+- `Sayso doctor` says `bundled in the app` for the model and Metal in use after the first dictation (`whispercpp_metal` ok).
+- The start-up log shows no second load of `ggml-base` (no duplicate ggml backend loading).
+- Install `Sayso.dmg` on a clean account: first run downloads the model once, checks its SHA256, and dictation works.
+- On an Intel Mac (if one is at hand), the app falls back to faster-whisper with the one-line log and a `stt_fallback` warning in `doctor`.

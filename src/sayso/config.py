@@ -78,11 +78,14 @@ class AudioCfg:
 
 @dataclass(frozen=True)
 class SttCfg:
-    # whisper (local faster-whisper, CPU on a Mac) | whispercpp (local whisper.cpp, on the Mac GPU
-    # through Metal; needs `uv sync --extra whispercpp`) | remote (the Syahi API or a compatible
-    # server). The default stays local: the app is local-first and works with no account and no
-    # network.
-    backend: str = "whisper"
+    # auto | whispercpp | whisper | remote.
+    # auto (the default): whisper.cpp on the Mac GPU through Metal on Apple Silicon, and
+    # faster-whisper on the CPU on an Intel Mac or when pywhispercpp does not import (one log
+    # line, and `sayso doctor` says why). whispercpp: whisper.cpp always (needs
+    # `uv sync --extra whispercpp` from source). whisper: faster-whisper always. remote: the Syahi
+    # API or a compatible server. The default stays local: the app is local-first and works with
+    # no account and no network.
+    backend: str = "auto"
     whisper_model: str = "medium"
     # Optional path to a CTranslate2 Whisper directory: fine-tuned weights of the same
     # architecture as whisper_model. Empty = the stock faster-whisper weights for whisper_model.

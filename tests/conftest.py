@@ -65,6 +65,15 @@ def no_real_audio_devices(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def default_backend_is_faster_whisper(monkeypatch):
+    """`stt.backend = "auto"` would import pywhispercpp and read the CPU type of the machine the
+    suite runs on. Tests get a fixed answer; the ones about the choice itself patch their own."""
+    from sayso.stt import whispercpp
+    monkeypatch.setattr(whispercpp, "default_backend_choice", lambda: ("whisper", ""))
+    monkeypatch.setattr(whispercpp, "_FALLBACK_LOGGED", [])
+
+
+@pytest.fixture(autouse=True)
 def isolate_home(monkeypatch, tmp_path_factory, request):
     """Every test runs with HOME and the XDG dirs inside its own temp dir, so a command that
     resolves `~` (a default history path, `load_config()` with no path, `sayso wipe` with no
