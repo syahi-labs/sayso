@@ -55,6 +55,8 @@ _LETTER = re.compile(rf"[A-Za-z{_DEVA}]")
 _TERMINAL = ".?!।॥…"
 _CLOSERS = "\"'”’)]}"
 _OPENERS = "\"'“‘([{"
+# Straight quotes map to themselves: an opener is cancelled by any later copy of the same quote
+# in the filler token's own trailing run, which is safe because the run holds no letters.
 _CLOSER_OF = {"(": ")", "[": "]", "{": "}", "\"": "\"", "'": "'", "“": "”", "‘": "’"}
 # What a filler token may carry around its core: sentence punctuation and quotes.
 _EDGE = " \t.,;:!?()[]{}\"'“”‘’।॥…"
@@ -183,18 +185,19 @@ class BasicRefiner:
 
     # -- step 1 ------------------------------------------------------------------------------
 
-    def _drop_fillers(self, line: str, removed: list[str]) -> str:
+    def _drop_fillers(self, line: str, removed: list[str], carry: list[str]) -> str:
         toks = line.split()
         kept: list[str] = []
         changed = False
-        pending = ""  # openers a removed filler carried, owed to the next kept token
+        pending = carry[0]  # openers a removed filler carried, owed to the next kept token
         for i, tok in enumerate(toks):
             prev_core = _core(toks[i - 1]) if i else ""
             next_core = _core(toks[i + 1]) if i + 1 < len(toks) else ""
             near_digit = prev_core[-1:].isdigit() or next_core[:1].isdigit()
             if near_digit or not self.is_filler(_core(tok)):
                 if pending:
-                    tok = pending + tok  # "(um, ok)" keeps its bracket on "ok"
+                    # "(um, ok)" keeps its bracket on "ok"; a comma that led "(um ,ok)" goes.
+                    tok = pending + tok.lstrip(",;:")
                     pending = ""
                     changed = True
                 kept.append(tok)
@@ -202,9 +205,11 @@ class BasicRefiner:
             changed = True
             removed.append(tok)
             lead = tok[:len(tok) - len(tok.lstrip(_OPENERS))]
-            tail = tok[len(tok.rstrip(_CLOSERS)):]
+            tail = tok[len(tok.rstrip(_EDGE)):]
             for ch in lead:
-                if _CLOSER_OF[ch] in tail:  # "(um)" opens and closes on the filler itself
+                # "(um)" opens and closes on the filler itself; punctuation may sit between
+                # the closer and the end of the token ("(um),", '"um".', "(उम्म)।").
+                if _CLOSER_OF[ch] in tail:
                     tail = tail.replace(_CLOSER_OF[ch], "", 1)
                 else:
                     pending += ch
@@ -222,6 +227,7 @@ class BasicRefiner:
             if kept and closers and tok[:1] not in _OPENERS \
                     and not kept[-1].endswith(closers):
                 kept[-1] += closers  # '"ठीक है um."' keeps its closing quote
+        carry[0] = pending
         return " ".join(kept) if changed else line
 
     # -- step 2 ------------------------------------------------------------------------------
@@ -277,8 +283,9 @@ class BasicRefiner:
         """The four steps. Returns the cleaned text and the whitespace tokens removed as fillers."""
         removed: list[str] = []
         lines = []
+        carry = [""]  # an opener left by a filler at a line end is owed to the next line
         for ln in text.split("\n"):
-            new = self._drop_fillers(ln, removed)
+            new = self._drop_fillers(ln, removed, carry)
             if ln.strip() and not new.strip():
                 continue  # a line that was only fillers leaves no blank line behind
             lines.append(new)

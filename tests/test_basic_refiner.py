@@ -83,8 +83,40 @@ def test_filler_heavy_input_is_judged_without_the_fillers():
 def test_a_bracket_around_a_filler_stays_balanced(raw, want):
     out = clean(raw)
     assert out == want
-    for a, b in ("()", "[]"):
+    for a, b in ("()", "[]", "{}", "“”", "‘’"):
         assert out.count(a) == out.count(b)
+    for q in "\"'":
+        assert out.count(q) % 2 == 0
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("he said (um), then left", "He said then left."),
+    ('he said "um", then left', "He said then left."),
+    ("(um), ok", "Ok."),
+    ("(um); ok", "Ok."),
+    ("(um): ok", "Ok."),
+    ("(um)... ok", "Ok."),
+    ("(um)! ok", "Ok."),
+    ("[um]. ok", "Ok."),
+    ('she said "um". Then left', "She said. Then left."),
+    ("ok 'um', fine", "Ok fine."),
+    ("ठीक है (उम्म), फिर चलो", "ठीक है फिर चलो।"),
+    ("ठीक है (उम्म)। फिर", "ठीक है। फिर।"),
+    ("[um], ok", "Ok."),
+    ("{um}, ok", "Ok."),
+    ("“um”, ok", "Ok."),
+])
+def test_a_filler_closed_by_its_own_bracket_goes_whole_with_punctuation_after(raw, want):
+    assert clean(raw) == want
+
+
+def test_an_opener_carries_across_a_newline():
+    assert clean("(um,\nok)") == "(Ok)."
+    assert clean("(um,\num\nok)") == "(Ok)."
+
+
+def test_a_comma_between_a_filler_and_its_word_does_not_strand_the_bracket():
+    assert clean("(um ,ok)") == "(Ok)."
 
 
 def test_a_bracket_holding_only_a_filler_goes_with_it():
