@@ -705,10 +705,10 @@ def test_an_old_stream_still_closing_cannot_speak_for_the_new_one(monkeypatch, c
     streams, refreshes, dev, gate = [], [], Device(41), threading.Event()
     r = Recorder(16000, 10, stall_seconds=5.0, device_probe=lambda: dev.id,
                  refresh_devices=lambda: refreshes.append(1),
-                 stream_factory=slow_first_factory(streams, gate, new_autofeed=0))
+                 stream_factory=slow_first_factory(streams, gate, new_autofeed=IDLE_BLOCK))
     r.open()
     dev.id = 77
-    r.start()                          # old stop() outlives the join; new stream has no frames
+    r.start()                          # the old stop() outlives the join; the new stream is live
     assert refreshes == []             # the join timed out, so no re-enumeration under it
     assert "old stream still closing" in capsys.readouterr().err
     streams[0].feed(1600, value=0.9)   # the old stream keeps talking
