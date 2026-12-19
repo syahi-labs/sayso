@@ -1,5 +1,6 @@
 # PyInstaller spec for Sayso.app. Build with packaging/build_dmg.sh (or see README.md).
 # One-folder, windowed, menu-bar style app (no Dock icon). No PyAV: see stubs/av.
+import sys
 import tomllib
 from pathlib import Path
 
@@ -8,6 +9,12 @@ from PyInstaller.utils.hooks import copy_metadata, collect_data_files, collect_d
 HERE = Path(SPECPATH).resolve()
 ROOT = HERE.parent
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+
+
+sys.path.insert(0, str(HERE))
+from plist_version import plist_version  # noqa: E402
+
+PLIST_VERSION = plist_version(VERSION)
 BUNDLE_ID = "sh.syahi.sayso"
 
 # The real PyAV is excluded by name, so neither it nor its FFmpeg dylibs (libx264, libx265,
@@ -55,14 +62,14 @@ coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="Sayso")
 app = BUNDLE(
     coll,
     name="Sayso.app",
-    icon=None,
+    icon=None,  # TODO: app icon arrives with the menu-bar PR
     bundle_identifier=BUNDLE_ID,
-    version=VERSION,
+    version=PLIST_VERSION,
     info_plist={
         "CFBundleName": "Sayso",
         "CFBundleDisplayName": "Sayso",
-        "CFBundleShortVersionString": VERSION,
-        "CFBundleVersion": VERSION,
+        "CFBundleShortVersionString": PLIST_VERSION,
+        "CFBundleVersion": PLIST_VERSION,
         "LSMinimumSystemVersion": "13.0",
         "LSUIElement": True,
         "NSHighResolutionCapable": True,

@@ -11,9 +11,14 @@ __version__ = "0.0.0+sayso-stub"
 _MESSAGE = "audio file decoding is not available in the Sayso app"
 
 
+class AVUnavailable(AttributeError, RuntimeError):
+    """Both kinds on purpose: callers that guard with hasattr or getattr(av, name, default)
+    see an ordinary missing attribute, and callers that actually use PyAV get a RuntimeError."""
+
+
 def __getattr__(name: str):
     # Python looks up dunder names (__path__, __wrapped__, ...) on modules during import
-    # and inspection. Those must stay ordinary AttributeErrors.
+    # and inspection. Those stay plain AttributeErrors.
     if name.startswith("__") and name.endswith("__"):
         raise AttributeError(name)
-    raise RuntimeError(f"{_MESSAGE} (av.{name})")
+    raise AVUnavailable(f"{_MESSAGE} (av.{name})")
