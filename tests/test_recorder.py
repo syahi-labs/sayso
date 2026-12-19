@@ -17,7 +17,7 @@ class FakeStream:
         # `callback` is the recorder's bound `_callback` method; reach through it to
         # the recorder's own lock so stop()/close() can prove they never run while
         # it is held (the deadlock this task exists to prevent).
-        self._lock = callback.__self__._lock
+        self._lock = callback.recorder._lock
         self.autofeed = autofeed
         self.started = False
         self.closed = False
@@ -578,3 +578,246 @@ def test_no_warning_when_off_or_not_shorter_than_the_cap(warn_seconds):
     streams[0].feed(3200)
     time.sleep(0.05)
     assert count == []
+
+
+# ---- the default input device changes between dictations ---------------------------------------
+
+class Device:
+    """A fake default input device: `.id` is what the probe reports."""
+
+    def __init__(self, ident):
+        self.id = ident
+
+
+def device_recorder(streams, device, refreshes=None):
+    return Recorder(16000, 10, stall_seconds=5.0, stream_factory=make_factory(streams),
+                    device_probe=lambda: device.id,
+                    refresh_devices=lambda: (refreshes if refreshes is not None else []).append(1))
+
+
+def test_an_unchanged_default_device_keeps_the_same_stream():
+    streams, dev = [], Device(41)
+    r = device_recorder(streams, dev)
+    r.open()
+    r.start()
+    r.stop()
+    r.start()
+    assert len(streams) == 1 and not streams[0].closed
+
+
+def test_a_new_default_device_reopens_the_stream_before_the_next_dictation():
+    streams, refreshes, dev = [], [], Device(41)
+    r = device_recorder(streams, dev, refreshes)
+    r.open()
+    dev.id = 77                      # AirPods connected between two dictations
+    r.start()
+    assert len(streams) == 2
+    assert streams[0].closed and streams[0].stop_calls == 1
+    assert refreshes == [1]          # devices re-enumerated after the old stream let go
+    streams[1].feed(1600)
+    assert r.wait_ready(0.0) is True
+    assert r.stop().shape == (1600,)
+    dev.id = 41                      # and back again
+    r.start()
+    assert len(streams) == 3
+
+
+def test_a_device_that_cannot_be_probed_never_forces_a_reopen():
+    streams = []
+
+    def broken():
+        raise OSError("no CoreAudio")
+
+    r = Recorder(16000, 10, stream_factory=make_factory(streams), device_probe=broken,
+                 refresh_devices=lambda: None)
+    r.open()
+    r.start()
+    r.stop()
+    r.start()
+    assert len(streams) == 1
+
+
+def test_a_stream_marked_stale_is_reopened_on_the_next_start():
+    streams, dev = [], Device(41)
+    r = device_recorder(streams, dev)
+    r.open()
+    r.mark_stale()
+    r.start()
+    assert len(streams) == 2 and streams[0].closed
+    r.stop()
+    r.start()
+    assert len(streams) == 2         # stale clears once a fresh stream is open
+
+
+def test_a_stream_that_went_inactive_is_reopened():
+    streams, dev = [], Device(41)
+    r = device_recorder(streams, dev)
+    r.open()
+    streams[0].active = False        # PortAudio reports a device that vanished
+    r.start()
+    assert len(streams) == 2
+
+
+def test_a_reopen_on_a_dead_new_device_raises_mic_stalled_and_recovers_later():
+    streams, dev = [], Device(41)
+    r = Recorder(16000, 10, stall_seconds=0.05, stream_factory=lambda sr, cb: (
+        streams.append(FakeStream(cb, autofeed=IDLE_BLOCK if len(streams) == 0 else 0))
+        or streams[-1]), device_probe=lambda: dev.id, refresh_devices=lambda: None)
+    r.open()
+    dev.id = 77
+    with pytest.raises(MicStalled):
+        r.start()
+    assert r.stalled and not r.is_open
+    dev.id = 41
+    streams_before = len(streams)
+    # the next press opens a fresh stream (this fake feeds nothing again, so it stalls again,
+    # but it must have tried rather than stayed wedged on the dead one)
+    with pytest.raises(MicStalled):
+        r.start()
+    assert len(streams) == streams_before + 1
+
+
+# ---- a stream we let go of must not speak for the new one --------------------------------------
+
+class SlowStopStream(FakeStream):
+    """Its stop() hangs until released, the way Pa_StopStream on a vanished device can."""
+
+    def __init__(self, callback, gate, autofeed=IDLE_BLOCK):
+        super().__init__(callback, autofeed=autofeed)
+        self.gate = gate
+
+    def stop(self):
+        self.gate.wait(5)
+        super().stop()
+
+
+def slow_first_factory(streams, gate, new_autofeed):
+    def factory(sample_rate, callback):
+        s = (SlowStopStream(callback, gate) if not streams
+             else FakeStream(callback, autofeed=new_autofeed))
+        streams.append(s)
+        return s
+    return factory
+
+
+def test_an_old_stream_still_closing_cannot_speak_for_the_new_one(monkeypatch, capsys):
+    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.05)
+    streams, refreshes, dev, gate = [], [], Device(41), threading.Event()
+    r = Recorder(16000, 10, stall_seconds=5.0, device_probe=lambda: dev.id,
+                 refresh_devices=lambda: refreshes.append(1),
+                 stream_factory=slow_first_factory(streams, gate, new_autofeed=IDLE_BLOCK))
+    r.open()
+    dev.id = 77
+    r.start()                          # the old stop() outlives the join; the new stream is live
+    assert refreshes == []             # the join timed out, so no re-enumeration under it
+    assert "old stream still closing" in capsys.readouterr().err
+    streams[0].feed(1600, value=0.9)   # the old stream keeps talking
+    assert r.wait_ready(0.0) is False
+    streams[1].feed(320, value=0.1)
+    assert r.wait_ready(0.0) is True
+    audio = r.stop()
+    assert audio.shape == (320,) and float(audio.max()) == pytest.approx(0.1)
+    gate.set()
+
+
+def test_a_dead_new_stream_still_stalls_while_the_old_one_keeps_feeding(monkeypatch):
+    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.05)
+    streams, dev, gate = [], Device(41), threading.Event()
+    r = Recorder(16000, 10, stall_seconds=0.2, device_probe=lambda: dev.id,
+                 refresh_devices=lambda: None,
+                 stream_factory=slow_first_factory(streams, gate, new_autofeed=0))
+    r.open()
+    dev.id = 77
+    stop = threading.Event()
+
+    def chatter():
+        while not stop.is_set():
+            streams[0].feed(160, value=0.9)
+            time.sleep(0.005)
+
+    t = threading.Thread(target=chatter, daemon=True)
+    t.start()
+    try:
+        with pytest.raises(MicStalled):
+            r.start()
+    finally:
+        stop.set()
+        t.join(2)
+        gate.set()
+    assert r.stalled
+
+
+def test_the_refresh_waits_for_a_stalled_opens_release_too(monkeypatch):
+    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.05)
+    refreshes, gate, streams = [], threading.Event(), []
+    made = []
+
+    def factory(sample_rate, callback):
+        s = SlowStopStream(callback, gate, autofeed=0) if not made else FakeStream(callback)
+        made.append(s)
+        streams.append(s)
+        return s
+
+    r = Recorder(16000, 10, stall_seconds=0.05, stream_factory=factory,
+                 device_probe=lambda: 1, refresh_devices=lambda: refreshes.append(1))
+    with pytest.raises(MicStalled):
+        r.open()                       # its stuck release is still running in the background
+    r.open()                           # healthy stream now
+    r.mark_stale()
+    r.start()
+    assert refreshes == []             # the first release is alive, so no refresh
+    gate.set()
+
+
+def test_a_failing_refresh_is_reported_once_and_the_reopen_still_happens(capsys):
+    streams, dev = [], Device(41)
+
+    def boom():
+        raise RuntimeError("PortAudio")
+
+    r = Recorder(16000, 10, stream_factory=make_factory(streams), device_probe=lambda: dev.id,
+                 refresh_devices=boom)
+    r.open()
+    dev.id = 77
+    r.start()
+    assert len(streams) == 2
+    assert "could not refresh the device list (RuntimeError)" in capsys.readouterr().err
+
+
+def test_a_stream_whose_active_property_raises_is_treated_as_dead():
+    class Exploding(FakeStream):
+        @property
+        def active(self):
+            raise RuntimeError("PortAudio not initialized")
+
+    streams = []
+
+    def factory(sample_rate, callback):
+        s = Exploding(callback) if not streams else FakeStream(callback)
+        streams.append(s)
+        return s
+
+    r = Recorder(16000, 10, stream_factory=factory, device_probe=lambda: 1,
+                 refresh_devices=lambda: None)
+    r.open()
+    r.start()
+    assert len(streams) == 2
+
+
+def test_a_probe_that_failed_at_open_adopts_the_first_answer_as_the_baseline():
+    streams, answers = [], [None, 41, 77]
+
+    def probe():
+        v = answers.pop(0) if answers else 77
+        if v is None:
+            raise OSError("CoreAudio busy")
+        return v
+
+    r = Recorder(16000, 10, stream_factory=make_factory(streams), device_probe=probe,
+                 refresh_devices=lambda: None)
+    r.open()                           # probe failed here: baseline unknown
+    r.start()                          # probe says 41: adopted, no reopen
+    r.stop()
+    assert len(streams) == 1
+    r.start()                          # probe says 77: a real change
+    assert len(streams) == 2
