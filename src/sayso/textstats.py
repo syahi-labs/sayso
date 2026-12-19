@@ -24,7 +24,7 @@ def latin_ratio(text: str) -> float:
 # faithful cleanup and reported as a missing word.
 DROPPABLE_FILLERS = {
     "um", "uh", "uhm", "hmm", "erm", "ah", "like", "so", "okay", "well",
-    "अं", "हम्म", "अरे", "मतलब", "अच्छा",
+    "अं", "हम्म", "उम्म", "अरे", "मतलब", "अच्छा",
 }
 
 # Split on whitespace, the Devanagari dandas, and common sentence/quote/bracket punctuation.

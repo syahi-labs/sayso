@@ -66,6 +66,164 @@ def test_filler_heavy_input_is_judged_without_the_fillers():
     assert clean("um um um um um भाई") == "भाई।"
 
 
+@pytest.mark.parametrize("raw,want", [
+    ("(um, ok)", "(Ok)."),
+    ("we said (um, ok) and left", "We said (ok) and left."),
+    ("(um, ok.)", "(Ok.)"),
+    ("((um, ok))", "((Ok))."),
+    ("[uh, fine]", "[Fine]."),
+    ("(um, uh, ok)", "(Ok)."),
+    ("(um ok)", "(Ok)."),
+    ("(ok, um)", "(Ok)."),
+    ('"um, ok"', '"Ok."'),
+    ("(उम्म, ठीक है)", "(ठीक है)।"),
+    ("(um) ok", "Ok."),
+    ("He said (um) then (uh, fine).", "He said then (fine)."),
+])
+def test_a_bracket_around_a_filler_stays_balanced(raw, want):
+    out = clean(raw)
+    assert out == want
+    for a, b in ("()", "[]", "{}", "“”", "‘’"):
+        assert out.count(a) == out.count(b)
+    for q in "\"'":
+        assert out.count(q) % 2 == 0
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("he said (um), then left", "He said then left."),
+    ('he said "um", then left', "He said then left."),
+    ("(um), ok", "Ok."),
+    ("(um); ok", "Ok."),
+    ("(um): ok", "Ok."),
+    ("(um)... ok", "Ok."),
+    ("(um)! ok", "Ok."),
+    ("[um]. ok", "Ok."),
+    ('she said "um". Then left', "She said. Then left."),
+    ("ok 'um', fine", "Ok fine."),
+    ("ठीक है (उम्म), फिर चलो", "ठीक है फिर चलो।"),
+    ("ठीक है (उम्म)। फिर", "ठीक है। फिर।"),
+    ("[um], ok", "Ok."),
+    ("{um}, ok", "Ok."),
+    ("“um”, ok", "Ok."),
+])
+def test_a_filler_closed_by_its_own_bracket_goes_whole_with_punctuation_after(raw, want):
+    assert clean(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("(um ,, ok)", "(Ok)."),
+    ("(um ,ok)", "(Ok)."),
+    ("(um ;) ok", "Ok."),  # the pair holds only a filler and a semicolon: it goes whole
+    ("(um,\nok)", "(Ok)."),
+    ("(um,\num\nok)", "(Ok)."),
+    ("ok (um,\nNew para here)", "Ok (New para here)."),
+    ("([\nuh] [ok].)", "([Ok].)"),
+])
+def test_marks_and_brackets_around_fillers_are_kept_unless_the_pair_is_empty(raw, want):
+    assert clean(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("(See (um))", "(See)."),
+    ("(he said \"um\")", "(He said)."),
+    ("(he said “um”)", "(He said)."),
+    ("[x (um)]", "[X]."),
+    ("“ok (um)”", "“Ok.”"),
+    ("(ok “um.”)", "(Ok)."),
+    ("(ठीक है (उम्म))", "(ठीक है)।"),
+    ("(ok um.). fine", "(Ok.). Fine."),
+    ("“ok um,”. fine", "“Ok,”. Fine."),
+    ("(ok (uh,)?)। (uh: है,): ok! {है!}", "(Ok?)। (है,): ok! {है!}"),
+    ("ok (um, ) fine", "Ok fine."),
+    ("[हम्म;]? [uh है। “um?”!]: haan!", "[है!]: haan!"),
+])
+def test_an_enclosing_bracket_survives_a_filler_that_ends_it(raw, want):
+    out = clean(raw)
+    assert out == want
+    for a, b in ("()", "[]", "{}", "“”", "‘’"):
+        assert out.count(a) == out.count(b)
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("(um, um) ok", "Ok."),
+    ("(um, um), ok", "Ok."),
+    ("{uh! uh.}. fine", "Fine."),
+    ("“um? uh?” हम्म. haan", "Haan."),
+    ("((um, um), um) ok", "Ok."),
+])
+def test_a_bracket_opened_on_one_filler_and_closed_on_another_goes_whole(raw, want):
+    assert clean(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", [
+    ('"Well, um," he said.', '"Well," he said.'),
+    ('"Yes, um," he said, "ok."', '"Yes," he said, "ok."'),
+    ('she said, "ok, um," and left', 'She said, "ok," and left.'),
+    ("‘Well, um,’ he said", "‘Well,’ he said."),
+    ("'ok, um' fine", "'Ok,' fine."),
+    ("(Well, um,) ok", "(Well,) ok."),
+    ('"चलो, उम्म," उसने कहा।', '"चलो," उसने कहा।'),
+])
+def test_a_comma_before_a_closing_mark_is_kept_as_it_was_on_main(raw, want):
+    assert clean(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("(um. ok)", "(Ok)."),
+    ("(um, ,ok)", "(Ok)."),
+    ("(um,\nfine)", "(Fine)."),
+])
+def test_marks_that_follow_an_opener_and_a_hole_go_with_the_hole(raw, want):
+    assert clean(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("ok (um,", "Ok."),
+    ("ok (um", "Ok."),
+    ('ok "um', "Ok."),
+    ("ok “um", "Ok."),
+    ('"um', ""),
+])
+def test_an_opener_with_no_closer_goes_with_its_filler(raw, want):
+    assert clean(raw) == want
+
+
+def test_text_that_already_holds_control_or_private_use_characters_is_still_cleaned():
+    assert clean("a\x00b um c") == "a\x00b c."
+    assert clean("x\ue000 um \ue001y") == "X\ue000 \ue001y."
+    assert clean("(\x00 um) ok \x02") == "(\x00) ok \x02."
+
+
+def test_a_bracket_holding_only_a_filler_goes_with_it():
+    assert clean("(um)") == ""
+    assert B.refine("(um)", "clean").used_fallback is False
+    assert clean("ship it (uh) today") == "Ship it today."
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("उम्म, ठीक है", "ठीक है।"),
+    ("उम्म। ठीक है", "ठीक है।"),
+    ("ठीक है उम्म।", "ठीक है।"),
+    ("ठीक है, उम्म,", "ठीक है।"),
+    ("उम्म उम्म ठीक है", "ठीक है।"),
+])
+def test_umm_with_a_danda_or_comma_is_dropped(raw, want):
+    assert clean(raw) == want
+
+
+@pytest.mark.parametrize("line", [
+    "उम्मीद है कि कल आएगा।",
+    "कउम्मख।",
+    "उम्मत की बात है।",
+])
+def test_umm_inside_a_real_word_is_untouched(line):
+    assert clean(line) == line
+
+
+def test_the_guard_accepts_dropping_umm_but_not_a_word_that_contains_it():
+    assert B.refine("उम्म कल आना", "clean").used_fallback is False
+
+
 def test_only_fillers_leaves_nothing():
     res = B.refine("um uh hmm", "clean")
     assert res.text == "" and res.used_fallback is False
@@ -473,3 +631,42 @@ def test_r2_a_carried_mark_follows_the_script_of_the_word_before():
 def test_r2_a_line_that_was_only_fillers_leaves_no_blank_line():
     assert clean("5 mm\num\nER") == "5 mm\nER."
     assert clean("first\n\nsecond") == "First\n\nSecond."
+
+
+def test_property_balanced_input_stays_balanced_and_no_real_word_is_dropped():
+    rng = random.Random(20261219)
+    pairs = [("(", ")"), ("[", "]"), ("{", "}"), ("\"", "\""), ("“", "”"), ("‘", "’")]
+    fillers = ["um", "uh", "hmm", "उम्म", "हम्म"]
+    words = ["ok", "fine", "haan", "उम्मीद", "है", "ठीक", "then", "left"]
+    marks = [",", ";", ":", ".", "?", "!", "।", "...", "…", "", "", ""]
+
+    def item(depth):
+        r = rng.random()
+        if r < 0.35 and depth < 3:
+            o, c = rng.choice(pairs)
+            return o + build(depth + 1) + c + rng.choice(marks)
+        if r < 0.65:  # a bracketed filler, often last inside its parent
+            o, c = rng.choice(pairs)
+            return o + rng.choice(fillers) + rng.choice(marks) + c + rng.choice(marks)
+        return rng.choice(fillers + words) + rng.choice(marks)
+
+    def build(depth):
+        seps = [" ", " ", " ", "\n", "  "]
+        out = item(depth)
+        for _ in range(rng.randint(0, 3)):
+            out += rng.choice(seps) + item(depth)
+        return out
+
+    def counts(t):
+        return [t.count(o) - t.count(c) for o, c in pairs if o != c], t.count('"') % 2, t.count("'") % 2
+
+    zero = ([0, 0, 0, 0, 0], 0, 0)
+    gone = {"um", "uh", "hmm", "उम्म", "हम्म"}
+    for _ in range(5000):
+        raw = build(0)
+        assert counts(raw) == zero, raw
+        res = B.refine(raw, "clean")
+        assert res.used_fallback is False, (raw, res.reason)
+        assert counts(res.text) == zero, (raw, res.text)
+        words_in = [w for w in _tokenize(raw.replace("…", " ")) if w not in gone]
+        assert _tokenize(res.text.replace("…", " ")) == words_in, (raw, res.text)
