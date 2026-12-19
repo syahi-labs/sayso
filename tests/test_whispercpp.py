@@ -459,8 +459,9 @@ def test_short_unsure_stock_phrase_over_voiced_audio_is_kept_even_at_a_very_low_
 def voiced_clip(seconds, voiced_frames):
     """A quiet clip with `voiced_frames` 30 ms frames of loud tone starting at 0.5 s."""
     out = quiet(seconds)
-    n = voiced_frames * int(0.03 * SR)
-    out[int(0.5 * SR):int(0.5 * SR) + n] = 0.3
+    frame = int(0.03 * SR)
+    start = 17 * frame                                # on a frame boundary, about 0.5 s
+    out[start:start + voiced_frames * frame] = 0.3
     return out
 
 
@@ -539,6 +540,41 @@ def test_a_hindi_stock_phrase_gets_the_same_whole_clip_treatment():
         audio, SR, "hi").text == "शुक्रिया।"
     assert make(Engine([raw(" शुक्रिया।", 0, 150, p=math.exp(-1.5))])).transcribe(
         audio, SR, "hi").text == ""
+
+
+def test_a_confident_stock_phrase_over_true_silence_is_blanked():
+    tr = make(Engine([raw(" Thank you.", 0, 150, p=math.exp(-0.4))]))
+    t = tr.transcribe(quiet(1.5), SR, "en")
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+@pytest.mark.parametrize("frames,blanked", [(0, True), (1, True), (2, False), (4, False)])
+def test_the_nil_voice_tier_ends_between_one_and_two_voiced_frames(frames, blanked):
+    audio = voiced_clip(1.5, frames)
+    tr = make(Engine([raw(" Thank you.", 0, 150, p=math.exp(-0.4))]))
+    assert (tr.transcribe(audio, SR, "en").text == "") is blanked
+
+
+def test_with_no_probability_at_all_a_quiet_clip_is_still_blanked():
+    tr = make(Engine([raw(" Thank you.", 0, 150, p=None)]))
+    t = tr.transcribe(voiced_clip(1.5, 4), SR, "en")
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+    assert make(Engine())._model_doubts(None, voiced_clip(1.5, 4)) is True
+
+
+def test_faster_whisper_still_blanks_a_confident_stock_phrase_on_a_quiet_clip():
+    from types import SimpleNamespace
+    from sayso.stt.whisper_local import WhisperLocalTranscriber
+
+    class FakeModel:
+        def transcribe(self, audio, **kw):
+            seg = SimpleNamespace(text=" Thank you.", start=0.0, end=1.5, avg_logprob=-0.3,
+                                  no_speech_prob=None)
+            return iter([seg]), SimpleNamespace(language="en")
+
+    tr = WhisperLocalTranscriber("tiny", "int8", "", 5, model_factory=lambda *a, **k: FakeModel())
+    t = tr.transcribe(voiced_clip(1.5, 4), SR, "en")
+    assert t.text == "" and tr.last_reason == "silence_phrase"
 
 
 def test_faster_whisper_keeps_its_whole_clip_guard_without_a_doubt_requirement():

@@ -21,7 +21,7 @@ from .chunking import (
 )
 from .guards import (all_devanagari, collapse_repeat, drop_edge_stock_phrases,
                      drop_foreign_script, has_latin, is_silence_hallucination,
-                     latin_only_prompt, retry_echoes_prompt)
+                     latin_only_prompt, retry_echoes_prompt, voiced_seconds)
 
 HF_HUB_DIR = Path("~/.cache/huggingface/hub")
 CHUNK_LANGUAGE_MODES = ("auto", "configured")
@@ -133,6 +133,9 @@ class WhisperLocalTranscriber:
     # transcript's mean avg_logprob must be under this. None (faster-whisper) keeps the guard on
     # the audio test and no_speech_prob alone. A backend with no no_speech_prob sets a limit.
     whole_clip_doubt_logprob: float | None = None
+    # Under this much voiced time (fewer than two 30 ms frames) a clip is silence for practical
+    # purposes and the guard blanks a stock phrase without asking for doubt.
+    WHOLE_CLIP_NIL_VOICED_S = 0.06
 
     def __init__(
         self,
@@ -227,7 +230,7 @@ class WhisperLocalTranscriber:
             text = ""
             repeat_collapsed = lang_retry = False  # nothing survived, so nothing was applied
         elif (is_silence_hallucination(text, audio16, _mean(no_speech))
-              and self._model_doubts(_mean(logprobs))):
+              and self._model_doubts(_mean(logprobs), audio16)):
             # A subtitle outro ("Thank you for watching.") written over a click and silence.
             # Same treatment as an echo: empty, so neither the Mac nor the server pastes it.
             self.last_reason = "silence_phrase"
@@ -242,10 +245,16 @@ class WhisperLocalTranscriber:
                           repeat_collapsed=repeat_collapsed, lang_retry=lang_retry,
                           edge_phrases_dropped=edge_dropped, foreign_dropped=foreign_dropped)
 
-    def _model_doubts(self, mean_logprob: float | None) -> bool:
-        """False only when this backend asks for doubt and the model was sure of its text."""
+    def _model_doubts(self, mean_logprob: float | None, audio16: np.ndarray) -> bool:
+        """False only when this backend asks for doubt, the clip has some voice in it, and the
+        model was sure of its text. Effectively no voice (under WHOLE_CLIP_NIL_VOICED_S) or no
+        logprob at all counts as doubt, so true silence stays blanked."""
         limit = self.whole_clip_doubt_logprob
-        return limit is None or mean_logprob is None or mean_logprob < limit
+        if limit is None or mean_logprob is None:
+            return True
+        if voiced_seconds(audio16) < self.WHOLE_CLIP_NIL_VOICED_S:
+            return True
+        return mean_logprob < limit
 
     def _transcribe_whole(self, audio16: np.ndarray, language: str, prompt: str,
                           vad_filter: bool):
