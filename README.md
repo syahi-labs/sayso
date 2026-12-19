@@ -1,23 +1,72 @@
 # Syahi Sayso
 
-Speak in English, Hindi or a mix of both, and type anywhere on your Mac. Everything runs locally by default.
+Hold a key, speak in English, Hindi or a mix of both, and your words appear at the cursor in any Mac app.
 
-Hold a key, speak, and the text appears at your cursor. Hindi comes out in Devanagari. English stays in Latin letters. By default your voice never leaves your Mac.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/guide-fresh-dark.png">
+  <img alt="The Sayso setup guide: Microphone, Accessibility, Input Monitoring, Speech model, Try it" src="docs/images/guide-fresh-light.png" width="480">
+</picture>
 
-Status: early beta, version 0.1.0.dev0. Install with a Mac installer (below) or from source.
+Hindi comes out in Devanagari. English stays in Latin letters. By default your voice never leaves your Mac.
 
-## Install the app
+Status: early beta, version 0.1.0.dev0.
 
-Two installers, built by the `build` workflow and attached to each release:
+## Download
 
-- **Sayso.dmg** (about 65 MB). Downloads the speech model (574 MB) once, on first run, and checks it against a pinned SHA256.
-- **Sayso-offline.dmg** (about 605 MB). The model is inside the app, so it works with no network, even the first time.
+Get the installer from the [latest release](https://github.com/syahi-labs/sayso/releases/latest). There are two.
 
-Open the dmg, drag Sayso to Applications, and follow the first-launch steps in `packaging/README.md` (the app is signed ad hoc, so macOS asks you to allow it once).
+| File | Size | Pick it when |
+| --- | --- | --- |
+| `Sayso.dmg` | about 65 MB | You are online. Sayso downloads its speech model (574 MB) once, the first time you set it up. |
+| `Sayso-offline.dmg` | about 605 MB | You want no download at all. The speech model is already inside the app. |
 
-If you are on Apple Silicon and never set `stt.backend`, the first run downloads a 574 MB model. Use `Sayso-offline.dmg` to avoid the download, or set `stt.backend = "whisper"` to keep the old engine.
+Open the dmg and drag Sayso to Applications. The app needs macOS 13 or later. The installers are built on an Apple Silicon Mac. See [docs/install.md](docs/install.md) for Intel Macs, every step, and how to uninstall.
 
-Apple Silicon is recommended. There Sayso runs whisper.cpp on the Mac GPU through Metal, which is fast. An Intel Mac works but falls back to faster-whisper on the CPU, which is much slower. The app tells you in `sayso doctor` which one it is using and why.
+## First launch
+
+Sayso is not notarised by Apple yet, so macOS blocks it the first time. You allow it once in System Settings > Privacy & Security with the Open Anyway button. [docs/install.md](docs/install.md) shows each step.
+
+After that, a short guide opens. It asks for the three things macOS wants you to allow (Microphone, Accessibility, Input Monitoring), downloads the speech model if it is not already there, and lets you try a dictation.
+
+## Use it
+
+| Gesture | What happens |
+| --- | --- |
+| Hold Fn (the Globe key) | Records while you hold. Let go, and the text is pasted. |
+| Tap Fn | Starts a hands-free recording. Tap again to stop and paste. |
+| Esc | Cancels the recording. The audio is thrown away. |
+
+On a keyboard without Fn, use the right Option key the same way.
+
+If the Globe key also opens the emoji picker, go to System Settings > Keyboard and set "Press Globe key to" to "Do Nothing".
+
+Sayso has no Dock icon. It lives in the menu bar as a small microphone.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/icons-dark.png">
+  <img alt="The four menu bar icons, left to right: outline, solid with sound arcs, outline with three dots, outline with a line through it" src="docs/images/icons-light.png" width="313">
+</picture>
+
+- Outline: ready. Hold the key to talk.
+- Solid with sound arcs: listening.
+- Three dots: writing what you said.
+- A line through it: something needs you. Open the menu and it says what.
+
+The menu also lets you pick the clean-up tier, turn Start at login on or off, run Check setup, reopen the Setup guide, open the settings folder and quit.
+
+## Clean-up: three tiers
+
+After speech becomes text, Sayso tidies it. You pick how much in the menu, under Clean-up.
+
+- **Basic** (the default). Built in, no download. It removes filler sounds like "um" and "uh", fixes spacing and punctuation, and capitalises the start of a sentence. It never adds, drops or reorders a word.
+- **Smart** (optional). Our own small model, about 397 MB, that runs on your Mac. The first time you choose Smart, the menu shows a one-time download with a Cancel row. After that it works offline. It also removes fillers that Basic cannot tell from real words, and fixes question marks. It needs an Apple Silicon Mac. If it ever changes your words, Sayso pastes the Basic clean-up of what you said instead.
+- **Power** (optional). Sends the text to [Ollama](https://ollama.com), which you run yourself. By default that is on your own Mac. You choose the model in the settings file. Same word checks as Smart.
+
+More in [Clean-up](#clean-up).
+
+## Privacy
+
+In local mode, which is the default, your audio and text stay on this Mac. There is no analytics, no crash report and no update check. Downloading a model sends no audio and no text. Your dictation history is a plain file on your Mac that you can turn off or wipe. The details, including what the optional backends send, are in [PRIVACY.md](PRIVACY.md).
 
 ## What it does
 
@@ -26,6 +75,8 @@ Apple Silicon is recommended. There Sayso runs whisper.cpp on the Mac GPU throug
 - Runs on your Mac by default. Speech is turned into text on your machine with an open speech model. No account, no key, no server.
 - Guards against bad output. Sayso catches a sentence the speech model said twice, a stock phrase it made up over silence, and a clean-up step that would drop, add or reorder words. When a guard trips, you get the plain transcript, not a made-up one.
 - Keeps your own spellings. A short vocabulary file teaches it names and terms, and can make a name always come out in Latin letters.
+
+On Apple Silicon, Sayso runs whisper.cpp on the Mac GPU through Metal, which is fast. When you run from source on an Intel Mac, it falls back to faster-whisper on the CPU, which is much slower. `sayso doctor` says which engine is in use and why.
 
 ## Install from source
 
@@ -45,29 +96,20 @@ The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-
 
 ## The menu bar app
 
-On a Mac, open `Sayso.app`. It puts a small microphone in the menu bar and never needs a Terminal. The icon shows what Sayso is doing: an outline when it is ready, solid with sound arcs while it listens, three dots while it writes what you said, and a line through it when something needs you.
+You can also start it from a terminal with `uv run sayso app`. The menu shows the clean-up tier (Basic, Smart or Power), which speech model is in use, Start at login, Check setup (it does not touch the microphone unless you press Test microphone), the Setup guide, the settings folder and Quit. When something goes wrong the menu says so in plain words and offers the fix.
 
-The first time, a short guide asks for the three things macOS wants you to allow (Microphone, Accessibility so Sayso can paste, and Input Monitoring so it can hear the dictation key), downloads the speech model if it is not there yet, and lets you try a dictation. Open it again any time from the menu with Setup guide.
-
-The menu lets you pick the clean-up tier (Basic, Smart or Power), shows which speech model is in use, turns Start at login on or off, runs Check setup (it does not touch the microphone unless you press Test microphone), opens the settings folder and quits. When something goes wrong the menu says so in plain words and offers the fix.
-
-From a terminal, `uv run sayso app` starts the same app, and every command below still works as before.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-problems-dark.png">
+  <img alt="The Check setup window listing what needs attention: microphone, Accessibility and Secure Keyboard Entry" src="docs/images/report-problems-light.png" width="480">
+</picture>
 
 ### Permissions after an update
 
-Sayso is not signed with a paid Apple developer certificate yet. macOS ties each permission to the app's signature, and an unsigned app gets a new signature with every build, so after you install an update macOS may treat it as a different app and forget what you allowed. If dictation stops after an update, open System Settings > Privacy & Security, remove Sayso from Microphone, Accessibility and Input Monitoring, add it again, then choose Setup guide from the menu to check each step. The first time you open an unsigned build, see `packaging/README.md` for the "Open Anyway" step.
+Sayso is not signed with a paid Apple developer certificate yet. macOS ties each permission to the app's signature, and an unsigned app gets a new signature with every build, so after you install an update macOS may treat it as a different app and forget what you allowed. If dictation stops after an update, open System Settings > Privacy & Security, remove Sayso from Microphone, Accessibility and Input Monitoring, add it again, then choose Setup guide from the menu to check each step. The first time you open an unsigned build, see [docs/install.md](docs/install.md) for the "Open Anyway" step.
 
-## Use it
+## Command line
 
-| Gesture | What happens |
-| --- | --- |
-| Hold Fn (the Globe key) | Records while you hold. Lets go, and the text is pasted. |
-| Tap Fn | Starts a hands-free recording. Tap again to stop and paste. |
-| Esc | Cancels the recording. The audio is thrown away. |
-
-On a keyboard without Fn, use the right Option key the same way.
-
-If the Globe key also opens the emoji picker, go to System Settings > Keyboard and set "Press Globe key to" to "Do Nothing".
+Every command works with `uv run sayso` from a source install, or as `Sayso.app/Contents/MacOS/Sayso` from the app.
 
 Other commands:
 
@@ -154,7 +196,7 @@ To make a name always come out in Latin letters, even inside a Hindi sentence, u
 
 `!fuzzy` also accepts a spelling one edit away. `!before(word)` and `!after(word)` limit an alias to a context. Run `uv run sayso vocab --check` to see problems in the file. Sayso ships with no built-in list of people or companies. The list is yours.
 
-## Privacy
+## Privacy in detail
 
 Short version. The full text is in [PRIVACY.md](PRIVACY.md).
 
