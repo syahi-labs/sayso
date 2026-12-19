@@ -2,6 +2,7 @@ name: build
 
 on:
   push:
+    branches: [feat/packaging]  # TEMP: remove before merge
     tags: ["v*"]
   workflow_dispatch:
 
