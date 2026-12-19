@@ -14,8 +14,8 @@ import numpy as np
 
 from .config import Config
 from .history import describe_retention
-from .refine.endpoint import is_loopback_host
 from .keylayout import resolve_paste_keycode
+from .refine.endpoint import is_loopback_host
 from .stt.models import get_model, model_present, models_dir
 from .stt.whisper_local import whisper_cache_present as _whisper_cached, weights_dir, weights_label
 

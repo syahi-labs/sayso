@@ -3,8 +3,9 @@ llama.cpp server, vLLM, a hosted API). Same prompt and same guards as the Ollama
 failure returns the raw text and the paste never blocks.
 
 stdlib http.client only. The dictated text goes to refine.base_url and nowhere else: proxy
-settings are ignored, redirects are not followed, and no failure reason ever carries a URL, a header or an exception message, so a
-key cannot reach the history file or a log through this module."""
+settings are ignored, redirects are not followed, and no failure reason ever carries a URL, a
+header or an exception message, so a key cannot reach the history file or a log through this
+module."""
 from __future__ import annotations
 
 import http.client
