@@ -1022,3 +1022,40 @@ def test_a_high_no_speech_prob_blanks_a_stock_phrase_over_a_loud_clip():
     loud = _quiet_voiced(3.0, 60)
     t, tr = _run([_stock(" Thank you.", -0.3, 0.9, 3.0)], loud)
     assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def _pattern_clip(seconds, runs, gap):
+    """Quiet clip with voiced 30 ms frames in runs of the given lengths, `gap` frames apart."""
+    out = np.random.default_rng(1).normal(0, 0.001, int(seconds * 16000)).astype(np.float32)
+    frame = int(0.03 * 16000)
+    f = 17
+    for r in runs:
+        out[f * frame:(f + r) * frame] = 0.3
+        f += r + gap
+    return out
+
+
+@pytest.mark.parametrize("gap", [1, 2])
+def test_a_gold_shaped_clip_with_runs_1_2_1_is_kept(gap):
+    audio = _pattern_clip(1.5, [1, 2, 1], gap)
+    t, tr = _run([_stock(" Thank you.", -0.63, 1e-9)], audio)
+    assert t.text == "Thank you." and tr.last_reason == ""
+
+
+def test_runs_1_2_1_are_not_voice_when_the_gaps_are_wide():
+    audio = _pattern_clip(1.5, [1, 2, 1], 5)
+    t, tr = _run([_stock(" Thank you.", -0.63, 1e-9)], audio)
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def test_the_gold_shape_is_still_blanked_when_the_model_doubts():
+    audio = _pattern_clip(1.5, [1, 2, 1], 1)
+    assert _run([_stock(" Thank you.", -1.5, 1e-9)], audio)[0].text == ""
+    assert _run([_stock(" Thank you.", -0.63, 0.9)], audio)[0].text == ""
+
+
+def test_two_clicks_within_150_ms_that_light_three_frames_count_as_voice():
+    audio = _clicks(1.5, [480, 480 + 3 * 480], 480)    # one-frame clicks, frames 1 and 4: 2 only
+    assert _run([_stock(" Thank you.", -0.63, 0.2)], audio)[0].text == ""
+    audio = _clicks(1.5, [470, 470 + 4 * 480], 160)    # 2-frame straddle plus a click 4 frames on
+    assert _run([_stock(" Thank you.", -0.63, 0.2)], audio)[0].text == "Thank you."

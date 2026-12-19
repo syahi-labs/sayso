@@ -130,8 +130,8 @@ class WhisperLocalTranscriber:
     # calibrated on (faster-whisper's). Another backend sets False; see RemoteTranscriber.
     logprob_calibrated = True
     # The model's own doubt, required before the whole-clip stock-phrase guard blanks a clip. One
-    # rule for every local backend (`guards.model_doubts`): a clip with no voice run (3
-    # consecutive voiced 30 ms frames) is blanked without doubt; otherwise the guard blanks only
+    # rule for every local backend (`guards.model_doubts`): a clip with no voice (under 3
+    # voiced 30 ms frames in any 150 ms window) is blanked without doubt; otherwise the guard blanks only
     # when the model agrees, that is its mean no_speech_prob is at or over NO_SPEECH_PROB_SILENT
     # or its mean avg_logprob is under this limit. whisper.cpp has no no_speech_prob, so there
     # only the logprob counts.
@@ -247,7 +247,7 @@ class WhisperLocalTranscriber:
 
     def _model_doubts(self, mean_logprob: float | None, audio16: np.ndarray,
                       mean_no_speech: float | None = None) -> bool:
-        """True when the stock phrase should be blanked: the clip has no voice run, there is no
+        """True when the stock phrase should be blanked: the clip has no voice, there is no
         logprob, the mean no_speech_prob is at or over the silent limit, or the mean logprob is
         under `whole_clip_doubt_logprob`. It uses the same mean no_speech_prob as
         `is_silence_hallucination` (one 30 s window, so mean equals max here)."""

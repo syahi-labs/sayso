@@ -23,11 +23,11 @@ What whisper.cpp does not give us, and what stands in:
   flagged; the faster-whisper backend has the same gap when its no_speech_prob stays low. Pinned
   by `test_known_gap_stock_phrase_over_loud_non_speech_is_kept`.
   The whole-clip guard (a stock phrase as the entire transcript) follows this rule: blanked when
-  the clip has no voice run (fewer than 3 consecutive voiced 30 ms frames, `guards.has_voice`, so
-  a click never counts), whatever the model thought; otherwise blanked only when the audio is
+  the clip has no voice (under 3 voiced 30 ms frames in any 150 ms window, `guards.has_voice`, so
+  a lone click never counts), whatever the model thought; otherwise blanked only when the audio is
   mostly silent AND the clip-wide mean logprob is under `STOCK_LOW_LOGPROB` (-1.1). The remaining
-  gap: a confident stock phrase (logprob above -1.1) over any sustained sound of about 90 ms or
-  more (a breath, keyboard, a loud clack) is kept, because real short speech looks the same.
+  gap: a confident stock phrase (logprob above -1.1) over any sustained sound that lights 3 frames
+  in 150 ms (a breath, keyboard, a loud clack) is kept, because real short speech looks the same.
   Pinned by the whole-clip tests in tests/test_whispercpp.py.
 - `avg_logprob`: the natural log of the binding's per-segment probability, which averages ALL the
   tokens whisper.cpp decoded for the segment, special and timestamp tokens included. That is not
@@ -299,7 +299,7 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
     logprob_calibrated = False
     # No no_speech_prob here, so the whole-clip stock-phrase guard's doubt is the logprob alone: the
     # same limit as the segment proxy (faster-whisper shares it and also accepts no_speech_prob),
-    # except on a clip with no voice run (see `guards.has_voice`), which is blanked whatever the
+    # except on a clip with no voice (see `guards.has_voice`), which is blanked whatever the
     # model thought. A clip whose stock phrase was said with logprob -0.69 over 0.12 s of voice
     # is short real speech, not a hallucination. The doubt check uses the clip-wide mean logprob,
     # while the segment proxy judges each segment on its own.
