@@ -13,14 +13,21 @@ What whisper.cpp does not give us, and what stands in:
   their model-side signal and keep the independent audio test (voiced-frame RMS), which is the one
   that caught the clips whisper's own no_speech_prob missed. A second signal replaces it here:
   a stock phrase ("Thank you.") that the model itself was unsure of (segment probability under
-  `STOCK_LOW_LOGPROB`) and that sits on audio that is mostly quiet (voiced under
-  `STOCK_MAX_VOICED_FRACTION`, looser than the guard's own 10% test) is given a proxy
+  `STOCK_LOW_LOGPROB`) and that sits on audio the guards themselves call mostly silent
+  (`guards.is_mostly_silent` on the segment's window, called directly so the two cannot drift)
+  is given a proxy
   `no_speech_prob` at the guards' silence threshold (0.6), so the shared guards drop it. The
   proxy is set only on such a flagged segment, never measured, and is the only way
   `Transcript.no_speech_prob` is not None on this backend. KNOWN GAP: a stock phrase written
   over loud non-speech (a door slam, music, a cough fit) has plenty of voiced frames and is not
   flagged; the faster-whisper backend has the same gap when its no_speech_prob stays low. Pinned
   by `test_known_gap_stock_phrase_over_loud_non_speech_is_kept`.
+  The whole-clip guard (a stock phrase as the entire transcript) follows this rule: blanked when
+  the clip has practically no voice (under two 30 ms frames, `WHOLE_CLIP_NIL_VOICED_S`), whatever
+  the model thought; otherwise blanked only when the audio is mostly silent AND the clip-wide
+  mean logprob is under `STOCK_LOW_LOGPROB` (-1.1). The remaining gap: a confident stock phrase
+  over very quiet but non-empty audio (some voice, logprob above -1.1) is kept, because real
+  short speech looks the same. Pinned by the whole-clip tests in tests/test_whispercpp.py.
 - `avg_logprob`: the natural log of the binding's per-segment probability, which averages ALL the
   tokens whisper.cpp decoded for the segment, special and timestamp tokens included. That is not
   faster-whisper's quantity (text tokens only), and it usually reads higher, so a number from one
@@ -67,7 +74,7 @@ import numpy as np
 
 from .base import WHISPER_SR
 from .chunking import CHUNK_COMPRESSION_RATIO_THRESHOLD, CHUNK_NO_SPEECH_THRESHOLD
-from .guards import NO_SPEECH_PROB_SILENT, compression_ratio, is_stock_phrase, voiced_seconds
+from .guards import NO_SPEECH_PROB_SILENT, compression_ratio, is_mostly_silent, is_stock_phrase
 from .models import DEFAULT_MODEL, ProgressCallback, ensure_model, models_dir
 from .whisper_local import PROBE_MAX_NEW_TOKENS, WhisperLocalTranscriber
 
@@ -93,8 +100,25 @@ _GPU_OFF = re.compile(
     r"|metal (?:is )?(?:not available|unavailable|disabled)", re.I)
 _GPU_ON = re.compile(r"GPU name:\s*\S|using MTL\d* backend|found GPU device", re.I)
 # Stock phrase on quiet audio, the second signal in place of no_speech_prob (see the docstring).
-STOCK_LOW_LOGPROB = -0.5
-STOCK_MAX_VOICED_FRACTION = 0.30
+#
+# The first version blanked 3 of 200 short real gold clips (about 1.5 s, two-word references,
+# segment logprob -0.69 to -0.97). A blank for real speech is worse than an occasional
+# hallucination, so the proxy errs toward keeping:
+# - The whole-clip guard (`is_silence_hallucination`) is held to the same limit through the class
+#   attribute `whole_clip_doubt_logprob`. On a clip with practically no voice it blanks without
+#   doubt, since the engine already drops unsure text and the survivors are mostly confident.
+#   Above that it needs the model's doubt, because without a no_speech_prob the audio test alone
+#   blanked a 1.5 s two-word stock-phrase reference (logprob -0.69, 7.9% voiced) in the gold
+#   parity run.
+# - The audio test is the guards' own `is_mostly_silent` (voiced under 10% AND under 1 s), not a
+#   looser copy. The old 30% fired on audio the guard itself calls speech.
+# - One strict limit for every segment, -1.1 (segment probability about 0.33). It is a bound
+#   measured on those 3 of 200 clips only: it sits just under the worst real case (-0.97). No
+#   distribution of hallucination logprobs was measured, so it is not known how many real
+#   hallucinations it lets through; the tests pin -1.2 as caught. The limit is not keyed on
+#   segment duration because whisper stretches a segment over trailing silence, so its timing
+#   is not trusted.
+STOCK_LOW_LOGPROB = -1.1
 # faster-whisper judges repetition per 30 s window; so does `_window_ratio`.
 WINDOW_S = 30.0
 UTF8_BAD = "\ufffd"
@@ -272,6 +296,13 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
     # fallback floor calibrated on faster-whisper does not apply to it. RemoteTranscriber refuses
     # a fallback that says False here.
     logprob_calibrated = False
+    # No no_speech_prob here, so the whole-clip stock-phrase guard needs the model's own doubt
+    # instead: the same limit as the segment proxy, except on a clip with effectively no voice
+    # (see WHOLE_CLIP_NIL_VOICED_S), which is blanked whatever the model thought. A clip whose
+    # stock phrase was said with logprob -0.69 over 0.12 s of voice is short real speech, not a
+    # hallucination. The doubt check uses the clip-wide mean logprob, while the segment proxy
+    # judges each segment on its own.
+    whole_clip_doubt_logprob = STOCK_LOW_LOGPROB
 
     def __init__(self, model_name: str, initial_prompt: str, beam_size: int, *,
                  model_factory: Callable | None = None, chunk_language: str = "auto",
@@ -405,8 +436,7 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
                     and is_stock_phrase(seg.text)):
                 a = max(0, int(seg.start * WHISPER_SR))
                 b = min(len(audio16), int(seg.end * WHISPER_SR))
-                if b > a and voiced_seconds(audio16[a:b]) / ((b - a) / WHISPER_SR) \
-                        < STOCK_MAX_VOICED_FRACTION:
+                if b > a and is_mostly_silent(audio16[a:b]):
                     seg = replace(seg, no_speech_prob=NO_SPEECH_PROB_SILENT)
             out.append(seg)
         return out
