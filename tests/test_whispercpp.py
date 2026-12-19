@@ -751,3 +751,28 @@ def test_clicks_are_blanked_at_any_logprob(name, audio):
     for p in (math.exp(-0.2), math.exp(-0.63)):
         tr = make(Engine([raw(" Thank you.", 0, 150, p=p)]))
         assert tr.transcribe(audio, SR, "en").text == "", name
+
+
+def _gold_quiet_clip():
+    frame = 480
+    out = np.random.default_rng(3).normal(0, 0.003, 50 * frame).astype(np.float32)
+    levels = {0: 0.020, 8: 0.081, 9: 0.017, 29: 0.011,
+              1: 0.0098, 7: 0.0082, 10: 0.0086, 28: 0.0100, 30: 0.0093, 31: 0.0085}
+    for f, v in levels.items():
+        out[f * frame:(f + 1) * frame] = v
+    return out
+
+
+def test_the_quiet_gold_shaped_clip_is_kept_when_confident_and_blanked_when_not():
+    audio = _gold_quiet_clip()
+    assert make(Engine([raw(" Thank you.", 0, 150, p=math.exp(-0.686))])).transcribe(
+        audio, SR, "en").text == "Thank you."
+    assert make(Engine([raw(" Thank you.", 0, 150, p=math.exp(-1.5))])).transcribe(
+        audio, SR, "en").text == ""
+
+
+@pytest.mark.parametrize("sigma", [0.002, 0.004])
+def test_steady_noise_under_the_voice_level_is_blanked_at_any_logprob(sigma):
+    audio = np.random.default_rng(5).normal(0, sigma, 24000).astype(np.float32)
+    for p in (math.exp(-0.2), math.exp(-0.63)):
+        assert make(Engine([raw(" Thank you.", 0, 150, p=p)])).transcribe(audio, SR, "en").text == ""

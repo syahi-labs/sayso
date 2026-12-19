@@ -23,9 +23,9 @@ What whisper.cpp does not give us, and what stands in:
   flagged; the faster-whisper backend has the same gap when its no_speech_prob stays low. Pinned
   by `test_known_gap_stock_phrase_over_loud_non_speech_is_kept`.
   The whole-clip guard (a stock phrase as the entire transcript) follows this rule: blanked when
-  the clip has no voice (under 3 voiced 30 ms frames in any 150 ms window, `guards.has_voice`, so
-  a lone click never counts), whatever the model thought; otherwise blanked only when the audio is
-  mostly silent AND the clip-wide mean logprob is under `STOCK_LOW_LOGPROB` (-1.1). The remaining
+  the clip has no voice (under 3 frames at rms 0.005 or more in any 150 ms window,
+  `guards.has_voice`, so a lone click never counts), whatever the model thought; otherwise
+  blanked only when the audio is mostly silent AND the clip-wide mean logprob is under `STOCK_LOW_LOGPROB` (-1.1). The remaining
   gap: a confident stock phrase (logprob above -1.1) over any sustained sound that lights 3 frames
   in 150 ms (a breath, keyboard, a loud clack) is kept, because real short speech looks the same.
   Pinned by the whole-clip tests in tests/test_whispercpp.py.

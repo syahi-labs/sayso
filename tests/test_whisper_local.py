@@ -1059,3 +1059,42 @@ def test_two_clicks_within_150_ms_that_light_three_frames_count_as_voice():
     assert _run([_stock(" Thank you.", -0.63, 0.2)], audio)[0].text == ""
     audio = _clicks(1.5, [470, 470 + 4 * 480], 160)    # 2-frame straddle plus a click 4 frames on
     assert _run([_stock(" Thank you.", -0.63, 0.2)], audio)[0].text == "Thank you."
+
+
+def _gold_quiet_clip():
+    """A 1.5 s clip shaped like the quiet gold clip: four frames over 0.01, neighbours just under,
+    the rest near 0.003. Frames are constant-valued so each frame's rms is exactly the value."""
+    frame = 480
+    rng = np.random.default_rng(3)
+    out = rng.normal(0, 0.003, 50 * frame).astype(np.float32)
+    levels = {0: 0.020, 8: 0.081, 9: 0.017, 29: 0.011,
+              1: 0.0098, 7: 0.0082, 10: 0.0086, 28: 0.0100, 30: 0.0093, 31: 0.0085}
+    for f, v in levels.items():
+        out[f * frame:(f + 1) * frame] = v
+    return out
+
+
+def test_the_quiet_gold_shaped_clip_is_kept_when_confident():
+    audio = _gold_quiet_clip()
+    t, tr = _run([_stock(" Thank you.", -0.63, 3.8e-9)], audio)
+    assert t.text == "Thank you." and tr.last_reason == ""
+
+
+def test_the_quiet_gold_shaped_clip_is_blanked_when_the_model_doubts():
+    audio = _gold_quiet_clip()
+    assert _run([_stock(" Thank you.", -1.5, 3.8e-9)], audio)[0].text == ""
+    assert _run([_stock(" Thank you.", -0.63, 0.9)], audio)[0].text == ""
+
+
+@pytest.mark.parametrize("sigma", [0.002, 0.004])
+@pytest.mark.parametrize("logprob", [-0.1, -0.63])
+def test_steady_noise_under_the_voice_level_is_blanked_without_doubt(sigma, logprob):
+    audio = np.random.default_rng(5).normal(0, sigma, 24000).astype(np.float32)
+    t, tr = _run([_stock(" Thank you.", logprob, 1e-9)], audio)
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def test_steady_noise_at_the_voice_level_falls_to_the_model_doubt_rule():
+    audio = np.random.default_rng(5).normal(0, 0.006, 24000).astype(np.float32)
+    assert _run([_stock(" Thank you.", -0.63, 1e-9)], audio)[0].text == "Thank you."
+    assert _run([_stock(" Thank you.", -1.5, 1e-9)], audio)[0].text == ""
