@@ -41,6 +41,13 @@ DEFAULT_TIMEOUT_S = 10.0
 # margin. Above it the dictation would burn the whole limit and fall back anyway.
 GEN_TOKENS_PER_S = 110
 CEILING_MARGIN = 0.7
+# Quality caps, measured with the shipped GGUF on made-up English, Hindi and Hinglish lines: every
+# line up to about 142 words (590 prompt tokens) came back used; the first word-drift fallback
+# came at 144 Hindi words (599 tokens), English fell at 161 words (only 173 tokens), so tokens
+# alone cannot tell when English goes bad and words are capped too. Both sit just below the knee:
+# beyond them Smart spends seconds and then falls back anyway.
+QUALITY_MAX_TOKENS = 560
+QUALITY_MAX_WORDS = 140
 # How long a failure (no file, a load error) is remembered, so a broken Smart does not retry the
 # load on every dictation.
 FAILURE_MEMORY_S = 60.0
@@ -69,7 +76,9 @@ def build_prompt(text: str) -> str:
 
 def prompt_ceiling(timeout_s: float, n_ctx: int = N_CTX) -> int:
     """The most prompt tokens Smart will take, from the time limit and the context size."""
-    return max(32, min(int(timeout_s * GEN_TOKENS_PER_S * CEILING_MARGIN), n_ctx - 256))
+    # (n_ctx - 64) // 2: the reply is about as long as the prompt and both must fit
+    return max(32, min(int(timeout_s * GEN_TOKENS_PER_S * CEILING_MARGIN), n_ctx - 256,
+                       (n_ctx - 64) // 2, QUALITY_MAX_TOKENS))
 
 
 def runtime_problem() -> str:
@@ -160,7 +169,9 @@ class SmartRefiner:
     def close(self) -> None:
         """Let go of the model (and its memory) and refuse any later use. The flag is set first, so
         a generation in flight stops at its next token and the lock comes free quickly. Call it
-        off the main thread: it waits for that. Safe to call twice."""
+        off the main thread: it waits for that. Safe to call twice. Choosing Smart, Basic and Smart
+        again in quick succession can briefly hold two models, because a load or a hash that is
+        already running cannot be interrupted; the older one is freed when it finishes."""
         self._closed = True
         with self._lock:
             llm, self._llm = self._llm, None
@@ -190,13 +201,18 @@ class SmartRefiner:
                                 backend=self.name, loop_trimmed=input_loop_trimmed)
         if self._closed:
             return fallback(REASON_CLOSED)
+        started = self._clock()
         # A load that is still running (the warm-up) or another generation holds the lock. The
         # paste must not wait longer than the time limit for it.
+        # One deadline for the whole call: the wait for the lock and the writing share it.
         if not self._lock.acquire(timeout=self.timeout_s):
             return fallback(REASON_LOADING)
         try:
+            loaded = self._llm is not None
             llm = self._model()
-            t0 = self._clock()   # the time limit is for the writing, not for a first-use load
+            # A first-use load is not charged to the writing, but the time already spent waiting
+            # for the lock is.
+            t0 = started if loaded else self._clock()
             raw, why = self._generate(llm, trimmed_text, t0)
         except _Unavailable as exc:
             return fallback(str(exc))
@@ -215,6 +231,8 @@ class SmartRefiner:
     def _generate(self, llm, text: str, t0: float) -> tuple[str, str]:
         """(reply, why-not). Called with the lock held. Streams so the clock and the closed flag
         are checked between tokens: a slow Mac must not hold the paste."""
+        if len(text.split()) > QUALITY_MAX_WORDS:      # no need to tokenize a line we will skip
+            return "", REASON_TOO_LONG
         prompt = build_prompt(text)
         # special=True so <|im_start|> and <|im_end|> are the single tokens the model was trained on
         n_prompt = len(llm.tokenize(prompt.encode("utf-8"), add_bos=False, special=True))

@@ -174,9 +174,10 @@ def test_a_very_long_input_is_left_alone():
 
 
 def test_the_prompt_ceiling_follows_the_time_limit_and_the_context():
-    assert 700 <= smart_mod.prompt_ceiling(10.0) <= 800
+    assert smart_mod.prompt_ceiling(10.0) == smart_mod.QUALITY_MAX_TOKENS
     assert smart_mod.prompt_ceiling(3.0) < smart_mod.prompt_ceiling(10.0)
-    assert smart_mod.prompt_ceiling(1000.0, n_ctx=2048) == 2048 - 256
+    assert smart_mod.prompt_ceiling(1000.0, n_ctx=2048) == smart_mod.QUALITY_MAX_TOKENS
+    assert smart_mod.prompt_ceiling(1000.0, n_ctx=600) == (600 - 64) // 2
     llm = FakeLlama("ok", n_prompt=smart_mod.prompt_ceiling(10.0))
     assert not refiner(llm).refine("ok", "clean").used_fallback      # at the ceiling is fine
 
@@ -370,3 +371,67 @@ def test_a_missing_file_is_remembered_too_and_warmup_always_retries():
 
 def test_the_parameter_of_warmup_is_accepted_for_the_protocol():
     assert refiner(FakeLlama("x")).warmup(timeout_s=1.0) >= 0
+
+
+def test_a_long_time_limit_never_lets_the_prompt_outgrow_half_the_context():
+    for timeout in (13.0, 20.0, 1000.0):
+        ceiling = smart_mod.prompt_ceiling(timeout, 2048)
+        assert ceiling <= (2048 - 64) // 2
+        assert ceiling + ceiling <= 2048 - 64          # a reply as long as the prompt still fits
+
+
+def test_a_long_dictation_is_not_cut_off_at_a_long_time_limit():
+    ceiling = smart_mod.prompt_ceiling(20.0)
+    llm = FakeLlama("ok", n_prompt=ceiling)
+    res = refiner(llm, timeout_s=20.0).refine("ok", "clean")
+    assert not res.used_fallback
+    assert llm.completions[0]["max_tokens"] >= ceiling
+
+
+def test_the_wait_for_the_lock_counts_against_the_same_deadline_as_the_writing():
+    import threading
+    t = [0.0]
+    holder = threading.Event()
+    llm = FakeLlama(pieces=["a ", "b "], on_piece=lambda i: None)
+    r = refiner(llm, timeout_s=10.0, clock=lambda: t[0])
+    r.warmup()                                           # loaded already
+
+    # the lock is held for 8 s (of the fake clock) before this call gets it
+    def waits(timeout):
+        t[0] += 8.0
+        return True
+
+    class L:
+        def acquire(self, timeout=None):
+            return waits(timeout)
+
+        def release(self):
+            pass
+
+        def locked(self):
+            return True
+
+    r._lock = L()
+    llm.on_piece = lambda i: t.__setitem__(0, t[0] + 3.0)    # the writing then takes 3 s a piece
+    res = r.refine("a b", "clean")
+    assert res.used_fallback and res.reason == "timeout"      # 8 + 3 > 10: not 8 then a fresh 10
+
+
+def test_a_line_over_the_word_cap_is_skipped_without_tokenizing_or_writing():
+    llm = FakeLlama("x")
+    text = " ".join(f"w{i}" for i in range(smart_mod.QUALITY_MAX_WORDS + 1))
+    res = refiner(llm).refine(text, "clean")
+    assert res.used_fallback and res.reason == "too_long" and not llm.completions
+
+
+def test_a_line_at_the_word_cap_is_still_cleaned():
+    text = " ".join(f"w{i}" for i in range(smart_mod.QUALITY_MAX_WORDS))
+    llm = FakeLlama(text, n_prompt=200)
+    res = refiner(llm).refine(text, "clean")
+    assert not res.used_fallback
+
+
+def test_a_prompt_over_the_token_quality_cap_is_skipped_even_with_few_words():
+    llm = FakeLlama("x", n_prompt=smart_mod.QUALITY_MAX_TOKENS + 1)
+    res = refiner(llm).refine("short hindi line", "clean")
+    assert res.used_fallback and res.reason == "too_long"

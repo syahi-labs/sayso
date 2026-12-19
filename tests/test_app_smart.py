@@ -284,3 +284,45 @@ def test_the_hook_unwant_keeps_a_running_download_going(published, tmp_path):
     h._wanted = True
     h.unwant()
     assert h._wanted is False
+
+
+def test_choosing_another_tier_before_the_select_worker_runs_never_switches(published, tmp_path):
+    (tmp_path / sm.FILENAME).write_bytes(PAYLOAD)
+    queue = []
+    h = SmartModelHook(lambda: tmp_path, run_async=queue.append, runtime_check=lambda: "")
+    c = Calls()
+    h.select(c.on_ready, c.on_message)
+    h.unwant()
+    queue.pop(0)()
+    assert c.ready == 0 and c.messages == []
+
+
+def test_choosing_another_tier_while_the_file_is_hashed_never_switches(published, tmp_path, monkeypatch):
+    (tmp_path / sm.FILENAME).write_bytes(PAYLOAD)
+    h = hook(tmp_path)
+    c = Calls()
+    real = sm.ready_path
+
+    def slow_hash(directory=None):
+        out = real(directory)
+        h.unwant()                       # the user moves on while the hash runs
+        return out
+
+    monkeypatch.setattr(sm, "ready_path", slow_hash)
+    h.select(c.on_ready, c.on_message)
+    assert c.ready == 0
+
+
+def test_choosing_another_tier_during_the_runtime_check_never_switches(published, tmp_path):
+    (tmp_path / sm.FILENAME).write_bytes(PAYLOAD)
+    holder = []
+
+    def check():
+        holder[0].unwant()
+        return ""
+
+    h = SmartModelHook(lambda: tmp_path, run_async=run_now, runtime_check=check)
+    holder.append(h)
+    c = Calls()
+    h.select(c.on_ready, c.on_message)
+    assert c.ready == 0

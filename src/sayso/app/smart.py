@@ -107,11 +107,16 @@ class SmartModelHook:
         self._run_async(self._select)
 
     def _select(self) -> None:
+        if not self._wanted:      # the user chose another tier before this worker got to run
+            return
         if self.present():
             # A file that is there must be the right one: one that only matches in size is hashed
             # now, once. One that is not the model is removed and fetched again below.
-            if smart_model.ready_path(self._directory()) is not None:
-                self._ready_when_runs()
+            ok = smart_model.ready_path(self._directory()) is not None
+            if not self._wanted:   # the hash took seconds; the user may have moved on
+                return
+            if ok:
+                self._ready_when_runs(check=True)
                 return
             smart_model.discard(self._directory())
         if self.download.state in (dl.DOWNLOADING, dl.VERIFYING):
@@ -147,15 +152,20 @@ class SmartModelHook:
             return
         self._wanted = False
         if state == dl.DONE:
-            self._ready_when_runs()
+            self._ready_when_runs(check=False)   # `_wanted` was just read and cleared above
         elif state == dl.FAILED:
             self._on_message(self.download.view().caption)
 
-    def _ready_when_runs(self) -> None:
+    def _ready_when_runs(self, check: bool) -> None:
+        """The file is good: check llama.cpp loads, then switch. With `check`, give up quietly if
+        the user stopped wanting Smart meanwhile (before and after the library check)."""
+        if check and not self._wanted:
+            return
         problem = self._runtime_check()
+        if check and not self._wanted:
+            return
+        self._wanted = False
         if problem:
-            self._wanted = False
             self._on_message(problem)
         else:
-            self._wanted = False
             self._on_ready()
