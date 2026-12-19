@@ -22,11 +22,20 @@ class FakeHistory:
         self.pruned += 1
 
 
+class FakeStyles:
+    def __init__(self):
+        self.warmed = 0
+
+    def warmup(self):
+        self.warmed += 1
+
+
 class FakeSession:
     def __init__(self, cfg, on_record=None):
         self.cfg, self.on_record = cfg, on_record
         self.recorder, self.transcriber, self.refiner = FakeRecorder([]), FakeTranscriber(), FakeRefiner()
         self.history = FakeHistory()
+        self.styles = FakeStyles()
         self.state = "IDLE"
         self.cancelled = self.closed = 0
 
@@ -249,3 +258,15 @@ def test_the_run_is_marked_finished_before_the_slow_shutdown():
     finally:
         cli.shutdown = orig
     assert seen == [False]
+
+
+def test_start_warms_the_per_app_styles_only_when_some_are_set():
+    engine, _, sessions = make(cfg=Config())
+    engine.start()
+    assert sessions[0].styles.warmed == 0
+    base = Config()
+    with_apps = dataclasses.replace(base, refine=dataclasses.replace(
+        base.refine, apps={"com.example.Notes": "clean"}))
+    engine, _, sessions = make(cfg=with_apps)
+    engine.start()
+    assert sessions[0].styles.warmed == 1

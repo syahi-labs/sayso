@@ -157,6 +157,8 @@ class Engine:
         self.session = session
         session.transcriber.warmup()
         session.refiner.warmup()
+        if cfg.refine.apps:   # the first lookup imports AppKit and Quartz: not on the first press
+            session.styles.warmup()
         try:
             session.history.prune()
         except Exception:  # noqa: BLE001 - retention is best effort at start-up

@@ -183,3 +183,10 @@ def test_cancel_reaches_the_download():
     guide, _, download = make()
     guide.cancel_download()
     assert download._cancel.is_set()
+
+
+def test_the_microphone_text_matches_the_privacy_page_not_hold_to_listen():
+    guide, _, _ = make(FakePermissions(mic=MIC_UNDETERMINED))
+    message, _button = guide._message(g.MICROPHONE)
+    assert "only while you hold" not in message
+    assert "stays open" in message and "never stored or sent" in message
