@@ -17,10 +17,10 @@ What whisper.cpp does not give us, and what stands in:
   `STOCK_MAX_VOICED_FRACTION`, looser than the guard's own 10% test) is given a proxy
   `no_speech_prob` at the guards' silence threshold (0.6), so the shared guards drop it. The
   proxy is set only on such a flagged segment, never measured, and is the only way
-  `Transcript.no_speech_prob` is not None on this backend. KNOWN GAP: a stock phrase written over loud non-speech (a door slam, music, a cough
-  fit) has plenty of voiced frames and is not flagged; the faster-whisper backend has the same
-  gap when its no_speech_prob stays low. Pinned by
-  `test_known_gap_stock_phrase_over_loud_non_speech_is_kept`.
+  `Transcript.no_speech_prob` is not None on this backend. KNOWN GAP: a stock phrase written
+  over loud non-speech (a door slam, music, a cough fit) has plenty of voiced frames and is not
+  flagged; the faster-whisper backend has the same gap when its no_speech_prob stays low. Pinned
+  by `test_known_gap_stock_phrase_over_loud_non_speech_is_kept`.
 - `avg_logprob`: the natural log of the binding's per-segment probability, which averages ALL the
   tokens whisper.cpp decoded for the segment, special and timestamp tokens included. That is not
   faster-whisper's quantity (text tokens only), and it usually reads higher, so a number from one
