@@ -112,7 +112,8 @@ class Guide:
             if self._im:
                 return "Allowed.", ""
             return ("Sayso needs to notice when you press the dictation key. It does not record "
-                    "or keep anything you type. Turn Sayso on in the list.",
+                    "or keep anything you type. Turn Sayso on in the list. If it stays off after "
+                    "you turn it on, quit and reopen Sayso.",
                     "Open System Settings" if "input_monitoring" in self._requested
                     else "Allow Input Monitoring")
         if step == MODEL:

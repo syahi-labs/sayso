@@ -5,6 +5,7 @@ Threads. `handle` and `tick` run on the main thread. Anything slow (the setup ch
 microphone test) runs on a worker thread and comes back through `shell.on_main`."""
 from __future__ import annotations
 
+import dataclasses
 import threading
 from pathlib import Path
 from typing import Callable, Protocol
@@ -153,16 +154,23 @@ class AppController:
             return   # still broken; the menu keeps saying so
         self.state.clear_error()
         if self.guide.setup_complete():
-            self.engine.start()
+            if not self.engine.start():
+                self.shell.alert("Sayso", "Sayso is still shutting down its last run. Wait a moment, "
+                                          "then choose Try again.")
         else:
             self.state.needs_setup()
             self.shell.show_guide()
 
     def quit(self) -> None:
-        try:
-            self.engine.stop()
-        finally:
-            self.shell.quit()
+        """Stop on a worker: closing the microphone and waiting for a dictation in flight can take
+        seconds, and the main thread has to keep the menu bar alive meanwhile."""
+        def work() -> None:
+            try:
+                self.engine.stop()
+            finally:
+                self.shell.on_main(self.shell.quit)
+
+        self._run_async(work)
 
     # ---- clean-up tier -----------------------------------------------------------------------
 
@@ -175,7 +183,10 @@ class AppController:
         if backend is None:
             return
         settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "backend", backend)
-        self.cfg = self._read_cfg()
+        # Not re-read from disk: a typo elsewhere in the file must not turn a tier switch into an
+        # error while dictation is running.
+        self.cfg = dataclasses.replace(self.cfg, refine=dataclasses.replace(self.cfg.refine,
+                                                                            backend=backend))
         self.engine.apply_refine_backend(self.cfg)
         if tier == "power":
             self.shell.alert("Power clean-up",
@@ -212,6 +223,12 @@ class AppController:
 
     def test_microphone(self) -> None:
         """Only reached from the Test microphone button."""
+        if self.state.snapshot().phase == "ready":
+            # The session already holds the microphone open; a second stream would compete.
+            self.shell.show_mic_result(
+                "Sayso is already listening, so the microphone is in use. To test it, hold the "
+                "dictation key and say something.")
+            return
         self.shell.show_mic_result(None)
 
         def work() -> None:

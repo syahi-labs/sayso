@@ -249,10 +249,51 @@ def test_hub_fetch_reports_bytes_and_can_be_cancelled(tmp_path, monkeypatch):
         src.fetch(stop)
 
 
-def test_the_bundled_models_folder_is_only_seen_in_a_frozen_app(tmp_path, monkeypatch):
-    assert dl.bundle_models_dir() is None
-    (tmp_path / "models" / "faster-whisper-medium").mkdir(parents=True)
-    (tmp_path / "models" / "faster-whisper-medium" / "model.bin").write_bytes(b"x")
-    monkeypatch.setattr("sys._MEIPASS", str(tmp_path), raising=False)
-    assert dl.HubSource("medium", hub_dir=tmp_path / "empty").bundled()
-    assert not dl.HubSource("small", hub_dir=tmp_path / "empty").bundled()
+def test_ggml_bundled_uses_the_shared_helper(tmp_path, monkeypatch):
+    tiny(monkeypatch)
+    src = dl.GgmlSource("tiny-test", tmp_path)
+    assert not src.bundled()
+    (tmp_path / "ggml-tiny-test.bin").write_bytes(PAYLOAD)
+    monkeypatch.setattr(models, "bundled_models_dir", lambda: tmp_path)
+    assert src.bundled()
+    assert ModelDownload(src, run_async=run_now).state == dl.DONE
+
+
+def test_the_faster_whisper_source_is_never_bundled():
+    assert dl.HubSource("medium").bundled() is False
+
+
+def _auto(monkeypatch, backend, why=""):
+    from sayso import factories
+    monkeypatch.setattr(factories, "resolve_backend", lambda cfg: (backend, why))
+
+
+def test_auto_on_apple_silicon_needs_the_ggml_model(monkeypatch):
+    from sayso.config import Config
+    cfg = Config()
+    assert cfg.stt.backend == "auto"
+    _auto(monkeypatch, "whispercpp")
+    src = dl.source_for(cfg)
+    assert isinstance(src, dl.GgmlSource) and src.name == cfg.stt.whispercpp_model
+
+
+def test_auto_that_falls_back_needs_the_faster_whisper_model(monkeypatch):
+    from sayso.config import Config
+    _auto(monkeypatch, "whisper", "not Apple Silicon")
+    assert isinstance(dl.source_for(Config()), dl.HubSource)
+
+
+def test_a_full_disk_is_the_space_sentence_whatever_the_error_says():
+    def boom(report, src):
+        raise models.ModelDownloadError("could not download x (OSError)")
+
+    d = ModelDownload(FakeSource(script=boom), run_async=run_now, free_bytes=lambda p: 10_000_000 if boom else 0)
+    d._free = lambda p: 10 ** 12 if d.state == dl.IDLE else 1000
+    d.start()
+    assert "not enough free space" in d.view().caption
+
+
+def test_enospc_from_the_hub_is_the_space_sentence():
+    import errno
+    exc = OSError(errno.ENOSPC, "No space left on device")
+    assert "not enough free space" in dl.friendly_download_error(exc, FakeSource())

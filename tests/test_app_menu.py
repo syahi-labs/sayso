@@ -117,3 +117,13 @@ def test_no_menu_text_has_a_dash_or_a_path():
     st.fail("boom")
     for item in menu(st):
         assert "\N{EM DASH}" not in item.title and "/Users/" not in item.title
+
+
+def test_the_default_auto_backend_names_what_will_really_run(monkeypatch):
+    from sayso import factories
+    cfg = Config()
+    assert cfg.stt.backend == "auto"
+    monkeypatch.setattr(factories, "resolve_backend", lambda c: ("whispercpp", ""))
+    assert mm.speech_model_line(cfg) == "Speech model: whisper.cpp large-v3-turbo-q5_0"
+    monkeypatch.setattr(factories, "resolve_backend", lambda c: ("whisper", "Intel"))
+    assert mm.speech_model_line(cfg) == "Speech model: Whisper medium, on this Mac"

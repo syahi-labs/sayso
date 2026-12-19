@@ -101,7 +101,7 @@ class AppState:
         err = problem if isinstance(problem, FriendlyError) else friendly_error(problem)
         with self._lock:
             self._error = err
-            self._last_problem = err.detail or err.title
+            self._last_problem = err.title + (f" ({err.detail})" if err.detail else "")
             if engine_stopped or self._phase != READY:
                 self._phase = STOPPED
         return err

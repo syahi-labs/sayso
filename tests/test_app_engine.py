@@ -229,3 +229,23 @@ def test_prepare_config_turns_a_typo_into_a_config_error(tmp_path):
     broken.write_text("[hotkey\n", encoding="utf-8")
     with pytest.raises(errors.ConfigError):
         eng.prepare_config(broken)
+
+
+def test_stop_arms_the_hard_exit_even_before_a_session_exists(monkeypatch):
+    armed = []
+    monkeypatch.setattr(cli, "force_exit_after", lambda seconds, code, **kw: armed.append(seconds))
+    engine, _, _ = make()
+    engine.stop()
+    assert armed == [eng.QUIT_FORCE_EXIT_S]
+
+
+def test_the_run_is_marked_finished_before_the_slow_shutdown():
+    seen = []
+    engine, state, sessions = make()
+    orig = cli.shutdown
+    cli.shutdown = lambda s: seen.append(engine.running)
+    try:
+        engine.start()
+    finally:
+        cli.shutdown = orig
+    assert seen == [False]

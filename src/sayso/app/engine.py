@@ -100,16 +100,17 @@ class Engine:
 
     def stop(self) -> None:
         """Give the microphone back. Called as the app quits."""
-        session = self.session
-        if session is None:
-            return
         from .. import cli
 
         # Same order as `sayso run` on its way out: arm the hard exit first, because closing a
         # wedged audio stream can block, then give the mic back, then let a dictation that is
-        # still being written finish (briefly: the user asked to quit).
+        # still being written finish (briefly: the user asked to quit). Armed even when there is
+        # no session yet (a model still loading): the process must end either way.
+        session = self.session
         cli.force_exit_after(QUIT_FORCE_EXIT_S, 0, max_grace_s=QUIT_GRACE_S,
                              still_working=lambda: getattr(session, "state", None) == PROCESSING)
+        if session is None:
+            return
         cli.shutdown(session)
         wait_idle = getattr(session, "wait_idle", None)
         if wait_idle is not None:
@@ -128,6 +129,10 @@ class Engine:
                 self.state.stopped()
         finally:
             session, self.session = self.session, None
+            # Cleared before the slow part, so Try again never finds a finished run still
+            # marked as running while the old session closes its microphone.
+            with self._lock:
+                self._running = False
             if session is not None:
                 try:
                     from ..cli import shutdown
@@ -135,8 +140,6 @@ class Engine:
                     shutdown(session)
                 except Exception:  # noqa: BLE001
                     pass
-            with self._lock:
-                self._running = False
 
     def _serve(self) -> None:
         from .. import cli

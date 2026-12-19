@@ -48,8 +48,9 @@ _MESSAGES = {
                      ACTION_OPEN_GUIDE, "Open the setup guide"),
     HOTKEY_PERMISSION: ("Sayso cannot see the dictation key",
                         "Allow Sayso under Privacy & Security > Accessibility and "
-                        "Input Monitoring, then press Try again. If Secure Keyboard Entry is on "
-                        "in another app, turn it off.",
+                        "Input Monitoring, then press Try again. If it stays off after you turn "
+                        "it on, quit and reopen Sayso. If Secure Keyboard Entry is on in another "
+                        "app, turn it off.",
                         ACTION_OPEN_GUIDE, "Open the setup guide"),
     MODEL_MISSING: ("The speech model is not downloaded yet",
                     "Sayso needs its speech model before it can type what you say. "
@@ -101,5 +102,5 @@ def friendly_error(problem: BaseException | str) -> FriendlyError:
         name, text = type(problem).__name__, str(problem)
     else:
         name, text = "", str(problem)
-    detail = f"{name}: {text}".strip(": ") if name else text
-    return make_error(_kind_of(name, text), detail)
+    # Only the exception class, never the message: a message can quote what someone said.
+    return make_error(_kind_of(name, text), name)

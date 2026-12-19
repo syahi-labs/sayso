@@ -8,8 +8,8 @@ own first run). `ModelDownload` runs one fetch on a worker thread and keeps a sm
 the UI reads. Nothing here touches the network until `start()` is called."""
 from __future__ import annotations
 
+import errno
 import shutil
-import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -64,16 +64,6 @@ class ModelSource(Protocol):
     def folder(self) -> Path: ...
 
 
-def bundle_models_dir() -> Path | None:
-    """The `models` folder inside the app, for a build that ships its speech model. None for a
-    normal build and when running from source."""
-    root = getattr(sys, "_MEIPASS", None)
-    if not root:
-        return None
-    path = Path(root) / "models"
-    return path if path.is_dir() else None
-
-
 class GgmlSource:
     def __init__(self, name: str, directory: Path, *, opener=None, free_bytes=None) -> None:
         self.name, self.directory = name, directory
@@ -88,8 +78,8 @@ class GgmlSource:
         return ggml.model_present(self.name, self.directory)
 
     def bundled(self) -> bool:
-        base = bundle_models_dir()
-        return bool(base and (base / ggml.get_model(self.name).filename).is_file())
+        """The offline installer carries the model inside the app (see stt.models)."""
+        return ggml.bundled_model_path(self.name) is not None
 
     def fetch(self, report: Callable[[str, int, int], None]) -> None:
         def on_progress(p: ggml.Progress) -> None:
@@ -116,8 +106,8 @@ class HubSource:
         return whisper_cache_present(self.size, self.hub_dir)
 
     def bundled(self) -> bool:
-        base = bundle_models_dir()
-        return bool(base and (base / f"faster-whisper-{self.size}" / "model.bin").is_file())
+        # The offline installer ships only the whisper.cpp model, never a faster-whisper one.
+        return False
 
     def fetch(self, report: Callable[[str, int, int], None]) -> None:
         import huggingface_hub
@@ -152,7 +142,10 @@ class HubSource:
 def source_for(cfg: Config) -> ModelSource | None:
     """The model this config needs on disk, or None when nothing local is needed (a remote
     server without a local fallback)."""
-    backend = cfg.stt.backend
+    from ..factories import resolve_backend
+
+    # "auto" is whisper.cpp on Apple Silicon and faster-whisper elsewhere (see factories).
+    backend, _why_not = resolve_backend(cfg)
     if backend == "whispercpp":
         return GgmlSource(cfg.stt.whispercpp_model, ggml.models_dir(cfg.stt.whispercpp_models_dir))
     if backend == "whisper" or (backend == "remote" and cfg.stt.remote_fallback):
@@ -160,10 +153,14 @@ def source_for(cfg: Config) -> ModelSource | None:
     return None
 
 
-def friendly_download_error(exc: BaseException, source: ModelSource) -> str:
+LOW_DISK_BYTES = 50_000_000
+
+
+def friendly_download_error(exc: BaseException, source: ModelSource, disk_full: bool = False) -> str:
     text = str(exc)
     low = text.lower()
-    if "not enough disk space" in low:
+    if disk_full or "not enough disk space" in low or getattr(exc, "errno", None) == errno.ENOSPC \
+            or "no space left" in low:
         return (f"There is not enough free space for the speech model ({format_bytes(source.size_bytes)}). "
                 f"Free some space, then press Try again.")
     if isinstance(exc, PermissionError) or "permission" in low:
@@ -269,6 +266,14 @@ class ModelDownload:
     def cancel(self) -> None:
         self._cancel.set()
 
+    def _disk_is_full(self) -> bool:
+        """ensure_model hides the cause of a failed write, so a disk that is nearly full after a
+        failure is taken to be the cause."""
+        try:
+            return self._free(self.source.folder()) < LOW_DISK_BYTES
+        except OSError:
+            return False
+
     def _report(self, phase: str, done: int, total: int) -> None:
         if phase != "done" and self._cancel.is_set():
             raise DownloadCancelled()
@@ -283,7 +288,8 @@ class ModelDownload:
             if self._cancel.is_set() or isinstance(exc, DownloadCancelled):
                 self._set(state=CANCELLED)
             else:
-                self._set(state=FAILED, error=friendly_download_error(exc, self.source))
+                self._set(state=FAILED, error=friendly_download_error(exc, self.source,
+                                                                      disk_full=self._disk_is_full()))
             return
         if self.source.present() or self.source.bundled():
             self._set(state=DONE, done=self.source.size_bytes, total=self.source.size_bytes)

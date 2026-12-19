@@ -261,9 +261,9 @@ def test_check_setup_passes_the_last_problem_on():
     c, shell, engine, state, _ = make(granted(), check_runner=lambda cfg, last: [])
     seen = []
     c._check_runner = lambda cfg, last: seen.append(last) or []
-    state.fail("RuntimeError: boom", engine_stopped=True)
+    state.fail(RuntimeError("what she said"), engine_stopped=True)
     c.check_setup()
-    assert seen and "boom" in seen[0]
+    assert seen == ["Something went wrong (RuntimeError)"]
 
 
 def test_a_failing_check_is_a_plain_line():
@@ -293,3 +293,39 @@ def test_the_real_engine_class_satisfies_the_controller():
                           load_cfg=lambda: Config(), run_async=run_now, guide_seen=lambda: True,
                           model_source=fake_model())
     assert isinstance(c.engine, Engine) and not c.engine.running
+
+
+# ---- review fixes ------------------------------------------------------------------------------
+
+def test_quit_stops_the_engine_on_a_worker_and_quits_through_on_main():
+    jobs, order = [], []
+    c, shell, engine, *_ = make(granted())
+    c._run_async = jobs.append
+    engine.stop = lambda: order.append("stop")
+    shell.on_main = lambda fn: order.append("main") or fn()
+    c.handle("quit")
+    assert order == [] and "quit" not in shell.events      # nothing blocks the caller
+    jobs[0]()
+    assert order == ["stop", "main"] and shell.events[-1] == "quit"
+
+
+def test_try_again_while_the_old_run_is_still_closing_says_so():
+    c, shell, engine, state, _ = make(granted())
+    engine.start = lambda: False
+    c.handle("retry")
+    assert shell.events[-1][0] == "alert" and "shutting down" in shell.events[-1][2]
+
+
+def test_a_tier_switch_does_not_reread_a_file_that_has_a_typo_elsewhere():
+    c, shell, engine, state, _ = make(granted())
+    c.handle("tier:power")
+    assert state.snapshot().error is None
+    assert c.cfg.refine.backend == "ollama" and engine.applied == ["ollama"]
+
+
+def test_test_microphone_while_listening_does_not_open_a_second_stream():
+    mic = []
+    c, shell, engine, state, _ = make(granted(), mic_tester=lambda: mic.append(1) or "x")
+    state.ready()
+    c.test_microphone()
+    assert mic == [] and "already listening" in shell.events[-1][1]

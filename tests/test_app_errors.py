@@ -28,15 +28,20 @@ def test_each_problem_gets_its_kind(problem, kind):
                                   errors.MODEL_MISSING, errors.OUT_OF_MEMORY, errors.BAD_CONFIG,
                                   errors.OTHER])
 def test_the_words_are_short_plain_and_free_of_dashes_and_tracebacks(kind):
-    err = errors.make_error(kind, "Traceback (most recent call last): boom")
+    err = errors.make_error(kind, "Traceback")
     for text in (err.title, err.help, err.action_label):
         assert text and "Traceback" not in text and "\N{EM DASH}" not in text
         assert "terminal" not in text.lower()
     assert len(err.title) < 60
-    assert err.detail.startswith("Traceback")   # kept for Check setup only
+    assert err.detail == "Traceback"
 
 
-def test_the_detail_keeps_the_class_and_the_message_for_check_setup():
-    err = errors.friendly_error(MicStalled("nothing"))
-    assert err.detail == "MicStalled: nothing"
+def test_the_detail_is_only_the_exception_class_never_the_message():
+    err = errors.friendly_error(MicStalled("he said my card number is 1234"))
+    assert err.detail == "MicStalled"
+    assert errors.friendly_error("a transcript fragment").detail == ""
     assert "MicStalled" not in err.title + err.help
+
+
+def test_hotkey_help_says_to_relaunch_if_input_monitoring_stays_off():
+    assert "quit and reopen Sayso" in errors.make_error(errors.HOTKEY_PERMISSION).help

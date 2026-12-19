@@ -36,6 +36,7 @@ def test_any_argument_still_goes_to_the_cli():
 
 
 def fake_ui(monkeypatch, **attrs):
+    attrs.setdefault("window_server_available", lambda: True)
     mod = types.ModuleType("sayso.app.ui")
     for k, v in attrs.items():
         setattr(mod, k, v)
@@ -58,6 +59,13 @@ def test_selftest_ui_passes_when_the_build_check_finds_nothing(monkeypatch, caps
     fake_ui(monkeypatch, build_for_selftest=lambda: [])
     assert cli.main(["selftest", "--ui"]) == 0
     assert "selftest ui ok" in capsys.readouterr().out
+
+
+def test_selftest_ui_skips_cleanly_without_a_window_server(monkeypatch, capsys):
+    fake_ui(monkeypatch, window_server_available=lambda: False,
+            build_for_selftest=lambda: pytest.fail("built windows with no window server"))
+    assert cli.main(["selftest", "--ui"]) == 0
+    assert "skipped: no window server" in capsys.readouterr().out
 
 
 def test_selftest_ui_names_every_problem_and_fails(monkeypatch, capsys):

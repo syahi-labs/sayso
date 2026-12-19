@@ -50,7 +50,8 @@ def test_a_startup_failure_is_an_error_and_stops_the_engine():
     snap = st.snapshot()
     assert snap.icon == ICON_ERROR and snap.phase == "stopped"
     assert snap.status_line == err.title
-    assert "RuntimeError: boom" in snap.last_problem
+    assert snap.last_problem == "Something went wrong (RuntimeError)"
+    assert "boom" not in snap.last_problem
 
 
 def test_a_failed_dictation_leaves_a_ready_engine_ready_but_shows_the_error():

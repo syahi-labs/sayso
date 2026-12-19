@@ -634,8 +634,11 @@ def _selftest_ui() -> int:
     if sys.platform != "darwin":
         print("selftest ui skipped: the menu bar app is macOS only")
         return 0
-    from .app.ui import build_for_selftest
+    from .app.ui import build_for_selftest, window_server_available
 
+    if not window_server_available():
+        print("selftest ui skipped: no window server in this session")
+        return 0
     problems = build_for_selftest()
     if problems:
         print("selftest ui FAILED: " + "; ".join(problems), file=sys.stderr)

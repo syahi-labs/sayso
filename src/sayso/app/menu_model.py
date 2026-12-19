@@ -44,7 +44,9 @@ def separator() -> MenuItem:
 
 
 def speech_model_line(cfg: Config) -> str:
-    backend = cfg.stt.backend
+    from ..factories import resolve_backend
+
+    backend, _why_not = resolve_backend(cfg)
     if backend == "whispercpp":
         return f"Speech model: whisper.cpp {cfg.stt.whispercpp_model}"
     if backend == "remote":

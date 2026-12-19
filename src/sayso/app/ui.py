@@ -9,7 +9,7 @@ Rules it keeps:
   nobody at the keyboard and no permission prompt."""
 from __future__ import annotations
 
-import math
+import signal
 import sys
 import webbrowser
 from pathlib import Path
@@ -21,7 +21,7 @@ from AppKit import (NSAlert, NSApplication, NSApplicationActivationPolicyAccesso
                     NSMakeRect, NSMenu, NSMenuItem, NSProgressIndicator, NSScrollView, NSStackView,
                     NSStatusBar, NSTextField, NSTextView, NSTimer, NSVariableStatusItemLength, NSWindow,
                     NSWindowStyleMaskClosable, NSWindowStyleMaskTitled, NSWorkspace)
-from Foundation import NSObject, NSURL
+from Foundation import NSObject, NSRunLoop, NSRunLoopCommonModes, NSURL
 from PyObjCTools import AppHelper
 
 from . import guide as guide_mod, icons, menu_model as mm, report
@@ -125,7 +125,10 @@ def _window(title: str, width: float = WINDOW_WIDTH, height: float = 400.0) -> "
 
 def _fit(window: "NSWindow", stack: "NSStackView") -> None:
     size = stack.fittingSize()
-    window.setContentSize_((max(size.width, WINDOW_WIDTH), size.height))
+    target = (max(size.width, WINDOW_WIDTH), size.height)
+    current = window.contentView().frame().size
+    if abs(current.width - target[0]) > 0.5 or abs(current.height - target[1]) > 0.5:
+        window.setContentSize_(target)
 
 
 def _bring_front(window: "NSWindow") -> None:
@@ -207,7 +210,8 @@ class GuideWindow:
             w["main"].setTitle_(row.button or "Continue")
             w["main"].setHidden_(not row.button or row.status != "todo")
             permission = row.step in (guide_mod.MICROPHONE, guide_mod.ACCESSIBILITY, guide_mod.INPUT_MONITORING)
-            w["link"].setHidden_(not (permission and row.status == "todo"))
+            w["link"].setHidden_(not (permission and row.status == "todo")
+                                 or row.button == "Open System Settings")
             w["cancel"].setHidden_(not downloading)
             show_bar = row.progress is not None and row.progress.state in ("downloading", "verifying")
             w["bar"].setHidden_(not show_bar)
@@ -237,12 +241,15 @@ class ReportWindow:
         scroll.heightAnchor().constraintEqualToConstant_(260).setActive_(True)
         self.mic = _label("The microphone is only opened when you press the button.", secondary=True)
         buttons = []
+        self.mic_button = None
         for title, fn in (("Test microphone", controller.test_microphone),
                           ("Check again", controller.check_setup),
                           ("Setup guide", lambda: controller.handle(mm.ACT_GUIDE))):
             target = _Action.alloc().initWithFn_(lambda _s, fn=fn: fn())
             self._keep.append(target)
             buttons.append(NSButton.buttonWithTitle_target_action_(title, target, "fire:"))
+            if title == "Test microphone":
+                self.mic_button = buttons[-1]
         stack = _stack([_label("Check setup", bold=True, size=18), scroll, self.mic,
                         _stack(buttons, vertical=False, spacing=8)], spacing=12)
         stack.setEdgeInsets_((20, 20, 20, 20))
@@ -260,6 +267,12 @@ class ReportWindow:
         self.mic.setStringValue_("Listening for half a second..." if text is None else text)
 
     def show(self) -> None:
+        # While Sayso is listening it holds the microphone, so the test is off and says why.
+        listening = self.controller.state.snapshot().phase == "ready"
+        self.mic_button.setEnabled_(not listening)
+        if listening:
+            self.set_mic("Sayso is already listening, so the microphone is in use. To test it, "
+                         "hold the dictation key and say something.")
         _bring_front(self.window)
 
 
@@ -401,8 +414,12 @@ def run_app() -> int:
     shell.install_status_item()
     controller.launch()
     shell.update_icon()
-    NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+    # Added to the common modes, or the icon freezes while a menu is open.
+    timer = NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(
         TICK_SECONDS, shell.delegate, "tick:", None, True)
+    NSRunLoop.currentRunLoop().addTimer_forMode_(timer, NSRunLoopCommonModes)
+    # Ctrl+C when started from a terminal. The handler runs on the main thread, between ticks.
+    signal.signal(signal.SIGINT, lambda *_: controller.quit())
     app.run()
     return 0
 
@@ -421,6 +438,14 @@ class _QuietShell:
     def alert(self, title, text): ...
     def open_folder(self, path): ...
     def quit(self): ...
+
+
+def window_server_available() -> bool:
+    """False in a session with no window server (an SSH login, some CI), where creating AppKit
+    windows would abort the process."""
+    from Quartz import CGSessionCopyCurrentDictionary
+
+    return CGSessionCopyCurrentDictionary() is not None
 
 
 def build_for_selftest() -> list[str]:
