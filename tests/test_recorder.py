@@ -17,7 +17,7 @@ class FakeStream:
         # `callback` is the recorder's bound `_callback` method; reach through it to
         # the recorder's own lock so stop()/close() can prove they never run while
         # it is held (the deadlock this task exists to prevent).
-        self._lock = callback.__self__._lock
+        self._lock = callback.recorder._lock
         self.autofeed = autofeed
         self.started = False
         self.closed = False
@@ -675,3 +675,149 @@ def test_a_reopen_on_a_dead_new_device_raises_mic_stalled_and_recovers_later():
     with pytest.raises(MicStalled):
         r.start()
     assert len(streams) == streams_before + 1
+
+
+# ---- a stream we let go of must not speak for the new one --------------------------------------
+
+class SlowStopStream(FakeStream):
+    """Its stop() hangs until released, the way Pa_StopStream on a vanished device can."""
+
+    def __init__(self, callback, gate, autofeed=IDLE_BLOCK):
+        super().__init__(callback, autofeed=autofeed)
+        self.gate = gate
+
+    def stop(self):
+        self.gate.wait(5)
+        super().stop()
+
+
+def slow_first_factory(streams, gate, new_autofeed):
+    def factory(sample_rate, callback):
+        s = (SlowStopStream(callback, gate) if not streams
+             else FakeStream(callback, autofeed=new_autofeed))
+        streams.append(s)
+        return s
+    return factory
+
+
+def test_an_old_stream_still_closing_cannot_speak_for_the_new_one(monkeypatch, capsys):
+    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.05)
+    streams, refreshes, dev, gate = [], [], Device(41), threading.Event()
+    r = Recorder(16000, 10, stall_seconds=5.0, device_probe=lambda: dev.id,
+                 refresh_devices=lambda: refreshes.append(1),
+                 stream_factory=slow_first_factory(streams, gate, new_autofeed=0))
+    r.open()
+    dev.id = 77
+    r.start()                          # old stop() outlives the join; new stream has no frames
+    assert refreshes == []             # the join timed out, so no re-enumeration under it
+    assert "old stream still closing" in capsys.readouterr().err
+    streams[0].feed(1600, value=0.9)   # the old stream keeps talking
+    assert r.wait_ready(0.0) is False
+    streams[1].feed(320, value=0.1)
+    assert r.wait_ready(0.0) is True
+    audio = r.stop()
+    assert audio.shape == (320,) and float(audio.max()) == pytest.approx(0.1)
+    gate.set()
+
+
+def test_a_dead_new_stream_still_stalls_while_the_old_one_keeps_feeding(monkeypatch):
+    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.05)
+    streams, dev, gate = [], Device(41), threading.Event()
+    r = Recorder(16000, 10, stall_seconds=0.2, device_probe=lambda: dev.id,
+                 refresh_devices=lambda: None,
+                 stream_factory=slow_first_factory(streams, gate, new_autofeed=0))
+    r.open()
+    dev.id = 77
+    stop = threading.Event()
+
+    def chatter():
+        while not stop.is_set():
+            streams[0].feed(160, value=0.9)
+            time.sleep(0.005)
+
+    t = threading.Thread(target=chatter, daemon=True)
+    t.start()
+    try:
+        with pytest.raises(MicStalled):
+            r.start()
+    finally:
+        stop.set()
+        t.join(2)
+        gate.set()
+    assert r.stalled
+
+
+def test_the_refresh_waits_for_a_stalled_opens_release_too(monkeypatch):
+    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.05)
+    refreshes, gate, streams = [], threading.Event(), []
+    made = []
+
+    def factory(sample_rate, callback):
+        s = SlowStopStream(callback, gate, autofeed=0) if not made else FakeStream(callback)
+        made.append(s)
+        streams.append(s)
+        return s
+
+    r = Recorder(16000, 10, stall_seconds=0.05, stream_factory=factory,
+                 device_probe=lambda: 1, refresh_devices=lambda: refreshes.append(1))
+    with pytest.raises(MicStalled):
+        r.open()                       # its stuck release is still running in the background
+    r.open()                           # healthy stream now
+    r.mark_stale()
+    r.start()
+    assert refreshes == []             # the first release is alive, so no refresh
+    gate.set()
+
+
+def test_a_failing_refresh_is_reported_once_and_the_reopen_still_happens(capsys):
+    streams, dev = [], Device(41)
+
+    def boom():
+        raise RuntimeError("PortAudio")
+
+    r = Recorder(16000, 10, stream_factory=make_factory(streams), device_probe=lambda: dev.id,
+                 refresh_devices=boom)
+    r.open()
+    dev.id = 77
+    r.start()
+    assert len(streams) == 2
+    assert "could not refresh the device list (RuntimeError)" in capsys.readouterr().err
+
+
+def test_a_stream_whose_active_property_raises_is_treated_as_dead():
+    class Exploding(FakeStream):
+        @property
+        def active(self):
+            raise RuntimeError("PortAudio not initialized")
+
+    streams = []
+
+    def factory(sample_rate, callback):
+        s = Exploding(callback) if not streams else FakeStream(callback)
+        streams.append(s)
+        return s
+
+    r = Recorder(16000, 10, stream_factory=factory, device_probe=lambda: 1,
+                 refresh_devices=lambda: None)
+    r.open()
+    r.start()
+    assert len(streams) == 2
+
+
+def test_a_probe_that_failed_at_open_adopts_the_first_answer_as_the_baseline():
+    streams, answers = [], [None, 41, 77]
+
+    def probe():
+        v = answers.pop(0) if answers else 77
+        if v is None:
+            raise OSError("CoreAudio busy")
+        return v
+
+    r = Recorder(16000, 10, stream_factory=make_factory(streams), device_probe=probe,
+                 refresh_devices=lambda: None)
+    r.open()                           # probe failed here: baseline unknown
+    r.start()                          # probe says 41: adopted, no reopen
+    r.stop()
+    assert len(streams) == 1
+    r.start()                          # probe says 77: a real change
+    assert len(streams) == 2

@@ -26,6 +26,7 @@ CoreAudio which device is the default now and reopens on the new one if it chang
 a USB mic), and also reopens a stream marked stale or no longer active. No app restart."""
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from typing import Callable
@@ -77,11 +78,21 @@ def _default_input_device() -> object | None:
 
 def _refresh_portaudio_devices() -> None:
     """Make PortAudio re-enumerate devices so a new default is visible. Only valid while no
-    stream is open, which is the only time the recorder calls it."""
+    stream is open, which is the only time the recorder calls it. Re-initialises even when the
+    teardown raised, so PortAudio is never left terminated."""
     import sounddevice as sd
 
-    sd._terminate()
-    sd._initialize()
+    try:
+        sd._terminate()
+    finally:
+        sd._initialize()
+
+
+def _note(message: str) -> None:
+    try:
+        print(f"recorder: {message}", file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001 - a closed stderr must never break a dictation
+        pass
 
 
 class Recorder:
@@ -128,6 +139,11 @@ class Recorder:
         self._refresh_devices = refresh_devices or _refresh_portaudio_devices
         self._open_device: object | None = None
         self._stale = False
+        # Names the stream that currently owns the callback. Every stream gets its own closure
+        # carrying its token, so a block from a stream we have let go of (its stop() may outlive
+        # us) is dropped before it can touch the flowing flag, the lock or the buffers.
+        self._token: object | None = None
+        self._releasers: list[threading.Thread] = []
 
     @property
     def is_open(self) -> bool:
@@ -149,6 +165,15 @@ class Recorder:
         long the stream stayed open, which is the whole reason this exists."""
         started = self._started_at
         return 0.0 if started is None else self._clock() - started
+
+    def _callback_for(self, token: object):
+        def callback(indata, frames, time_info, status) -> None:
+            if token is not self._token:
+                return  # a stream we no longer own: not proof of life, not audio
+            self._callback(indata, frames, time_info, status)
+
+        callback.recorder = self  # type: ignore[attr-defined]
+        return callback
 
     def _callback(self, indata, frames, time_info, status) -> None:
         # A few attribute reads before anything else: between dictations the stream keeps
@@ -202,7 +227,8 @@ class Recorder:
             self.stalled = False
             self._stale = False
             self._open_device = self._probe_device()
-            self._stream = stream = self._factory(self.sample_rate, self._callback)
+            self._token = token = object()
+            self._stream = stream = self._factory(self.sample_rate, self._callback_for(token))
         try:
             stream.start()
         except Exception:
@@ -212,6 +238,7 @@ class Recorder:
             with self._lock:
                 if self._stream is stream:
                     self._stream = None
+                    self._token = None
             try:
                 stream.close()
             except Exception:  # noqa: BLE001 - a stream that never started may refuse to close
@@ -223,8 +250,7 @@ class Recorder:
             # blocks, and open() runs on the main thread, at start-up, where Ctrl+C is not
             # delivered. Detach the dead stream under the lock and let a daemon finish it, so
             # a missing Microphone grant cannot hand the user an unkillable process.
-            threading.Thread(target=self._finish, args=(self._detach(),),
-                             name="recorder-release", daemon=True).start()
+            self._release_async(self._detach())
             raise MicStalled(MIC_STALL_HINT.format(seconds=self.stall_seconds))
 
     def _probe_device(self) -> object | None:
@@ -236,31 +262,50 @@ class Recorder:
     def mark_stale(self) -> None:
         """Say the open stream is not delivering (a dead press, a device that went away).
 
-        The next start() closes it and opens a fresh one on the current default device."""
+        The next start() closes it and opens a fresh one on the current default device. Best
+        effort and lock-free: a flag write racing a reopen can at worst cost one extra reopen."""
         self._stale = True
 
     def _needs_reopen(self) -> bool:
         stream = self._stream
         if stream is None:
             return False
-        if self._stale or getattr(stream, "active", True) is False:
+        if self._stale:
+            return True
+        try:
+            if getattr(stream, "active", True) is False:
+                return True
+        except Exception:  # noqa: BLE001 - a stream that cannot say whether it is alive is not
             return True
         now = self._probe_device()
-        return now is not None and self._open_device is not None and now != self._open_device
+        if now is None:
+            return False
+        if self._open_device is None:
+            self._open_device = now  # the open-time probe failed: this is the baseline now
+            return False
+        return now != self._open_device
+
+    def _release_async(self, stream) -> threading.Thread:
+        """End a stream on a daemon thread, remembering the thread so a device refresh can wait
+        for every release in flight (a stalled open's included) before it re-enumerates."""
+        thread = threading.Thread(target=self._finish, args=(stream,),
+                                  name="recorder-release", daemon=True)
+        self._releasers = [t for t in self._releasers if t.is_alive()] + [thread]
+        thread.start()
+        return thread
 
     def _reopen_if_needed(self) -> None:
         if not self._needs_reopen():
             return
-        stream = self._detach()
-        releaser = threading.Thread(target=self._finish, args=(stream,),
-                                    name="recorder-release", daemon=True)
-        releaser.start()
-        releaser.join(RELEASE_JOIN_SECONDS)
-        if not releaser.is_alive():  # re-enumerating under a still-open stream is not safe
+        self._release_async(self._detach()).join(RELEASE_JOIN_SECONDS)
+        if any(t.is_alive() for t in self._releasers):
+            # Re-enumerating under a stream that is still open is not safe.
+            _note("old stream still closing, keeping the previous device list")
+        else:
             try:
                 self._refresh_devices()
-            except Exception:  # noqa: BLE001 - the old device list is better than no recording
-                pass
+            except Exception as e:  # noqa: BLE001 - the old device list beats no recording
+                _note(f"could not refresh the device list ({type(e).__name__})")
         self.open()
 
     def start(self) -> None:
@@ -307,6 +352,7 @@ class Recorder:
         """Give up ownership of the stream under the lock, and hand it to the caller to end."""
         with self._lock:
             stream, self._stream = self._stream, None
+            self._token = None  # from here on, blocks from that stream are strangers
             self._armed = False
             self._started_at = None
         return stream

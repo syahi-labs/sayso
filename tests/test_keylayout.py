@@ -73,11 +73,68 @@ def test_importing_the_module_loads_no_frameworks():
                         for alias in node.names}  # it is imported, just not at module level
 
 
-def test_carbon_asks_the_ascii_capable_layout_first():
-    """Cmd shortcuts follow the ASCII-capable layout, so under Hindi INSCRIPT the question is
-    where `v` is on that one, not on the Devanagari layout that has no `v` at all."""
-    assert keylayout.SOURCE_GETTERS[0] == "TISCopyCurrentASCIICapableKeyboardLayoutInputSource"
-    assert keylayout.SOURCE_GETTERS[1] == "TISCopyCurrentKeyboardLayoutInputSource"
+class FakeCarbon:
+    """Two getters and a layout-data property, with a log of what was called."""
+
+    def __init__(self, sources, data):
+        self.sources, self.data, self.calls = dict(sources), dict(data), []
+
+    def __getattr__(self, name):
+        if name in keylayout.SOURCE_GETTERS:
+            def getter():
+                self.calls.append(name)
+                return self.sources.get(name, 0)
+            return getter
+        raise AttributeError(name)
+
+    def TISGetInputSourceProperty(self, source, key):  # noqa: N802 - Carbon's name
+        return self.data.get(source, 0)
+
+
+class FakeCF:
+    def __init__(self):
+        self.released = []
+
+    def CFRelease(self, ref):  # noqa: N802 - CoreFoundation's name
+        self.released.append(ref)
+
+
+ASCII, CURRENT = keylayout.SOURCE_GETTERS
+
+
+def test_the_ascii_capable_layout_is_asked_first():
+    assert (ASCII, CURRENT) == ("TISCopyCurrentASCIICapableKeyboardLayoutInputSource",
+                                "TISCopyCurrentKeyboardLayoutInputSource")
+
+
+def test_a_first_getter_that_answers_means_the_second_is_never_called():
+    carbon, cf = FakeCarbon({ASCII: 11, CURRENT: 22}, {11: 111, 22: 222}), FakeCF()
+    assert keylayout._pick_source(carbon, cf, keylayout.SOURCE_GETTERS, "k") == (11, 111)
+    assert carbon.calls == [ASCII]
+    assert cf.released == []
+
+
+def test_a_first_getter_returning_null_falls_through_to_the_second():
+    carbon, cf = FakeCarbon({CURRENT: 22}, {22: 222}), FakeCF()
+    assert keylayout._pick_source(carbon, cf, keylayout.SOURCE_GETTERS, "k") == (22, 222)
+    assert carbon.calls == [ASCII, CURRENT]
+
+
+def test_a_source_without_layout_data_is_released_and_the_next_one_tried():
+    carbon, cf = FakeCarbon({ASCII: 11, CURRENT: 22}, {22: 222}), FakeCF()
+    assert keylayout._pick_source(carbon, cf, keylayout.SOURCE_GETTERS, "k") == (22, 222)
+    assert cf.released == [11]
+
+
+def test_when_no_source_has_data_the_first_is_returned_bare_for_the_warning():
+    carbon, cf = FakeCarbon({ASCII: 11, CURRENT: 22}, {}), FakeCF()
+    assert keylayout._pick_source(carbon, cf, keylayout.SOURCE_GETTERS, "k") == (11, None)
+    assert cf.released == [22]
+
+
+def test_no_source_at_all_is_none():
+    assert keylayout._pick_source(FakeCarbon({}, {}), FakeCF(), keylayout.SOURCE_GETTERS,
+                                  "k") == (None, None)
 
 
 def test_the_answer_follows_the_input_source_between_calls(capsys):

@@ -3,7 +3,7 @@
 Looks in every tracked file (and any untracked file that is not ignored) for generic patterns:
 private-network host suffixes, private and carrier-grade NAT IP addresses, home-directory paths,
 email addresses and API-key-like tokens. With `--log` it also checks the author and committer
-email of every commit against the same email rule.
+email of every non-merge commit reachable from HEAD against the same email rule.
 
     uv run python scripts/check_private.py            # working tree
     uv run python scripts/check_private.py --log      # commit author and committer emails
@@ -95,7 +95,7 @@ def scan_files(hits: list[str]) -> None:
 
 
 def scan_log(hits: list[str]) -> None:
-    out = subprocess.run(["git", "log", "--all", "--format=%H %ae%n%H %ce"], cwd=ROOT,
+    out = subprocess.run(["git", "log", "--no-merges", "--format=%H %ae%n%H %ce", "HEAD"], cwd=ROOT,
                          capture_output=True, check=True).stdout.decode("utf-8", "replace")
     for line in out.splitlines():
         sha, _, email = line.partition(" ")

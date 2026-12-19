@@ -1388,3 +1388,15 @@ def test_a_healthy_press_does_not_mark_the_recorder_stale():
     s.start_recording()
     s.stop_recording()
     assert getattr(p["recorder"], "stale_marks", 0) == 0
+
+
+def test_a_release_time_silent_stop_also_marks_the_recorder_stale():
+    """The mic delivered a first block, then died: the release path reports the grant hint and
+    must still arrange a reopen."""
+    rec = StalledRecorder(elapsed_seconds=0.8, seconds_recorded=0)
+    rec.stale_marks = 0
+    s, p = build(recorder=rec)
+    s.start_recording()
+    s.stop_recording()
+    assert p["history"].records[0]["status"] == "error"
+    assert rec.stale_marks == 1

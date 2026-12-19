@@ -5,10 +5,12 @@ kVK_ANSI_V (9) is right for every layout that descends from the ANSI keyboard, w
 nearly all of them, but it is an assumption, not a fact: Dvorak, AZERTY and friends put `v`
 on a different physical key, and there Cmd+9-the-keycode is not Cmd+V at all.
 
-So ask the system. Carbon's ASCII-capable layout source (what macOS itself uses to match Cmd shortcuts, so Hindi
-INSCRIPT resolves to the Latin layout behind it) is asked first, then the plain current layout, and `UCKeyTranslate` maps a keycode to the
-character it produces. Scan the keycodes, keep the one that yields `v`, and fall back to 9
-with a single stderr warning if any of that fails.
+So ask the system. Carbon's ASCII-capable layout source is asked first (macOS itself matches Cmd
+shortcuts against it, so Hindi INSCRIPT resolves to the Latin layout behind it), then the plain
+current layout; the first one with layout data wins. `UCKeyTranslate` maps a keycode to the
+character it produces. Scan the keycodes, keep the one that yields `v` (the Command-modified
+answer first, because that is what Cmd+V will actually send), and fall back to 9 with a single
+stderr warning if any of that fails.
 
 The ctypes setup lives inside the default lookup, so importing this module costs nothing and
 works on a machine with no Carbon framework at all (Linux CI, a test run).
@@ -82,6 +84,30 @@ def fallback_resolution(source_name: str) -> KeycodeResolution:
     return KeycodeResolution(source_name, KVK_ANSI_V, True)
 
 
+def _pick_source(carbon, cf, getters, layout_data_key):
+    """Walk `getters` and return `(source, layout_data)` for the first source that has layout data.
+
+    A source with no `kTISPropertyUnicodeKeyLayoutData` (an IME keeps none) is released and the
+    next getter tried. If none has data, the first non-null source comes back with `None` data so
+    the caller can still name it in the warning. Later getters are never called once one answers.
+    The caller releases whichever source it gets back."""
+    fallback = None
+    for getter in getters:
+        source = getattr(carbon, getter)()
+        if not source:
+            continue
+        data = carbon.TISGetInputSourceProperty(source, layout_data_key)
+        if data:
+            if fallback is not None:
+                cf.CFRelease(fallback)
+            return source, data
+        if fallback is None:
+            fallback = source
+        else:
+            cf.CFRelease(source)
+    return fallback, None
+
+
 def _carbon_lookup() -> tuple[str, int | None]:
     """Ask Carbon for the active keyboard layout's name and its `v` keycode.
 
@@ -119,11 +145,7 @@ def _carbon_lookup() -> tuple[str, int | None]:
     layout_data_key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyUnicodeKeyLayoutData")
     name_key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyLocalizedName")
 
-    source = None
-    for getter in SOURCE_GETTERS:
-        source = getattr(carbon, getter)()
-        if source:
-            break
+    source, data = _pick_source(carbon, cf, SOURCE_GETTERS, layout_data_key)
     if not source:
         return "unknown", None
     try:
@@ -134,11 +156,10 @@ def _carbon_lookup() -> tuple[str, int | None]:
             name = buf.value.decode("utf-8", errors="replace")
         name = name or "unknown"
 
-        data = carbon.TISGetInputSourceProperty(source, layout_data_key)
         if not data:
-            # Some input sources (a Japanese or Devanagari IME) keep no layout data of their
-            # own. TISCopyCurrentKeyboardLayout... should already have handed us the parent
-            # layout, so this is rare, but null is null: say so and let the caller fall back.
+            # Neither the ASCII-capable layout nor the current one carried layout data
+            # (_pick_source already tried both), so there is nothing to translate: say so and
+            # let the caller fall back.
             return name, None
         layout = cf.CFDataGetBytePtr(data)
         if not layout:
