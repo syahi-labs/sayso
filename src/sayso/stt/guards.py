@@ -336,8 +336,8 @@ def voiced_seconds(audio16: np.ndarray) -> float:
 def has_voice(audio16: np.ndarray) -> bool:
     """True when at least VOICE_MIN_FRAMES 30 ms frames with rms at or over VOICE_RMS (0.005)
     fall inside any VOICE_WINDOW_FRAMES consecutive frames (150 ms). Unlike `voiced_seconds`, an
-    isolated click (one frame, or two when it straddles a frame boundary), however many far apart, does not
-    count. Two clicks within 150 ms that light three frames together do."""
+    isolated click (one frame, or two when it straddles a frame boundary), however many far
+    apart, does not count. Two clicks within 150 ms that light three frames together do."""
     frame = int(VOICED_FRAME_S * WHISPER_SR)
     n = len(audio16) // frame
     if n < VOICE_MIN_FRAMES:
