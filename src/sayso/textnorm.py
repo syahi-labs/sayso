@@ -102,7 +102,11 @@ def fix_sentence_enders(text: str) -> str:
             sentence_start = i + 1
         elif char == ".":
             is_boundary = i + 1 == n or text[i + 1].isspace()
-            if is_boundary and not _is_abbreviation_dot(text, i):
+            # A dot that is part of a ".." run is an ellipsis, never a full stop to swap: the
+            # swap would leave "मैं..।". It still closes the sentence for the next one's start.
+            if is_boundary and i > 0 and text[i - 1] == ".":
+                sentence_start = i + 1
+            elif is_boundary and not _is_abbreviation_dot(text, i):
                 has_latin, has_devanagari = _last_letter_token_scripts(text[sentence_start:i])
                 if has_devanagari and not has_latin:
                     chars[i] = "।"

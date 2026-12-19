@@ -64,10 +64,10 @@ Sayso has two ways to turn speech into text.
 After speech becomes text, Sayso cleans it up. There are three tiers, picked with `refine.backend`.
 
 - **Basic (the default).** `refine.backend = "basic"`. Built in, rules only, no model, no download. It does four things, in this order, and nothing else:
-  1. Removes standalone filler sounds: um, umm, uh, uhh, er, erm, ah, hmm, mm, and the Hindi अं, अम्म, उम्म, हम्म, हं. Whole tokens only, with any comma stuck to them.
+  1. Removes standalone filler sounds: um, umm, uh, uhh, erm, hmm, ah, and the Hindi अं, अम्म, उम्म, हम्म. Whole tokens only, in lower case or Capitalised form, with any comma stuck to them. A sound that is also a word or abbreviation (mm, er, hm, हं) or sits next to a digit (`5 mm`) is kept; add such words yourself with `basic_fillers_extra`.
   2. Tidies spacing and punctuation: no space before `, . ? ! ।`, one space after, doubled marks collapsed, and the English word "i" written as "I".
   3. Capitalises the first letter of each sentence when it starts with a plain Latin word. Devanagari is never changed.
-  4. Adds a closing mark when there is none: `।` if the last sentence is mostly Devanagari, otherwise `.`. An existing `?` or `!` is kept.
+  4. Adds a closing mark when there is none: `।` if the last word is Devanagari, otherwise `.` (the same rule the final tidy-up applies). An existing `?`, `!` or `...` is kept, and text that ends in a code call like `run(x)` is left alone.
 
   Words that are only sometimes fillers (like, you know, matlab, toh, basically, so, na) are left alone, because telling the two uses apart needs a model. Basic cannot add, drop or reorder a word: it checks its own output against the input, and if the words differ in any way it pastes the input unchanged.
 - **Power.** `refine.backend = "ollama"`. If you run [Ollama](https://ollama.com), pick a model with `refine.model`. It has the same word checks. When it rejects a model reply, or the model times out, Sayso pastes the Basic clean-up of your words instead of the bare text. Set `refine.fallback = "raw"` to paste the bare text instead.
@@ -81,7 +81,9 @@ The settings for Basic, in `~/.config/sayso/config.toml`:
     basic_fillers_extra = ["arre", "ehh"]    # more filler tokens to remove
     basic_keep = ["ah"]                      # tokens to never remove, built in or extra
 
-Basic works on the clean-up mode only. The `hindi`, `english` and `formal` modes need a model and do nothing under Basic beyond the same four steps.
+Basic treats every mode as `clean`. The `hindi`, `english` and `formal` modes need a model, so under Basic they get the same four steps and no translation.
+
+Known limits of Basic: a brand typed in lower case (git, iphone) gets a capital at the start of a sentence, a lone "i" in code or a list is written "I", and a full stop after an abbreviation such as `a.m.` or `prof.` is read as part of it. When the Power tier yields to other GPU work, Basic cleans the text too (unless `refine.fallback = "raw"`).
 
 ## Custom vocabulary
 

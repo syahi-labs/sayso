@@ -300,6 +300,11 @@ class Session:
                 if self._closing:
                     rec["inject_skipped"] = "shutdown"
                     rec["injected"] = False
+                elif not final.strip():
+                    # Nothing left after clean-up (the whole dictation was fillers): there is
+                    # nothing to paste, and it is not an error, so no error cue either.
+                    rec["inject_skipped"] = "nothing_to_paste"
+                    rec["injected"] = False
                 else:
                     t = self.clock()
                     self.injector.inject(final)

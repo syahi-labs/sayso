@@ -104,11 +104,17 @@ def finalize(raw: str, cfg: RefineCfg, refiner,
         except Exception:  # noqa: BLE001 - a broken yield check must never block a dictation
             yielding, holding = False, []
         if yielding:
-            text, corrected = named(trimmed_raw)
+            # The model is not asked, but the Basic rules are cheap and need no GPU.
+            yield_text, yield_basic = trimmed_raw, False
+            if cfg.fallback == "basic":
+                basic = BasicRefiner.from_cfg(cfg).refine(trimmed_raw, cfg.mode)
+                yield_text, yield_basic = basic.text, not basic.used_fallback
+            text, corrected = named(yield_text)
             return Finalized(normalize(text), raw, SKIP_YIELD_GPU_BUSY, False, loop_reason,
                              0, backend, loop_trimmed=raw_loop_trimmed,
                              collapsed_implausible_rate=collapsed_rate,
-                             yield_holding=tuple(holding), names_corrected=corrected)
+                             yield_holding=tuple(holding), names_corrected=corrected,
+                             fallback_basic=yield_basic)
     t0 = clock()
     result = refiner.refine(trimmed_raw, cfg.mode)
     refine_ms = int((clock() - t0) * 1000)

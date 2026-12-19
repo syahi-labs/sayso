@@ -20,7 +20,7 @@ def ticking(step=0.05):
 
 def test_refiner_output_is_normalized_and_timed():
     ref = FakeRefiner(out="Hello there.")
-    fin = finalize("um hello there", RefineCfg(backend="ollama"), ref, clock=ticking())
+    fin = finalize("um hello there", RefineCfg(backend="ollama", fallback="raw"), ref, clock=ticking())
     assert isinstance(fin, Finalized)
     assert fin.text == "Hello there." and fin.raw == "um hello there"
     assert fin.used_fallback is False and fin.reason == "" and fin.skipped == ""
@@ -99,7 +99,7 @@ def test_refiners_own_reason_wins_over_a_raw_side_loop_but_loop_trimmed_still_sh
     some other reason happens to also be in play."""
     ref = FakeRefiner(fallback=True)  # FakeRefiner's fallback reason is "boom"
     raw = "start " + "loop loop loop loop loop loop " + "end so it stays long enough to refine"
-    fin = finalize(raw, RefineCfg(backend="ollama"), ref)
+    fin = finalize(raw, RefineCfg(backend="ollama", fallback="raw"), ref)
     assert fin.used_fallback is True
     assert fin.reason == "boom"
     assert fin.loop_trimmed is True
@@ -110,13 +110,13 @@ def test_finalized_raw_field_keeps_the_untouched_original_even_when_trimmed():
     can still see exactly what whisper produced, loop and all."""
     ref = FakeRefiner(out="fine")
     raw = "loop loop loop loop loop loop end"
-    fin = finalize(raw, RefineCfg(backend="ollama"), ref)
+    fin = finalize(raw, RefineCfg(backend="ollama", fallback="raw"), ref)
     assert fin.raw == raw
 
 
 def test_mode_travels_to_the_refiner():
     ref = FakeRefiner(out="x")
-    finalize("um one two three four five six seven eight nine ten", dataclasses.replace(RefineCfg(backend="ollama"), mode="formal"), ref)
+    finalize("um one two three four five six seven eight nine ten", dataclasses.replace(RefineCfg(backend="ollama", fallback="raw"), mode="formal"), ref)
     assert ref.modes == ["formal"]
 
 
@@ -125,7 +125,7 @@ def test_mode_travels_to_the_refiner():
 def test_a_yielding_refiner_skips_instantly_and_returns_normalized_raw_text():
     ref = YieldingRefiner(out="SHOULD NOT BE USED")
     raw = "  um hello there this is a perfectly ordinary long dictation  "
-    fin = finalize(raw, RefineCfg(backend="ollama"), ref, clock=ticking())
+    fin = finalize(raw, RefineCfg(backend="ollama", fallback="raw"), ref, clock=ticking())
     assert fin.skipped == SKIP_YIELD_GPU_BUSY
     assert fin.text == "um hello there this is a perfectly ordinary long dictation"
     assert fin.used_fallback is False and fin.reason == ""
@@ -137,7 +137,7 @@ def test_a_yielding_refiner_skips_instantly_and_returns_normalized_raw_text():
 def test_yield_skip_still_trims_a_repetition_loop_and_reports_the_reason():
     ref = YieldingRefiner()
     raw = "start " + "loop loop loop loop loop loop " + "end so it stays long enough to refine"
-    fin = finalize(raw, RefineCfg(backend="ollama"), ref)
+    fin = finalize(raw, RefineCfg(backend="ollama", fallback="raw"), ref)
     assert fin.skipped == SKIP_YIELD_GPU_BUSY
     assert fin.text == "start loop end so it stays long enough to refine"
     assert fin.reason == "repetition_loop"
@@ -154,7 +154,7 @@ def test_the_short_clean_skip_wins_over_the_yield_check_and_never_asks_it():
 
 def test_a_non_yielding_refiner_is_asked_and_then_refines_normally():
     ref = YieldingRefiner(yielding=False, out="Hello there.")
-    fin = finalize("um hello there client is asking about the budget again today", RefineCfg(backend="ollama"), ref)
+    fin = finalize("um hello there client is asking about the budget again today", RefineCfg(backend="ollama", fallback="raw"), ref)
     assert fin.skipped == ""
     assert fin.text == "Hello there."
     assert ref.yield_calls == 1
@@ -165,7 +165,7 @@ def test_a_refiner_with_no_should_yield_method_is_asked_as_before():
     check must be optional, not a hard requirement every refiner now has to implement."""
     ref = FakeRefiner(out="Hello there.")
     assert not hasattr(ref, "should_yield")
-    fin = finalize("um hello there client is asking about the budget again today", RefineCfg(backend="ollama"), ref)
+    fin = finalize("um hello there client is asking about the budget again today", RefineCfg(backend="ollama", fallback="raw"), ref)
     assert fin.skipped == "" and fin.text == "Hello there."
 
 
@@ -185,12 +185,12 @@ def test_a_broken_should_yield_falls_back_to_attempting_the_refine():
         def should_yield(self):
             raise RuntimeError("boom")
     ref = BrokenRefiner(out="Hello there.")
-    fin = finalize("um hello there client is asking about the budget again today", RefineCfg(backend="ollama"), ref)
+    fin = finalize("um hello there client is asking about the budget again today", RefineCfg(backend="ollama", fallback="raw"), ref)
     assert fin.skipped == "" and fin.text == "Hello there."
 
 
 def test_finalized_is_frozen():
-    fin = finalize("a b c d e f g h i j", RefineCfg(backend="ollama"), FakeRefiner(out="ok"))
+    fin = finalize("a b c d e f g h i j", RefineCfg(backend="ollama", fallback="raw"), FakeRefiner(out="ok"))
     try:
         fin.text = "changed"
     except dataclasses.FrozenInstanceError:
