@@ -119,6 +119,20 @@ def test_a_comma_between_a_filler_and_its_word_does_not_strand_the_bracket():
     assert clean("(um ,ok)") == "(Ok)."
 
 
+@pytest.mark.parametrize("raw,want", [
+    ("(um ,, ok)", ", (Ok)."),
+    ("(um, :) ok)", ":) (Ok)."),
+    ("(um ;) ok", ";) ok."),
+])
+def test_a_punctuation_only_token_after_a_filler_is_kept_as_is(raw, want):
+    assert clean(raw) == want
+
+
+def test_an_opener_crosses_a_newline_only_when_its_closer_comes_later():
+    assert clean("(um,\nok)") == "(Ok)."
+    assert clean("ok (um\nNew para here") == "Ok\nNew para here."
+
+
 def test_a_bracket_holding_only_a_filler_goes_with_it():
     assert clean("(um)") == ""
     assert B.refine("(um)", "clean").used_fallback is False

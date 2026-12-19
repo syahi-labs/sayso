@@ -185,7 +185,8 @@ class BasicRefiner:
 
     # -- step 1 ------------------------------------------------------------------------------
 
-    def _drop_fillers(self, line: str, removed: list[str], carry: list[str]) -> str:
+    def _drop_fillers(self, line: str, removed: list[str], carry: list[str],
+                      after: str = "") -> str:
         toks = line.split()
         kept: list[str] = []
         changed = False
@@ -195,9 +196,19 @@ class BasicRefiner:
             next_core = _core(toks[i + 1]) if i + 1 < len(toks) else ""
             near_digit = prev_core[-1:].isdigit() or next_core[:1].isdigit()
             if near_digit or not self.is_filler(_core(tok)):
-                if pending:
+                lead_off = tok.lstrip(",;:")
+                if pending and any(c.isalnum() for c in lead_off):
                     # "(um, ok)" keeps its bracket on "ok"; a comma that led "(um ,ok)" goes.
-                    tok = pending + tok.lstrip(",;:")
+                    # Only an opener whose closer still comes later is kept ("ok (um" + newline
+                    # + "New para" drops it). A bare ",," or ":)" token waits for a real word.
+                    later = " ".join([lead_off] + toks[i + 1:]) + "\n" + after
+                    keep_open = ""
+                    for ch in pending:
+                        pos = later.find(_CLOSER_OF[ch])
+                        if pos >= 0:
+                            keep_open += ch
+                            later = later[:pos] + later[pos + 1:]
+                    tok = keep_open + lead_off
                     pending = ""
                     changed = True
                 kept.append(tok)
@@ -284,8 +295,9 @@ class BasicRefiner:
         removed: list[str] = []
         lines = []
         carry = [""]  # an opener left by a filler at a line end is owed to the next line
-        for ln in text.split("\n"):
-            new = self._drop_fillers(ln, removed, carry)
+        src = text.split("\n")
+        for n, ln in enumerate(src):
+            new = self._drop_fillers(ln, removed, carry, "\n".join(src[n + 1:]))
             if ln.strip() and not new.strip():
                 continue  # a line that was only fillers leaves no blank line behind
             lines.append(new)
