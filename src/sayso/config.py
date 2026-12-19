@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from .refine.endpoint import DEFAULT_KEY_ENV, validate_base_url
 from .stt.models import DEFAULT_MODEL, MODEL_NAMES
 from .styles import validate_app_styles
 
@@ -164,7 +165,9 @@ class SttCfg:
 
 @dataclass(frozen=True)
 class RefineCfg:
-    # basic (built in, rules only, the default) | ollama (Power tier) | none (passthrough)
+    # basic (built in, rules only, the default) | ollama (Power tier) | openai (Power tier, any
+    # server that speaks POST {base_url}/chat/completions: LM Studio, llama.cpp, vLLM, a hosted
+    # API) | none (passthrough)
     backend: str = "basic"
     # What to paste when the ollama refiner is asked and its answer is rejected or never comes
     # (a guardrail, a timeout, an error): "basic" runs the Basic rules on the transcript, "raw"
@@ -183,6 +186,17 @@ class RefineCfg:
     apps: tuple[tuple[str, str], ...] = ()
     timeout_s: float = 10.0
     host: str = "http://127.0.0.1:11434"
+    # backend = "openai" only. The server's base URL, for example LM Studio's
+    # http://localhost:1234/v1. Empty by default: there is no built-in address, and the backend
+    # refuses to start without one. A server on this Mac may use http; any other host must use
+    # https, and your dictated text is sent to it. See PRIVACY.md.
+    base_url: str = ""
+    # backend = "openai" only. The NAME of the environment variable that holds the API key, not
+    # the key. The default name is SAYSO_REFINE_API_KEY. Setting this to "" means no key at all
+    # (the default variable is NOT consulted); a named variable that is unset or empty also
+    # sends no Authorization header, which is right for a local server. A key is never read
+    # from this file, never printed and never written to history.
+    api_key_env: str = DEFAULT_KEY_ENV
     keep_alive: str = "10m"  # 7B resident for half an hour is half an hour of swap on a 16 GB Mac
     # A transcript at or under this many words, with no filler token, skips the refiner
     # entirely: on an already-clean short transcript the model can only hurt or waste time.
@@ -351,6 +365,14 @@ def load_config(path: Path | None = None, overrides: dict[str, Any] | None = Non
     for dotted, value in (overrides or {}).items():
         section_name, _, key = dotted.partition(".")
         cfg = _apply(cfg, section_name, key, value)
+    if cfg.refine.backend == "openai":
+        validate_base_url(cfg.refine.base_url)  # empty, wrong scheme, http off this Mac
+        if cfg.refine.model == RefineCfg.model:
+            # The default is an Ollama tag. A server that does not list it answers every
+            # request with an error, and every dictation falls back with nothing to say why.
+            raise ValueError("refine.model is still the Ollama default "
+                             f"({RefineCfg.model!r}); set refine.model to a model id your "
+                             "OpenAI-compatible server lists")
     return cfg
 
 

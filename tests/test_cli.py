@@ -341,7 +341,8 @@ def test_run_warns_when_the_models_ate_the_ram_it_checked_for(monkeypatch, tmp_p
     monkeypatch.setattr(cli, "free_ram_gb", lambda: next(frees))
     monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
     monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
-    code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml"),
+                    "--set", "refine.backend=ollama"])
     assert code == 0  # a warning, not a refusal
     err = capsys.readouterr().err
     assert "1.2 GB free after warm-up" in err and "3.0 GB floor" in err

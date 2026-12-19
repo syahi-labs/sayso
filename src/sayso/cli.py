@@ -427,9 +427,11 @@ def cmd_run(args) -> int:
         # warm is cheaper to keep than to restart.
         free_after = free_ram_gb()
         if free_after < cfg.safety.min_free_ram_gb:
+            free_hint = (f"free some with `ollama stop {cfg.refine.model}`"
+                         if cfg.refine.backend == "ollama" else "free some by closing apps")
             print(f"low memory: {free_after:.1f} GB free after warm-up, under the "
                   f"{cfg.safety.min_free_ram_gb:.1f} GB floor. Dictation will run but the Mac "
-                  f"will swap; free some with `ollama stop {cfg.refine.model}` or restart with "
+                  f"will swap; {free_hint} or restart with "
                   f"--set refine.backend=none.", file=sys.stderr, flush=True)
         stt_warmup_error = getattr(session.transcriber, "last_warmup_error", "")
         if stt_warmup_error:
@@ -441,7 +443,8 @@ def cmd_run(args) -> int:
                   file=sys.stderr, flush=True)
         warmup_error = getattr(session.refiner, "last_warmup_error", "")
         if warmup_error:
-            print(f"refiner unreachable ({warmup_error}); pasting raw text until Ollama is up",
+            server = "the refiner server" if cfg.refine.backend == "openai" else "Ollama"
+            print(f"refiner unreachable ({warmup_error}); pasting raw text until {server} is up",
                   file=sys.stderr, flush=True)
         print(format_ready_line(cfg), flush=True)
         run_hotkey_loop(cfg.hotkey.chord, cfg.hotkey.mode, session)

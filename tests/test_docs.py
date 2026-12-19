@@ -73,3 +73,13 @@ def test_contributing_says_no_outside_pull_requests_during_the_beta():
 def test_no_doc_uses_a_home_folder_path():
     for name in DOCS[:4]:
         assert not re.search("/" + "Users" + "/", read(name)), name
+
+
+def test_docs_cover_the_openai_compatible_refiner():
+    readme, privacy = read("README.md"), read("PRIVACY.md")
+    for needle in ('refine.backend = "openai"', "LM Studio", "refine.base_url",
+                   "SAYSO_REFINE_API_KEY", "sends the text you dictate"):
+        assert needle in readme, needle
+    for needle in ("refine.base_url", "https", "SAYSO_REFINE_API_KEY", "never written to `history.jsonl`",
+                   "GET /models", "no dictation text"):
+        assert needle in privacy, needle

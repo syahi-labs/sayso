@@ -44,7 +44,7 @@ from typing import Iterable
 from ..textnorm import _ABBREVIATIONS, _last_letter_token_scripts
 from ..textstats import _tokenize
 from .base import MODES, REASON_SCRIPT_FLIP, REASON_WORD_DRIFT, RefineResult
-from .ollama_refiner import script_flipped
+from .guards import script_flipped
 
 # English: the listed sounds, plus their stretched spellings (ummm, uhhh, hmmm, ahh). Matched
 # against the whole token only. "err" and "huh" are real words and are not matched.

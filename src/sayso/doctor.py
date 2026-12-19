@@ -15,6 +15,7 @@ import numpy as np
 from .config import Config
 from .history import describe_retention
 from .keylayout import resolve_paste_keycode
+from .refine.endpoint import is_loopback_host
 from .stt.models import get_model, model_present, models_dir
 from .stt.whisper_local import whisper_cache_present as _whisper_cached, weights_dir, weights_label
 
@@ -78,6 +79,13 @@ def _ollama_models(host: str) -> list[str]:
     resp = ollama.Client(host=host, timeout=3).list()
     models = resp["models"] if isinstance(resp, dict) else resp.models
     return [m["model"] if isinstance(m, dict) else m.model for m in models]
+
+
+def _openai_models(base_url: str, key_env: str) -> list[str]:
+    """The model ids the OpenAI-compatible server lists. GET only: no dictation text is sent."""
+    from .refine.openai_refiner import list_models, read_key
+
+    return list_models(base_url, read_key(key_env))
 
 
 def _remote_health(url: str, timeout_s: float) -> dict:
@@ -197,6 +205,7 @@ def _secure_input_pid() -> int | None:
 DEFAULT_PROBES = {
     "free_ram_gb": _free_ram_gb,
     "ollama_models": _ollama_models,
+    "openai_models": _openai_models,
     "whisper_cached": _whisper_cached,
     "whispercpp_model": _whispercpp_model_present,
     "whispercpp_runtime": _whispercpp_runtime,
@@ -249,6 +258,13 @@ def remote_hosts(cfg: Config) -> list[str]:
     if cfg.refine.backend == "ollama":
         h = _hostname_of(cfg.refine.host)
         if h and not _is_local(h) and h not in seen:
+            hosts.append(h)
+            seen.add(h)
+    elif cfg.refine.backend == "openai":
+        # The same test the address validator applies, so the privacy line and the refusal of
+        # plain http agree on what "this Mac" means (0.0.0.0 and a .localhost name are not it).
+        h = _hostname_of(cfg.refine.base_url)
+        if h and not is_loopback_host(h) and h not in seen:
             hosts.append(h)
             seen.add(h)
     return hosts
@@ -330,6 +346,36 @@ def run_checks(cfg: Config, probes: dict | None = None) -> list[Check]:
     out.append(Check("ram", free >= cfg.safety.min_free_ram_gb, f"{free:.1f} GB free",
                      "" if free >= cfg.safety.min_free_ram_gb else "close VoxCPM2 or other renders"))
 
+    if cfg.refine.backend == "openai":
+        out.extend(_openai_checks(cfg, p))
+    else:
+        out.extend(_ollama_checks(cfg, p))
+    return _finish_checks(cfg, p, out)
+
+
+def _openai_checks(cfg: Config, p: dict) -> list[Check]:
+    """The OpenAI-compatible refiner: is the server up and does it list the model. Reads the
+    model list only; the key and the dictation text are never part of a check's output."""
+    where = cfg.refine.base_url
+    try:
+        models = p["openai_models"](where, cfg.refine.api_key_env)
+    except ValueError as e:  # the address itself is refused; the message is fixed text
+        return [Check("refiner_server", False, str(e), "fix refine.base_url"),
+                Check("refiner_model", False, "skipped", "")]
+    except Exception as e:  # noqa: BLE001
+        why = getattr(e, "reason", type(e).__name__)
+        return [Check("refiner_server", False, f"unreachable: {why}",
+                      "start the server (LM Studio: Developer tab, Start Server) and check "
+                      "refine.base_url"),
+                Check("refiner_model", False, "skipped", "")]
+    has = cfg.refine.model in models
+    return [Check("refiner_server", True, f"{len(models)} models at {where}"),
+            Check("refiner_model", has, cfg.refine.model,
+                  "" if has else "set refine.model to one of the ids the server lists")]
+
+
+def _ollama_checks(cfg: Config, p: dict) -> list[Check]:
+    out: list[Check] = []
     needs_ollama = cfg.refine.backend == "ollama"
     try:
         models = p["ollama_models"](cfg.refine.host)
@@ -341,7 +387,10 @@ def run_checks(cfg: Config, probes: dict | None = None) -> list[Check]:
         out.append(Check("ollama", False, f"unreachable: {type(e).__name__}",
                          "start it with: ollama serve" if needs_ollama else ""))
         out.append(Check("ollama_model", not needs_ollama, "skipped", ""))
+    return out
 
+
+def _finish_checks(cfg: Config, p: dict, out: list[Check]) -> list[Check]:
     out.append(Check("stt_backend", True, _stt_backend_detail(cfg), ""))
 
     if cfg.stt.backend == "whispercpp":
