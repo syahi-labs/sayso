@@ -211,7 +211,24 @@ def _secure_input_pid() -> int | None:
     return int(m.group(1)) if m else None
 
 
+def _smart_model_path(models_directory: str):
+    from .refine.smart_model import usable_path
+
+    return usable_path(models_dir(models_directory))
+
+
+def _smart_runtime() -> dict:
+    """llama-cpp-python's import state and whether it has Metal offload. Loads no model."""
+    from .refine import smart
+
+    problem = smart.runtime_problem()
+    return {"installed": not problem, "error": problem, "version": smart.llama_version(),
+            "metal": smart.metal_available()}
+
+
 DEFAULT_PROBES = {
+    "smart_model": _smart_model_path,
+    "smart_runtime": _smart_runtime,
     "free_ram_gb": _free_ram_gb,
     "ollama_models": _ollama_models,
     "openai_models": _openai_models,
@@ -331,6 +348,32 @@ def _whispercpp_checks(cfg: Config, p: dict) -> list[Check]:
     return out
 
 
+def _smart_checks(cfg: Config, p: dict) -> list[Check]:
+    """The Smart clean-up tier: the model file and the llama.cpp library."""
+    from .refine import smart_model
+
+    out: list[Check] = []
+    path = p["smart_model"](cfg.stt.whispercpp_models_dir)
+    mb = smart_model.SIZE // 1_000_000
+    where = ("bundled in the app" if smart_model.bundled_model_path() is not None
+             else f"in {models_dir(cfg.stt.whispercpp_models_dir)}")
+    out.append(Check("smart_model", path is not None,
+                     f"{smart_model.FILENAME} ({mb} MB) {where}" if path is not None
+                     else "the Smart model is not downloaded yet",
+                     "" if path is not None else "choose Smart in the Sayso menu to download it "
+                                                 "(Basic is used until then)"))
+    runtime = p["smart_runtime"]()
+    ok = bool(runtime.get("installed"))
+    out.append(Check("smart_runtime", ok,
+                     f"llama-cpp-python {runtime.get('version') or ''}, Metal "
+                     f"{'present' if runtime.get('metal') else 'MISSING (CPU only)'}".strip() if ok
+                     else f"llama-cpp-python not importable ({runtime.get('error', 'missing')})",
+                     "" if ok else ("the Sayso app could not load its bundled llama.cpp: install "
+                                    "Sayso again" if getattr(sys, "frozen", False)
+                                    else "uv sync --extra smart (Apple Silicon)")))
+    return out
+
+
 def _metal_check(cfg: Config, runtime: dict, last: dict | None) -> Check:
     """Whether Metal is in use. Without loading a model the best evidence is the last real load,
     so that is what is reported, next to whether this build has Metal at all. A warning, never
@@ -363,6 +406,8 @@ def run_checks(cfg: Config, probes: dict | None = None) -> list[Check]:
         out.extend(_openai_checks(cfg, p))
     else:
         out.extend(_ollama_checks(cfg, p))
+    if cfg.refine.backend == "smart":
+        out += _smart_checks(cfg, p)
     return _finish_checks(cfg, p, out)
 
 

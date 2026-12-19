@@ -168,13 +168,15 @@ class SttCfg:
 
 @dataclass(frozen=True)
 class RefineCfg:
-    # basic (built in, rules only, the default) | ollama (Power tier) | openai (Power tier, any
-    # server that speaks POST {base_url}/chat/completions: LM Studio, llama.cpp, vLLM, a hosted
-    # API) | none (passthrough)
+    # basic (built in, rules only, the default) | smart (our own small model, run on this Mac)
+    # | ollama (Power tier) | openai (Power tier, any server that speaks
+    # POST {base_url}/chat/completions: LM Studio, llama.cpp, vLLM, a hosted API) | none
+    # (passthrough)
     backend: str = "basic"
-    # What to paste when the ollama refiner is asked and its answer is rejected or never comes
-    # (a guardrail, a timeout, an error): "basic" runs the Basic rules on the transcript, "raw"
-    # pastes it as it arrived. Not used by the basic and none backends.
+    # What to paste when the smart, ollama or openai refiner is asked and its answer is rejected
+    # or never comes (a guardrail, a timeout, an error): "basic" runs the Basic rules on the
+    # transcript, "raw" pastes it as it arrived. Not used by the basic and none backends.
+    # (smart uses `timeout_s` and `strict_word_guard` too, and only does `mode = clean`.)
     fallback: str = "basic"
     # Basic tier only. Extra standalone filler tokens to remove, on top of the built-in list
     # (um, uh, hmm, अं, हम्म ...). Whole tokens only, case-insensitive, one word each.

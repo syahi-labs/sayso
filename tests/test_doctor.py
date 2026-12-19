@@ -495,3 +495,20 @@ def test_default_runtime_probe_does_not_load_a_model():
     from sayso.doctor import _whispercpp_runtime
     info = _whispercpp_runtime()
     assert isinstance(info["installed"], bool)
+
+
+def test_smart_checks_appear_only_for_the_smart_backend_and_say_what_is_missing():
+    cfg = load_config(None, {"refine.backend": "smart"})
+    c = by_name(run_checks(cfg, probes(smart_model=lambda d: None,
+                                       smart_runtime=lambda: {"installed": False, "error": "ImportError"})))
+    assert not c["smart_model"].ok and "Smart in the Sayso menu" in c["smart_model"].fix
+    assert not c["smart_runtime"].ok and "ImportError" in c["smart_runtime"].detail
+    assert "smart_model" not in by_name(run_checks(Config(), probes()))
+
+
+def test_smart_checks_pass_with_the_model_and_metal(tmp_path):
+    cfg = load_config(None, {"refine.backend": "smart"})
+    c = by_name(run_checks(cfg, probes(smart_model=lambda d: tmp_path / "m.gguf",
+                                       smart_runtime=lambda: {"installed": True, "version": "0.3.38",
+                                                              "metal": True})))
+    assert c["smart_model"].ok and c["smart_runtime"].ok and "Metal present" in c["smart_runtime"].detail

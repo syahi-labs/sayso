@@ -330,3 +330,86 @@ def test_otool_rpaths_reads_lc_rpath(check, monkeypatch):
         "Load command 9\n          cmd LC_RPATH\n      cmdsize 32\n"
         "         path @loader_path (offset 12)\nLoad command 10\n          cmd LC_UUID\n"))
     assert check.otool_rpaths(Path("x")) == ["@loader_path"]
+
+
+# ---- llama.cpp (Smart clean-up) in the bundle -------------------------------------------------------
+
+LLAMA_FILES = ["libllama.dylib", "libllama.1.dylib", "libmtmd.dylib", "libmtmd.1.dylib",
+               "libggml.dylib", "libggml.1.dylib", "libggml-base.1.dylib", "libggml-cpu.1.dylib",
+               "libggml-blas.1.dylib", "libggml-metal.1.dylib"]
+
+
+def _with_llama(app: Path, names=LLAMA_FILES) -> Path:
+    lib = app / "Contents" / "Frameworks" / "llama_cpp" / "lib"
+    lib.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (lib / name).write_bytes(b"not macho")
+    return app
+
+
+def test_the_llama_libraries_are_allowed_and_found(check, tmp_path):
+    app = _with_llama(_make_app(tmp_path))
+    assert check.problems(app) == []
+    assert check.problems(app, require_llama=True) == []
+
+
+@pytest.mark.parametrize("lookalike", ["libllama-common.1.dylib", "libllamax.dylib", "libggml-cuda.1.dylib"])
+def test_a_lookalike_of_a_llama_library_is_not_allowed(check, tmp_path, lookalike):
+    app = _with_llama(_make_app(tmp_path), [lookalike])
+    assert any("unexpected dylib" in p for p in check.problems(app))
+
+
+def test_a_bundle_without_llama_fails_when_it_is_required(check, tmp_path):
+    assert len(check.problems(_make_app(tmp_path), require_llama=True)) == len(check.REQUIRED_LLAMA)
+
+
+def test_llama_libraries_outside_a_llama_cpp_folder_do_not_count(check, tmp_path):
+    app = _make_app(tmp_path)
+    frameworks = app / "Contents" / "Frameworks"
+    frameworks.mkdir(parents=True)
+    for name in LLAMA_FILES:
+        (frameworks / name).write_bytes(b"x")
+    assert check.problems(app, require_llama=True)
+
+
+def _macho_app(tmp_path):
+    app = _with_llama(_make_app(tmp_path))
+    return app, app / "Contents" / "Frameworks" / "llama_cpp" / "lib"
+
+
+def test_a_link_that_resolves_inside_the_bundle_passes(check, tmp_path):
+    app, lib = _macho_app(tmp_path)
+    for f in lib.iterdir():
+        f.write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 8)
+    links = {"libllama.dylib": ["@rpath/libggml.1.dylib", "/usr/lib/libc++.1.dylib"]}
+    found = check.problems(app, linked=lambda p: links.get(p.name, []), rpaths_of=lambda p: ["@loader_path"])
+    assert found == []
+
+
+def test_a_link_to_a_library_that_is_not_in_the_bundle_fails(check, tmp_path):
+    app, lib = _macho_app(tmp_path)
+    (lib / "libllama.dylib").write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 8)
+    found = check.problems(app, linked=lambda p: ["@rpath/libggml-cuda.1.dylib"],
+                           rpaths_of=lambda p: ["@loader_path"])
+    assert any("libggml-cuda.1.dylib" in p and "does not resolve" in p for p in found)
+
+
+def test_a_link_to_an_absolute_path_outside_the_system_fails(check, tmp_path):
+    app, lib = _macho_app(tmp_path)
+    (lib / "libllama.dylib").write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 8)
+    found = check.problems(app, linked=lambda p: ["/opt/homebrew/lib/libggml.dylib"],
+                           rpaths_of=lambda p: [])
+    assert any("/opt/homebrew/lib/libggml.dylib" in p for p in found)
+
+
+def test_the_spec_ships_the_llama_libraries_into_their_own_folder():
+    spec = (PACKAGING / "sayso.spec").read_text(encoding="utf-8")
+    assert '"llama_cpp/lib"' in spec and "llama-cpp-python" in spec
+
+
+def test_the_build_script_and_ci_require_llama():
+    root = PACKAGING.parent
+    build = (PACKAGING / "build_dmg.sh").read_text(encoding="utf-8")
+    ci = (root / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    assert "--extra smart" in build and "--require-llama" in build
+    assert "--extra smart" in ci and "--require-llama" in ci and "--expect-llama" in ci

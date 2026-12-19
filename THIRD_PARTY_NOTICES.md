@@ -12,6 +12,7 @@ For most Python packages the licence text also ships inside the installed packag
 
 - ctranslate2 (MIT), flatbuffers (Apache-2.0), tokenizers (Apache-2.0), pyobjc-core (MIT) and pyobjc-framework-applicationservices, -avfoundation, -coreaudio and -coremedia (MIT) ship no licence text at all; use `licenses/MIT.txt` and `licenses/Apache-2.0.txt`.
 - pywhispercpp's wheel carries only pywhispercpp's own MIT text. The whisper.cpp and ggml libraries inside it (see the next section) have no licence file in the wheel, so the notice for them is in this file and `licenses/MIT.txt` has the text.
+- llama-cpp-python's wheel carries only llama-cpp-python's own MIT text. The llama.cpp and ggml libraries inside it (see the section after whisper.cpp) have no licence file in the wheel, so the notice for them is in this file and `licenses/MIT.txt` has the text.
 - onnxruntime ships `onnxruntime/LICENSE` and `onnxruntime/ThirdPartyNotices.txt` in the package folder (not in `dist-info`). The second file lists the licences of the third-party code inside onnxruntime.
 - certifi and tqdm carry only the short MPL-2.0 "Exhibit A" notice (plus, for tqdm, its MIT text); the full MPL-2.0 is in `licenses/MPL-2.0.txt`.
 
@@ -52,6 +53,10 @@ The wheel also uses macOS system frameworks (AudioToolbox, VideoToolbox, CoreMed
 
 The whisper.cpp backend (the default on Apple Silicon, `stt.backend = "auto"` or `"whispercpp"`; from source it is installed with `uv sync --extra whispercpp`) uses pywhispercpp, which is MIT, Copyright (c) 2023 Abdeladim Sadiki. Its macOS wheel bundles shared libraries built from whisper.cpp (`libwhisper`, 1.8.5) and ggml (`libggml*`, 0.13.1, including the Metal backend `libggml-metal` that runs the model on the Mac GPU and the CPU and Accelerate (BLAS) backends). Both projects are MIT, Copyright (c) 2023-2026 The ggml authors (https://github.com/ggml-org/whisper.cpp, https://github.com/ggml-org/ggml). The full MIT text is in `licenses/MIT.txt`; it applies to these libraries and its notice must travel with them. The Metal library is compiled into the wheel; the Accelerate framework is part of macOS and is not bundled. Unmodified. The Sayso app (`Sayso.dmg` and `Sayso-offline.dmg`) ships these libraries and the compiled pywhispercpp module, so this notice and `licenses/MIT.txt` travel with it. The offline installer also carries one speech model file, `ggml-large-v3-turbo-q5_0.bin`: OpenAI Whisper large-v3-turbo (MIT, Copyright (c) 2022 OpenAI) converted and quantised to 5 bits by the whisper.cpp project (MIT, as above), fetched from the official repository at a pinned commit and checked against a pinned SHA256 at build time. The model is not modified by Sayso.
 
+### llama.cpp and ggml, in the llama-cpp-python 0.3.38 wheel (in the app; optional extra `smart` from source)
+
+The Smart clean-up tier (`refine.backend = "smart"`; from source it is installed with `uv sync --extra smart`, Apple Silicon only) runs a small language model with llama-cpp-python, which is MIT, Copyright (c) 2023 Andrei Betlen. Its macOS wheel bundles shared libraries built from llama.cpp (`libllama`, `libmtmd`) and its own copy of ggml (`libggml*`, including the Metal backend `libggml-metal` and the CPU and Accelerate (BLAS) backends), version 1 in their file names. Both projects are MIT, Copyright (c) 2023-2026 The ggml authors (https://github.com/ggml-org/llama.cpp, https://github.com/ggml-org/ggml). The full MIT text is in `licenses/MIT.txt`; it applies to these libraries and its notice must travel with them. They sit in `llama_cpp/lib` inside the app, apart from the whisper.cpp copy of ggml (version 0.13.1 in its file names), so the two never share a file. The wheel comes from the llama-cpp-python project's own wheel index (https://abetlen.github.io/llama-cpp-python/whl/metal), and `uv.lock` pins its SHA256. Unmodified. It needs three small packages that are in the table below: diskcache, jinja2 and markupsafe.
+
 ### sounddevice 0.5.6 and PortAudio
 
 sounddevice is MIT, Copyright (c) 2015-2025 Matthias Geier. Its wheel carries the PortAudio library for macOS (`libportaudio.dylib`; PortAudio by Ross Bencina and Phil Burk, MIT). The same wheel also contains Windows PortAudio DLLs, including `libportaudio32bit-asio.dll`, `libportaudio64bit-asio.dll` and `libportaudioarm64-asio.dll`, which include the Steinberg Audio Stream I/O (ASIO) SDK by Steinberg Media Technologies GmbH. Steinberg offers the ASIO SDK under GPLv3 or a proprietary Steinberg licence (https://heise.de/-10963451). These DLLs are never loaded on macOS or Linux, but they are present in the package.
@@ -74,6 +79,7 @@ Both are used unmodified. certifi: Mozilla Foundation (CA bundle), packaged by K
 | charset-normalizer (extra `whispercpp`) | 3.5.3 | all | MIT | Copyright (c) 2025 TAHRI Ahmed R. |
 | click | 8.5.0 | all | BSD-3-Clause | Copyright 2014 Pallets |
 | ctranslate2 | 4.8.2 | all | MIT | OpenNMT |
+| diskcache (extra `smart`) | 5.6.4 | macOS | Apache-2.0 | Copyright 2016-2022 Grant Jenks |
 | faster-whisper | 1.2.1 | all | MIT | Copyright (c) 2023 SYSTRAN |
 | filelock | 4.2.7 | all | MIT | Copyright (c) 2025 Bernát Gábor and contributors |
 | flatbuffers | 25.12.19 | all | Apache-2.0 | Derek Bailey and the FlatBuffers authors (Google) |
@@ -84,6 +90,9 @@ Both are used unmodified. certifi: Mozilla Foundation (CA bundle), packaged by K
 | httpx | 0.28.1 | all | BSD-3-Clause | Copyright © 2019, Encode OSS Ltd |
 | huggingface-hub | 1.29.0 | all | Apache-2.0 | Hugging Face, Inc. |
 | idna | 3.19 | all | BSD-3-Clause | Copyright (c) 2013-2026, Kim Davies and contributors |
+| jinja2 (extra `smart`) | 3.1.6 | macOS | BSD-3-Clause | Copyright 2007 Pallets |
+| llama-cpp-python (extra `smart`; bundles llama.cpp and ggml, see above) | 0.3.38 | macOS (Apple Silicon) | MIT | Copyright (c) 2023 Andrei Betlen |
+| markupsafe (extra `smart`) | 3.0.4 | macOS | BSD-3-Clause | Copyright 2010 Pallets |
 | numpy | 2.4.6 (Python 3.11) / 2.5.2 (Python 3.12) | all | BSD-3-Clause, with bundled parts under 0BSD, MIT, Zlib and CC0-1.0 | NumPy Developers |
 | ollama (Python client) | 0.6.2 | all | MIT | Copyright (c) Ollama |
 | onnxruntime | 1.29.0 | all | MIT (third-party code: see `onnxruntime/ThirdPartyNotices.txt`) | Microsoft Corporation |
@@ -121,5 +130,45 @@ Model weights are downloaded by the user or operator from their original hosts. 
 | Whisper large-v3-turbo (16-bit, `ggml-large-v3-turbo.bin`) and Whisper medium (5-bit, `ggml-medium-q5_0.bin`), from ggerganov/whisper.cpp | Optional whisper.cpp models, chosen in config | MIT (the repository card says MIT) | OpenAI; ggml conversion by the whisper.cpp project |
 | Silero VAD v6 (`silero_vad_v6.onnx`, shipped inside faster-whisper) | Voice activity detection | MIT | Silero Team; see the silero-vad repository |
 | Qwen2.5-7B-Instruct and Qwen2.5-Coder-7B-Instruct (via Ollama, optional) | Text cleanup | Apache-2.0 | Alibaba Cloud (Qwen Team) |
+| Sayso Smart (a fine-tune of Qwen3-0.6B, q4_k_m GGUF), see below | Text cleanup with the Smart tier | Apache-2.0 (base model); training text CC BY 4.0 and MIT, see below | Alibaba Cloud (Qwen Team) for the base model; training text by AI4Bharat |
+
+### The Smart clean-up model
+
+`sayso-smart-v3-q4_k_m.gguf` (about 397 MB) is a modified version of Qwen3-0.6B, Copyright 2024 Alibaba Cloud (Apache-2.0). The modification: a LoRA adapter trained for Sayso was merged into the base weights, and the result was converted to GGUF and quantised to 4 bits (q4_k_m) with llama.cpp (MIT, used as a tool only; nothing of it is in the model). The file is downloaded once from `https://models.syahi.sh/sayso-smart-v3-q4_k_m.gguf` and checked against a pinned SHA256 and size, or carried inside the app.
+
+The Apache-2.0 text of Qwen3-0.6B (its `LICENSE`, whose appendix reads "Copyright 2024 Alibaba Cloud") travels with the weights: this notice and `licenses/Apache-2.0.txt` (the text) ship with the app that downloads and runs them. Upstream Qwen3-0.6B ships no `NOTICE` file, so there is none to carry; this paragraph is the statement of the change.
+
+Text the model was trained on, all public:
+
+- **IndicVoices (Hindi), by AI4Bharat, CC BY 4.0** (https://creativecommons.org/licenses/by/4.0/). Only the transcript text of the Conversation and Extempore parts was used. It was modified: lines were filtered, punctuation was stripped and noise (filler words and repeats) was added to make training inputs. This does not mean AI4Bharat endorses Sayso or the model.
+- **IndicCMix (Hindi) by AI4Bharat, MIT License, Copyright (c) AI4Bharat**
+
+  ```
+  MIT License
+
+  Copyright (c) AI4Bharat
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+  ```
+
+  Dataset: https://huggingface.co/datasets/ai4bharat/IndicCMix. Transcript text from the native-script code-mixed, full native-script and English columns was used.
+- Short example lines written for this project, which have no licence to pass on.
+- Reference answers for training were produced by qwen2.5:7b-instruct (Apache-2.0) with the same word checks Sayso uses.
 
 The Qwen2.5 3B model is under the Qwen Research licence (non-commercial) and the 72B model is under the Qwen licence. Neither is used by Syahi Sayso.

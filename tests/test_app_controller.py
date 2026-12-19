@@ -6,6 +6,7 @@ from sayso import config
 from sayso.app import controller as ctl, errors, menu_model as mm, report
 from sayso.app.engine import Engine
 from sayso.app.permissions import LoginResult, MIC_GRANTED
+from sayso.app.settings import StubSmartHook
 from sayso.app.state import AppState
 from sayso.config import Config
 
@@ -131,7 +132,7 @@ def test_choosing_a_tier_writes_the_config_and_switches_live():
 
 
 def test_choosing_smart_goes_to_the_stub_and_changes_nothing():
-    c, shell, engine, *_ = make(granted())
+    c, shell, engine, *_ = make(granted(), smart=StubSmartHook())
     c.handle("tier:smart")
     assert not config.DEFAULT_CONFIG_PATH.exists() and engine.applied == []
     assert shell.events == [("alert", "Smart clean-up", "Smart clean-up is not available in this version yet.")]
@@ -142,8 +143,20 @@ def test_smart_uses_a_supplied_hook():
         def present(self):
             return True
 
-        def select(self):
-            return "hooked"
+        def view(self):
+            return None
+
+        def select(self, on_ready, on_message):
+            on_message("hooked")
+
+        def cancel(self):
+            pass
+
+        def unwant(self):
+            pass
+
+        def claim(self):
+            return False
 
     c, shell, *_ = make(granted(), smart=Hook())
     assert any(i.title == "Smart" for i in c.menu())

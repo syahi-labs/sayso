@@ -297,3 +297,12 @@ def test_enospc_from_the_hub_is_the_space_sentence():
     import errno
     exc = OSError(errno.ENOSPC, "No space left on device")
     assert "not enough free space" in dl.friendly_download_error(exc, FakeSource())
+
+
+def test_a_4xx_on_a_speech_model_says_it_is_not_available():
+    from sayso.stt.models import ModelDownloadError
+
+    exc = ModelDownloadError("could not download x (HTTPError 403); the server does not have "
+                             "the file right now", status=403)
+    text = dl.friendly_download_error(exc, FakeSource())
+    assert "not available from the server right now" in text and "connection" not in text

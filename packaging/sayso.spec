@@ -51,6 +51,23 @@ try:
     datas += collect_data_files("pywhispercpp")
 except metadata.PackageNotFoundError:
     pass
+# llama.cpp, the Smart clean-up tier (llama-cpp-python, MIT). Its wheel carries its own copy of
+# ggml (a different version from whisper.cpp's, so no file name is shared) in llama_cpp/lib, and the
+# Python wrapper loads libllama.dylib from that folder next to its own module, so the libraries
+# keep that folder inside the app. Three copies of each library are in the wheel (plain, .1 and
+# .1.0.0, hard copies not links); the dynamic linker needs the plain name (loaded by the wrapper)
+# and the .1 name (what the other libraries link), so the long name is left out. Absent on a build
+# without the `smart` extra: the build script and CI pass `--extra smart` and run
+# `check_bundle.py --require-llama`, which fails if llama.cpp is missing.
+try:
+    for _f in metadata.files("llama-cpp-python") or []:
+        if (_f.parts[:2] == ("llama_cpp", "lib") and _f.name.endswith(".dylib")
+                and _f.name.count(".") <= 2):
+            binaries.append((str(_f.locate()), "llama_cpp/lib"))
+    datas += copy_metadata("llama-cpp-python")
+    hiddenimports += ["llama_cpp", "llama_cpp.llama", "llama_cpp._ctypes_extensions"]
+except metadata.PackageNotFoundError:
+    pass
 # the app reads its own version from installed metadata (sayso.__version__)
 datas += copy_metadata("syahi-sayso")
 hiddenimports += collect_submodules("sayso")

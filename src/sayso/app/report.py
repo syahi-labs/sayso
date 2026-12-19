@@ -42,6 +42,9 @@ _BAD = {
     "ollama": ("Ollama (for Power clean-up)",
                "Not running. Power clean-up uses Basic until you start Ollama."),
     "ollama_model": ("Ollama model", ""),
+    "smart_model": ("Smart clean-up model", "Not downloaded yet. Choose Smart in the Sayso menu to "
+                    "download it. Basic is used until then."),
+    "smart_runtime": ("Smart clean-up engine", "Smart clean-up cannot start on this Mac."),
     "whisper_cache": ("Speech model", "Not downloaded yet. Open the setup guide to download it."),
     "whispercpp_model": ("Speech model", "Not downloaded yet. Open the setup guide to download it."),
     "remote_stt": ("Speech server", ""),
@@ -54,6 +57,8 @@ _LABELS = {
 _NOTES = {"paste_keycode", "globe_key", "whispercpp_metal"}
 # Only worth a line when Power clean-up is chosen.
 _POWER_ONLY = {"ollama", "ollama_model"}
+# Only worth a line when Smart clean-up is chosen.
+_SMART_ONLY = {"smart_model", "smart_runtime"}
 
 
 def _fallback_label(name: str) -> str:
@@ -66,6 +71,8 @@ def format_report(checks: list[Check], cfg: Config, last_problem: str = "") -> l
         if c.name == "mic_rms":
             continue   # the microphone is only opened by the Test microphone button
         if c.name in _POWER_ONLY and cfg.refine.backend != "ollama":
+            continue
+        if c.name in _SMART_ONLY and cfg.refine.backend != "smart":
             continue
         label = _BAD.get(c.name, (None, ""))[0] or _LABELS.get(c.name) or _fallback_label(c.name)
         if c.ok:

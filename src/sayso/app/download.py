@@ -156,17 +156,31 @@ def source_for(cfg: Config) -> ModelSource | None:
 LOW_DISK_BYTES = 50_000_000
 
 
+def _noun(source) -> str:
+    """What the file is called in a sentence: "speech model" unless the source says otherwise."""
+    return getattr(source, "noun", "speech model")
+
+
 def friendly_download_error(exc: BaseException, source: ModelSource, disk_full: bool = False) -> str:
     text = str(exc)
     low = text.lower()
     if disk_full or "not enough disk space" in low or getattr(exc, "errno", None) == errno.ENOSPC \
             or "no space left" in low:
-        return (f"There is not enough free space for the speech model ({format_bytes(source.size_bytes)}). "
+        return (f"There is not enough free space for the {_noun(source)} ({format_bytes(source.size_bytes)}). "
                 f"Free some space, then press Try again.")
+    if "not published yet" in low:
+        return f"The {_noun(source)} has not been published yet, so there is nothing to download."
     if isinstance(exc, PermissionError) or "permission" in low:
         return "Sayso cannot write to the folder where the model is kept. Check its permissions."
-    if "sha256" in low or "larger than expected" in low:
+    if "sha256" in low or "larger than expected" in low or "wrong size" in low:
         return "The download was damaged, so it was thrown away. Press Try again."
+    status = getattr(exc, "status", None)
+    if isinstance(status, int) and 400 <= status < 500:
+        # The server is up and said no (404, 403 ...): not a dropped connection, and Try again
+        # will not help until the file is there.
+        return getattr(source, "unavailable",
+                       f"The {_noun(source)} is not available from the server right now. Try "
+                       f"again later.")
     return ("The download did not finish, most likely because the internet connection dropped. "
             "Press Try again and it will carry on from where it stopped.")
 
@@ -242,8 +256,11 @@ class ModelDownload:
     def start(self) -> bool:
         """Begin (or begin again after a failure or a cancel). False when it cannot start."""
         with self._lock:
-            if self._state in (DOWNLOADING, VERIFYING, DONE):
+            if self._state in (DOWNLOADING, VERIFYING):
                 return False
+            if self._state == DONE and (self.source.present() or self.source.bundled()):
+                return False
+            # DONE but the file has gone (deleted, or the folder setting changed): start again.
         if self.source.present() or self.source.bundled():
             self._set(state=DONE)
             return False
@@ -254,7 +271,7 @@ class ModelDownload:
             free = need   # cannot tell: let the download try, it has its own check
         if free < need:
             self._set(state=FAILED, error=(
-                f"There is not enough free space for the speech model. It needs about "
+                f"There is not enough free space for the {_noun(self.source)}. It needs about "
                 f"{format_bytes(need)} and {format_bytes(free)} is free. Free some space, then "
                 f"press Try again."))
             return False

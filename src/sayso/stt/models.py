@@ -73,7 +73,12 @@ MODEL_NAMES = tuple(MODELS)
 
 class ModelDownloadError(RuntimeError):
     """The model could not be fetched or did not check out. The message has no URL query, no
-    path from outside the models folder and nothing the user said."""
+    path from outside the models folder and nothing the user said. `status` is the HTTP status
+    when the server answered with an error (404, 503 ...), else None."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -243,6 +248,87 @@ def _open(url: str, offset: int, opener: Callable):
     return opener(urllib.request.Request(url, headers=headers), timeout=TIMEOUT_S)
 
 
+def _why(exc: BaseException) -> str:
+    """The error in a few words, keeping an HTTP status: "HTTPError 404", "URLError"."""
+    code = getattr(exc, "code", None)
+    return f"{type(exc).__name__} {code}" if isinstance(code, int) else type(exc).__name__
+
+
+def _header(response, name: str) -> str | None:
+    headers = getattr(response, "headers", None)
+    try:
+        return headers.get(name) if headers is not None else None
+    except Exception:  # noqa: BLE001 - a header we cannot read is a header we do not have
+        return None
+
+
+def fetch_part(url: str, part: Path, size: int, have: int, opener: Callable,
+               report: Callable[[str, int], None] | None, what: str, hint: str) -> None:
+    """Bring `part` (which holds `have` good bytes) up to at most `size` bytes from `url`. The
+    one download loop both models use (`ensure_model` here and in `refine.smart_model`).
+
+    - A resume asks for `bytes=have-`. A 206 must say `Content-Range: bytes have-...`; any other
+      start, or none, means the bytes are from somewhere else, so it asks again for the whole
+      file. A reply that is not 206 is the whole file: it starts from 0.
+    - A `Content-Length`, when the server sends one, must be exactly `size - have`; otherwise
+      nothing is written.
+    - The moment the bytes written would pass `size`, the download stops and `part` is deleted:
+      a server that sends too much never fills the disk.
+    - Any other failure becomes a `ModelDownloadError` with the HTTP status kept ("HTTPError
+      404"). `hint` (what to do next) is added for a dropped connection or a 5xx, not for a 4xx,
+      where running again cannot help. A short file is left for the caller to resume.
+    """
+    try:
+        for _ in range(2):
+            response = _open(url, have, opener)
+            with response:
+                status = getattr(response, "status", 200)
+                if have:
+                    if status != 206:
+                        have = 0  # the server ignored the Range request: this is the whole file
+                    elif not (_header(response, "Content-Range") or "").strip().lower() \
+                            .startswith(f"bytes {have}-"):
+                        have = 0  # a part that does not start where ours ends: ask for all of it
+                        continue
+                length = (_header(response, "Content-Length") or "").strip()
+                if length.isdigit() and int(length) != size - have:
+                    raise ModelDownloadError(
+                        f"the server sent {what} at the wrong size ({int(length)} bytes, "
+                        f"expected {size - have}); nothing new was written, run again")
+                too_big = False
+                with open(part, "ab" if have else "wb") as out:
+                    done = have
+                    if report:
+                        report("download", done)
+                    while block := response.read(CHUNK_BYTES):
+                        if done + len(block) > size:
+                            too_big = True
+                            break
+                        out.write(block)
+                        done += len(block)
+                        if report:
+                            report("download", done)
+                    out.flush()
+                if too_big:
+                    part.unlink()
+                    raise ModelDownloadError(
+                        f"the download of {what} came out larger than expected (more than {size} "
+                        f"bytes) and was deleted; run again")
+                return
+    except ModelDownloadError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - one clean line, never a traceback with a URL query
+        code = getattr(exc, "code", None)
+        status = code if isinstance(code, int) else None
+        if status is not None and 400 <= status < 500:
+            # The server answered and said no: running again will not help until the file is
+            # there, so no "run again to resume" hint.
+            raise ModelDownloadError(f"could not download {what} ({_why(exc)}); the server does "
+                                     f"not have the file right now", status=status) from None
+        raise ModelDownloadError(f"could not download {what} ({_why(exc)}); {hint}",
+                                 status=status) from None
+
+
 @contextlib.contextmanager
 def _locked(path: Path):
     """An exclusive advisory lock on `path` (created if need be) for the duration. Where fcntl is
@@ -329,28 +415,8 @@ def _ensure_locked(model: GgmlModel, folder: Path, target: Path, progress, opene
             f"not enough disk space for {name}: needs about {need // 1_000_000} MB free in "
             f"{folder}")
     if have < model.size:
-        try:
-            response = _open(model.url, have, opener)
-            with response:
-                status = getattr(response, "status", 200)
-                if have and status != 206:
-                    have = 0  # the server ignored the Range request: start again
-                with open(part, "ab" if have else "wb") as out:
-                    done = have
-                    if report:
-                        report("download", done)
-                    while block := response.read(CHUNK_BYTES):
-                        out.write(block)
-                        done += len(block)
-                        if report:
-                            report("download", done)
-                    out.flush()
-        except ModelDownloadError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - one clean line, never a traceback with a URL query
-            raise ModelDownloadError(
-                f"could not download {name} ({type(exc).__name__}); run again to resume, or put "
-                f"{model.filename} in {folder} yourself") from None
+        fetch_part(model.url, part, model.size, have, opener, report, name,
+                   f"run again to resume, or put {model.filename} in {folder} yourself")
     size = part.stat().st_size
     if size > model.size:
         part.unlink()

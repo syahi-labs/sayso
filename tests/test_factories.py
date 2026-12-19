@@ -162,3 +162,16 @@ def test_the_progress_callback_can_be_replaced(tmp_path):
                              "stt.vocabulary_path": str(tmp_path / "v.txt")})
     t = make_whispercpp_transcriber(cfg, prompt="p", progress=seen.append)
     assert t.initial_prompt == "p"
+
+
+def test_smart_refiner_reads_the_models_folder_and_the_guard_settings(tmp_path):
+    from sayso.factories import make_refiner
+    from sayso.refine import smart_model
+    cfg = load_config(None, {"refine.backend": "smart", "refine.timeout_s": 3.0,
+                             "refine.strict_word_guard": False,
+                             "stt.whispercpp_models_dir": str(tmp_path)})
+    r = make_refiner(cfg)
+    assert r.name == "smart" and r.timeout_s == 3.0 and r.strict_word_guard is False
+    assert r._path_fn() is None                      # nothing in the folder: no model, no load
+    (tmp_path / smart_model.FILENAME).write_bytes(b"x" * 10)
+    assert r._path_fn() is None                      # wrong size is not the model

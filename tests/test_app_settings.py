@@ -58,6 +58,7 @@ def test_the_written_file_loads_as_a_real_config(tmp_path):
 
 def test_tiers_map_to_backends():
     assert tier_of("basic") == TIER_BASIC and tier_of("ollama") == TIER_POWER
+    assert tier_of("smart") == TIER_SMART
     assert tier_of("none") is None
     assert tier_of("openai") == TIER_POWER      # an OpenAI-compatible server is Power too
 
@@ -71,9 +72,10 @@ def test_smart_offers_a_download_when_absent_and_nothing_is_checked_for_off():
 
 
 def test_the_smart_stub_is_absent_and_says_so():
-    hook = StubSmartHook()
-    assert hook.present() is False
-    assert "not available" in hook.select()
+    hook, said = StubSmartHook(), []
+    assert hook.present() is False and hook.view() is None
+    hook.select(lambda: said.append("ready"), said.append)
+    assert len(said) == 1 and "not available" in said[0]
 
 
 def test_guide_marker_round_trip():

@@ -24,6 +24,7 @@ ACT_ABOUT = "about"
 ACT_GUIDE = "guide"
 ACT_QUIT = "quit"
 ACT_RETRY = "retry"
+ACT_SMART_CANCEL = "smart_cancel"
 ACT_FIX_PREFIX = "fix:"       # + an errors.ACTION_ value
 
 KIND_ITEM, KIND_SEPARATOR, KIND_HEADER = "item", "separator", "header"
@@ -63,7 +64,8 @@ def login_title(status: str) -> str:
 
 
 def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status: str,
-               setup_complete: bool) -> list[MenuItem]:
+               setup_complete: bool, smart_view=None) -> list[MenuItem]:
+    """`smart_view` is the Smart model's `DownloadView` while it downloads, else None."""
     items: list[MenuItem] = [MenuItem(KIND_HEADER, snap.status_line)]
     if snap.error is not None:
         items.append(MenuItem(title=snap.error.action_label,
@@ -80,6 +82,13 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
         title = TIER_LABELS[tier]
         if tier == "smart" and not smart_present:
             title = f"{title}: {SMART_DOWNLOAD_LABEL}"
+        if tier == "smart" and smart_view is not None:
+            # Downloading: the row shows the progress and cannot be clicked until it ends.
+            items.append(MenuItem(title=f"Smart: {smart_view.caption}", action=ACT_TIER + tier,
+                                  enabled=False, indent=1))
+            items.append(MenuItem(title="Cancel the Smart download", action=ACT_SMART_CANCEL,
+                                  indent=1))
+            continue
         items.append(MenuItem(title=title, action=ACT_TIER + tier, checked=current == tier, indent=1))
     items.append(MenuItem(KIND_HEADER, speech_model_line(cfg)))
     items.append(separator())

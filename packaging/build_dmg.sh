@@ -35,13 +35,13 @@ rm -rf "$DIST" "$BUILD"
 mkdir -p "$DIST"
 
 echo "==> PyInstaller"
-uv run --group build --extra whispercpp pyinstaller packaging/sayso.spec --noconfirm \
+uv run --group build --extra whispercpp --extra smart pyinstaller packaging/sayso.spec --noconfirm \
   --distpath "$DIST" --workpath "$BUILD"
 
 # CI sets SKIP_BUNDLE_CHECK=1 and runs the check as its own visible step.
 if [ -z "${SKIP_BUNDLE_CHECK:-}" ]; then
-  echo "==> Bundle check (no PyAV, no codecs, whisper.cpp present)"
-  uv run python packaging/check_bundle.py "$APP" --require-whispercpp
+  echo "==> Bundle check (no PyAV, no codecs, whisper.cpp and llama.cpp present)"
+  uv run python packaging/check_bundle.py "$APP" --require-whispercpp --require-llama
 fi
 
 echo "==> Ad-hoc signature and DMG (downloads the model on first run)"
