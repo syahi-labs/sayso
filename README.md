@@ -76,16 +76,26 @@ After speech becomes text, Sayso cleans it up. There are three tiers, picked wit
   4. Adds a closing mark when there is none: `।` if the last word is Devanagari, otherwise `.` (the same rule the final tidy-up applies). An existing `?`, `!` or `...` is kept, and text that ends in a code call like `run(x)` is left alone.
 
   Words that are only sometimes fillers (like, you know, matlab, toh, basically, so, na) are left alone, because telling the two uses apart needs a model. Basic cannot add, drop or reorder a word: it checks its own output against the input, and if the words differ in any way it pastes the input unchanged.
-- **Power.** `refine.backend = "ollama"`. If you run [Ollama](https://ollama.com), pick a model with `refine.model`. It has the same word checks. When it rejects a model reply, or the model times out, Sayso pastes the Basic clean-up of your words instead of the bare text. Set `refine.fallback = "raw"` to paste the bare text instead.
+- **Power.** A language model cleans the text. Two ways to run it, both with the same prompt and the same word checks. When a check rejects a model reply, or the model times out or errors, Sayso pastes the Basic clean-up of your words instead of the bare text. Set `refine.fallback = "raw"` to paste the bare text instead.
+  - **Ollama.** `refine.backend = "ollama"`. If you run [Ollama](https://ollama.com), pick a model with `refine.model`.
+  - **Any OpenAI-compatible server.** `refine.backend = "openai"`. Works with [LM Studio](https://lmstudio.ai) (start its local server, default `http://localhost:1234/v1`), a llama.cpp server, vLLM, or a hosted API: anything that answers `POST {base_url}/chat/completions`. Set `refine.base_url` and `refine.model` (the model id the server lists). There is no default address. A server on this Mac may use `http://`; any other host must use `https://`, and Sayso refuses to start with `http://` to a host that is not on this Mac. **This sends the text you dictate to that server.** If it needs a key, put it in the `SAYSO_REFINE_API_KEY` environment variable (or name another variable in `refine.api_key_env`). The key is never read from the config file, never printed, and never written to history. A local server needs no key. `sayso doctor` lists the server's models to check it is up, without sending any dictation text.
 - **Off.** `refine.backend = "none"` pastes what the speech model wrote, plus spacing fixes and the repetition trim.
 
 The settings for Basic, in `~/.config/sayso/config.toml`:
 
     [refine]
-    backend = "basic"                        # basic | ollama | none
+    backend = "basic"                        # basic | ollama | openai | none
     fallback = "basic"                       # basic | raw, used by the ollama tier only
     basic_fillers_extra = ["arre", "ehh"]    # more filler tokens to remove
     basic_keep = ["ah"]                      # tokens to never remove, built in or extra
+
+An LM Studio setup, for the Power tier:
+
+    [refine]
+    backend = "openai"
+    base_url = "http://localhost:1234/v1"    # no default; https:// is required off this Mac
+    model = "your-model-id"                  # as listed by the server
+    api_key_env = "SAYSO_REFINE_API_KEY"     # the NAME of the variable; empty variable = no key
 
 Basic treats every mode as `clean`. The `hindi`, `english` and `formal` modes need a model, so under Basic they get the same four steps and no translation.
 

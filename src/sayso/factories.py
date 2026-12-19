@@ -80,4 +80,10 @@ def make_refiner(cfg: Config):
                              ollama_num_parallel=cfg.refine.ollama_num_parallel,
                              num_ctx=cfg.refine.num_ctx,
                              strict_word_guard=cfg.refine.strict_word_guard)
+    if cfg.refine.backend == "openai":
+        from .refine.openai_refiner import OpenAIRefiner, read_key
+
+        return OpenAIRefiner(cfg.refine.model, cfg.refine.base_url, cfg.refine.timeout_s,
+                             api_key=read_key(cfg.refine.api_key_env),
+                             strict_word_guard=cfg.refine.strict_word_guard)
     raise ValueError(f"unknown refine backend: {cfg.refine.backend}")

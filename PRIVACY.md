@@ -70,6 +70,12 @@ With `stt.backend = "whispercpp"` the model is a single ggml file from the offic
 
 If you set `refine.backend = "ollama"`, the raw transcript is sent to the Ollama server at `refine.host`. The default is `http://127.0.0.1:11434`, which is your own Mac. If you point it at another machine, your text goes to that machine.
 
+### Clean-up with an OpenAI-compatible server (optional)
+
+If you set `refine.backend = "openai"`, the raw transcript is sent to the server at `refine.base_url`, in a `POST /chat/completions` request that also carries the model name and the clean-up prompt. There is no default address. A server on your own Mac (`localhost`, `127.0.0.1`, `::1`) can use plain `http`. Any other host is your explicit choice, must use `https`, and receives your dictated text; Sayso refuses `http` to such a host. How that server stores or uses your text is its operator's choice, so read their policy first (a hosted API is a third party).
+
+If the server needs a key, Sayso reads it from the environment variable named in `refine.api_key_env` (default `SAYSO_REFINE_API_KEY`) and sends it as a bearer token to that server only. The key is never read from the config file, never printed, and never written to `history.jsonl`. Redirects are not followed, so the text and the key cannot be sent on to another host. `sayso doctor` asks the server for its model list (`GET /models`) and sends no dictation text. Warming up sends one token ("ok") to a server on your Mac and only the model list to any other.
+
 ### A remote backend (optional)
 
 If you set `stt.backend = "remote"`, your audio goes to the server named in `stt.remote_url`. That is the Syahi API if you were given an invite, or any server you choose. The request carries your audio, the language, the clean-up mode, whether clean-up is wanted, the model name, and the transcription prompt. The prompt contains your vocabulary words, apart from Latin-only aliases, which stay on your Mac.
@@ -80,7 +86,7 @@ Sayso has no default server. If `stt.remote_url` is empty, the remote backend re
 
 ### How to check
 
-`sayso doctor` prints a `privacy` line that names every machine your dictation can be sent to. In local mode with no Ollama on another machine it says `none: local only`.
+`sayso doctor` prints a `privacy` line that names every machine your dictation can be sent to. In local mode with no Ollama or OpenAI-compatible server on another machine it says `none: local only`.
 
 ## 4. Deleting it
 

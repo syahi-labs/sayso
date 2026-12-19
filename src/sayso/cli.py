@@ -441,7 +441,8 @@ def cmd_run(args) -> int:
                   file=sys.stderr, flush=True)
         warmup_error = getattr(session.refiner, "last_warmup_error", "")
         if warmup_error:
-            print(f"refiner unreachable ({warmup_error}); pasting raw text until Ollama is up",
+            server = "the refiner server" if cfg.refine.backend == "openai" else "Ollama"
+            print(f"refiner unreachable ({warmup_error}); pasting raw text until {server} is up",
                   file=sys.stderr, flush=True)
         print(format_ready_line(cfg), flush=True)
         run_hotkey_loop(cfg.hotkey.chord, cfg.hotkey.mode, session)
