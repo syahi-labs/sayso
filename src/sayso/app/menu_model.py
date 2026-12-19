@@ -12,7 +12,8 @@ from .state import Snapshot
 # Login item states, as the shell reports them.
 LOGIN_ON, LOGIN_OFF, LOGIN_NEEDS_APPROVAL, LOGIN_UNAVAILABLE = "on", "off", "needs_approval", "unavailable"
 
-ABOUT_PRIVACY = "Runs on your Mac. Nothing is sent anywhere unless you add an API key."
+ABOUT_PRIVACY = ("Runs on your Mac. Your audio and text stay here unless you choose a speech or clean-up "
+                 "server on another machine.")
 ABOUT_LICENCE = "Open source under the Apache License 2.0."
 
 # Actions (the strings a click hands back).

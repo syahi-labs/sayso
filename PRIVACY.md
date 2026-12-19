@@ -29,7 +29,7 @@ To save no audio at all, set `keep_audio_days = 0` under `[history]`.
 
 ### Per-app styles
 
-If you set a `[refine.apps]` table (see the README), Sayso asks macOS which app is in front when a recording starts and reads its bundle id, for example `com.apple.mail`. This needs no permission. The bundle id is used on your Mac only, to pick a clean-up mode from your table. It is not written to `history.jsonl`, not printed in the terminal line, and not sent anywhere. With no table, the front app is not read at all. What can travel onward is the chosen mode and nothing else about the app. A remote server you configured gets it as the mode word (for example `formal`) in the request described below. An Ollama server gets the transcript with a clean-up prompt written for that mode. `history.jsonl` keeps that mode, as it always has, but not the app.
+If you set a `[refine.apps]` table (see the README), Sayso asks macOS which app is in front when a recording starts and reads its bundle id, for example `com.apple.mail`. This needs no permission. The bundle id is used on your Mac only, to pick a clean-up mode from your table. It is not written to `history.jsonl`, not printed in the terminal line, and not sent anywhere. With no table, the front app is not read at all. What can travel onward is the chosen mode and nothing else about the app. A remote server you configured gets it as the mode word (for example `formal`) in the request described below. An Ollama server, or an OpenAI-compatible server such as LM Studio, gets the transcript with a clean-up prompt written for that mode. `history.jsonl` keeps that mode, as it always has, but not the app.
 
 ### Clipboard
 
