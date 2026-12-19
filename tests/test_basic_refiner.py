@@ -66,6 +66,61 @@ def test_filler_heavy_input_is_judged_without_the_fillers():
     assert clean("um um um um um भाई") == "भाई।"
 
 
+@pytest.mark.parametrize("raw,want", [
+    ("(um, ok)", "(Ok)."),
+    ("we said (um, ok) and left", "We said (ok) and left."),
+    ("(um, ok.)", "(Ok.)"),
+    ("((um, ok))", "((Ok))."),
+    ("[uh, fine]", "[Fine]."),
+    ("(um, uh, ok)", "(Ok)."),
+    ("(um ok)", "(Ok)."),
+    ("(ok, um)", "(Ok)."),
+    ('"um, ok"', '"Ok."'),
+    ("(उम्म, ठीक है)", "(ठीक है)।"),
+    ("(um) ok", "Ok."),
+    ("He said (um) then (uh, fine).", "He said then (fine)."),
+])
+def test_a_bracket_around_a_filler_stays_balanced(raw, want):
+    out = clean(raw)
+    assert out == want
+    for a, b in ("()", "[]"):
+        assert out.count(a) == out.count(b)
+
+
+def test_a_bracket_holding_only_a_filler_goes_with_it():
+    assert clean("(um)") == ""
+    assert B.refine("(um)", "clean").used_fallback is False
+    assert clean("ship it (uh) today") == "Ship it today."
+
+
+def test_an_opener_with_nothing_after_it_is_dropped():
+    assert clean("ok (um,") == "Ok."
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("उम्म, ठीक है", "ठीक है।"),
+    ("उम्म। ठीक है", "ठीक है।"),
+    ("ठीक है उम्म।", "ठीक है।"),
+    ("ठीक है, उम्म,", "ठीक है।"),
+    ("उम्म उम्म ठीक है", "ठीक है।"),
+])
+def test_umm_with_a_danda_or_comma_is_dropped(raw, want):
+    assert clean(raw) == want
+
+
+@pytest.mark.parametrize("line", [
+    "उम्मीद है कि कल आएगा।",
+    "कउम्मख।",
+    "उम्मत की बात है।",
+])
+def test_umm_inside_a_real_word_is_untouched(line):
+    assert clean(line) == line
+
+
+def test_the_guard_accepts_dropping_umm_but_not_a_word_that_contains_it():
+    assert B.refine("उम्म कल आना", "clean").used_fallback is False
+
+
 def test_only_fillers_leaves_nothing():
     res = B.refine("um uh hmm", "clean")
     assert res.text == "" and res.used_fallback is False

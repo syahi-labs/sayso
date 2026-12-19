@@ -14,7 +14,25 @@ from sayso.textstats import (
 
 def test_droppable_fillers_cover_common_english_and_hindi_filler_sounds():
     assert {"um", "uh", "so", "okay", "like"} <= DROPPABLE_FILLERS
-    assert {"अं", "हम्म", "अरे", "मतलब", "अच्छा"} <= DROPPABLE_FILLERS
+    assert {"अं", "हम्म", "उम्म", "अरे", "मतलब", "अच्छा"} <= DROPPABLE_FILLERS
+    assert all(unicodedata.normalize("NFC", w) == w for w in DROPPABLE_FILLERS)
+
+
+@pytest.mark.parametrize("raw,out", [
+    ("उम्म कल की meeting है", "कल की meeting है"),
+    ("कल की meeting है उम्म।", "कल की meeting है।"),
+    ("कल की, उम्म, meeting है", "कल की meeting है"),
+])
+def test_a_dropped_umm_is_not_reported_as_drift(raw, out):
+    assert word_drift(raw, out) == ([], [])
+    assert word_sequence_changed(raw, out) is False
+
+
+def test_umm_inside_a_real_word_is_still_content():
+    missing, _ = word_drift("उम्मीद है कि कल आएगा", "है कि कल आएगा")
+    assert missing == ["उम्मीद"]
+    assert is_short_and_clean("उम्मीद है", 5) is True
+    assert is_short_and_clean("उम्म ठीक है", 5) is False
 
 
 def test_a_dropped_sentence_opening_acha_is_not_reported_as_drift():

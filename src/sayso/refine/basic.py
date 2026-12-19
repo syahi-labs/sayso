@@ -55,6 +55,7 @@ _LETTER = re.compile(rf"[A-Za-z{_DEVA}]")
 _TERMINAL = ".?!।॥…"
 _CLOSERS = "\"'”’)]}"
 _OPENERS = "\"'“‘([{"
+_CLOSER_OF = {"(": ")", "[": "]", "{": "}", "\"": "\"", "'": "'", "“": "”", "‘": "’"}
 # What a filler token may carry around its core: sentence punctuation and quotes.
 _EDGE = " \t.,;:!?()[]{}\"'“”‘’।॥…"
 
@@ -186,15 +187,27 @@ class BasicRefiner:
         toks = line.split()
         kept: list[str] = []
         changed = False
+        pending = ""  # openers a removed filler carried, owed to the next kept token
         for i, tok in enumerate(toks):
             prev_core = _core(toks[i - 1]) if i else ""
             next_core = _core(toks[i + 1]) if i + 1 < len(toks) else ""
             near_digit = prev_core[-1:].isdigit() or next_core[:1].isdigit()
             if near_digit or not self.is_filler(_core(tok)):
+                if pending:
+                    tok = pending + tok  # "(um, ok)" keeps its bracket on "ok"
+                    pending = ""
+                    changed = True
                 kept.append(tok)
                 continue
             changed = True
             removed.append(tok)
+            lead = tok[:len(tok) - len(tok.lstrip(_OPENERS))]
+            tail = tok[len(tok.rstrip(_CLOSERS)):]
+            for ch in lead:
+                if _CLOSER_OF[ch] in tail:  # "(um)" opens and closes on the filler itself
+                    tail = tail.replace(_CLOSER_OF[ch], "", 1)
+                else:
+                    pending += ch
             m = re.search(rf"([.?!।॥]*)[…]*([{re.escape(_CLOSERS)}]*)\Z", tok)
             marks, closers = m.group(1), m.group(2)
             if kept and marks and not _ends_sentence(kept[-1]):
