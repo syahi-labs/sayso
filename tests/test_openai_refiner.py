@@ -133,7 +133,8 @@ def test_the_per_app_mode_reaches_the_server_through_finalize(fake):
     """session.process_audio hands finalize a RefineCfg whose mode is the app's mode."""
     fake.content = "We ship on Monday."
     cfg = load_config(None, {"refine.backend": "openai", "refine.base_url": fake.url,
-                             "refine.mode": "formal", "refine.skip_short_words": 0})
+                             "refine.mode": "formal", "refine.skip_short_words": 0,
+                             "refine.model": "model-a"})
     out = finalize("okay so uh we ship on Monday", cfg.refine, make(fake))
     assert fake.requests[0]["json"]["messages"][0]["content"] == system_prompt("formal")
     assert out.refine_backend == "openai" and not out.used_fallback
@@ -294,7 +295,7 @@ def test_ollama_and_openai_use_one_guard_implementation():
 
 @pytest.mark.parametrize("url", ["http://localhost:1234/v1", "http://127.0.0.1:8080/v1",
                                  "http://127.5.5.5/v1", "http://[::1]:1234/v1",
-                                 "http://lm.localhost:1234/v1", "https://llm.example.com/v1",
+                                 "https://evil.localhost:1234/v1", "http://localhost.:1234/v1", "https://llm.example.com/v1",
                                  "https://192.0.2.1:8443/v1", "https://llm.example.com/v1/"])
 def test_allowed_addresses(url):
     assert validate_base_url(url) == url.rstrip("/")
@@ -303,7 +304,7 @@ def test_allowed_addresses(url):
 
 @pytest.mark.parametrize("url", ["", "   ", "localhost:1234/v1", "ftp://localhost/v1",
                                  "http://", "http://llm.example.com/v1", "http://192.0.2.1/v1",
-                                 "http://0.0.0.0:1234/v1", "http://localhost.example.com/v1",
+                                 "http://0.0.0.0:1234/v1", "http://evil.localhost:1234/v1", "http://localhost.example.com/v1",
                                  f"http://user:pw{AT}localhost:1234/v1", f"https://u{AT}host.example/v1",
                                  "https://host.example/v1?key=abc", "https://host.example/v1#x",
                                  "http://localhost:notaport/v1"])
@@ -325,6 +326,7 @@ def test_refusal_messages_name_the_problem_and_carry_no_credentials():
 
 def test_loopback_helper():
     assert is_loopback_host("LOCALHOST") and is_loopback_host("::1") and is_loopback_host("127.0.0.2")
+    assert is_loopback_host("localhost.") and not is_loopback_host("evil.localhost")
     assert not is_loopback_host("0.0.0.0") and not is_loopback_host("10.0.0.5")
     assert not is_loopback_host("") and not is_loopback_host("example.com")
 
@@ -343,6 +345,8 @@ def test_config_load_refuses_openai_without_a_usable_address():
                            "refine.base_url": "http://llm.example.com/v1"})
     # a bad address is only an error when the openai backend is the one chosen
     assert load_config(None, {"refine.base_url": "http://llm.example.com/v1"}).refine.backend == "basic"
+    with pytest.raises(ValueError, match="Ollama default"):
+        load_config(None, {"refine.backend": "openai", "refine.base_url": "http://localhost:1234/v1"})
     ok = load_config(None, {"refine.backend": "openai", "refine.base_url": "http://localhost:1234/v1",
                             "refine.model": "some-model"})
     assert ok.refine.model == "some-model"
@@ -437,7 +441,8 @@ def test_doctor_flags_a_model_the_server_does_not_list(fake):
 
 
 def test_doctor_flags_a_server_that_is_down_and_a_401(fake):
-    cfg = load_config(None, {"refine.backend": "openai", "refine.base_url": fake.url})
+    cfg = load_config(None, {"refine.backend": "openai", "refine.base_url": fake.url,
+                             "refine.model": "model-a"})
     fake.status = 401
     fake.body = KEY.encode()
     c = by_name(run_checks(cfg, probes() | {"openai_models": _real_probe()}))
@@ -455,9 +460,204 @@ def test_ollama_checks_are_unchanged_for_the_other_backends():
 
 
 def test_privacy_line_names_a_remote_refiner_host_and_not_a_local_one(fake):
-    local = load_config(None, {"refine.backend": "openai", "refine.base_url": fake.url})
+    local = load_config(None, {"refine.backend": "openai", "refine.base_url": fake.url,
+                               "refine.model": "m"})
     assert remote_hosts(local) == []
-    remote = load_config(None, {"refine.backend": "openai",
+    remote = load_config(None, {"refine.backend": "openai", "refine.model": "m",
                                 "refine.base_url": "https://llm.example.com/v1"})
     assert remote_hosts(remote) == ["llm.example.com"]
     assert "llm.example.com" in privacy_detail(remote)
+
+
+# --- review round 1 ----------------------------------------------------------------------------
+
+def test_an_empty_key_variable_name_means_no_key_even_if_the_default_is_set(fake, monkeypatch):
+    monkeypatch.setenv("SAYSO_REFINE_API_KEY", KEY)
+    assert read_key("") == ""
+    cfg = load_config(None, {"refine.backend": "openai", "refine.base_url": fake.url,
+                             "refine.model": "model-a", "refine.api_key_env": ""})
+    make_refiner(cfg).refine(RAW, "clean")
+    assert "Authorization" not in fake.requests[0]["headers"]
+
+
+def test_the_key_is_absent_from_every_failure_reason_and_from_doctor_output(fake):
+    seen = []
+    for status, body in ((401, KEY.encode()), (200, KEY.encode()), (200, b'{"choices": []}')):
+        fake.status, fake.body = status, body
+        seen.append(make(fake, api_key=KEY).refine(RAW, "clean"))
+    fake.delay = 1.0
+    seen.append(make(fake, api_key=KEY, timeout_s=0.2).refine(RAW, "clean"))
+    assert all(r.used_fallback and KEY not in repr(r) for r in seen)
+
+
+def test_the_low_memory_notice_names_ollama_only_for_the_ollama_backend(monkeypatch, tmp_path, capsys):
+    from sayso import cli
+    from test_cli import FakeR, StubSession
+
+    def run(backend_args):
+        frees = iter([8.0, 1.2])
+        monkeypatch.setattr(cli, "free_ram_gb", lambda: next(frees))
+        monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession(refiner=FakeR()))
+        monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+        cli.main(["run", "--config", str(tmp_path / "none.toml"), *backend_args])
+        return capsys.readouterr().err
+
+    assert "ollama stop" in run(["--set", "refine.backend=ollama"])
+    err = run(["--set", "refine.backend=openai", "--set", "refine.base_url=http://localhost:1/v1",
+               "--set", "refine.model=m"])
+    assert "low memory" in err and "ollama stop" not in err
+
+
+# --- proxies and the hard deadline, with real loopback sockets -----------------------------------
+
+class RawServer:
+    """A raw TCP server: reads the request head and body, then runs `script(conn)`."""
+
+    def __init__(self, script):
+        import socket
+        self.hits = 0
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.port = self.sock.getsockname()[1]
+        self.url = f"http://127.0.0.1:{self.port}/v1"
+        self.script = script
+        self.stop = False
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        while not self.stop:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            self.hits += 1
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn):
+        try:
+            data = b""
+            while b"\r\n\r\n" not in data:
+                more = conn.recv(4096)
+                if not more:
+                    return
+                data += more
+            head, _, rest = data.partition(b"\r\n\r\n")
+            n = 0
+            for line in head.split(b"\r\n"):
+                if line.lower().startswith(b"content-length:"):
+                    n = int(line.split(b":")[1])
+            while len(rest) < n:
+                rest += conn.recv(4096)
+            self.script(conn)
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def close(self):
+        self.stop = True
+        self.sock.close()
+
+
+def _drip(conn, data, gap):
+    for i in range(len(data)):
+        conn.sendall(data[i:i + 1])
+        time.sleep(gap)
+
+
+GOOD = json.dumps({"choices": [{"message": {"content": CLEAN}, "finish_reason": "stop"}]}).encode()
+
+
+def _drip_body_content_length(conn):
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                 + f"Content-Length: {len(GOOD)}\r\n\r\n".encode())
+    _drip(conn, GOOD, 0.3)
+
+
+def _drip_body_chunked(conn):
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                 b"Transfer-Encoding: chunked\r\n\r\n")
+    for i in range(len(GOOD)):
+        conn.sendall(b"1\r\n" + GOOD[i:i + 1] + b"\r\n")
+        time.sleep(0.3)
+
+
+def _drip_headers(conn):
+    _drip(conn, b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Pad: "
+          + b"a" * 200 + b"\r\n\r\n", 0.1)
+
+
+def _silent(conn):
+    time.sleep(5)
+
+
+@pytest.mark.parametrize("script", [_drip_body_content_length, _drip_body_chunked,
+                                    _drip_headers, _silent])
+def test_a_dripping_server_cannot_hold_the_paste_past_the_timeout(script):
+    srv = RawServer(script)
+    try:
+        t0 = time.monotonic()
+        r = OpenAIRefiner("m", srv.url, 1.0, api_key=KEY).refine(RAW, "clean")
+        elapsed = time.monotonic() - t0
+        assert r.used_fallback and r.reason == "timeout" and r.text == RAW
+        assert elapsed < 1.0 + 0.5
+        assert KEY not in repr(r)
+    finally:
+        srv.close()
+
+
+def test_the_deadline_covers_warmup_and_list_models_too():
+    srv = RawServer(_drip_body_chunked)
+    try:
+        t0 = time.monotonic()
+        refiner = OpenAIRefiner("m", srv.url, 1.0)
+        refiner.warmup()
+        assert refiner.last_warmup_error == "timeout"
+        from sayso.refine.openai_refiner import _Failure
+        with pytest.raises(_Failure) as e:
+            list_models(srv.url, "", timeout_s=0.5)
+        assert e.value.reason == "timeout"
+        assert time.monotonic() - t0 < 2.5
+    finally:
+        srv.close()
+
+
+def test_a_fast_server_still_answers_through_the_worker_thread():
+    srv = RawServer(lambda c: c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: "
+                                        + str(len(GOOD)).encode() + b"\r\n\r\n" + GOOD))
+    try:
+        r = OpenAIRefiner("m", srv.url, 2.0).refine(RAW, "clean")
+        assert (r.text, r.used_fallback) == (CLEAN, False)
+    finally:
+        srv.close()
+
+
+def test_proxy_settings_are_ignored_for_every_request(fake, monkeypatch):
+    proxy = RawServer(lambda c: c.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"))
+    try:
+        for var in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy",
+                    "ALL_PROXY"):
+            monkeypatch.setenv(var, f"http://127.0.0.1:{proxy.port}")
+        monkeypatch.delenv("no_proxy", raising=False)
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        r = make(fake, api_key=KEY).refine(RAW, "clean")                      # chat
+        assert (r.text, r.used_fallback) == (CLEAN, False)
+        make(fake, api_key=KEY).warmup()                                      # warm-up (chat)
+        assert list_models(fake.url, KEY) == ["model-a", "model-b"]           # doctor GET
+        assert [q["path"] for q in fake.requests] == ["/v1/chat/completions"] * 2 + ["/v1/models"]
+        assert proxy.hits == 0
+    finally:
+        proxy.close()
+
+
+def test_privacy_line_uses_the_validator_loopback_test():
+    def hosts(url):
+        return remote_hosts(load_config(None, {"refine.backend": "openai", "refine.model": "m",
+                                               "refine.base_url": url}))
+    assert hosts("https://localhost./v1") == []
+    assert hosts("https://0.0.0.0:1234/v1") == ["0.0.0.0"]
+    assert hosts("https://evil.localhost/v1") == ["evil.localhost"]

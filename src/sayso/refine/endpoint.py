@@ -8,14 +8,24 @@ DEFAULT_KEY_ENV = "SAYSO_REFINE_API_KEY"
 
 
 def is_loopback_host(host: str) -> bool:
-    """True for localhost, *.localhost, 127.0.0.0/8 and ::1. Not 0.0.0.0 and not a LAN address."""
+    """True for the exact name localhost and the IP loopback literals (127.0.0.0/8, ::1). Not
+    0.0.0.0, not a LAN address, and not a name under .localhost: only the literal name is
+    guaranteed to resolve to this Mac, a subdomain can be pointed anywhere by a resolver."""
     host = host.strip().lower().rstrip(".")
-    if host == "localhost" or host.endswith(".localhost"):
+    if host == "localhost":
         return True
     try:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def host_of(url: str) -> str:
+    """The host part of a URL, lower case, or "" when there is none or it cannot be parsed."""
+    try:
+        return (urlsplit(url.strip()).hostname or "").lower()
+    except ValueError:
+        return ""
 
 
 def validate_base_url(url: str) -> str:

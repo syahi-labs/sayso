@@ -192,8 +192,10 @@ class RefineCfg:
     # https, and your dictated text is sent to it. See PRIVACY.md.
     base_url: str = ""
     # backend = "openai" only. The NAME of the environment variable that holds the API key, not
-    # the key. Unset or empty means no Authorization header, which is right for a local server.
-    # A key is never read from this file, never printed and never written to history.
+    # the key. The default name is SAYSO_REFINE_API_KEY. Setting this to "" means no key at all
+    # (the default variable is NOT consulted); a named variable that is unset or empty also
+    # sends no Authorization header, which is right for a local server. A key is never read
+    # from this file, never printed and never written to history.
     api_key_env: str = DEFAULT_KEY_ENV
     keep_alive: str = "10m"  # 7B resident for half an hour is half an hour of swap on a 16 GB Mac
     # A transcript at or under this many words, with no filler token, skips the refiner
@@ -365,6 +367,12 @@ def load_config(path: Path | None = None, overrides: dict[str, Any] | None = Non
         cfg = _apply(cfg, section_name, key, value)
     if cfg.refine.backend == "openai":
         validate_base_url(cfg.refine.base_url)  # empty, wrong scheme, http off this Mac
+        if cfg.refine.model == RefineCfg.model:
+            # The default is an Ollama tag. A server that does not list it answers every
+            # request with an error, and every dictation falls back with nothing to say why.
+            raise ValueError("refine.model is still the Ollama default "
+                             f"({RefineCfg.model!r}); set refine.model to a model id your "
+                             "OpenAI-compatible server lists")
     return cfg
 
 

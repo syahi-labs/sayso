@@ -23,6 +23,7 @@ SCRIPT_FLIP_LOW = 0.2
 # drops and replaces words, so word_drift would reject real tightening as if it were a rewrite.
 WORD_DRIFT_MODES = ("clean",)
 
+
 def script_flipped(mode: str, text: str, out: str) -> bool:
     """True when cleanup swung a script-pure input to the opposite script entirely -- a
     stronger, more concrete failure than a length change, and hindi/english modes are meant

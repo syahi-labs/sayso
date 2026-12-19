@@ -2,20 +2,22 @@
 llama.cpp server, vLLM, a hosted API). Same prompt and same guards as the Ollama refiner; any
 failure returns the raw text and the paste never blocks.
 
-stdlib urllib only. The dictated text goes to refine.base_url and nowhere else: redirects are
-not followed, and no failure reason ever carries a URL, a header or an exception message, so a
+stdlib http.client only. The dictated text goes to refine.base_url and nowhere else: proxy
+settings are ignored, redirects are not followed, and no failure reason ever carries a URL, a header or an exception message, so a
 key cannot reach the history file or a log through this module."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import socket
+import threading
 import time
-import urllib.error
-import urllib.request
 from typing import Callable
+from urllib.parse import urlsplit
 
 from .base import RefineResult, system_prompt
-from .endpoint import DEFAULT_KEY_ENV, is_loopback_host, validate_base_url
+from .endpoint import DEFAULT_KEY_ENV, host_of, is_loopback_host, validate_base_url
 from .guards import fallback_result, guard_reply, prepare_input
 
 MAX_TOKENS = 1024
@@ -24,19 +26,12 @@ READ_CHUNK = 16384
 MODELS_TIMEOUT_S = 3.0
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect could move the text (and the key) to a host the user never chose."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
-        return None
-
-
-_OPENER = urllib.request.build_opener(_NoRedirect)
-
-
 def read_key(env_name: str = DEFAULT_KEY_ENV) -> str:
-    """The key from the environment variable, or "" when unset. Never from the config file."""
-    return os.environ.get(env_name or DEFAULT_KEY_ENV, "").strip()
+    """The key from the named environment variable, or "" when unset or when the name is empty.
+    An empty name means "no key"; the default name applies only as the config default."""
+    if not env_name:
+        return ""
+    return os.environ.get(env_name, "").strip()
 
 
 class _Failure(Exception):
@@ -47,28 +42,64 @@ class _Failure(Exception):
         self.reason = reason
 
 
-def _http(method: str, url: str, key: str, timeout_s: float, clock: Callable[[], float],
-          body: dict | None = None) -> object:
-    """One request, bounded by an overall deadline. Returns the parsed JSON or raises _Failure."""
-    headers = {"Accept": "application/json"}
-    data = None
-    if body is not None:
-        data = json.dumps(body).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    t0 = clock()
+class _Call:
+    """State shared by one request and its worker thread. Once `cancelled` is set under the
+    lock the worker neither sends anything further nor publishes a result."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.cancelled = False
+        self.conn: http.client.HTTPConnection | None = None
+        self.outcome: tuple[str, object] | None = None  # ("ok", parsed) or ("fail", reason)
+
+    def kill(self) -> None:
+        with self.lock:
+            self.cancelled = True
+            conn = self.conn
+        if conn is None:
+            return
+        sock = getattr(conn, "sock", None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)  # wakes a recv blocked in the worker
+            except OSError:
+                pass
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _work(call: _Call, method: str, parts, headers: dict, data: bytes | None,
+          timeout_s: float) -> None:
+    """The request itself, on a worker thread. http.client is used directly so that no proxy
+    setting (environment variable or macOS system proxy) is ever consulted and no redirect is
+    ever followed: the text goes to the configured host and nowhere else."""
+    conn = None
     try:
-        with _OPENER.open(req, timeout=timeout_s) as resp:
-            status = getattr(resp, "status", 200)
-            if status != 200:
-                raise _Failure(f"http_{status}")
+        cls = (http.client.HTTPSConnection if parts.scheme == "https"
+               else http.client.HTTPConnection)
+        conn = cls(parts.hostname, parts.port, timeout=timeout_s)
+        with call.lock:
+            if call.cancelled:
+                return
+            call.conn = conn
+        conn.connect()
+        with call.lock:
+            if call.cancelled:  # the deadline passed while connecting: send nothing
+                conn.close()
+                return
+        path = parts.path or "/"
+        conn.request(method, path, body=data, headers=headers)
+        resp = conn.getresponse()
+        if resp.status != 200:
+            resp.close()
+            conn.close()
+            outcome: tuple[str, object] = ("fail", f"http_{resp.status}")
+        else:
             chunks: list[bytes] = []
             size = 0
             while True:
-                if clock() - t0 > timeout_s:
-                    raise _Failure("timeout")
                 chunk = resp.read(READ_CHUNK)
                 if not chunk:
                     break
@@ -76,22 +107,58 @@ def _http(method: str, url: str, key: str, timeout_s: float, clock: Callable[[],
                 if size > MAX_BODY_BYTES:
                     raise _Failure("too_large")
                 chunks.append(chunk)
-    except _Failure:
-        raise
-    except urllib.error.HTTPError as e:
-        raise _Failure(f"http_{e.code}") from None
+            conn.close()
+            try:
+                outcome = ("ok", json.loads(b"".join(chunks).decode("utf-8")))
+            except (ValueError, UnicodeDecodeError):
+                outcome = ("fail", "bad_json")
+    except _Failure as e:
+        outcome = ("fail", e.reason)
     except TimeoutError:
-        raise _Failure("timeout") from None
-    except urllib.error.URLError as e:
-        if isinstance(e.reason, TimeoutError):
-            raise _Failure("timeout") from None
-        raise _Failure("unreachable") from None
+        outcome = ("fail", "timeout")
+    except OSError:
+        outcome = ("fail", "unreachable")
     except Exception:  # noqa: BLE001 - fallback is the contract
-        raise _Failure("error") from None
-    try:
-        return json.loads(b"".join(chunks).decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        raise _Failure("bad_json") from None
+        outcome = ("fail", "error")
+    with call.lock:
+        if not call.cancelled:
+            call.outcome = outcome
+    if call.cancelled and conn is not None:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _http(method: str, url: str, key: str, timeout_s: float, clock: Callable[[], float],
+          body: dict | None = None) -> object:
+    """One request under a hard deadline covering connect, headers and body: a server that
+    drips bytes cannot hold the paste past `timeout_s`, because the wait is a thread join and
+    the socket is shut down when it runs out. Returns the parsed JSON or raises _Failure."""
+    parts = urlsplit(url)
+    headers = {"Accept": "application/json"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    call = _Call()
+    worker = threading.Thread(target=_work, args=(call, method, parts, headers, data, timeout_s),
+                              daemon=True, name="sayso-refine-http")
+    worker.start()
+    worker.join(max(timeout_s, 0.0))
+    if worker.is_alive():
+        call.kill()
+        raise _Failure("timeout")
+    with call.lock:
+        outcome = call.outcome
+    if outcome is None:
+        raise _Failure("error")
+    kind, value = outcome
+    if kind == "fail":
+        raise _Failure(str(value))
+    return value
 
 
 def list_models(base_url: str, key: str, timeout_s: float = MODELS_TIMEOUT_S,
@@ -172,7 +239,7 @@ class OpenAIRefiner:
         self.last_warmup_error = ""
         budget = self.timeout_s if timeout_s is None else timeout_s
         try:
-            if is_loopback_host(_host_of(self.base_url)):
+            if is_loopback_host(host_of(self.base_url)):
                 self._chat([{"role": "user", "content": "ok"}], 1, budget)
             else:
                 _http("GET", self.base_url + "/models", self._key, budget, self._clock)
@@ -182,8 +249,3 @@ class OpenAIRefiner:
             self.last_warmup_error = "error"
         return self._clock() - t0
 
-
-def _host_of(url: str) -> str:
-    from urllib.parse import urlsplit
-
-    return urlsplit(url).hostname or ""

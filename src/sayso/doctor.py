@@ -14,6 +14,7 @@ import numpy as np
 
 from .config import Config
 from .history import describe_retention
+from .refine.endpoint import is_loopback_host
 from .keylayout import resolve_paste_keycode
 from .stt.models import get_model, model_present, models_dir
 from .stt.whisper_local import whisper_cache_present as _whisper_cached, weights_dir, weights_label
@@ -254,10 +255,16 @@ def remote_hosts(cfg: Config) -> list[str]:
         if h and not _is_local(h) and h not in seen:
             hosts.append(h)
             seen.add(h)
-    if cfg.refine.backend in ("ollama", "openai"):
-        h = _hostname_of(cfg.refine.host if cfg.refine.backend == "ollama"
-                         else cfg.refine.base_url)
+    if cfg.refine.backend == "ollama":
+        h = _hostname_of(cfg.refine.host)
         if h and not _is_local(h) and h not in seen:
+            hosts.append(h)
+            seen.add(h)
+    elif cfg.refine.backend == "openai":
+        # The same test the address validator applies, so the privacy line and the refusal of
+        # plain http agree on what "this Mac" means (0.0.0.0 and a .localhost name are not it).
+        h = _hostname_of(cfg.refine.base_url)
+        if h and not is_loopback_host(h) and h not in seen:
             hosts.append(h)
             seen.add(h)
     return hosts
