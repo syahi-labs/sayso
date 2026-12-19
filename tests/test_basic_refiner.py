@@ -132,7 +132,7 @@ def test_marks_and_brackets_around_fillers_are_kept_unless_the_pair_is_empty(raw
     ("(ok “um.”)", "(Ok)."),
     ("(ठीक है (उम्म))", "(ठीक है)।"),
     ("(ok um.). fine", "(Ok.). Fine."),
-    ("“ok um,”. fine", "“Ok”. Fine."),
+    ("“ok um,”. fine", "“Ok,”. Fine."),
     ("(ok (uh,)?)। (uh: है,): ok! {है!}", "(Ok?)। (है,): ok! {है!}"),
     ("ok (um, ) fine", "Ok fine."),
     ("[हम्म;]? [uh है। “um?”!]: haan!", "[है!]: haan!"),
@@ -153,6 +153,45 @@ def test_an_enclosing_bracket_survives_a_filler_that_ends_it(raw, want):
 ])
 def test_a_bracket_opened_on_one_filler_and_closed_on_another_goes_whole(raw, want):
     assert clean(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", [
+    ('"Well, um," he said.', '"Well," he said.'),
+    ('"Yes, um," he said, "ok."', '"Yes," he said, "ok."'),
+    ('she said, "ok, um," and left', 'She said, "ok," and left.'),
+    ("‘Well, um,’ he said", "‘Well,’ he said."),
+    ("'ok, um' fine", "'Ok,' fine."),
+    ("(Well, um,) ok", "(Well,) ok."),
+    ('"चलो, उम्म," उसने कहा।', '"चलो," उसने कहा।'),
+])
+def test_a_comma_before_a_closing_mark_is_kept_as_it_was_on_main(raw, want):
+    assert clean(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("(um. ok)", "(Ok)."),
+    ("(um, ,ok)", "(Ok)."),
+    ("(um,\nfine)", "(Fine)."),
+])
+def test_marks_that_follow_an_opener_and_a_hole_go_with_the_hole(raw, want):
+    assert clean(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("ok (um,", "Ok."),
+    ("ok (um", "Ok."),
+    ('ok "um', "Ok."),
+    ("ok “um", "Ok."),
+    ('"um', ""),
+])
+def test_an_opener_with_no_closer_goes_with_its_filler(raw, want):
+    assert clean(raw) == want
+
+
+def test_text_that_already_holds_control_or_private_use_characters_is_still_cleaned():
+    assert clean("a\x00b um c") == "a\x00b c."
+    assert clean("x\ue000 um \ue001y") == "X\ue000 \ue001y."
+    assert clean("(\x00 um) ok \x02") == "(\x00) ok \x02."
 
 
 def test_a_bracket_holding_only_a_filler_goes_with_it():

@@ -36,6 +36,7 @@ abbreviation, so the next word is not capitalised.
 """
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 from typing import Iterable
@@ -76,32 +77,57 @@ _ABBREVIATIONS_LOCAL = {"prof.", "inc.", "ltd.", "co.", "corp.", "dept.", "govt.
 _PLAIN_WORD = re.compile(r"([a-z][a-z'’\-]*)([^A-Za-z0-9" + _DEVA + r"]*)")
 
 
-_HOLE = "\x00"  # where a filler's letters were; settled by _settle_holes
-_BLANK = "\x02"  # a line that was blank in the input
 _PAIRS = ("()", "[]", "{}", "“”", "‘’")
-_GAP = r"[ \t\n,;:.?!।॥…\x00]*"
+_CLOSER_OF = {"(": ")", "[": "]", "{": "}", "“": "”", "‘": "’", '"': '"', "'": "'"}
 _OPEN_CTX = r"(?<![^\s(\[{“‘])"  # a straight quote that opens: start, space or opener before
-_CLOSE_AFTER = r"(?=[)\]}”’]|[\"'](?=[\s,;:.?!।)\]}”’…]|\Z))"
+_BRACKET_CLOSE = r"(?=[)\]}])"
+_QUOTE_CLOSE = r"(?=[”’]|[\"'](?=[\s,;:.?!।)\]}”’…]|\Z))"
+_ANY_CLOSE = r"(?:[)\]}”’]|[\"'](?=[\s,;:.?!।)\]}”’…]|\Z))"
 
 
-def _settle_holes(text: str) -> str:
-    """Remove the holes left by dropped fillers. Only a bracket pair that holds nothing but
-    holes, spaces and , ; : is ever deleted, and then whole, so a balanced input stays balanced
-    (across lines too). Everything else a filler carried (sentence marks, quotes, brackets)
-    stays where it was."""
+def _free_sentinels(text: str) -> tuple[str, str]:
+    """Two private-use characters the text does not already contain: the hole and the blank."""
+    free = [c for c in map(chr, range(0xE000, 0xE100)) if c not in text]
+    return free[0], free[1]
+
+
+@functools.lru_cache(maxsize=8)
+def _hole_rules(hole: str):
+    gap = rf"[ \t\n,;:.?!।॥…{hole}]*"
     pairs = [
-        (re.compile(re.escape(o) + _GAP + _HOLE + _GAP + re.escape(c)), _HOLE) for o, c in _PAIRS
+        (re.compile(re.escape(o) + gap + hole + gap + re.escape(c)), hole) for o, c in _PAIRS
     ] + [
-        (re.compile(_OPEN_CTX + q + _GAP + _HOLE + _GAP + q), _HOLE) for q in "\"'"
+        (re.compile(_OPEN_CTX + q + gap + hole + gap + q), hole) for q in "\"'"
     ]
+
+    def dangling(m: re.Match) -> str:
+        """An opener beside a hole whose closer never comes later goes with the hole."""
+        o = m.group(1)
+        if o in "\"'":  # a straight quote has no side: dangling only when its kind is odd
+            return m.group(0) if m.string.count(o) % 2 == 0 else ""
+        return m.group(0) if _CLOSER_OF[o] in m.string[m.end():] else ""
+
     rules = [
-        (re.compile(_HOLE + r"[ \t]*[,;:]+"), _HOLE),  # the filler's own comma goes with it
-        (re.compile(rf"[,;:]+[ \t]*({_HOLE})(?=[.?!।॥])"), r"\1"),  # "ship; um?" is "ship?"
-        (re.compile(rf"(?m)^[ \t]*{_HOLE}[ \t,;:.?!।…{_HOLE}]*"), ""),  # a line led by one
-        (re.compile(rf"([(\[{{“‘]|{_OPEN_CTX}[\"'])[ \t\n]*{_HOLE}[ \t\n]*"), r"\1"),
-        (re.compile(rf"[ \t]*[,;:]*[ \t]*{_HOLE}[ \t]*{_CLOSE_AFTER}"), ""),
-        (re.compile(rf"([{_DEVA}][)\]}}”’\"']*)[ \t,;:]*{_HOLE}[ \t]*\.(?!\.)"), r"\1।"),
+        # The filler's own comma goes with it, unless a closing mark follows: '"Well, um,"'
+        # keeps its comma, as it always did.
+        (re.compile(rf"{hole}[ \t]*[,;:]+(?![,;:]|[ \t]*{_ANY_CLOSE})"), hole),
+        (re.compile(rf"[,;:]+[ \t]*({hole})(?=[.?!।॥])"), r"\1"),  # "ship; um?" is "ship?"
+        (re.compile(rf"(?m)^[ \t]*{hole}[ \t,;:.?!।…{hole}]*"), ""),  # a line led by one
+        (re.compile(rf"([(\[{{“‘]|{_OPEN_CTX}[\"'])[ \t\n]*{hole}"), dangling),
+        (re.compile(rf"([(\[{{“‘]|{_OPEN_CTX}[\"'])[ \t\n]*{hole}[ \t\n,;:.?!।…]*"), r"\1"),
+        (re.compile(rf"[ \t]*[,;:]*[ \t]*{hole}[ \t]*{_BRACKET_CLOSE}"), ""),
+        (re.compile(rf"[ \t]*{hole}[ \t]*{_QUOTE_CLOSE}"), ""),
+        (re.compile(rf"([{_DEVA}][)\]}}”’\"']*)[ \t,;:]*{hole}[ \t]*\.(?!\.)"), r"\1।"),
     ]
+    return pairs, rules
+
+
+def _settle_holes(text: str, hole: str) -> str:
+    """Remove the holes left by dropped fillers. Only a bracket pair that holds nothing but
+    holes, spaces and , ; : . ? ! is ever deleted, and then whole, so a balanced input stays
+    balanced (across lines too). Everything else a filler carried stays where it was; an opener
+    left with no closer anywhere later (unbalanced input) goes with its hole."""
+    pairs, rules = _hole_rules(hole)
     for _ in range(200):
         before = text
         for _ in range(200):  # innermost pairs first, then the outer ones they emptied
@@ -114,7 +140,7 @@ def _settle_holes(text: str) -> str:
             text = pat.sub(rep_, text)
         if text == before:
             break
-    return text.replace(_HOLE, "")
+    return text.replace(hole, "")
 
 
 def _norm(word: str) -> str:
@@ -227,7 +253,7 @@ class BasicRefiner:
 
     # -- step 1 ------------------------------------------------------------------------------
 
-    def _drop_fillers(self, line: str, removed: list[str]) -> str:
+    def _drop_fillers(self, line: str, removed: list[str], hole: str) -> str:
         """Replace each filler's letters with a hole and keep every mark around them; the holes
         are settled afterwards by `_settle_holes`, so no bracket or quote is ever lost."""
         toks = line.split()
@@ -244,7 +270,7 @@ class BasicRefiner:
             removed.append(tok)
             lead = tok[:len(tok) - len(tok.lstrip(_EDGE))]
             # A filler's own ellipsis is a pause for the filler and goes with it.
-            out.append((lead + _HOLE + tok[len(tok.rstrip(_EDGE)):]).replace("…", ""))
+            out.append((lead + hole + tok[len(tok.rstrip(_EDGE)):]).replace("…", ""))
         return " ".join(out) if changed else line
 
     # -- step 2 ------------------------------------------------------------------------------
@@ -299,14 +325,15 @@ class BasicRefiner:
     def clean(self, text: str) -> tuple[str, list[str]]:
         """The four steps. Returns the cleaned text and the whitespace tokens removed as fillers."""
         removed: list[str] = []
-        parts = [self._drop_fillers(ln, removed) if ln.strip() else _BLANK
+        hole, blank = _free_sentinels(text)
+        parts = [self._drop_fillers(ln, removed, hole) if ln.strip() else blank
                  for ln in text.split("\n")]
         joined = "\n".join(parts)
-        if _HOLE in joined:
-            joined = _settle_holes(joined)
+        if hole in joined:
+            joined = _settle_holes(joined, hole)
         # A line that was only fillers leaves no blank line behind; a blank input line stays.
-        lines = [ln.replace(_BLANK, "") for ln in joined.split("\n")
-                 if ln.strip() or _BLANK in ln]
+        lines = [ln.replace(blank, "") for ln in joined.split("\n")
+                 if ln.strip() or blank in ln]
         lines = [self._capitalise(self._tidy(ln)) for ln in lines]
         return self._end_mark("\n".join(lines).strip()), removed
 
