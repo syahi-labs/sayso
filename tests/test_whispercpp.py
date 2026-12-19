@@ -548,8 +548,8 @@ def test_a_confident_stock_phrase_over_true_silence_is_blanked():
     assert t.text == "" and tr.last_reason == "silence_phrase"
 
 
-@pytest.mark.parametrize("frames,blanked", [(0, True), (1, True), (2, False), (4, False)])
-def test_the_nil_voice_tier_ends_between_one_and_two_voiced_frames(frames, blanked):
+@pytest.mark.parametrize("frames,blanked", [(0, True), (1, True), (2, True), (3, False), (4, False)])
+def test_the_nil_voice_tier_ends_between_two_and_three_voiced_frames(frames, blanked):
     audio = voiced_clip(1.5, frames)
     tr = make(Engine([raw(" Thank you.", 0, 150, p=math.exp(-0.4))]))
     assert (tr.transcribe(audio, SR, "en").text == "") is blanked
@@ -562,24 +562,9 @@ def test_with_no_probability_at_all_a_quiet_clip_is_still_blanked():
     assert make(Engine())._model_doubts(None, voiced_clip(1.5, 4)) is True
 
 
-def test_faster_whisper_still_blanks_a_confident_stock_phrase_on_a_quiet_clip():
-    from types import SimpleNamespace
+def test_both_backends_share_one_doubt_limit():
     from sayso.stt.whisper_local import WhisperLocalTranscriber
-
-    class FakeModel:
-        def transcribe(self, audio, **kw):
-            seg = SimpleNamespace(text=" Thank you.", start=0.0, end=1.5, avg_logprob=-0.3,
-                                  no_speech_prob=None)
-            return iter([seg]), SimpleNamespace(language="en")
-
-    tr = WhisperLocalTranscriber("tiny", "int8", "", 5, model_factory=lambda *a, **k: FakeModel())
-    t = tr.transcribe(voiced_clip(1.5, 4), SR, "en")
-    assert t.text == "" and tr.last_reason == "silence_phrase"
-
-
-def test_faster_whisper_keeps_its_whole_clip_guard_without_a_doubt_requirement():
-    from sayso.stt.whisper_local import WhisperLocalTranscriber
-    assert WhisperLocalTranscriber.whole_clip_doubt_logprob is None
+    assert WhisperLocalTranscriber.whole_clip_doubt_logprob == -1.1
     assert WhisperCppTranscriber.whole_clip_doubt_logprob == whispercpp.STOCK_LOW_LOGPROB
 
 
@@ -736,3 +721,58 @@ def test_a_failed_status_write_leaves_the_old_file_and_no_temp(tmp_path, monkeyp
     write_load_status(tmp_path, "large-v3-turbo", False)
     assert read_load_status(tmp_path)["model"] == "medium-q5_0"
     assert [f.name for f in tmp_path.iterdir()] == [whispercpp.LOAD_STATUS_FILE]
+
+
+def _pattern_clip(seconds, runs, gap):
+    out = quiet(seconds)
+    frame = int(0.03 * SR)
+    f = 17
+    for r in runs:
+        out[f * frame:(f + r) * frame] = 0.3
+        f += r + gap
+    return out
+
+
+@pytest.mark.parametrize("gap", [1, 2])
+def test_a_gold_shaped_clip_with_runs_1_2_1_is_kept(gap):
+    audio = _pattern_clip(1.5, [1, 2, 1], gap)
+    t = make(Engine([raw(" Thank you.", 0, 150, p=math.exp(-0.63))])).transcribe(audio, SR, "en")
+    assert t.text == "Thank you."
+    assert make(Engine([raw(" Thank you.", 0, 150, p=math.exp(-1.5))])).transcribe(
+        audio, SR, "en").text == ""
+
+
+@pytest.mark.parametrize("name, audio", [
+    ("aligned click", _pattern_clip(1.5, [1], 0)),
+    ("two frame straddle", _pattern_clip(1.5, [2], 0)),
+    ("two clicks over 150 ms apart", _pattern_clip(1.5, [1, 1], 6)),
+])
+def test_clicks_are_blanked_at_any_logprob(name, audio):
+    for p in (math.exp(-0.2), math.exp(-0.63)):
+        tr = make(Engine([raw(" Thank you.", 0, 150, p=p)]))
+        assert tr.transcribe(audio, SR, "en").text == "", name
+
+
+def _gold_quiet_clip():
+    frame = 480
+    out = np.random.default_rng(3).normal(0, 0.003, 50 * frame).astype(np.float32)
+    levels = {0: 0.020, 8: 0.081, 9: 0.017, 29: 0.011,
+              1: 0.0098, 7: 0.0082, 10: 0.0086, 28: 0.0100, 30: 0.0093, 31: 0.0085}
+    for f, v in levels.items():
+        out[f * frame:(f + 1) * frame] = v
+    return out
+
+
+def test_the_quiet_gold_shaped_clip_is_kept_when_confident_and_blanked_when_not():
+    audio = _gold_quiet_clip()
+    assert make(Engine([raw(" Thank you.", 0, 150, p=math.exp(-0.686))])).transcribe(
+        audio, SR, "en").text == "Thank you."
+    assert make(Engine([raw(" Thank you.", 0, 150, p=math.exp(-1.5))])).transcribe(
+        audio, SR, "en").text == ""
+
+
+@pytest.mark.parametrize("sigma", [0.002, 0.004])
+def test_steady_noise_under_the_voice_level_is_blanked_at_any_logprob(sigma):
+    audio = np.random.default_rng(5).normal(0, sigma, 24000).astype(np.float32)
+    for p in (math.exp(-0.2), math.exp(-0.63)):
+        assert make(Engine([raw(" Thank you.", 0, 150, p=p)])).transcribe(audio, SR, "en").text == ""

@@ -429,6 +429,57 @@ def test_an_outro_in_the_middle_or_alone_is_not_this_guards_business():
     assert drop_edge_stock_phrases(mid, speech_then_silence(1.0, 5.0))[1] == 0
 
 
+def _edge_audio(real_voice_s=0.6, pause_s=8.0):
+    """0.5 s of speech, then 0.6 s of a closing word, then a long pause."""
+    out = np.zeros(int((6.0 + real_voice_s + pause_s) * SR), dtype=np.float32)
+    out[: 3 * SR] = 0.3                                   # the dictation
+    a = int(3.2 * SR)
+    out[a:a + int(real_voice_s * SR)] = 0.3               # the closing "Thank you."
+    return out
+
+
+def test_a_real_closing_thank_you_stretched_over_a_pause_is_kept():
+    from types import SimpleNamespace
+    audio = _edge_audio()
+    segs = [tseg(" Send the report.", 0.0, 3.0),
+            SimpleNamespace(text=" Thank you.", start=3.2, end=11.8, avg_logprob=-0.2,
+                            no_speech_prob=0.01)]
+    kept, dropped = drop_edge_stock_phrases(segs, audio)
+    assert dropped == 0 and kept is segs
+
+
+def test_a_hallucinated_outro_over_silence_is_dropped_even_when_confident():
+    from types import SimpleNamespace
+    audio = _edge_audio()
+    segs = [tseg(" Send the report.", 0.0, 3.0),
+            SimpleNamespace(text=" Thanks for watching!", start=4.0, end=11.8, avg_logprob=-0.2,
+                            no_speech_prob=0.01)]
+    kept, dropped = drop_edge_stock_phrases(segs, audio)
+    assert dropped == 1 and [s.text for s in kept] == [" Send the report."]
+
+
+@pytest.mark.parametrize("logprob, nsp, dropped", [
+    (-0.2, 0.01, 0), (-1.1, 0.01, 0), (-1.2, 0.01, 1), (-0.2, 0.6, 1), (-0.2, 0.59, 0),
+    (None, 0.01, 1)])
+def test_the_edge_rule_is_the_same_doubt_as_the_whole_clip_rule(logprob, nsp, dropped):
+    from types import SimpleNamespace
+    segs = [tseg(" Send the report.", 0.0, 3.0),
+            SimpleNamespace(text=" Thank you.", start=3.2, end=11.8, avg_logprob=logprob,
+                            no_speech_prob=nsp)]
+    assert drop_edge_stock_phrases(segs, _edge_audio())[1] == dropped
+
+
+def test_a_click_under_an_edge_outro_does_not_keep_it():
+    from types import SimpleNamespace
+    audio = np.zeros(12 * SR, dtype=np.float32)
+    audio[: 3 * SR] = 0.3
+    audio[int(5.0 * SR) - 10:int(5.0 * SR) + 150] = 0.5
+    segs = [tseg(" Send the report.", 0.0, 3.0),
+            SimpleNamespace(text=" Thanks for watching!", start=3.2, end=11.8, avg_logprob=-0.2,
+                            no_speech_prob=0.01)]
+    assert drop_edge_stock_phrases(segs, audio)[1] == 1
+
+
 def test_segments_without_timing_are_never_dropped():
     from types import SimpleNamespace
     segs = [SimpleNamespace(text=" Call him."), SimpleNamespace(text=" Thank you.")]

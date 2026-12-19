@@ -14,10 +14,15 @@
    that.", at a confidence its own guards accept (a click and then
    silence was typed into the focus window).
    `is_silence_hallucination` needs BOTH the whole transcript to be one of a handful of those
-   phrases AND the clip to be mostly silent, so a clearly said "Thank you." still pastes.
+   phrases AND the clip to be mostly silent, so a clearly said "Thank you." still pastes. The
+   local transcribers add a third test before they blank (`model_doubts`): the clip has no voice
+   (under 3 frames at rms 0.005 or more in any 150 ms window), or the model agrees
+   (no_speech_prob at or over NO_SPEECH_PROB_SILENT, or mean avg_logprob under -1.1). Short real
+   speech that is a stock phrase, said confidently, is kept.
    The same outro also lands at the edge of real speech, as an extra first or last segment
    over a silent stretch. `drop_edge_stock_phrases` drops such a segment
-   on the same two tests, judged on that segment's own stretch of audio. The assistant-style
+   on the same tests, judged on that segment's own stretch of audio, and keeps a segment that has
+   voice and that the model was sure of (see `model_doubts`). The assistant-style
    lines are whole-clip only: they are ordinary things to dictate, and an edge segment's
    timing can stretch over a pause, so they never drop a segment of a longer dictation.
 
@@ -83,6 +88,19 @@ VOICED_FRAME_S = 0.03
 VOICED_RMS = 0.01
 SILENT_MAX_FRACTION = 0.10
 SILENT_MAX_VOICED_S = 1.0
+# Audio counts as voice for the doubt tests only with at least VOICE_MIN_FRAMES voiced 30 ms
+# frames inside any VOICE_WINDOW_FRAMES consecutive frames (a 150 ms window). "Voiced" here means
+# frame rms at or over VOICE_RMS, half of VOICED_RMS (which the silence test keeps). Quiet real
+# speech sits just under VOICED_RMS: a gold clip has only four frames over 0.01 and several
+# neighbours at 0.008 to 0.0100. Steady noise under VOICE_RMS is still no voice; steady noise at
+# or over it falls to the model-doubt rule. A click or a door tick, even one that straddles a
+# frame boundary and lights two neighbours, or two such clicks more than 150 ms apart, never
+# reaches the window count.
+VOICE_RMS = 0.005
+VOICE_MIN_FRAMES = 3
+VOICE_WINDOW_FRAMES = 5
+# The model's own doubt: a mean avg_logprob under this, or a no_speech_prob at the silent limit.
+DOUBT_LOGPROB = -1.1
 NO_SPEECH_PROB_SILENT = 0.6
 # The same stock phrase repeated this many times still counts as one ("Thank you. Thank you.").
 MAX_PHRASE_REPEATS = 3
@@ -315,6 +333,36 @@ def voiced_seconds(audio16: np.ndarray) -> float:
     return float(np.count_nonzero(rms >= VOICED_RMS)) * VOICED_FRAME_S
 
 
+def has_voice(audio16: np.ndarray) -> bool:
+    """True when at least VOICE_MIN_FRAMES 30 ms frames with rms at or over VOICE_RMS (0.005)
+    fall inside any VOICE_WINDOW_FRAMES consecutive frames (150 ms). Unlike `voiced_seconds`, an
+    isolated click (one frame, or two when it straddles a frame boundary), however many far
+    apart, does not count. Two clicks within 150 ms that light three frames together do."""
+    frame = int(VOICED_FRAME_S * WHISPER_SR)
+    n = len(audio16) // frame
+    if n < VOICE_MIN_FRAMES:
+        return False
+    frames = np.asarray(audio16[: n * frame], dtype=np.float32).reshape(n, frame)
+    voiced = (np.sqrt(np.mean(frames * frames, axis=1)) >= VOICE_RMS).astype(np.int32)
+    w = min(VOICE_WINDOW_FRAMES, n)
+    sums = np.convolve(voiced, np.ones(w, dtype=np.int32), mode="valid")
+    return bool(sums.max() >= VOICE_MIN_FRAMES)
+
+
+def model_doubts(audio16: np.ndarray, avg_logprob: float | None,
+                 no_speech_prob: float | None = None,
+                 logprob_limit: float = DOUBT_LOGPROB) -> bool:
+    """The one rule for blanking a stock phrase that is already over mostly silent audio: True
+    (blank it) when the audio has no voice (see `has_voice`), or the model agrees it was not
+    speech: `no_speech_prob` at or over NO_SPEECH_PROB_SILENT, a missing `avg_logprob`, or one
+    under `logprob_limit`. False keeps a confident phrase that has real voice under it."""
+    if avg_logprob is None or not has_voice(audio16):
+        return True
+    if no_speech_prob is not None and no_speech_prob >= NO_SPEECH_PROB_SILENT:
+        return True
+    return avg_logprob < logprob_limit
+
+
 def is_mostly_silent(audio16: np.ndarray, no_speech_prob: float | None = None) -> bool:
     if no_speech_prob is not None and no_speech_prob >= NO_SPEECH_PROB_SILENT:
         return True
@@ -348,7 +396,9 @@ def _is_edge_filler(seg, audio16: np.ndarray) -> bool:
     window = _seg_window(audio16, seg)
     if window is None:
         return False
-    return is_mostly_silent(window, getattr(seg, "no_speech_prob", None))
+    nsp = getattr(seg, "no_speech_prob", None)
+    return is_mostly_silent(window, nsp) and model_doubts(
+        window, getattr(seg, "avg_logprob", None), nsp)
 
 
 def drop_edge_stock_phrases(segs: list, audio16: np.ndarray) -> tuple[list, int]:

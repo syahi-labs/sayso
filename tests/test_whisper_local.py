@@ -907,3 +907,194 @@ def test_a_clip_that_is_all_third_script_is_empty_with_a_reason(tone_audio):
     tr = make(FakeModel(segs=[seg(" привет мир", avg_logprob=-0.3, no_speech_prob=0.1)]))
     t = tr.transcribe(audio, sr, "auto")
     assert t.text == "" and tr.last_reason == "foreign_script"
+
+
+# ---- whole-clip stock-phrase guard needs the model's doubt (faster-whisper, issue 15) ----------
+
+def _quiet_voiced(seconds, voiced_frames):
+    """A quiet clip with `voiced_frames` 30 ms frames of loud tone starting at about 0.5 s."""
+    out = np.random.default_rng(1).normal(0, 0.001, int(seconds * 16000)).astype(np.float32)
+    frame = int(0.03 * 16000)
+    start = 17 * frame
+    out[start:start + voiced_frames * frame] = 0.3
+    return out
+
+
+def _stock(text, logprob, no_speech, seconds=1.5):
+    return seg(text, start=0.0, end=seconds, avg_logprob=logprob, no_speech_prob=no_speech)
+
+
+def _run(segs, audio, language="en"):
+    tr = make(FakeModel(segs=segs, language=language))
+    return tr.transcribe(audio, 16000, language), tr
+
+
+def test_confident_stock_phrase_over_short_quiet_speech_is_kept():
+    """The gold clip: 1.5 s, 0.12 s voiced, logprob about -0.63, no_speech_prob near zero."""
+    t, tr = _run([_stock(" Thank you.", -0.63, 3.8e-9)], _quiet_voiced(1.5, 4))
+    assert t.text == "Thank you." and tr.last_reason == ""
+
+
+def test_the_same_clip_is_blanked_when_no_speech_prob_is_high():
+    t, tr = _run([_stock(" Thank you.", -0.63, 0.9)], _quiet_voiced(1.5, 4))
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def test_the_same_clip_is_blanked_when_the_logprob_is_low():
+    t, tr = _run([_stock(" Thank you.", -1.5, 1e-6)], _quiet_voiced(1.5, 4))
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def test_no_speech_prob_limit_is_inclusive_and_logprob_limit_exclusive():
+    audio = _quiet_voiced(1.5, 4)
+    assert _run([_stock(" Thank you.", -0.63, 0.6)], audio)[0].text == ""
+    assert _run([_stock(" Thank you.", -0.63, 0.5999)], audio)[0].text == "Thank you."
+    assert _run([_stock(" Thank you.", -1.1, 0.0)], audio)[0].text == "Thank you."
+    assert _run([_stock(" Thank you.", -1.1001, 0.0)], audio)[0].text == ""
+
+
+@pytest.mark.parametrize("logprob", [-0.1, -0.63, -1.5])
+def test_true_silence_is_blanked_at_any_logprob(logprob):
+    t, tr = _run([_stock(" Thank you.", logprob, 1e-9)], _quiet_voiced(1.5, 0))
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def _clicks(seconds, at_samples, width):
+    out = np.random.default_rng(1).normal(0, 0.001, int(seconds * 16000)).astype(np.float32)
+    for a in at_samples:
+        out[a:a + width] = 0.5
+    return out
+
+
+@pytest.mark.parametrize("logprob", [-0.1, -0.3, -0.63, -1.5])
+@pytest.mark.parametrize("name, audio", [
+    ("click aligned in one frame", _clicks(1.5, [480], 480)),
+    ("10 ms click straddling a frame boundary", _clicks(1.5, [470], 160)),
+    ("20 sample click straddling a boundary", _clicks(1.5, [470], 20)),
+    ("two frames lit by one click", _clicks(1.5, [480], 960)),
+    ("two separate one-frame clicks", _clicks(1.5, [480, 4800], 480)),
+])
+def test_a_click_is_not_voice_whatever_the_logprob(name, audio, logprob):
+    t, tr = _run([_stock(" Thank you.", logprob, 0.2)], audio)
+    assert t.text == "" and tr.last_reason == "silence_phrase", name
+
+
+def test_a_long_silence_then_a_click_then_a_confident_outro_is_blanked():
+    audio = _clicks(19.0, [470], 160)
+    t, tr = _run([seg(" Thanks for watching!", start=0.0, end=19.0,
+                      avg_logprob=-0.3, no_speech_prob=0.2)], audio, "hi")
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+@pytest.mark.parametrize("start", [0, 240, 470, 480])
+def test_a_continuous_120_ms_burst_is_kept_at_any_alignment(start):
+    audio = _clicks(1.5, [8000 + start], 1920)          # 0.12 s, aligned or not
+    assert _run([_stock(" Thank you.", -0.63, 1e-9)], audio)[0].text == "Thank you."
+
+
+def test_three_voiced_frames_in_a_row_keep_a_confident_phrase_and_two_do_not():
+    assert _run([_stock(" Thank you.", -0.63, 1e-9)], _quiet_voiced(1.5, 3))[0].text == "Thank you."
+    assert _run([_stock(" Thank you.", -0.63, 1e-9)], _quiet_voiced(1.5, 2))[0].text == ""
+
+
+def test_a_missing_logprob_still_blanks():
+    t, tr = _run([_stock(" Thank you.", None, 1e-9)], _quiet_voiced(1.5, 4))
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def test_a_hindi_stock_phrase_follows_the_same_rule():
+    import unicodedata
+    word = unicodedata.normalize("NFC", " शुक्रिया।")
+    audio = _quiet_voiced(1.5, 4)
+    assert _run([_stock(word, -0.63, 1e-9)], audio, "hi")[0].text == "शुक्रिया।"
+    assert _run([_stock(word, -0.63, 0.9)], audio, "hi")[0].text == ""
+    assert _run([_stock(word, -1.5, 1e-9)], audio, "hi")[0].text == ""
+    assert _run([_stock(word, -0.63, 1e-9)], _quiet_voiced(1.5, 1), "hi")[0].text == ""
+
+
+def test_a_stock_phrase_over_loud_speech_is_kept_even_when_unsure():
+    loud = _quiet_voiced(3.0, 60)                      # 1.8 s voiced: not mostly silent
+    assert _run([_stock(" Thank you.", -1.5, 0.1, 3.0)], loud)[0].text == "Thank you."
+
+
+def test_a_high_no_speech_prob_blanks_a_stock_phrase_over_a_loud_clip():
+    """Pins the no_speech branch of _model_doubts: loud audio, confident logprob, no_speech 0.9."""
+    loud = _quiet_voiced(3.0, 60)
+    t, tr = _run([_stock(" Thank you.", -0.3, 0.9, 3.0)], loud)
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def _pattern_clip(seconds, runs, gap):
+    """Quiet clip with voiced 30 ms frames in runs of the given lengths, `gap` frames apart."""
+    out = np.random.default_rng(1).normal(0, 0.001, int(seconds * 16000)).astype(np.float32)
+    frame = int(0.03 * 16000)
+    f = 17
+    for r in runs:
+        out[f * frame:(f + r) * frame] = 0.3
+        f += r + gap
+    return out
+
+
+@pytest.mark.parametrize("gap", [1, 2])
+def test_a_gold_shaped_clip_with_runs_1_2_1_is_kept(gap):
+    audio = _pattern_clip(1.5, [1, 2, 1], gap)
+    t, tr = _run([_stock(" Thank you.", -0.63, 1e-9)], audio)
+    assert t.text == "Thank you." and tr.last_reason == ""
+
+
+def test_runs_1_2_1_are_not_voice_when_the_gaps_are_wide():
+    audio = _pattern_clip(1.5, [1, 2, 1], 5)
+    t, tr = _run([_stock(" Thank you.", -0.63, 1e-9)], audio)
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def test_the_gold_shape_is_still_blanked_when_the_model_doubts():
+    audio = _pattern_clip(1.5, [1, 2, 1], 1)
+    assert _run([_stock(" Thank you.", -1.5, 1e-9)], audio)[0].text == ""
+    assert _run([_stock(" Thank you.", -0.63, 0.9)], audio)[0].text == ""
+
+
+def test_two_clicks_within_150_ms_that_light_three_frames_count_as_voice():
+    audio = _clicks(1.5, [480, 480 + 3 * 480], 480)    # one-frame clicks, frames 1 and 4: 2 only
+    assert _run([_stock(" Thank you.", -0.63, 0.2)], audio)[0].text == ""
+    audio = _clicks(1.5, [470, 470 + 4 * 480], 160)    # 2-frame straddle plus a click 4 frames on
+    assert _run([_stock(" Thank you.", -0.63, 0.2)], audio)[0].text == "Thank you."
+
+
+def _gold_quiet_clip():
+    """A 1.5 s clip shaped like the quiet gold clip: four frames over 0.01, neighbours just under,
+    the rest near 0.003. Frames are constant-valued so each frame's rms is exactly the value."""
+    frame = 480
+    rng = np.random.default_rng(3)
+    out = rng.normal(0, 0.003, 50 * frame).astype(np.float32)
+    levels = {0: 0.020, 8: 0.081, 9: 0.017, 29: 0.011,
+              1: 0.0098, 7: 0.0082, 10: 0.0086, 28: 0.0100, 30: 0.0093, 31: 0.0085}
+    for f, v in levels.items():
+        out[f * frame:(f + 1) * frame] = v
+    return out
+
+
+def test_the_quiet_gold_shaped_clip_is_kept_when_confident():
+    audio = _gold_quiet_clip()
+    t, tr = _run([_stock(" Thank you.", -0.63, 3.8e-9)], audio)
+    assert t.text == "Thank you." and tr.last_reason == ""
+
+
+def test_the_quiet_gold_shaped_clip_is_blanked_when_the_model_doubts():
+    audio = _gold_quiet_clip()
+    assert _run([_stock(" Thank you.", -1.5, 3.8e-9)], audio)[0].text == ""
+    assert _run([_stock(" Thank you.", -0.63, 0.9)], audio)[0].text == ""
+
+
+@pytest.mark.parametrize("sigma", [0.002, 0.004])
+@pytest.mark.parametrize("logprob", [-0.1, -0.63])
+def test_steady_noise_under_the_voice_level_is_blanked_without_doubt(sigma, logprob):
+    audio = np.random.default_rng(5).normal(0, sigma, 24000).astype(np.float32)
+    t, tr = _run([_stock(" Thank you.", logprob, 1e-9)], audio)
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def test_steady_noise_at_the_voice_level_falls_to_the_model_doubt_rule():
+    audio = np.random.default_rng(5).normal(0, 0.006, 24000).astype(np.float32)
+    assert _run([_stock(" Thank you.", -0.63, 1e-9)], audio)[0].text == "Thank you."
+    assert _run([_stock(" Thank you.", -1.5, 1e-9)], audio)[0].text == ""
