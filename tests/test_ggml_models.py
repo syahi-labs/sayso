@@ -420,9 +420,20 @@ def test_a_206_with_no_content_range_is_not_trusted(tmp_path):
 
 def test_a_content_length_that_is_not_the_model_size_writes_nothing(tmp_path):
     net = Served(FakeResponse(PAYLOAD, 200, {"Content-Length": str(len(PAYLOAD) + 1)}))
-    with pytest.raises(ModelDownloadError, match="wrong size"):
+    with pytest.raises(ModelDownloadError, match="wrong size.*nothing new was written"):
         ensure_model("tiny-test", tmp_path, opener=net, free_bytes=lambda p: 10 ** 12)
     assert not model_path("tiny-test", tmp_path).with_name("ggml-tiny-test.bin.part").exists()
+
+
+def test_a_wrong_content_length_on_a_resume_keeps_the_good_part(tmp_path):
+    part = model_path("tiny-test", tmp_path).with_name("ggml-tiny-test.bin.part")
+    part.write_bytes(PAYLOAD[:3000])
+    size = len(PAYLOAD)
+    reply = FakeResponse(PAYLOAD[3000:], 206, {"Content-Range": f"bytes 3000-{size - 1}/{size}",
+                                               "Content-Length": str(size)})
+    with pytest.raises(ModelDownloadError, match="nothing new was written"):
+        ensure_model("tiny-test", tmp_path, opener=Served(reply), free_bytes=lambda p: 10 ** 12)
+    assert part.read_bytes() == PAYLOAD[:3000]          # the earlier bytes are kept, untouched
 
 
 def test_a_server_that_sends_too_much_is_cut_off_at_the_size_and_deleted(tmp_path):
@@ -441,3 +452,15 @@ def test_an_http_error_keeps_its_status(tmp_path):
     with pytest.raises(ModelDownloadError, match="HTTPError 404") as info:
         ensure_model("tiny-test", tmp_path, opener=FakeNet(fail=err), free_bytes=lambda p: 10 ** 12)
     assert info.value.status == 404
+    assert "run again" not in str(info.value)     # running again cannot fix a 404
+
+
+def test_a_dropped_connection_or_a_5xx_keeps_the_run_again_hint(tmp_path):
+    import urllib.error
+
+    for err in (urllib.error.URLError("down"),
+                urllib.error.HTTPError("https://x", 503, "Unavailable", {}, None)):
+        with pytest.raises(ModelDownloadError, match="run again to resume") as info:
+            ensure_model("tiny-test", tmp_path, opener=FakeNet(fail=err),
+                         free_bytes=lambda p: 10 ** 12)
+    assert info.value.status == 503 and "HTTPError 503" in str(info.value)

@@ -275,7 +275,8 @@ def fetch_part(url: str, part: Path, size: int, have: int, opener: Callable,
     - The moment the bytes written would pass `size`, the download stops and `part` is deleted:
       a server that sends too much never fills the disk.
     - Any other failure becomes a `ModelDownloadError` with the HTTP status kept ("HTTPError
-      404") and `hint` (what to do next) added. A short file is left for the caller to resume.
+      404"). `hint` (what to do next) is added for a dropped connection or a 5xx, not for a 4xx,
+      where running again cannot help. A short file is left for the caller to resume.
     """
     try:
         for _ in range(2):
@@ -292,8 +293,8 @@ def fetch_part(url: str, part: Path, size: int, have: int, opener: Callable,
                 length = (_header(response, "Content-Length") or "").strip()
                 if length.isdigit() and int(length) != size - have:
                     raise ModelDownloadError(
-                        f"the server offered {what} at the wrong size ({int(length)} bytes, "
-                        f"expected {size - have}); nothing was kept, run again")
+                        f"the server sent {what} at the wrong size ({int(length)} bytes, "
+                        f"expected {size - have}); nothing new was written, run again")
                 too_big = False
                 with open(part, "ab" if have else "wb") as out:
                     done = have
@@ -318,8 +319,14 @@ def fetch_part(url: str, part: Path, size: int, have: int, opener: Callable,
         raise
     except Exception as exc:  # noqa: BLE001 - one clean line, never a traceback with a URL query
         code = getattr(exc, "code", None)
+        status = code if isinstance(code, int) else None
+        if status is not None and 400 <= status < 500:
+            # The server answered and said no: running again will not help until the file is
+            # there, so no "run again to resume" hint.
+            raise ModelDownloadError(f"could not download {what} ({_why(exc)}); the server does "
+                                     f"not have the file right now", status=status) from None
         raise ModelDownloadError(f"could not download {what} ({_why(exc)}); {hint}",
-                                 status=code if isinstance(code, int) else None) from None
+                                 status=status) from None
 
 
 @contextlib.contextmanager

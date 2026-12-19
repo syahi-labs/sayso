@@ -413,8 +413,8 @@ def test_a_404_says_the_smart_model_is_not_available_not_that_the_connection_dro
     from sayso.app.smart import UNAVAILABLE
     from sayso.stt.models import ModelDownloadError
 
-    exc = ModelDownloadError("could not download the Smart model (HTTPError 404); run again",
-                             status=404)
+    exc = ModelDownloadError("could not download the Smart model (HTTPError 404); the server "
+                             "does not have the file right now", status=404)
     text = dl.friendly_download_error(exc, SmartSource(lambda: tmp_path))
     assert text == UNAVAILABLE == ("The Smart model is not available from the server right now. "
                                    "Sayso keeps using your current clean-up.")

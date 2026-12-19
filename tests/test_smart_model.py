@@ -287,7 +287,7 @@ def test_a_server_sending_three_times_the_file_stops_at_the_size_and_keeps_nothi
 
 
 def test_a_content_length_other_than_the_pinned_size_is_refused(tiny, tmp_path):
-    with pytest.raises(ModelDownloadError, match="wrong size"):
+    with pytest.raises(ModelDownloadError, match="wrong size.*nothing new was written"):
         sm.ensure_model(tmp_path, opener=LocalServer(PAYLOAD * 3, length=len(PAYLOAD) * 3),
                         free_bytes=roomy)
     assert not (tmp_path / (sm.FILENAME + ".part")).exists()
@@ -299,4 +299,4 @@ def test_a_404_keeps_its_status_in_the_error(tiny, tmp_path):
     err = urllib.error.HTTPError(sm.url(), 404, "Not Found", {}, None)
     with pytest.raises(ModelDownloadError, match="HTTPError 404") as info:
         sm.ensure_model(tmp_path, opener=Net(fail=err), free_bytes=roomy)
-    assert info.value.status == 404
+    assert info.value.status == 404 and "run again" not in str(info.value)
