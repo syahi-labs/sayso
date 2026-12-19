@@ -120,3 +120,45 @@ def test_ollama_refiner_carries_the_configured_strict_word_guard():
     from sayso.factories import make_refiner
     assert make_refiner(load_config(None, {"refine.backend": "ollama"})).strict_word_guard is True
     assert make_refiner(load_config(None, {"refine.backend": "ollama", "refine.strict_word_guard": False})).strict_word_guard is False
+
+
+def test_whispercpp_backend_builds_the_whispercpp_transcriber_without_loading_anything(tmp_path, monkeypatch):
+    from sayso.factories import make_transcriber
+    from sayso.stt import whispercpp
+    from sayso.stt.whispercpp import WhisperCppTranscriber
+
+    monkeypatch.setattr(whispercpp, "ensure_model",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("fetched")))
+    cfg = load_config(None, {"stt.backend": "whispercpp", "stt.whispercpp_model": "medium-q5_0",
+                             "stt.whispercpp_models_dir": str(tmp_path / "m"),
+                             "stt.whispercpp_threads": 3, "stt.beam_size": 2,
+                             "stt.chunk_language": "configured",
+                             "stt.vocabulary_path": str(tmp_path / "v.txt")})
+    t = make_transcriber(cfg)
+    assert isinstance(t, WhisperCppTranscriber) and t.name == "whispercpp"
+    assert t.model_size == "medium-q5_0" and t.beam_size == 2 and t.chunk_language == "configured"
+    assert t.use_gpu is True and t.initial_prompt
+
+
+def test_whispercpp_gpu_off_is_carried(tmp_path):
+    from sayso.factories import make_transcriber
+    cfg = load_config(None, {"stt.backend": "whispercpp", "stt.whispercpp_gpu": False,
+                             "stt.vocabulary_path": str(tmp_path / "v.txt")})
+    assert make_transcriber(cfg).use_gpu is False
+
+
+def test_unknown_backend_names_all_three(tmp_path):
+    import pytest
+    from sayso.factories import make_transcriber
+    cfg = load_config(None, {"stt.backend": "nope", "stt.vocabulary_path": str(tmp_path / "v.txt")})
+    with pytest.raises(ValueError, match="whispercpp"):
+        make_transcriber(cfg)
+
+
+def test_the_progress_callback_can_be_replaced(tmp_path):
+    from sayso.factories import make_whispercpp_transcriber
+    seen = []
+    cfg = load_config(None, {"stt.backend": "whispercpp",
+                             "stt.vocabulary_path": str(tmp_path / "v.txt")})
+    t = make_whispercpp_transcriber(cfg, prompt="p", progress=seen.append)
+    assert t.initial_prompt == "p"

@@ -7,6 +7,8 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from .stt.models import DEFAULT_MODEL, MODEL_NAMES
+
 DEFAULT_CONFIG_PATH = Path("~/.config/sayso/config.toml").expanduser()
 # Read by SttCfg's default_factory on every construction rather than baked into the dataclass,
 # so a test can redirect the vocabulary file (which `run` writes a seed into) by patching this
@@ -17,7 +19,8 @@ RETENTION_KEYS = ("recordings_days", "history_days")
 # (section, key) pairs that must be a positive whole number
 POSITIVE_INT_KEYS = (("refine", "num_ctx"),)
 # (section, key) -> the only values it accepts
-CHOICE_KEYS = {("refine", "fallback"): ("basic", "raw")}
+CHOICE_KEYS = {("refine", "fallback"): ("basic", "raw"),
+               ("stt", "whispercpp_model"): MODEL_NAMES}
 
 SEED_CONFIG = """# sayso starter config, privacy retention defaults.
 # 0 for either value below keeps everything forever.
@@ -73,8 +76,10 @@ class AudioCfg:
 
 @dataclass(frozen=True)
 class SttCfg:
-    # whisper (local, on this machine) | remote (the Syahi API or a compatible server).
-    # The default stays local: the app is local-first and works with no account and no network.
+    # whisper (local faster-whisper, CPU on a Mac) | whispercpp (local whisper.cpp, on the Mac GPU
+    # through Metal; needs `uv sync --extra whispercpp`) | remote (the Syahi API or a compatible
+    # server). The default stays local: the app is local-first and works with no account and no
+    # network.
     backend: str = "whisper"
     whisper_model: str = "medium"
     # Optional path to a CTranslate2 Whisper directory: fine-tuned weights of the same
@@ -100,6 +105,17 @@ class SttCfg:
     chunk_language: str = "auto"  # auto | configured
     initial_prompt: str = HINGLISH_PROMPT
     beam_size: int = 5
+    # backend = "whispercpp" only. Which ggml model: large-v3-turbo-q5_0 (the default, 574 MB),
+    # large-v3-turbo (16-bit, 1.6 GB) or medium-q5_0 (539 MB). Downloaded from the official
+    # whisper.cpp repository on first use and checked against a pinned SHA256.
+    whispercpp_model: str = DEFAULT_MODEL
+    # backend = "whispercpp" only. Where the models live. Empty = the SAYSO_MODELS_DIR environment
+    # variable, else ~/Library/Application Support/Sayso/models.
+    whispercpp_models_dir: str = ""
+    # backend = "whispercpp" only. False keeps whisper.cpp on the CPU.
+    whispercpp_gpu: bool = True
+    # backend = "whispercpp" only. CPU threads, 0 = whisper.cpp's own default.
+    whispercpp_threads: int = 0
     # backend = "remote" only. The base URL of the server to send audio to. Empty by default:
     # there is no built-in address, and the remote backend refuses to start without one.
     remote_url: str = ""

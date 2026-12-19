@@ -16,6 +16,10 @@ dependencies = [
   "psutil>=5.9",
 ]
 
+[project.optional-dependencies]
+# whisper.cpp on the Mac GPU (Metal). Optional: its macOS wheel is Apple Silicon only.
+whispercpp = ["pywhispercpp>=1.5.1,<2"]
+
 [project.urls]
 Homepage = "https://syahi.sh"
 Repository = "https://github.com/syahi-labs/sayso"

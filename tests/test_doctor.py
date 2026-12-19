@@ -4,7 +4,7 @@ from sayso.config import Config, load_config
 from sayso.doctor import run_checks
 from sayso.keylayout import KeycodeResolution
 
-ALL_CHECKS = {"ram", "ollama", "ollama_model", "whisper_cache", "microphone", "mic_rms",
+ALL_CHECKS = {"ram", "ollama", "ollama_model", "stt_backend", "whisper_cache", "microphone", "mic_rms",
               "accessibility", "paste_keycode", "input_monitoring", "secure_input", "globe_key",
               "privacy"}
 
@@ -406,3 +406,76 @@ def test_the_default_globe_probe_reads_hitoolbox_and_maps_unset_to_none(monkeypa
     assert doctor._globe_key_usage() == 2
     assert doctor._globe_key_usage() is None   # "does not exist": never set
     assert seen[0] == ["defaults", "read", "com.apple.HIToolbox", "AppleFnUsageType"]
+
+
+# ---- the whisper.cpp backend ----------------------------------------------------------------
+
+def cpp_probes(installed=True, metal_built=True, present=True, last=None, **over):
+    return probes(
+        whispercpp_runtime=lambda: ({"installed": True, "version": "1.5.1", "metal_built": metal_built}
+                                    if installed else {"installed": False, "error": "ModuleNotFoundError"}),
+        whispercpp_model=lambda name, directory: present,
+        whispercpp_last_load=lambda directory: last, **over)
+
+
+def cpp_cfg(**extra):
+    return load_config(None, {"stt.backend": "whispercpp", **extra})
+
+
+def test_the_backend_is_always_reported():
+    assert by_name(run_checks(Config(), probes()))["stt_backend"].detail.startswith("whisper (medium")
+    assert by_name(run_checks(cpp_cfg(), cpp_probes()))["stt_backend"].detail == \
+        "whispercpp (large-v3-turbo-q5_0)"
+
+
+def test_whispercpp_replaces_the_faster_whisper_cache_check():
+    c = by_name(run_checks(cpp_cfg(), cpp_probes()))
+    assert "whisper_cache" not in c
+    assert {"whispercpp_install", "whispercpp_model", "whispercpp_metal"} <= set(c)
+    assert c["whispercpp_model"].ok and "large-v3-turbo-q5_0" in c["whispercpp_model"].detail
+
+
+def test_a_missing_model_says_the_first_run_downloads_it():
+    c = by_name(run_checks(cpp_cfg(), cpp_probes(present=False)))["whispercpp_model"]
+    assert not c.ok and "574 MB" in c.fix and "SHA256" in c.fix
+
+
+def test_a_missing_package_names_the_extra():
+    c = by_name(run_checks(cpp_cfg(), cpp_probes(installed=False)))["whispercpp_install"]
+    assert not c.ok and "--extra whispercpp" in c.fix
+
+
+def test_metal_in_use_at_the_last_load():
+    c = by_name(run_checks(cpp_cfg(), cpp_probes(last={"gpu": True})))["whispercpp_metal"]
+    assert c.ok and "in use" in c.detail
+
+
+def test_metal_not_in_use_is_a_warning_not_fatal():
+    c = by_name(run_checks(cpp_cfg(), cpp_probes(last={"gpu": False})))["whispercpp_metal"]
+    assert not c.ok and "CPU" in c.detail and c.fix == ""
+
+
+def test_metal_unconfirmed_before_the_first_load():
+    c = by_name(run_checks(cpp_cfg(), cpp_probes(last=None)))["whispercpp_metal"]
+    assert not c.ok and "unconfirmed" in c.detail and "Metal is in this build" in c.detail
+
+
+def test_a_build_without_metal_is_said_so():
+    c = by_name(run_checks(cpp_cfg(), cpp_probes(metal_built=False, last=None)))["whispercpp_metal"]
+    assert "no Metal backend" in c.detail
+
+
+def test_gpu_off_in_config_is_reported():
+    c = by_name(run_checks(cpp_cfg(**{"stt.whispercpp_gpu": False}), cpp_probes()))["whispercpp_metal"]
+    assert "stt.whispercpp_gpu" in c.detail
+
+
+def test_whispercpp_dictation_is_local_only_in_the_privacy_line():
+    assert "none: local only" in by_name(run_checks(cpp_cfg(), cpp_probes()))["privacy"].detail
+
+
+def test_default_runtime_probe_does_not_load_a_model():
+    """It may import pywhispercpp (or report it missing) and read its backend list: no model."""
+    from sayso.doctor import _whispercpp_runtime
+    info = _whispercpp_runtime()
+    assert isinstance(info["installed"], bool)

@@ -19,12 +19,30 @@ def make_local_transcriber(cfg: Config, prompt: str | None = None):
                                    chunk_language=cfg.stt.chunk_language, **extra)
 
 
+def make_whispercpp_transcriber(cfg: Config, prompt: str | None = None, progress=None):
+    from pathlib import Path
+
+    from .stt.models import models_dir
+    from .stt.whispercpp import WhisperCppTranscriber, say_progress
+
+    if prompt is None:
+        prompt, _, _ = effective_prompt(cfg)
+    return WhisperCppTranscriber(
+        cfg.stt.whispercpp_model, prompt, cfg.stt.beam_size,
+        chunk_language=cfg.stt.chunk_language,
+        models_directory=Path(models_dir(cfg.stt.whispercpp_models_dir)),
+        use_gpu=cfg.stt.whispercpp_gpu, n_threads=cfg.stt.whispercpp_threads,
+        progress=progress if progress is not None else say_progress())
+
+
 def make_transcriber(cfg: Config):
     # Computed once so the local and remote paths (and a remote's local fallback) all see
     # the same prompt from the same read of vocabulary.txt.
     prompt, _, _ = effective_prompt(cfg)
     if cfg.stt.backend == "whisper":
         return make_local_transcriber(cfg, prompt)
+    if cfg.stt.backend == "whispercpp":
+        return make_whispercpp_transcriber(cfg, prompt)
     if cfg.stt.backend == "remote":
         from .stt.remote import RemoteTranscriber
 
@@ -39,7 +57,7 @@ def make_transcriber(cfg: Config):
                                  timeout_max_s=cfg.stt.remote_timeout_max_s,
                                  ready_wait_s=cfg.stt.remote_ready_wait_s,
                                  gpu_restart_wait_s=cfg.stt.remote_gpu_restart_wait_s)
-    raise ValueError(f"unknown stt backend: {cfg.stt.backend!r} (expected 'whisper' or 'remote')")
+    raise ValueError(f"unknown stt backend: {cfg.stt.backend!r} (expected 'whisper', 'whispercpp' or 'remote')")
 
 
 def make_refiner(cfg: Config):

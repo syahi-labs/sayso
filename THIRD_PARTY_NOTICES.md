@@ -11,6 +11,7 @@ Standard texts are in the `licenses/` folder of this repository: `LGPL-3.0.txt`,
 For most Python packages the licence text also ships inside the installed package, in `<package>.dist-info/licenses/`. The exceptions are:
 
 - ctranslate2 (MIT), flatbuffers (Apache-2.0), tokenizers (Apache-2.0), pyobjc-core (MIT) and pyobjc-framework-applicationservices (MIT) ship no licence text at all; use `licenses/MIT.txt` and `licenses/Apache-2.0.txt`.
+- pywhispercpp's wheel carries only pywhispercpp's own MIT text. The whisper.cpp and ggml libraries inside it (see the next section) have no licence file in the wheel, so the notice for them is in this file and `licenses/MIT.txt` has the text.
 - onnxruntime ships `onnxruntime/LICENSE` and `onnxruntime/ThirdPartyNotices.txt` in the package folder (not in `dist-info`). The second file lists the licences of the third-party code inside onnxruntime.
 - certifi and tqdm carry only the short MPL-2.0 "Exhibit A" notice (plus, for tqdm, its MIT text); the full MPL-2.0 is in `licenses/MPL-2.0.txt`.
 
@@ -47,6 +48,10 @@ Each bundled library, with its licence taken from the project's own licence file
 
 The wheel also uses macOS system frameworks (AudioToolbox, VideoToolbox, CoreMedia and similar), zlib, bzip2 and libiconv from the operating system. They are not bundled. The GPL-2.0 text for x264 and x265 is at https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt; `licenses/GPL-3.0.txt` covers the version 3 case.
 
+### whisper.cpp and ggml, in the pywhispercpp 1.5.1 wheel (optional extra `whispercpp`)
+
+The optional whisper.cpp backend (`stt.backend = "whispercpp"`, installed with `uv sync --extra whispercpp`) uses pywhispercpp, which is MIT, Copyright (c) 2023 Abdeladim Sadiki. Its macOS wheel bundles shared libraries built from whisper.cpp (`libwhisper`, 1.8.5) and ggml (`libggml*`, 0.13.1, including the Metal backend `libggml-metal` that runs the model on the Mac GPU and the CPU and Accelerate (BLAS) backends). Both projects are MIT, Copyright (c) 2023-2026 The ggml authors (https://github.com/ggml-org/whisper.cpp, https://github.com/ggml-org/ggml). The full MIT text is in `licenses/MIT.txt`; it applies to these libraries and its notice must travel with them. The Metal library is compiled into the wheel; the Accelerate framework is part of macOS and is not bundled. Unmodified.
+
 ### sounddevice 0.5.6 and PortAudio
 
 sounddevice is MIT, Copyright (c) 2015-2025 Matthias Geier. Its wheel carries the PortAudio library for macOS (`libportaudio.dylib`; PortAudio by Ross Bencina and Phil Burk, MIT). The same wheel also contains Windows PortAudio DLLs, including `libportaudio32bit-asio.dll`, `libportaudio64bit-asio.dll` and `libportaudioarm64-asio.dll`, which include the Steinberg Audio Stream I/O (ASIO) SDK by Steinberg Media Technologies GmbH. Steinberg offers the ASIO SDK under GPLv3 or a proprietary Steinberg licence (https://heise.de/-10963451). These DLLs are never loaded on macOS or Linux, but they are present in the package.
@@ -66,6 +71,7 @@ Both are used unmodified. certifi: Mozilla Foundation (CA bundle), packaged by K
 | av | 18.1.0 | all | BSD-3-Clause (bundled libraries: see above) | Copyright retained by original committers |
 | certifi | 2026.10.23 | all | MPL-2.0 | Mozilla Foundation (CA bundle); packaged by Kenneth Reitz |
 | cffi | 2.1.1 | all | MIT-0 | Armin Rigo, Maciej Fijalkowski |
+| charset-normalizer (extra `whispercpp`) | 3.5.3 | all | MIT | Copyright (c) 2025 TAHRI Ahmed R. |
 | click | 8.5.0 | all | BSD-3-Clause | Copyright 2014 Pallets |
 | ctranslate2 | 4.8.2 | all | MIT | OpenNMT |
 | faster-whisper | 1.2.1 | all | MIT | Copyright (c) 2023 SYSTRAN |
@@ -82,6 +88,7 @@ Both are used unmodified. certifi: Mozilla Foundation (CA bundle), packaged by K
 | ollama (Python client) | 0.6.2 | all | MIT | Copyright (c) Ollama |
 | onnxruntime | 1.29.0 | all | MIT (third-party code: see `onnxruntime/ThirdPartyNotices.txt`) | Microsoft Corporation |
 | packaging | 26.3 | all | Apache-2.0 or BSD-2-Clause | Donald Stufft and individual contributors |
+| platformdirs (extra `whispercpp`) | 4.16.0 | all | MIT | Copyright (c) 2010-202x The platformdirs developers |
 | protobuf | 7.36.1 | all | BSD-3-Clause | Copyright 2008 Google Inc. |
 | psutil | 7.2.2 | all | BSD-3-Clause | Copyright (c) 2009, Jay Loden, Dave Daeschler, Giampaolo Rodola |
 | pycparser | 3.0 | all | BSD-3-Clause | Copyright (c) 2008-2022, Eli Bendersky |
@@ -89,13 +96,16 @@ Both are used unmodified. certifi: Mozilla Foundation (CA bundle), packaged by K
 | pydantic-core | 2.46.5 | all | MIT | Copyright (c) 2022 Samuel Colvin |
 | pynput | 1.8.2 | all | LGPL-3.0-or-later (see above) | Copyright (C) 2015-2024 Moses Palmér |
 | pyobjc-core, pyobjc-framework-applicationservices, pyobjc-framework-cocoa, pyobjc-framework-coretext, pyobjc-framework-quartz | 12.2.2 | macOS | MIT | Copyright 2002, 2003 Bill Bumgarner, Ronald Oussoren, Steve Majewski, Lele Gaifax et al; 2003-2025 Ronald Oussoren |
+| pywhispercpp (extra `whispercpp`; bundles whisper.cpp and ggml, see above) | 1.5.1 | all | MIT | Copyright (c) 2023 Abdeladim Sadiki |
 | pyyaml | 6.0.3 | all | MIT | Copyright (c) 2017-2021 Ingy döt Net; (c) 2006-2016 Kirill Simonov |
+| requests (extra `whispercpp`) | 2.34.2 | all | Apache-2.0 | Kenneth Reitz and contributors |
 | six | 1.17.0 | all | MIT | Copyright (c) 2010-2024 Benjamin Peterson |
 | sounddevice | 0.5.6 | all | MIT (bundles PortAudio, MIT; see above) | Copyright (c) 2015-2025 Matthias Geier |
 | tokenizers | 0.23.1 | all | Apache-2.0 | Hugging Face, Inc. |
 | tqdm | 4.70.0 | all | MPL-2.0 and MIT | MPL-2.0: 2015-2026 (c) Casper da Costa-Luis. MIT: 2016 (c) Google Inc. ; 2013 (c) Noam Yorav-Raphael, original author |
 | typing-extensions | 4.16.0 | all | PSF-2.0 | Python Software Foundation |
 | typing-inspection | 0.4.4 | all | MIT | Copyright (c) Pydantic Services Inc. 2025 to present |
+| urllib3 (extra `whispercpp`) | 2.8.1 | all | MIT | Copyright (c) 2008-2020 Andrey Petrov and contributors |
 | evdev | 2.0.0 | Linux | BSD-3-Clause | evdev contributors; see the installed package |
 | python-xlib | 0.33 | Linux | LGPL-2.1-or-later | python-xlib contributors; used unmodified as an installed library, with the same replaceability terms as pynput above |
 
@@ -107,6 +117,8 @@ Model weights are downloaded by the user or operator from their original hosts. 
 |---|---|---|---|
 | Whisper medium, as the CTranslate2 conversion Systran/faster-whisper-medium | Speech recognition on the Mac (current default) | MIT (conversion); original openai/whisper-medium is Apache-2.0 on its Hugging Face card and MIT in the openai/whisper GitHub repository | OpenAI; conversion by SYSTRAN |
 | Whisper large-v3, as the CTranslate2 conversion Systran/faster-whisper-large-v3 | Optional speech recognition model, chosen in config | MIT (conversion); original openai/whisper-large-v3 is Apache-2.0 on its Hugging Face card and MIT in the openai/whisper GitHub repository | OpenAI; conversion by SYSTRAN |
+| Whisper large-v3-turbo, 5-bit quantised, as ggml-large-v3-turbo-q5_0.bin from ggerganov/whisper.cpp | Speech recognition with the whisper.cpp backend (that backend's default) | MIT (the repository card says MIT); original openai/whisper-large-v3-turbo is MIT | OpenAI; ggml conversion by the whisper.cpp project |
+| Whisper large-v3-turbo (16-bit, `ggml-large-v3-turbo.bin`) and Whisper medium (5-bit, `ggml-medium-q5_0.bin`), from ggerganov/whisper.cpp | Optional whisper.cpp models, chosen in config | MIT (the repository card says MIT) | OpenAI; ggml conversion by the whisper.cpp project |
 | Silero VAD v6 (`silero_vad_v6.onnx`, shipped inside faster-whisper) | Voice activity detection | MIT | Silero Team; see the silero-vad repository |
 | Qwen2.5-7B-Instruct and Qwen2.5-Coder-7B-Instruct (via Ollama, optional) | Text cleanup | Apache-2.0 | Alibaba Cloud (Qwen Team) |
 

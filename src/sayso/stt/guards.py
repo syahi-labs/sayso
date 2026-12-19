@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+import zlib
 
 import numpy as np
 
@@ -201,6 +202,18 @@ def collapse_repeat(text: str) -> tuple[str, bool]:
         out.extend(block)
         i = end
     return " ".join(out), bool(out)
+
+
+def compression_ratio(text: str) -> float:
+    """Bytes of `text` over bytes of its zlib compression: whisper's own repetition signal.
+
+    faster-whisper computes this inside its decode and re-decodes a window that scores over its
+    threshold (2.4, or CHUNK_COMPRESSION_RATIO_THRESHOLD for a chunk). A backend that does not
+    (whisper.cpp scores token entropy instead) calls this on the decoded text. Empty text is 0."""
+    data = text.encode("utf-8")
+    if not data:
+        return 0.0
+    return len(data) / len(zlib.compress(data))
 
 
 def all_devanagari(text: str) -> bool:
