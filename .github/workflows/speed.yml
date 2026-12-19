@@ -2,7 +2,6 @@ name: speed
 
 # Our Mac speed evidence. Manual only: it downloads speech models and takes a while.
 on:
-    branches: [feat/packaging]  # TEMP: remove before merge
   workflow_dispatch:
     inputs:
       models:
