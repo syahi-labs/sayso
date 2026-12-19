@@ -4,6 +4,7 @@ Public methods never raise: the caller is the pynput listener thread, and an exc
 kills the hotkey silently. Every method body runs under _guarded."""
 from __future__ import annotations
 
+import dataclasses
 import sys
 import threading
 import time
@@ -17,6 +18,7 @@ from .names import NameCorrector
 from .pipeline import finalize
 from .recorder import MIC_STALL_HINT
 from .stt.remote import FALLBACK_NAME
+from .styles import StyleResolver
 from .textnorm import normalize
 from .textstats import implausible_rate
 
@@ -49,8 +51,14 @@ class Session:
                  on_record: Callable[[dict], None] | None = None,
                  on_idle: Callable[[], None] | None = None,
                  sleep: Callable[[float], None] = time.sleep,
-                 names: NameCorrector | None = None) -> None:
+                 names: NameCorrector | None = None,
+                 styles: StyleResolver | None = None) -> None:
         self.cfg = cfg
+        # Picks the clean-up mode from the frontmost app, once per recording, at its start.
+        self.styles = styles or StyleResolver(cfg.refine.apps, cfg.refine.mode)
+        # The mode captured when the current recording started; read when it stops. Never the
+        # app itself: the bundle id is not kept anywhere.
+        self._record_mode: str | None = None
         # Corrects known names in the text this session pastes: its own finalize (local STT, or
         # the local fallback when the remote server was down) and a server-finalized text too,
         # since the server's vocabulary file can differ from this one.
@@ -166,11 +174,16 @@ class Session:
         with self._lock:
             return self._lock.wait_for(lambda: self.state != PROCESSING, timeout=timeout)
 
-    def process_audio(self, audio: np.ndarray, save_audio: bool = True) -> dict:
+    def process_audio(self, audio: np.ndarray, save_audio: bool = True,
+                      mode: str | None = None) -> dict:
+        """`mode` is the clean-up mode captured when recording started; None means refine.mode."""
         t0 = self.clock()
         sr = self.cfg.audio.sample_rate
         audio_s = round(len(audio) / sr, 3)
-        rec: dict = {"audio_s": audio_s, "mode": self.cfg.refine.mode,
+        mode = mode or self.cfg.refine.mode
+        refine_cfg = (self.cfg.refine if mode == self.cfg.refine.mode
+                      else dataclasses.replace(self.cfg.refine, mode=mode))
+        rec: dict = {"audio_s": audio_s, "mode": mode,
                      "stt_backend": getattr(self.transcriber, "name", "?"),
                      "refine_backend": getattr(self.refiner, "name", "?"),
                      "latency_ms": {}}
@@ -181,7 +194,11 @@ class Session:
                 return self._finish(rec, "empty", t0)
             t = self.clock()
             try:
-                transcript = self.transcriber.transcribe(audio, sr, self.cfg.stt.language)
+                if getattr(self.transcriber, "supports_mode", False):
+                    transcript = self.transcriber.transcribe(audio, sr, self.cfg.stt.language,
+                                                             mode=mode)
+                else:
+                    transcript = self.transcriber.transcribe(audio, sr, self.cfg.stt.language)
             finally:
                 # Only a remote transcriber has last_busy_retry, so a local-only record never
                 # grows the key. A flag, never text: True when the server answered 503
@@ -266,7 +283,7 @@ class Session:
                         names_corrected += local
                 rec["names_corrected"] = names_corrected
             else:
-                fin = finalize(transcript.text, self.cfg.refine, self.refiner, self.clock,
+                fin = finalize(transcript.text, refine_cfg, self.refiner, self.clock,
                                audio_s=audio_s, names=self.names)
                 rec["latency_ms"]["refine"] = fin.refine_ms
                 rec["used_fallback"] = fin.used_fallback
@@ -369,6 +386,9 @@ class Session:
         with self._lock:
             if self.state != IDLE:
                 return
+            # Read before the recorder arms, while the app the user is dictating into is still
+            # in front: the paste happens later and the front app may have changed by then.
+            self._record_mode = self.styles.mode_now()
             self.recorder.start()  # if this raises, state stays IDLE
             self.state = RECORDING
         # The stream is already open and running, but arming is not the same as capturing: the
@@ -497,6 +517,7 @@ class Session:
             if len(audio):
                 silent_for = None  # frames arrived after all
             self.state = IDLE if silent_for is not None else PROCESSING
+            mode, self._record_mode = self._record_mode, None
         if silent_for is not None:
             self._mark_mic_stale()
             try:
@@ -516,7 +537,7 @@ class Session:
                     self.sounds.stop()
                 except Exception:  # noqa: BLE001 - a dead cue must not cost the dictation
                     pass
-                self.process_audio(audio)
+                self.process_audio(audio, mode=mode)
             except Exception:  # noqa: BLE001 - best effort: never reach threading.excepthook
                 pass
             finally:

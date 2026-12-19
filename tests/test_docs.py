@@ -52,6 +52,13 @@ def test_readme_covers_the_basics():
         assert needle in text, needle
 
 
+def test_docs_cover_per_app_styles():
+    readme, privacy = read("README.md"), read("PRIVACY.md")
+    for needle in ("[refine.apps]", "com.apple.mail", "sayso styles"):
+        assert needle in readme, needle
+    assert "bundle id" in privacy and "not written to `history.jsonl`" in privacy
+
+
 def test_the_readme_names_no_built_in_server():
     text = read("README.md").lower()
     assert "no server address built in" in text or "no built-in server" in text

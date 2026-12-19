@@ -27,6 +27,7 @@ from .session import PROCESSING, RECORDING, Session
 from .sounds import NullSounds, Sounds
 from .stt.base import to_16k
 from .stt.remote import BUSY_RETRY_MAX_S
+from .styles import StyleResolver
 from .vocabulary import CHECK_WARN_CHARS, DEFAULT_MAX_PROMPT_CHARS, build_prompt, effective_prompt, parse_vocabulary, seed_vocabulary
 
 STT_LANGUAGES = ("hi", "en", "auto")
@@ -506,6 +507,21 @@ def cmd_once(args) -> int:
     return 0
 
 
+def cmd_styles(args) -> int:
+    """Show the per-app table and which app is in front now. Starts no recording."""
+    cfg = _cfg_from_args(args)
+    resolver = StyleResolver(cfg.refine.apps, cfg.refine.mode)
+    print(f"default mode: {cfg.refine.mode}")
+    if cfg.refine.apps:
+        for bundle, mode in sorted(cfg.refine.apps):
+            print(f"  {bundle} -> {mode}")
+    else:
+        print("no per-app styles set (add a [refine.apps] table to config.toml)")
+    bundle, mode = resolver.describe()
+    print(f"frontmost app now: {bundle or 'unknown'} -> {mode}")
+    return 0
+
+
 def cmd_last(args) -> int:
     cfg = _cfg_from_args(args)
     rec = History(cfg.history.path, cfg.history.enabled).last_ok()
@@ -694,6 +710,8 @@ def build_parser() -> argparse.ArgumentParser:
     o.set_defaults(fn=cmd_once)
     last = sub.add_parser("last", help="copy the last successful dictation to the clipboard")
     common(last); last.set_defaults(fn=cmd_last)
+    sty = sub.add_parser("styles", help="list per-app clean-up modes and the app in front now")
+    common(sty); sty.set_defaults(fn=cmd_styles)
     f = sub.add_parser("record-fixture", help="record a test clip into tests/fixtures")
     f.add_argument("name"); f.add_argument("--seconds", type=float, default=10.0)
     f.add_argument("--dir", default="tests/fixtures"); f.set_defaults(fn=cmd_record_fixture)
