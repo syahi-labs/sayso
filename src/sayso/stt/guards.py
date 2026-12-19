@@ -16,8 +16,8 @@
    `is_silence_hallucination` needs BOTH the whole transcript to be one of a handful of those
    phrases AND the clip to be mostly silent, so a clearly said "Thank you." still pastes. The
    local transcribers add a third test before they blank (`model_doubts`): the clip has no voice
-   (under 3 voiced 30 ms frames in any 150 ms window), or the model agrees (no_speech_prob at or over
-   NO_SPEECH_PROB_SILENT, or mean avg_logprob under -1.1). Short real speech that is a stock
+   (under 3 voiced 30 ms frames in any 150 ms window), or the model agrees (no_speech_prob at or
+   over NO_SPEECH_PROB_SILENT, or mean avg_logprob under -1.1). Short real speech that is a stock
    phrase, said confidently, is kept.
    The same outro also lands at the edge of real speech, as an extra first or last segment
    over a silent stretch. `drop_edge_stock_phrases` drops such a segment

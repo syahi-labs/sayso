@@ -131,10 +131,10 @@ class WhisperLocalTranscriber:
     logprob_calibrated = True
     # The model's own doubt, required before the whole-clip stock-phrase guard blanks a clip. One
     # rule for every local backend (`guards.model_doubts`): a clip with no voice (under 3
-    # voiced 30 ms frames in any 150 ms window) is blanked without doubt; otherwise the guard blanks only
-    # when the model agrees, that is its mean no_speech_prob is at or over NO_SPEECH_PROB_SILENT
-    # or its mean avg_logprob is under this limit. whisper.cpp has no no_speech_prob, so there
-    # only the logprob counts.
+    # voiced 30 ms frames in any 150 ms window) is blanked without doubt; otherwise the guard
+    # blanks only when the model agrees, that is its mean no_speech_prob is at or over
+    # NO_SPEECH_PROB_SILENT or its mean avg_logprob is under this limit. whisper.cpp has no
+    # no_speech_prob, so there only the logprob counts.
     whole_clip_doubt_logprob: float = -1.1
 
     def __init__(
