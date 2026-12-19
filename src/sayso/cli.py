@@ -54,7 +54,7 @@ def max_grace_s(cfg: Config) -> float:
     bound, the same value for both, because they exist to guard the exact same window (a
     dictation still PROCESSING when the process is asked to exit).
 
-    Which budget applies depends on what can actually run: a local `stt.backend` (whisper or
+    Which budget applies depends on what can actually run: a local `stt.backend` (auto, whisper or
     whispercpp) never touches the remote path at all, so only the local-CPU budget
     (`audio.max_seconds * LOCAL_CPU_RTF`) counts. A pure `remote` backend with `stt.remote_fallback` off never falls
     through to a local decode, so only the remote path's own worst-case timeout
@@ -74,7 +74,7 @@ def max_grace_s(cfg: Config) -> float:
                      BUSY_RETRY_MAX_S)
     remote_total = 2 * remote_budget + retry_wait
     local_budget = cfg.audio.max_seconds * LOCAL_CPU_RTF
-    if cfg.stt.backend in ("whisper", "whispercpp"):
+    if cfg.stt.backend in ("auto", "whisper", "whispercpp"):
         stt_budget = local_budget
     elif cfg.stt.remote_fallback:
         stt_budget = remote_total + local_budget
@@ -627,7 +627,9 @@ def cmd_selftest(args) -> int:
     """Hidden build check: the imports a dictation needs, without loading a speech model.
 
     `--expect-stub` is what the app build runs: it asserts that the `av` module faster-whisper
-    imported is the Sayso stand-in and not real PyAV.
+    imported is the Sayso stand-in and not real PyAV. `--expect-whispercpp` asserts that pywhispercpp
+    imports and its Metal library is present, and `--expect-bundled-model` that the offline
+    installer's model is inside the app. No model is ever loaded.
     """
     import numpy as np
 
@@ -650,6 +652,32 @@ def cmd_selftest(args) -> int:
     should_chunk(len(audio) / WHISPER_SR, True, "hi", "cpu")
     print("selftest ok: faster-whisper imports, av stand-in" if args.expect_stub
           else "selftest ok: faster-whisper imports")
+    return _selftest_whispercpp(args)
+
+
+def _selftest_whispercpp(args) -> int:
+    """The whisper.cpp half of the selftest: pywhispercpp and its libraries import inside the
+    frozen app, and the Metal library is there. No model is loaded and no GPU is started.
+    Required with `--expect-whispercpp`; otherwise only reported, so a source install without the
+    extra still passes."""
+    from .stt import whispercpp
+    from .stt.models import bundled_model_path, DEFAULT_MODEL
+
+    problem = whispercpp.pywhispercpp_import_problem()
+    metal = whispercpp.metal_library_present()
+    if problem:
+        print(f"selftest whisper.cpp: pywhispercpp did not import ({problem})")
+    else:
+        print(f"selftest whisper.cpp: pywhispercpp {whispercpp.pywhispercpp_version() or '?'} "
+              f"imports, Metal library {'present' if metal else 'MISSING' if metal is False else 'not found'}")
+    if args.expect_whispercpp and (problem or not metal):
+        print("selftest FAILED: whisper.cpp is not usable in this build", file=sys.stderr)
+        return 1
+    if args.expect_bundled_model:
+        if bundled_model_path(DEFAULT_MODEL) is None:
+            print(f"selftest FAILED: {DEFAULT_MODEL} is not inside the app", file=sys.stderr)
+            return 1
+        print(f"selftest whisper.cpp: {DEFAULT_MODEL} is bundled in the app")
     return 0
 
 
@@ -737,6 +765,8 @@ def build_parser() -> argparse.ArgumentParser:
     common(d); d.set_defaults(fn=cmd_doctor)
     st = sub.add_parser("selftest", help=argparse.SUPPRESS)
     st.add_argument("--expect-stub", action="store_true")
+    st.add_argument("--expect-whispercpp", action="store_true")
+    st.add_argument("--expect-bundled-model", action="store_true")
     st.set_defaults(fn=cmd_selftest)
     v = sub.add_parser("vocab", help="show the custom vocabulary and the effective prompt")
     common(v)

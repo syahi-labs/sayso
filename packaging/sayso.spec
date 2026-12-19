@@ -30,6 +30,25 @@ for pkg in ("faster_whisper", "ctranslate2", "tokenizers", "onnxruntime", "sound
         binaries += collect_dynamic_libs(pkg)
     except Exception:
         pass
+# whisper.cpp, the default speech backend on Apple Silicon. The pywhispercpp macOS wheel puts the
+# compiled module and its libraries (libwhisper, libggml, libggml-base/-cpu/-blas/-metal) at the
+# top of site-packages, not inside the package folder, so collect_dynamic_libs("pywhispercpp")
+# finds none of them. They are listed from the wheel's own file list and shipped beside each
+# other (the module finds them through @loader_path), and ggml loads the Metal one by name at
+# run time, so none may be left to PyInstaller's import analysis. Absent on a build that did
+# not install the extra: the build script and CI both pass `--extra whispercpp` and run
+# `check_bundle.py --require-whispercpp`, which fails if they are missing.
+from importlib import metadata  # noqa: E402
+
+try:
+    for _f in metadata.files("pywhispercpp") or []:
+        if len(_f.parts) == 1 and (_f.name.startswith("_pywhispercpp") or _f.name.endswith(".dylib")):
+            binaries.append((str(_f.locate()), "."))
+    datas += copy_metadata("pywhispercpp")
+    hiddenimports += ["pywhispercpp", "pywhispercpp.model", "pywhispercpp.constants", "_pywhispercpp"]
+    datas += collect_data_files("pywhispercpp")
+except metadata.PackageNotFoundError:
+    pass
 # the app reads its own version from installed metadata (sayso.__version__)
 datas += copy_metadata("syahi-sayso")
 hiddenimports += collect_submodules("sayso")

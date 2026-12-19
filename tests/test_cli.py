@@ -1100,7 +1100,7 @@ def test_make_transcriber_local_is_still_the_default(tmp_path):
     from sayso.stt.whisper_local import WhisperLocalTranscriber
 
     cfg = cli.load_config(tmp_path / "none.toml")
-    assert cfg.stt.backend == "whisper"
+    assert cfg.stt.backend == "auto"        # auto: whisper.cpp where it can run, else this
     assert isinstance(cli.make_transcriber(cfg), WhisperLocalTranscriber)
 
 
@@ -1278,7 +1278,7 @@ def _cfg(**hotkey_values):
 def test_the_ready_line_says_the_auto_gesture_in_words():
     """`auto` as a mode name tells the person holding the key nothing about what to do."""
     line = cli.format_ready_line(_cfg(), version="9.9")
-    assert line == ("sayso 9.9 ready: stt=whisper refine=basic/clean. "
+    assert line == ("sayso 9.9 ready: stt=auto refine=basic/clean. "
                     "Fn or right Option: hold to talk, tap to lock. "
                     "Esc cancels a recording. Ctrl+C to quit.")
 
@@ -1293,7 +1293,7 @@ def test_the_ready_line_for_toggle_and_hold_is_unchanged():
         line = cli.format_ready_line(_cfg(mode=mode, chord="<ctrl>+<shift>+<space>"),
                                      version="9.9")
         assert line == (f"sayso 9.9 ready: <ctrl>+<shift>+<space> ({mode}) "
-                        "stt=whisper refine=basic/clean. Esc cancels a recording. "
+                        "stt=auto refine=basic/clean. Esc cancels a recording. "
                         "Ctrl+C to quit.")
 
 

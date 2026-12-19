@@ -19,7 +19,7 @@ def test_defaults_when_no_file(tmp_path):
     assert cfg.audio.stall_seconds == 5.0
     assert cfg.audio.cap_warning_s == 10.0
     assert cfg.history.keep_audio_days == 3
-    assert cfg.stt.backend == "whisper"
+    assert cfg.stt.backend == "auto"
     assert cfg.stt.whisper_model == "medium"
     assert cfg.stt.language == "hi"
     assert cfg.stt.chunk_language == "auto"
@@ -184,7 +184,7 @@ def test_stt_device_and_remote_model_defaults():
     assert Config().stt.device == "cpu"
     assert Config().stt.remote_model == "syahi-hinglish"
     assert Config().stt.remote_url == ""
-    assert Config().stt.backend == "whisper"
+    assert Config().stt.backend == "auto"
 
 
 def test_stt_device_override_by_dotted_key():
@@ -203,7 +203,7 @@ def test_whispercpp_defaults():
     cfg = load_config(None)
     assert cfg.stt.whispercpp_model == "large-v3-turbo-q5_0"
     assert cfg.stt.whispercpp_models_dir == "" and cfg.stt.whispercpp_gpu is True
-    assert cfg.stt.whispercpp_threads == 0 and cfg.stt.backend == "whisper"
+    assert cfg.stt.whispercpp_threads == 0 and cfg.stt.backend == "auto"
 
 
 def test_whispercpp_model_must_be_one_that_is_offered():

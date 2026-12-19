@@ -1,6 +1,6 @@
 """Build-time check: fail if PyAV or FFmpeg codecs ended up in Sayso.app.
 
-Usage: python packaging/check_bundle.py dist/Sayso.app
+Usage: python packaging/check_bundle.py dist/Sayso.app [--require-whispercpp]
 
 It is an allowlist, not a blocklist, so a renamed library cannot slip through:
   - every .dylib in the bundle (hidden `.dylibs` or PyInstaller's `__dot__dylibs` folders
@@ -8,6 +8,8 @@ It is an allowlist, not a blocklist, so a renamed library cannot slip through:
   - every Mach-O file is run through `otool -L`; a link to libav*, libx26*, libvpx, libSvtAv1,
     libopus, libmp3lame, libdav1d, libopencore, libwebp or libsharpyuv fails;
   - every Mach-O file is scanned for the byte strings x264, x265 and avcodec_;
+  - with --require-whispercpp, libwhisper, the ggml CPU, base and Metal libraries and the
+    compiled pywhispercpp module must all be there;
   - no real PyAV files (av.libs, av-*.dist-info, compiled av modules, an `av` folder that is
     not our stub), and exactly one stub `av` package.
 """
@@ -23,8 +25,13 @@ from typing import Callable
 # after checking what the new library is.
 ALLOWED_DYLIB = re.compile(
     r"^lib(bz2|crypto|ctranslate2|ffi|lzma|ncursesw|onnxruntime|portaudio|python3\.\d+|readline"
-    r"|sqlite3|ssl|tinfow|z)(?:\.[\d.]+)?(?:\.dylib)$"
+    r"|sqlite3|ssl|tinfow|z"
+    # whisper.cpp and ggml (MIT), from the pywhispercpp wheel: the CPU, BLAS (Accelerate) and Metal
+    # backends. None of them links a codec library, which the link and byte scans below confirm.
+    r"|whisper|ggml(?:-base|-blas|-cpu|-metal)?)(?:\.[\d.]+)?(?:\.dylib)$"
 )
+# What a bundle that ships whisper.cpp must contain (`--require-whispercpp`), by file name stem.
+REQUIRED_WHISPERCPP = ("libwhisper", "libggml-metal", "libggml-cpu", "libggml-base", "_pywhispercpp")
 BAD_LINK = re.compile(
     r"(libav\w*|libsw(?:scale|resample)|libpostproc|libx26[45]|libvpx|libSvtAv1\w*|libopus"
     r"|libmp3lame|libdav1d|libopencore\w*|libwebp\w*|libsharpyuv)", re.IGNORECASE)
@@ -49,7 +56,8 @@ def otool_links(path: Path) -> list[str]:
     return [line.split()[0] for line in out.stdout.splitlines()[1:] if line.strip()]
 
 
-def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links) -> list[str]:
+def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
+             require_whispercpp: bool = False) -> list[str]:
     found: list[str] = []
     if not app.is_dir():
         return [f"{app} is not a directory"]
@@ -89,14 +97,20 @@ def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links) -> li
                 found.append(f"{rel} contains the bytes {needle.decode()!r}")
     if stubs != 1:
         found.append(f"expected exactly one stub av package, found {stubs}")
+    if require_whispercpp:
+        names = [p.name for p in app.rglob("*") if not p.is_dir()]
+        for stem in REQUIRED_WHISPERCPP:
+            if not any(n.startswith(stem) for n in names):
+                found.append(f"whisper.cpp is missing from the bundle: no {stem}* file")
     return found
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
+    args = [a for a in argv[1:] if a != "--require-whispercpp"]
+    if len(args) != 1:
         print(__doc__)
         return 2
-    bad = problems(Path(argv[1]))
+    bad = problems(Path(args[0]), require_whispercpp="--require-whispercpp" in argv[1:])
     if bad:
         print("bundle check FAILED:")
         for line in bad:

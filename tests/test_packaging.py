@@ -163,3 +163,76 @@ def test_codec_bytes_in_a_macho_fail(check, tmp_path, needle):
 def test_plist_version_strips_prerelease(version, expected):
     mod = _load("sayso_plist_version", PACKAGING / "plist_version.py")
     assert mod.plist_version(version) == expected
+
+
+# ---- whisper.cpp in the bundle and the offline installer -----------------------------------------
+
+WHISPERCPP_FILES = ["_pywhispercpp.cpython-311-darwin.so", "libwhisper.1.dylib", "libwhisper.1.8.5.dylib",
+                    "libggml.0.dylib", "libggml-base.0.13.1.dylib", "libggml-cpu.0.dylib",
+                    "libggml-blas.0.dylib", "libggml-metal.0.13.1.dylib"]
+
+
+def _with_whispercpp(app: Path, names=WHISPERCPP_FILES) -> Path:
+    frameworks = app / "Contents" / "Frameworks"
+    frameworks.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (frameworks / name).write_bytes(b"not macho")
+    return app
+
+
+def test_the_whispercpp_libraries_are_allowed(check, tmp_path):
+    app = _with_whispercpp(_make_app(tmp_path))
+    assert check.problems(app) == []
+    assert check.problems(app, require_whispercpp=True) == []
+
+
+@pytest.mark.parametrize("lookalike", ["libwhisperx.1.dylib", "libggml-cuda.0.dylib", "libggmlx.dylib"])
+def test_a_lookalike_of_a_whispercpp_library_is_not_allowed(check, tmp_path, lookalike):
+    app = _with_whispercpp(_make_app(tmp_path), [lookalike])
+    assert any("unexpected dylib" in p for p in check.problems(app))
+
+
+def test_a_bundle_without_the_metal_library_fails_when_whispercpp_is_required(check, tmp_path):
+    names = [n for n in WHISPERCPP_FILES if "metal" not in n]
+    app = _with_whispercpp(_make_app(tmp_path), names)
+    assert check.problems(app) == []                       # allowed, just not required
+    found = check.problems(app, require_whispercpp=True)
+    assert any("libggml-metal" in p for p in found)
+
+
+def test_a_bundle_without_whispercpp_fails_when_it_is_required(check, tmp_path):
+    assert len(check.problems(_make_app(tmp_path), require_whispercpp=True)) == len(check.REQUIRED_WHISPERCPP)
+
+
+def test_a_codec_inside_the_whispercpp_folder_still_fails(check, tmp_path):
+    app = _with_whispercpp(_make_app(tmp_path))
+    (app / "Contents" / "Frameworks" / "libx264.165.dylib").write_bytes(b"x")
+    assert check.problems(app, require_whispercpp=True)
+
+
+def test_the_model_inside_the_offline_app_is_not_a_problem(check, tmp_path):
+    app = _with_whispercpp(_make_app(tmp_path))
+    models = app / "Contents" / "Resources" / "models"
+    models.mkdir()
+    (models / "ggml-large-v3-turbo-q5_0.bin").write_bytes(b"\x00" * 64)
+    assert check.problems(app, require_whispercpp=True) == []
+
+
+def test_the_build_script_bundles_the_pinned_default_model():
+    from sayso.stt.models import DEFAULT_MODEL, get_model
+    script = (PACKAGING / "build_dmg.sh").read_text(encoding="utf-8")
+    assert get_model(DEFAULT_MODEL).filename in script
+    assert "Sayso-offline.dmg" in script and "fetch_model.py" in script
+
+
+def test_fetch_model_checks_the_pinned_hash(monkeypatch, tmp_path, capsys):
+    fetch = _load("sayso_fetch_model", PACKAGING / "fetch_model.py")
+    calls = []
+    monkeypatch.setattr(fetch, "ensure_model", lambda name, folder: calls.append("ensure"))
+    monkeypatch.setattr(fetch, "verify_model", lambda name, folder: False)
+    assert fetch.main(["fetch_model.py", str(tmp_path)]) == 1 and calls == ["ensure"]
+    assert "SHA256" in capsys.readouterr().err
+    monkeypatch.setattr(fetch, "verify_model", lambda name, folder: True)
+    calls.clear()
+    assert fetch.main(["fetch_model.py", str(tmp_path), "--verify"]) == 0 and calls == []
+    assert fetch.main(["fetch_model.py"]) == 2

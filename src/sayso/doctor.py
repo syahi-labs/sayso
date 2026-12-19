@@ -16,7 +16,7 @@ from .config import Config
 from .history import describe_retention
 from .keylayout import resolve_paste_keycode
 from .refine.endpoint import is_loopback_host
-from .stt.models import get_model, model_present, models_dir
+from .stt.models import bundled_model_path, get_model, model_present, models_dir
 from .stt.whisper_local import whisper_cache_present as _whisper_cached, weights_dir, weights_label
 
 ACCESSIBILITY_FIX = ("System Settings > Privacy & Security > Accessibility: add your terminal app "
@@ -30,9 +30,11 @@ GLOBE_KEY_FIX = 'System Settings > Keyboard > "Press Globe key to" > Do Nothing'
 GLOBE_KEY_ACTIONS = {0: "Do Nothing", 1: "Change Input Source", 2: "Show Emoji & Symbols",
                      3: "Start Dictation"}
 WHISPERCPP_INSTALL_FIX = "uv sync --extra whispercpp (Apple Silicon, Python 3.11 or 3.12)"
-# The packaged app does not carry pywhispercpp yet, and there is nothing to `uv sync` in it.
-WHISPERCPP_FROZEN_FIX = ("the Sayso app does not include whisper.cpp yet: set stt.backend = whisper, "
-                         "or run Sayso from a source checkout with `uv sync --extra whispercpp`")
+# The packaged app carries pywhispercpp, so a failure to import it is a damaged install, and there
+# is nothing to `uv sync` in it.
+WHISPERCPP_FROZEN_FIX = ("the Sayso app could not load its bundled whisper.cpp: install Sayso again "
+                         "from the latest Sayso.dmg, or set stt.backend = whisper to use "
+                         "faster-whisper")
 
 
 def whispercpp_install_fix() -> str:
@@ -95,7 +97,13 @@ def _remote_health(url: str, timeout_s: float) -> dict:
 
 
 def _whispercpp_model_present(name: str, override: str) -> bool:
-    return model_present(name, models_dir(override))
+    return bundled_model_path(name) is not None or model_present(name, models_dir(override))
+
+
+def _backend_choice(cfg: Config) -> tuple[str, str]:
+    from .factories import resolve_backend
+
+    return resolve_backend(cfg)
 
 
 def _whispercpp_runtime() -> dict:
@@ -111,10 +119,11 @@ def _whispercpp_runtime() -> dict:
         files = metadata.files("pywhispercpp") or []
     except Exception as e:  # noqa: BLE001 - a broken install is a finding, not a crash
         return {"installed": False, "error": type(e).__name__}
-    from .stt.whispercpp import pywhispercpp_version
+    from .stt.whispercpp import metal_library_present, pywhispercpp_version
 
     return {"installed": True, "version": pywhispercpp_version(),
-            "metal_built": any("ggml-metal" in f.name for f in files)}
+            "metal_built": (any("ggml-metal" in f.name for f in files)
+                            or bool(metal_library_present()))}
 
 
 def _whispercpp_last_load(override: str) -> dict | None:
@@ -207,6 +216,7 @@ DEFAULT_PROBES = {
     "ollama_models": _ollama_models,
     "openai_models": _openai_models,
     "whisper_cached": _whisper_cached,
+    "backend_choice": _backend_choice,
     "whispercpp_model": _whispercpp_model_present,
     "whispercpp_runtime": _whispercpp_runtime,
     "whispercpp_last_load": _whispercpp_last_load,
@@ -289,10 +299,11 @@ def privacy_detail(cfg: Config) -> str:
 
 
 
-def _stt_backend_detail(cfg: Config) -> str:
-    if cfg.stt.backend == "whispercpp":
+def _stt_backend_detail(cfg: Config, backend: str | None = None) -> str:
+    backend = backend or cfg.stt.backend
+    if backend == "whispercpp":
         return f"whispercpp ({cfg.stt.whispercpp_model})"
-    if cfg.stt.backend == "remote":
+    if backend == "remote":
         return "remote"
     return f"whisper ({cfg.stt.whisper_model}, {cfg.stt.compute_type} on {cfg.stt.device})"
 
@@ -309,8 +320,10 @@ def _whispercpp_checks(cfg: Config, p: dict) -> list[Check]:
                      "" if installed else whispercpp_install_fix()))
     present = bool(p["whispercpp_model"](name, cfg.stt.whispercpp_models_dir))
     size_mb = get_model(name).size // 1_000_000
+    where = ("bundled in the app" if bundled_model_path(name) is not None
+             else f"in {models_dir(cfg.stt.whispercpp_models_dir)}")
     out.append(Check("whispercpp_model", present,
-                     f"{name} ({size_mb} MB) in {models_dir(cfg.stt.whispercpp_models_dir)}"
+                     f"{name} ({size_mb} MB) {where}"
                      if present else f"{name} not downloaded yet",
                      "" if present else f"first run downloads it (about {size_mb} MB from "
                                         "Hugging Face, checked against a SHA256)"))
@@ -391,9 +404,17 @@ def _ollama_checks(cfg: Config, p: dict) -> list[Check]:
 
 
 def _finish_checks(cfg: Config, p: dict, out: list[Check]) -> list[Check]:
-    out.append(Check("stt_backend", True, _stt_backend_detail(cfg), ""))
+    backend, why_not = p["backend_choice"](cfg)
+    if cfg.stt.backend == "auto":
+        out.append(Check("stt_backend", True, f"auto, running {_stt_backend_detail(cfg, backend)}", ""))
+        if why_not:
+            # A warning with no fix: dictation works on faster-whisper, only more slowly.
+            out.append(Check("stt_fallback", False,
+                             f"using the slower faster-whisper backend: {why_not}", ""))
+    else:
+        out.append(Check("stt_backend", True, _stt_backend_detail(cfg), ""))
 
-    if cfg.stt.backend == "whispercpp":
+    if backend == "whispercpp":
         out.extend(_whispercpp_checks(cfg, p))
     elif cfg.stt.whisper_weights:
         # Fine-tuned weights are configured: the directory is what loads, so it is what to check.

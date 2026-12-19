@@ -4,7 +4,18 @@ Speak in English, Hindi or a mix of both, and type anywhere on your Mac. Everyth
 
 Hold a key, speak, and the text appears at your cursor. Hindi comes out in Devanagari. English stays in Latin letters. By default your voice never leaves your Mac.
 
-Status: early beta, version 0.1.0.dev0. Install from source for now.
+Status: early beta, version 0.1.0.dev0. Install with a Mac installer (below) or from source.
+
+## Install the app
+
+Two installers, built by the `build` workflow and attached to each release:
+
+- **Sayso.dmg** (about 60 MB). Downloads the speech model (574 MB) once, on first run, and checks it against a pinned SHA256.
+- **Sayso-offline.dmg** (about 630 MB). The model is inside the app, so it works with no network, even the first time.
+
+Open the dmg, drag Sayso to Applications, and follow the first-launch steps in `packaging/README.md` (the app is signed ad hoc, so macOS asks you to allow it once).
+
+Apple Silicon is recommended. There Sayso runs whisper.cpp on the Mac GPU through Metal, which is fast. An Intel Mac works but falls back to faster-whisper on the CPU, which is much slower. The app tells you in `sayso doctor` which one it is using and why.
 
 ## What it does
 
@@ -28,7 +39,7 @@ Open System Settings > Privacy & Security. Under Microphone, Accessibility and I
 
 The first run downloads the speech model from Hugging Face. After that, dictation works with the network off.
 
-The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-licensed FFmpeg codecs. Sayso never calls PyAV for decoding, and the Sayso.dmg app will not include it.
+The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-licensed FFmpeg codecs. Sayso never calls PyAV for decoding, and the Sayso app will not include it.
 
 ## Use it
 
@@ -56,13 +67,14 @@ Settings live in `~/.config/sayso/config.toml`. Every key and its default is in 
 
 Sayso has three ways to turn speech into text.
 
-- **Local (the default).** `stt.backend = "whisper"`. faster-whisper on the CPU. Your audio stays on this Mac.
-- **Local on the Mac GPU.** `stt.backend = "whispercpp"`. whisper.cpp runs the model through Metal on Apple Silicon, to be faster than the CPU path, and its default model is 574 MB. Your audio stays on this Mac. Install the extra first:
+- **Automatic (the default).** `stt.backend = "auto"`. whisper.cpp on the Mac GPU on Apple Silicon, and faster-whisper on the CPU on an Intel Mac or when pywhispercpp does not import. The fallback is logged once and `sayso doctor` explains it. Your audio stays on this Mac either way.
+- **Local on the CPU.** `stt.backend = "whisper"`. faster-whisper always. Your audio stays on this Mac.
+- **Local on the Mac GPU.** `stt.backend = "whispercpp"`. whisper.cpp always, through Metal on Apple Silicon, and its default model is 574 MB. Your audio stays on this Mac. The Sayso app already includes it; from source, install the extra first:
 
       uv sync --extra whispercpp
       uv run sayso run --set stt.backend=whispercpp
 
-  The first run downloads the model from the official whisper.cpp repository on Hugging Face (only the model file; no audio or text is sent) and checks it against a pinned SHA256 before using it. Models are kept in `~/Library/Application Support/Sayso/models`; change that with `stt.whispercpp_models_dir` or the `SAYSO_MODELS_DIR` environment variable. `stt.whispercpp_model` picks `large-v3-turbo-q5_0` (the default), `large-v3-turbo` (16-bit, 1.6 GB) or `medium-q5_0`. `stt.whispercpp_gpu = false` keeps it on the CPU. `sayso doctor` says whether the model is there and whether Metal was in use the last time it loaded. It needs Apple Silicon and Python 3.11 or 3.12, and for now it is a source install only: the packaged `Sayso.app` does not include it. All the same guards run on both local backends. One signal is missing: whisper.cpp does not report a no-speech probability, so the stock-phrase check on silence uses the audio test plus a second one (a stock phrase the model was unsure of, over mostly quiet audio). A stock phrase over loud non-speech is still not caught, on either backend. On whisper.cpp a stock phrase that is the whole transcript is blanked when the clip has practically no voice (under 0.06 s), or when the audio is mostly silent and the model was unsure (logprob under -1.1); a confident one over very quiet but non-empty audio is kept, because short real speech looks the same.
+  The first run downloads the model from the official whisper.cpp repository on Hugging Face (only the model file; no audio or text is sent) and checks it against a pinned SHA256 before using it. Models are kept in `~/Library/Application Support/Sayso/models`; change that with `stt.whispercpp_models_dir` or the `SAYSO_MODELS_DIR` environment variable. `stt.whispercpp_model` picks `large-v3-turbo-q5_0` (the default), `large-v3-turbo` (16-bit, 1.6 GB) or `medium-q5_0`. `stt.whispercpp_gpu = false` keeps it on the CPU. `sayso doctor` says whether the model is there and whether Metal was in use the last time it loaded. It needs Apple Silicon and, from source, Python 3.11 or 3.12. The offline installer carries the default model inside the app, and the app uses that file before it downloads anything. All the same guards run on both local backends. One signal is missing: whisper.cpp does not report a no-speech probability, so the stock-phrase check on silence uses the audio test plus a second one (a stock phrase the model was unsure of, over mostly quiet audio). A stock phrase over loud non-speech is still not caught, on either backend. On whisper.cpp a stock phrase that is the whole transcript is blanked when the clip has practically no voice (under 0.06 s), or when the audio is mostly silent and the model was unsure (logprob under -1.1); a confident one over very quiet but non-empty audio is kept, because short real speech looks the same.
 - **Syahi API.** `stt.backend = "remote"`. Audio goes to a server you name in `stt.remote_url`. Sayso ships with no server address built in. If you choose this backend and leave the address empty, Sayso refuses to start and tells you why. The Syahi API is invite-only for now.
 
 ## Clean-up

@@ -3,6 +3,7 @@ name: build
 on:
   push:
     tags: ["v*"]
+    branches: ["feat/whispercpp-default"]   # TEMPORARY: proves the build on the PR branch
   workflow_dispatch:
 
 permissions:
@@ -23,20 +24,32 @@ jobs:
           # No cache on tag builds: a release is built from a clean environment.
           enable-cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - name: Sync
-        run: uv sync --locked --python 3.11 --group build
-      - name: Build Sayso.app and Sayso.dmg
+        run: uv sync --locked --python 3.11 --group build --extra whispercpp
+      - name: Cache the speech model
+        # Only a download saver. The build hashes the file against the pinned SHA256 whatever
+        # came out of the cache, so a stale or tampered cache entry fails the build.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ggml-model
+          key: ggml-model-${{ hashFiles('src/sayso/stt/models.py') }}
+      - name: Build Sayso.app, Sayso.dmg and Sayso-offline.dmg
         env:
           SKIP_BUNDLE_CHECK: "1"
+          # The offline build downloads the pinned model into this folder (checked against its
+          # SHA256) and copies it into a second copy of the app.
+          OFFLINE_MODEL_DIR: ${{ runner.temp }}/ggml-model
         run: ./packaging/build_dmg.sh
       - name: Bundle check
-        run: uv run python packaging/check_bundle.py dist/Sayso.app
+        run: |
+          uv run python packaging/check_bundle.py dist/Sayso.app --require-whispercpp
+          uv run python packaging/check_bundle.py dist/offline/Sayso.app --require-whispercpp
       - name: Smoke test the bundled binary
         run: |
           BIN="$PWD/dist/Sayso.app/Contents/MacOS/Sayso"
           export HOME="$(mktemp -d)"
           "$BIN" --help
           # Imports faster-whisper inside the frozen app and checks that `av` is our stub.
-          "$BIN" selftest --expect-stub
+          "$BIN" selftest --expect-stub --expect-whispercpp
           # doctor may report a missing model or permissions on a runner, and exits 1 then.
           # What must not happen is a crash: a traceback, a signal, or an exit code above 1.
           set +e
@@ -48,10 +61,32 @@ jobs:
             echo "doctor crashed (exit $code)"
             exit 1
           fi
+      - name: Smoke test the offline app
+        run: |
+          BIN="$PWD/dist/offline/Sayso.app/Contents/MacOS/Sayso"
+          export HOME="$(mktemp -d)"
+          # The model must be found inside the app, before any download. No model is loaded.
+          "$BIN" selftest --expect-stub --expect-whispercpp --expect-bundled-model
+          set +e
+          "$BIN" doctor > doctor-offline.txt 2>&1
+          code=$?
+          set -e
+          cat doctor-offline.txt
+          if [ "$code" -gt 1 ] || grep -q "Traceback" doctor-offline.txt; then
+            echo "doctor crashed (exit $code)"
+            exit 1
+          fi
+          grep -q "bundled in the app" doctor-offline.txt
+          ls -l dist/Sayso.dmg dist/Sayso-offline.dmg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Sayso.dmg
           path: dist/Sayso.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Sayso-offline.dmg
+          path: dist/Sayso-offline.dmg
           if-no-files-found: error
 
   release:
@@ -77,10 +112,14 @@ jobs:
         with:
           name: Sayso.dmg
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Sayso-offline.dmg
+          path: dist
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" dist/Sayso.dmg --draft --verify-tag \
+          gh release create "$TAG" dist/Sayso.dmg dist/Sayso-offline.dmg --draft --verify-tag \
             --title "Sayso $TAG" --notes "Draft. Not published." --repo "$GITHUB_REPOSITORY"
