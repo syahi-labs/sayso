@@ -105,10 +105,11 @@ _GPU_ON = re.compile(r"GPU name:\s*\S|using MTL\d* backend|found GPU device", re
 # segment logprob -0.69 to -0.97). A blank for real speech is worse than an occasional
 # hallucination, so the proxy errs toward keeping:
 # - The whole-clip guard (`is_silence_hallucination`) is held to the same limit through the class
-#   attribute `whole_clip_doubt_logprob` (on a clip with practically no voice it blanks without
-#   doubt, since the engine already drops unsure text and the survivors are mostly confident): it too needs the model's doubt, because without a no_speech_prob
-#   the audio test alone blanked a 1.5 s two-word stock-phrase reference (logprob -0.69, 7.9%
-#   voiced) in the gold parity run.
+#   attribute `whole_clip_doubt_logprob`. On a clip with practically no voice it blanks without
+#   doubt, since the engine already drops unsure text and the survivors are mostly confident.
+#   Above that it needs the model's doubt, because without a no_speech_prob the audio test alone
+#   blanked a 1.5 s two-word stock-phrase reference (logprob -0.69, 7.9% voiced) in the gold
+#   parity run.
 # - The audio test is the guards' own `is_mostly_silent` (voiced under 10% AND under 1 s), not a
 #   looser copy. The old 30% fired on audio the guard itself calls speech.
 # - One strict limit for every segment, -1.1 (segment probability about 0.33). It is a bound
