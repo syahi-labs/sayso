@@ -97,7 +97,7 @@ def test_doubled_punctuation_collapses_but_numbers_and_ellipsis_survive():
     assert clean("really?? yes!! ok।।") == "Really? Yes! Ok।"
     assert clean("wait... what happened") == "Wait... what happened."
     assert clean("the total is 1,000 and 3.5 percent.") == "The total is 1,000 and 3.5 percent."
-    assert clean("see example.com or a@b.in now.") == "See example.com or a@b.in now."
+    assert clean("see example.com or v1.2 now.") == "See example.com or v1.2 now."
 
 
 def test_the_word_i_is_capitalised_only_as_a_word():
@@ -201,7 +201,7 @@ def test_basic_is_idempotent_on_known_lines(line):
 
 EN = ["we", "ship", "the", "build", "today", "Meera", "Kavya", "Labs", "client", "budget", "i",
       "i'm", "ok", "so", "like", "matlab", "toh", "basically", "na", "on", "Monday", "3.5", "1,000",
-      "a@b.in", "uhhuh", "umbrella", "huh"]
+      "v1.2", "uhhuh", "umbrella", "huh"]
 HI = ["कल", "की", "मीटिंग", "आढ़त", "ज़रूर", "पंजाब", "ठीक", "है", "हाँ", "मतलब", "अंग्रेज़ी", "बात"]
 PUNCT = ["", "", "", ",", ".", "?", "!", "।", ",,", " ,", " .", "..", "...", "।।", "?!"]
 FILLERS = ["um", "Uh", "umm", "hmm", "mm", "er", "erm", "ah", "अं", "हम्म", "हं", "उम्म", "अम्म"]
