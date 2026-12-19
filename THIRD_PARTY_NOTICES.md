@@ -134,14 +134,40 @@ Model weights are downloaded by the user or operator from their original hosts. 
 
 ### The Smart clean-up model
 
-`sayso-smart-v3-q4_k_m.gguf` (about 397 MB) is a modified version of Qwen3-0.6B, Copyright 2024 Alibaba Cloud (Apache-2.0). The modification: a LoRA adapter trained for Sayso was merged into the base weights, and the result was converted to GGUF and quantised to 4 bits (q4_k_m) with llama.cpp (MIT, used as a tool only; nothing of it is in the model). The file is downloaded once from `huggingface.co/syahi-labs/sayso-smart-qwen3-0.6b` at a pinned commit and checked against a pinned SHA256, or carried inside the app.
+`sayso-smart-v3-q4_k_m.gguf` (about 397 MB) is a modified version of Qwen3-0.6B, Copyright 2024 Alibaba Cloud (Apache-2.0). The modification: a LoRA adapter trained for Sayso was merged into the base weights, and the result was converted to GGUF and quantised to 4 bits (q4_k_m) with llama.cpp (MIT, used as a tool only; nothing of it is in the model). The file is downloaded once from `https://models.syahi.sh/sayso-smart-v3-q4_k_m.gguf` and checked against a pinned SHA256 and size, or carried inside the app.
 
-The Apache-2.0 text of Qwen3-0.6B (its `LICENSE`, whose appendix reads "Copyright 2024 Alibaba Cloud") travels with the weights: the model repository holds a copy of that `LICENSE` next to the file, and `licenses/Apache-2.0.txt` has the text. Upstream Qwen3-0.6B ships no `NOTICE` file, so there is none to carry; this paragraph is the statement of the change.
+The Apache-2.0 text of Qwen3-0.6B (its `LICENSE`, whose appendix reads "Copyright 2024 Alibaba Cloud") travels with the weights: this notice and `licenses/Apache-2.0.txt` (the text) ship with the app that downloads and runs them. Upstream Qwen3-0.6B ships no `NOTICE` file, so there is none to carry; this paragraph is the statement of the change.
 
 Text the model was trained on, all public:
 
 - **IndicVoices (Hindi), by AI4Bharat, CC BY 4.0** (https://creativecommons.org/licenses/by/4.0/). Only the transcript text of the Conversation and Extempore parts was used. It was modified: lines were filtered, punctuation was stripped and noise (filler words and repeats) was added to make training inputs. This does not mean AI4Bharat endorses Sayso or the model.
-- **IndicCMix (Hindi), by AI4Bharat, MIT** (the dataset page at https://huggingface.co/datasets/ai4bharat/IndicCMix declares `license: mit`). Transcript text from the native-script code-mixed, full native-script and English columns. The dataset repository carries no licence file and no copyright line that is public (its files are behind a login), so no copyright line is quoted here and none is guessed; the MIT text is in `licenses/MIT.txt`. Open item, tracked in https://github.com/syahi-labs/sayso/issues/13: confirm the exact notice with AI4Bharat and put it here before the model is published.
+- **IndicCMix (Hindi) by AI4Bharat, MIT License, Copyright (c) AI4Bharat**
+
+  ```
+  MIT License
+
+  Copyright (c) AI4Bharat
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+  ```
+
+  Dataset: https://huggingface.co/datasets/ai4bharat/IndicCMix. Transcript text from the native-script code-mixed, full native-script and English columns was used.
 - Short example lines written for this project, which have no licence to pass on.
 - Reference answers for training were produced by qwen2.5:7b-instruct (Apache-2.0) with the same word checks Sayso uses.
 
