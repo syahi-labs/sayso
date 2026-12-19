@@ -9,10 +9,6 @@ on:
       models:
         description: "Space-separated ggml model names"
         default: "large-v3-turbo-q5_0 medium-q5_0"
-  # TEMPORARY: lets the first run happen before this file is on main. Remove before merge.
-  push:
-    branches: [feat/whispercpp-backend]
-    paths: [".github/workflows/speed-whispercpp.yml", "scripts/speed_whispercpp.py"]
 
 jobs:
   speed:
