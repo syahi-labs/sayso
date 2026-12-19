@@ -156,8 +156,7 @@ class GuideWindow:
 
     def _build(self) -> None:
         views = [_label("Set up Sayso", bold=True, size=18),
-                 _label("A few quick steps, then you can dictate in any app. Sayso runs on your Mac "
-                        "and sends nothing anywhere.", secondary=True)]
+                 _label(guide_mod.INTRO, secondary=True)]
         guide = self.controller.guide
         for row in guide.rows():
             title = _label(row.title, bold=True)

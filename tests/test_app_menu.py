@@ -109,7 +109,9 @@ def test_the_about_text_has_the_version_licence_and_the_privacy_line():
     title, body = mm.about_text()
     assert __version__ in title
     assert "Apache License 2.0" in body
-    assert "Runs on your Mac. Nothing is sent anywhere unless you add an API key." in body
+    assert ("Runs on your Mac. Your audio and text stay here unless you choose a speech or clean-up "
+            "server on another machine.") in body
+    assert "API key" not in body
 
 
 def test_no_menu_text_has_a_dash_or_a_path():

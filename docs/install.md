@@ -1,0 +1,117 @@
+# Install Sayso on a Mac
+
+This page walks you through the download, the one-time "Open Anyway" step, and setup. It also says where Sayso keeps its files and how to remove it.
+
+## What you need
+
+- macOS 13 or later.
+- An Apple Silicon Mac (M1 or later). The installers run only on these Macs. See [Intel Macs](#intel-macs) if yours is older.
+- Room for the app and the speech model (574 MB). `Sayso.dmg` is about 65 MB. The offline installer is about 605 MB and needs no other download.
+- A microphone. The built-in one is fine.
+
+## 1. Pick a download
+
+Go to the [latest release](https://github.com/syahi-labs/sayso/releases/latest) and download one file.
+
+| File | Size | Pick it when |
+| --- | --- | --- |
+| `Sayso.dmg` | about 65 MB | You are online. Sayso downloads its speech model once during setup, and checks it against a known checksum. |
+| `Sayso-offline.dmg` | about 605 MB | You want no download during setup, or you are on a slow or metered network. The model is inside the app. |
+
+Both install the same app and work the same way after setup.
+
+## 2. Drag Sayso to Applications
+
+1. Double-click the dmg you downloaded. A window opens with `Sayso` and an `Applications` shortcut.
+2. Drag `Sayso` onto `Applications`.
+3. Eject the dmg.
+
+<!-- screenshot: the dmg window with Sayso and the Applications shortcut, light mode -->
+
+## 3. The first open is blocked
+
+Sayso is signed ad hoc. Apple has not checked it (it is not "notarised", which needs a paid developer account). So macOS blocks the first open. This is expected.
+
+1. Open `Sayso` from Applications (double-click it).
+2. macOS shows a message that Sayso cannot be verified or opened. Click Done. Do not choose Move to Trash.
+
+<!-- screenshot: the Gatekeeper dialog shown on first open of Sayso, with its buttons -->
+
+## 4. Open Anyway
+
+This is Apple's own way to open an app from a developer it does not know. Apple describes it on its support pages [Safely open apps on your Mac](https://support.apple.com/en-us/102445) and [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
+
+1. Open System Settings from the Apple menu.
+2. Click Privacy & Security in the sidebar, then scroll down to the Security section.
+3. Next to the message about Sayso, click `Open Anyway`.
+4. Enter your login password and confirm. If macOS asks once more, click `Open`.
+
+<!-- screenshot: System Settings > Privacy & Security > Security section with the Sayso message and the Open Anyway button -->
+<!-- screenshot: the final confirmation dialog with the Open button -->
+
+Notes:
+
+- The `Open Anyway` button only shows up after you have tried to open the app once. Apple says it stays for about an hour. If it is gone, open Sayso again to bring it back.
+- On macOS 15 (Sequoia) and later, Control-click then Open no longer works for this. Use `Open Anyway`.
+- After you do this once, you can open Sayso by double-clicking it as normal.
+
+## 5. The setup guide
+
+Sayso has no Dock icon. A small microphone appears in the menu bar, and a window called Set up Sayso opens the first time.
+
+Work down the list. Each step turns to Done by itself when macOS says yes.
+
+1. **Microphone.** Click Allow the microphone, then Allow in the macOS prompt. While Sayso runs, the microphone stays open, so the macOS microphone indicator stays on. Audio between dictations is thrown away, never stored or sent.
+2. **Accessibility.** Sayso pastes your words by pressing Command and V for you, which macOS calls Accessibility. Click Allow Accessibility. In the list, turn Sayso on.
+3. **Input Monitoring.** Sayso needs to notice when you press the dictation key. It does not record or keep what you type. Turn Sayso on in the list. If it stays off after you turn it on, quit Sayso from the menu and open it again.
+4. **Speech model.** With `Sayso.dmg`, click Download. The window shows the progress and has a Cancel button, and Try again if it fails. With `Sayso-offline.dmg` this step says the model is included.
+5. **Try it.** Click in the box, hold the Globe (Fn) key, say something, and let go. Your words appear in the box.
+
+You can open the guide again at any time from the menu bar icon, under Setup guide. Check setup in the same menu lists what still needs attention.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/report-problems-dark.png">
+  <img alt="The Check setup window with some items needing attention" src="images/report-problems-light.png" width="480">
+</picture>
+
+## After an update
+
+Sayso is not signed with a paid Apple certificate, so each new build looks like a different app to macOS. After you install an update, macOS may forget the permissions. If dictation stops, open System Settings > Privacy & Security. For Microphone, turn Sayso off and on again in the list, or run `tccutil reset Microphone sh.syahi.sayso` in Terminal. For Accessibility and Input Monitoring, remove Sayso with the minus button and add it again with the plus button. Then choose Setup guide from the Sayso menu.
+
+## Where Sayso keeps things
+
+| What | Where | Size |
+| --- | --- | --- |
+| The app | `/Applications/Sayso.app` | larger than the dmg it came in, which is compressed (the offline app also holds the 574 MB speech model) |
+| Speech model, downloaded | `~/Library/Application Support/Sayso/models/ggml-large-v3-turbo-q5_0.bin` | 574 MB |
+| Smart clean-up model, only if you choose Smart (downloaded once from `models.syahi.sh`, checked against a pinned SHA256) | `~/Library/Application Support/Sayso/models/sayso-smart-v3-q4_k_m.gguf` | about 400 MB |
+| Setup guide marker | `~/Library/Application Support/Sayso/guide-seen` | tiny |
+| Settings and your vocabulary | `~/.config/sayso/` (`config.toml`, `vocabulary.txt`) | tiny |
+| History and recordings | `~/.local/share/sayso/` (`history.jsonl`, `recordings/`) | grows with use |
+
+The offline installer keeps its speech model inside the app, so that file is not in the models folder. The `~` is your home folder. In Finder, choose Go > Go to Folder to open these paths.
+
+Sayso keeps recordings for 3 days and history for 90 days on a new settings file. [PRIVACY.md](../PRIVACY.md) has the details.
+
+## Uninstall
+
+1. If you turned on Start at login, turn it off first from the Sayso menu.
+2. Quit Sayso from its menu.
+3. Optional: delete your history and recordings with Sayso itself. Open Terminal and run `/Applications/Sayso.app/Contents/MacOS/Sayso wipe`. It asks before it deletes. You can also delete the folder in step 5.
+4. Delete `/Applications/Sayso.app` (drag it to the Trash).
+5. Delete the folders you no longer want:
+   - `~/Library/Application Support/Sayso` (the models and the guide marker)
+   - `~/.config/sayso` (your settings and vocabulary)
+   - `~/.local/share/sayso` (history and recordings)
+6. Open System Settings > Privacy & Security. In Accessibility and Input Monitoring, select Sayso if it is listed and click the minus button. In Microphone, turn Sayso off, or run `tccutil reset Microphone sh.syahi.sayso` in Terminal to remove the entry.
+
+## Intel Macs
+
+The installers run only on Apple Silicon Macs (M1 or later): the app inside is built for Apple Silicon and does not run on an Intel Mac. If you have an Intel Mac, install from source with plain `uv sync` and run Sayso from there. It then uses the CPU speech engine (faster-whisper), which is much slower, and the Smart clean-up tier is not available. See "Install from source" in the [README](../README.md).
+
+## If something does not work
+
+- Open Check setup from the menu bar icon. It says in plain words what needs attention.
+- If the dictation key does nothing, another app may have Secure Keyboard Entry turned on. Check setup says so. Turn it off in that app. It is often Terminal or a password manager.
+- If the Globe key opens the emoji picker, go to System Settings > Keyboard and set "Press Globe key to" to "Do Nothing".
+- Open an issue on the [project page](https://github.com/syahi-labs/sayso/issues) with what Check setup says. Do not paste your dictation.

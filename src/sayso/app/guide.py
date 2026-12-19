@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from . import download as dl
+from .menu_model import PRIVACY_LINE
 from .permissions import (MIC_DENIED, MIC_GRANTED, MIC_RESTRICTED, MIC_UNDETERMINED, PANE_ACCESSIBILITY,
                           PANE_INPUT_MONITORING, PANE_MICROPHONE, Permissions)
 
@@ -20,6 +21,8 @@ STEPS = (MICROPHONE, ACCESSIBILITY, INPUT_MONITORING, MODEL, TRY_IT)
 
 TODO, DONE, SKIPPED = "todo", "done", "skipped"
 
+# The line under the guide's heading.
+INTRO = f"A few quick steps, then you can dictate in any app. Sayso runs on your Mac. {PRIVACY_LINE}"
 UNSIGNED_NOTE = ("This build is not signed, so after you install an update macOS may ask for these "
                  "permissions again.")
 UNSIGNED_LINK = "https://github.com/syahi-labs/sayso#permissions-after-an-update"
