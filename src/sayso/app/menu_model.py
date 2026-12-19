@@ -12,8 +12,12 @@ from .state import Snapshot
 # Login item states, as the shell reports them.
 LOGIN_ON, LOGIN_OFF, LOGIN_NEEDS_APPROVAL, LOGIN_UNAVAILABLE = "on", "off", "needs_approval", "unavailable"
 
-ABOUT_PRIVACY = ("Runs on your Mac. Your audio and text stay here unless you choose a speech or clean-up "
-                 "server on another machine.")
+# Where dictation can go, in one sentence. The About window and the setup guide both use it, so the
+# two cannot drift apart. Off this Mac means a remote speech server, or an Ollama or
+# OpenAI-compatible clean-up server on another machine (doctor.remote_hosts lists exactly those).
+PRIVACY_LINE = ("Your audio and text stay here unless you choose a speech or clean-up server on "
+                "another machine.")
+ABOUT_PRIVACY = f"Runs on your Mac. {PRIVACY_LINE}"
 ABOUT_LICENCE = "Open source under the Apache License 2.0."
 
 # Actions (the strings a click hands back).

@@ -2,11 +2,6 @@
 
 Hold a key, speak in English, Hindi or a mix of both, and your words appear at the cursor in any Mac app.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/guide-fresh-dark.png">
-  <img alt="The Sayso setup guide: Microphone, Accessibility, Input Monitoring, Speech model, Try it" src="docs/images/guide-fresh-light.png" width="480">
-</picture>
-
 Hindi comes out in Devanagari. English stays in Latin letters. By default your voice never leaves your Mac.
 
 Status: early beta, version 0.1.0.dev0.
@@ -20,7 +15,7 @@ Get the installer from the [latest release](https://github.com/syahi-labs/sayso/
 | `Sayso.dmg` | about 65 MB | You are online. Sayso downloads its speech model (574 MB) once, the first time you set it up. |
 | `Sayso-offline.dmg` | about 605 MB | You want no download at all. The speech model is already inside the app. |
 
-Open the dmg and drag Sayso to Applications. The app needs macOS 13 or later. The installers are for Apple Silicon Macs (M1 or later). They are untested on Intel, so on an Intel Mac install from source instead. See [docs/install.md](docs/install.md) for every step, Intel Macs and how to uninstall.
+Open the dmg and drag Sayso to Applications. The app needs macOS 13 or later. The installers run only on Apple Silicon Macs (M1 or later). On an Intel Mac, install from source with plain `uv sync` (see [Install from source](#install-from-source)); it then uses faster-whisper on the CPU. See [docs/install.md](docs/install.md) for every step, Intel Macs and how to uninstall.
 
 ## First launch
 
@@ -59,8 +54,8 @@ The menu also lets you pick the clean-up tier, see which speech model is in use,
 After speech becomes text, Sayso tidies it. You pick how much in the menu, under Clean-up.
 
 - **Basic** (the default). Built in, no download. It removes filler sounds like "um" and "uh", fixes spacing and punctuation, and capitalises the start of a sentence. It never adds, drops or reorders a word.
-- **Smart** (optional). Our own small model, about 397 MB, that runs on your Mac. The first time you choose Smart, Sayso downloads it once from `models.syahi.sh` and checks it against a pinned SHA256 before using it. The menu shows the progress and has a Cancel row. After that it works offline. It also removes fillers that Basic cannot tell from real words, and fixes question marks. It needs an Apple Silicon Mac. If it ever changes your words, Sayso pastes the Basic clean-up of what you said instead.
-- **Power** (optional). Sends the text to a language model server you run or choose yourself: [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or any OpenAI-compatible server. Choosing Power in the menu uses Ollama (on this Mac by default), or keeps the OpenAI-compatible server you already set. For LM Studio or another server, set `refine.backend = "openai"` and `refine.base_url` in the settings file. That address may use plain `http` only on this Mac (`localhost` or a loopback address). Any other server must use `https`, and it receives the text you dictate. You choose the model in the settings file. Same word checks as Smart.
+- **Smart** (optional). Our own small model, about 400 MB, that runs on your Mac. The first time you choose Smart, Sayso downloads it once from `models.syahi.sh` and checks it against a pinned SHA256 before using it. The menu shows the progress and has a Cancel row. After that it works offline. It also removes fillers that Basic cannot tell from real words, and fixes question marks. It needs an Apple Silicon Mac. If it ever changes your words, Sayso pastes the Basic clean-up of what you said instead.
+- **Power** (optional). Sends the text to a language model server you run or choose yourself: [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or any OpenAI-compatible server. Choosing Power in the menu uses Ollama (on this Mac by default), or keeps the OpenAI-compatible server you already set. For LM Studio or another server, set `refine.backend = "openai"` and `refine.base_url` in the settings file. That address may use plain `http` only on this Mac (`localhost` or a loopback address). Any other OpenAI-compatible server must use `https`, and it receives the text you dictate. An Ollama host on another machine (`refine.host`) receives the text too. You choose the model in the settings file. Same word checks as Smart.
 
 More in [Clean-up](#clean-up).
 
@@ -100,7 +95,7 @@ The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-
 
 ## The menu bar app
 
-You can also start it from a terminal with `uv run sayso app`. The menu shows the clean-up tier (Basic, Smart or Power), which speech model is in use, Start at login, Check setup (it does not touch the microphone unless you press Test microphone), the Setup guide, the settings folder and Quit. When something goes wrong the menu says so in plain words and offers the fix.
+You can also start it from a terminal with `uv run sayso app`. The menu shows the clean-up tier (Basic, Smart or Power), which speech model is in use, Start at login, Check setup (it does not touch the microphone unless you press Test microphone), the Setup guide, the settings folder, About and Quit. When something goes wrong the menu says so in plain words and offers the fix.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-problems-dark.png">
@@ -151,7 +146,7 @@ After speech becomes text, Sayso cleans it up. There are three tiers, picked wit
   4. Adds a closing mark when there is none: `।` if the last word is Devanagari, otherwise `.` (the same rule the final tidy-up applies). An existing `?`, `!` or `...` is kept, and text that ends in a code call like `run(x)` is left alone.
 
   Words that are only sometimes fillers (like, you know, matlab, toh, basically, so, na) are left alone, because telling the two uses apart needs a model. Basic cannot add, drop or reorder a word: it checks its own output against the input, and if the words differ in any way it pastes the input unchanged.
-- **Smart.** `refine.backend = "smart"`, or choose Smart in the menu. Our own small model (Qwen3-0.6B, about 397 MB), run on this Mac with llama.cpp and the GPU, so it works offline. Choosing Smart for the first time downloads the model once (the menu shows the progress and has a Cancel row); after that nothing is downloaded. It removes filler words that Basic cannot tell from real ones, fixes punctuation and question marks, and goes through the same word checks as Power: if it drops, adds or reorders a word, flips the script, or runs over `refine.timeout_s`, Sayso pastes the Basic clean-up of your words instead. It needs an Apple Silicon Mac and does `mode = clean` only. From source: `uv sync --extra smart`.
+- **Smart.** `refine.backend = "smart"`, or choose Smart in the menu. Our own small model (Qwen3-0.6B, about 400 MB), run on this Mac with llama.cpp and the GPU, so it works offline. Choosing Smart for the first time downloads the model once (the menu shows the progress and has a Cancel row); after that nothing is downloaded. It removes filler words that Basic cannot tell from real ones, fixes punctuation and question marks, and goes through the same word checks as Power: if it drops, adds or reorders a word, flips the script, or runs over `refine.timeout_s`, Sayso pastes the Basic clean-up of your words instead. It needs an Apple Silicon Mac and does `mode = clean` only. From source: `uv sync --extra smart`.
 - **Power.** A language model cleans the text. Two ways to run it, both with the same prompt and the same word checks. When a check rejects a model reply, or the model times out or errors, Sayso pastes the Basic clean-up of your words instead of the bare text. Set `refine.fallback = "raw"` to paste the bare text instead.
   - **Ollama.** `refine.backend = "ollama"`. If you run [Ollama](https://ollama.com), pick a model with `refine.model`.
   - **Any OpenAI-compatible server.** `refine.backend = "openai"`. Works with [LM Studio](https://lmstudio.ai) (start its local server, default `http://localhost:1234/v1`), a llama.cpp server, vLLM, or a hosted API: anything that answers `POST {base_url}/chat/completions`. Set `refine.base_url` and `refine.model` to the model id the server lists; Sayso refuses to start while `refine.model` is still the Ollama default tag. There is no default address. A server on this Mac may use `http://`; any other host must use `https://`, and Sayso refuses to start with `http://` to a host that is not on this Mac. **This sends the text you dictate to that server.** If it needs a key, put it in the `SAYSO_REFINE_API_KEY` environment variable (or name another variable in `refine.api_key_env`; set it to `""` to never use a key). The key is never read from the config file, never printed, and never written to history. A local server needs no key. Proxy settings are ignored. A request that has not finished within `refine.timeout_s` is dropped and the plain text is pasted. `sayso doctor` lists the server's models to check it is up, without sending any dictation text.

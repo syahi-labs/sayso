@@ -172,6 +172,15 @@ def test_the_copy_has_no_dashes_and_mentions_the_unsigned_rule_once_with_a_link(
     assert g.UNSIGNED_LINK.endswith("#permissions-after-an-update")
 
 
+def test_the_intro_says_where_dictation_can_go_in_the_same_words_as_about():
+    from sayso.app import menu_model as mm
+    assert g.INTRO.endswith("Your audio and text stay here unless you choose a speech or clean-up "
+                            "server on another machine.")
+    assert mm.PRIVACY_LINE in g.INTRO and mm.PRIVACY_LINE in mm.ABOUT_PRIVACY
+    assert "sends nothing anywhere" not in g.INTRO
+    assert "\N{EM DASH}" not in g.INTRO
+
+
 def test_open_pane_for_a_permission_step():
     guide, perms, _ = make()
     guide.open_pane_for(g.INPUT_MONITORING)

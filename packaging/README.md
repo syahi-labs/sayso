@@ -85,7 +85,7 @@ CI (`build.yml`) builds both on a macOS runner, caches the model (a speed-up onl
 Signing is ad hoc only (no Developer ID, no notarisation). Two consequences:
 
 - **First launch.** macOS blocks the app with a message that it cannot be verified. On macOS 15 open System Settings, go to Privacy & Security, scroll to the Security section, and click "Open Anyway" next to the Sayso message, then confirm and sign in with your password or Touch ID. The button only appears after the first blocked attempt, and only for about an hour. Control-click then Open no longer bypasses this on macOS 15.
-- **Permissions after an update.** An ad-hoc signature changes with every build, so macOS may treat a new build as a different app and drop its permissions. After installing a new build, if dictation stops, remove Sayso and add it again under Privacy & Security for Microphone, Accessibility and Input Monitoring.
+- **Permissions after an update.** An ad-hoc signature changes with every build, so macOS may treat a new build as a different app and drop its permissions. After installing a new build, if dictation stops, open Privacy & Security. For Microphone, turn Sayso off and on again, or run `tccutil reset Microphone sh.syahi.sayso` (that pane has no plus or minus button). For Accessibility and Input Monitoring, remove Sayso with the minus button and add it again with the plus button.
 
 ## Checks
 
@@ -99,4 +99,7 @@ Before a release is published, on an Apple Silicon Mac, from the draft release (
 - `Sayso doctor` says `bundled in the app` for the model and Metal in use after the first dictation (`whispercpp_metal` ok).
 - The start-up log shows no second load of `ggml-base` (no duplicate ggml backend loading).
 - Install `Sayso.dmg` on a clean account: first run downloads the model once, checks its SHA256, and dictation works.
-- On an Intel Mac (if one is at hand), the app falls back to faster-whisper with the one-line log and a `stt_fallback` warning in `doctor`.
+- The DMGs run only on Apple Silicon (built on a `macos-15` arm64 runner with arm64 Python and wheels). On an Intel Mac (if one is at hand), a source install (`uv sync`) falls back to faster-whisper with the one-line log and a `stt_fallback` warning in `doctor`.
+- Measure both DMGs from the release build and update README, docs/install.md and packaging/README.md together (the sizes there were measured before the menu bar app and the Smart tier's llama.cpp libraries were added).
+- Take fresh guide and menu screenshots on a real Mac from the release build, light and dark, and add them back to README and docs/install.md (the old guide screenshots were removed because they showed outdated text).
+- The "latest release" links and the issues link in README and docs/install.md work only once the repo is public and a release is published; check them after publishing.

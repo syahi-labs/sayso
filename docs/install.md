@@ -5,7 +5,7 @@ This page walks you through the download, the one-time "Open Anyway" step, and s
 ## What you need
 
 - macOS 13 or later.
-- An Apple Silicon Mac (M1 or later). The installers are for these Macs only. See [Intel Macs](#intel-macs) if yours is older.
+- An Apple Silicon Mac (M1 or later). The installers run only on these Macs. See [Intel Macs](#intel-macs) if yours is older.
 - Room for the app and the speech model (574 MB). `Sayso.dmg` is about 65 MB. The offline installer is about 605 MB and needs no other download.
 - A microphone. The built-in one is fine.
 
@@ -59,11 +59,6 @@ Notes:
 
 Sayso has no Dock icon. A small microphone appears in the menu bar, and a window called Set up Sayso opens the first time.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/guide-fresh-dark.png">
-  <img alt="The Set up Sayso window before anything is allowed" src="images/guide-fresh-light.png" width="480">
-</picture>
-
 Work down the list. Each step turns to Done by itself when macOS says yes.
 
 1. **Microphone.** Click Allow the microphone, then Allow in the macOS prompt. While Sayso runs, the microphone stays open, so the macOS microphone indicator stays on. Audio between dictations is thrown away, never stored or sent.
@@ -71,11 +66,6 @@ Work down the list. Each step turns to Done by itself when macOS says yes.
 3. **Input Monitoring.** Sayso needs to notice when you press the dictation key. It does not record or keep what you type. Turn Sayso on in the list. If it stays off after you turn it on, quit Sayso from the menu and open it again.
 4. **Speech model.** With `Sayso.dmg`, click Download. The window shows the progress and has a Cancel button, and Try again if it fails. With `Sayso-offline.dmg` this step says the model is included.
 5. **Try it.** Click in the box, hold the Globe (Fn) key, say something, and let go. Your words appear in the box.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/guide-midway-dark.png">
-  <img alt="The Set up Sayso window part way through: two steps done, the speech model downloading at 37 percent" src="images/guide-midway-light.png" width="480">
-</picture>
 
 You can open the guide again at any time from the menu bar icon, under Setup guide. Check setup in the same menu lists what still needs attention.
 
@@ -94,7 +84,7 @@ Sayso is not signed with a paid Apple certificate, so each new build looks like 
 | --- | --- | --- |
 | The app | `/Applications/Sayso.app` | larger than the dmg it came in, which is compressed (the offline app also holds the 574 MB speech model) |
 | Speech model, downloaded | `~/Library/Application Support/Sayso/models/ggml-large-v3-turbo-q5_0.bin` | 574 MB |
-| Smart clean-up model, only if you choose Smart (downloaded once from `models.syahi.sh`, checked against a pinned SHA256) | `~/Library/Application Support/Sayso/models/sayso-smart-v3-q4_k_m.gguf` | about 397 MB |
+| Smart clean-up model, only if you choose Smart (downloaded once from `models.syahi.sh`, checked against a pinned SHA256) | `~/Library/Application Support/Sayso/models/sayso-smart-v3-q4_k_m.gguf` | about 400 MB |
 | Setup guide marker | `~/Library/Application Support/Sayso/guide-seen` | tiny |
 | Settings and your vocabulary | `~/.config/sayso/` (`config.toml`, `vocabulary.txt`) | tiny |
 | History and recordings | `~/.local/share/sayso/` (`history.jsonl`, `recordings/`) | grows with use |
@@ -117,7 +107,7 @@ Sayso keeps recordings for 3 days and history for 90 days on a new settings file
 
 ## Intel Macs
 
-The installers are for Apple Silicon Macs (M1 or later). We have not tested them on an Intel Mac. If you have an Intel Mac, install from source instead and run Sayso from there. It then uses the CPU speech engine (faster-whisper), which is much slower, and the Smart clean-up tier is not available. See "Install from source" in the [README](../README.md).
+The installers run only on Apple Silicon Macs (M1 or later): the app inside is built for Apple Silicon and does not run on an Intel Mac. If you have an Intel Mac, install from source with plain `uv sync` and run Sayso from there. It then uses the CPU speech engine (faster-whisper), which is much slower, and the Smart clean-up tier is not available. See "Install from source" in the [README](../README.md).
 
 ## If something does not work
 
