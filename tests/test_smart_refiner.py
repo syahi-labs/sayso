@@ -269,8 +269,8 @@ def test_a_transcript_with_a_special_token_in_it_cannot_inject_one():
 
 def test_a_script_flip_is_reported_as_script_flip(monkeypatch):
     # The word guard fires first on a reply like this, so it is switched off to reach the next one.
-    import sayso.refine.ollama_refiner as oll
-    monkeypatch.setattr(oll, "word_drift_detected", lambda *a, **k: False)
+    import sayso.refine.guards as guards
+    monkeypatch.setattr(guards, "word_drift_detected", lambda *a, **k: False)
     raw = "मैं कल दफ्तर जा रहा हूँ"
     res = refiner(FakeLlama("main kal daftar ja raha hoon")).refine(raw, "clean")
     assert res.used_fallback and res.reason == "script_flip" and res.text == raw
