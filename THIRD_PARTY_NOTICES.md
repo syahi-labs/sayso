@@ -134,12 +134,14 @@ Model weights are downloaded by the user or operator from their original hosts. 
 
 ### The Smart clean-up model
 
-`sayso-smart-v3-q4_k_m.gguf` (about 397 MB) is a fine-tune made for Sayso of Qwen3-0.6B (Alibaba Cloud, Qwen Team; Apache-2.0). The LoRA adapter was merged into the base weights and the result was converted and quantised to 4 bits (q4_k_m) with llama.cpp (MIT, used as a tool only; nothing of it is in the model). The file is downloaded once from `huggingface.co/syahi-labs/sayso-smart-qwen3-0.6b` at a pinned commit and checked against a pinned SHA256, or carried inside the app. The Qwen3-0.6B licence and notice travel with the weights: the model repository holds `LICENSE` (Apache-2.0) and `NOTICE` next to the file, and `licenses/Apache-2.0.txt` has the text.
+`sayso-smart-v3-q4_k_m.gguf` (about 397 MB) is a modified version of Qwen3-0.6B, Copyright 2024 Alibaba Cloud (Apache-2.0). The modification: a LoRA adapter trained for Sayso was merged into the base weights, and the result was converted to GGUF and quantised to 4 bits (q4_k_m) with llama.cpp (MIT, used as a tool only; nothing of it is in the model). The file is downloaded once from `huggingface.co/syahi-labs/sayso-smart-qwen3-0.6b` at a pinned commit and checked against a pinned SHA256, or carried inside the app.
+
+The Apache-2.0 text of Qwen3-0.6B (its `LICENSE`, whose appendix reads "Copyright 2024 Alibaba Cloud") travels with the weights: the model repository holds a copy of that `LICENSE` next to the file, and `licenses/Apache-2.0.txt` has the text. Upstream Qwen3-0.6B ships no `NOTICE` file, so there is none to carry; this paragraph is the statement of the change.
 
 Text the model was trained on, all public:
 
 - **IndicVoices (Hindi), by AI4Bharat, CC BY 4.0** (https://creativecommons.org/licenses/by/4.0/). Only the transcript text of the Conversation and Extempore parts was used. It was modified: lines were filtered, punctuation was stripped and noise (filler words and repeats) was added to make training inputs. This does not mean AI4Bharat endorses Sayso or the model.
-- **IndicCMix (Hindi), by AI4Bharat, MIT.** Transcript text from the native-script code-mixed, full native-script and English columns, under the copyright notice of the dataset's own licence file (the MIT text is in `licenses/MIT.txt`).
+- **IndicCMix (Hindi), by AI4Bharat, MIT** (the dataset page at https://huggingface.co/datasets/ai4bharat/IndicCMix declares `license: mit`). Transcript text from the native-script code-mixed, full native-script and English columns. The dataset repository carries no licence file and no copyright line that is public (its files are behind a login), so no copyright line is quoted here and none is guessed; the MIT text is in `licenses/MIT.txt`. Open item: ask AI4Bharat for the exact notice and put it here.
 - Short example lines written for this project, which have no licence to pass on.
 - Reference answers for training were produced by qwen2.5:7b-instruct (Apache-2.0) with the same word checks Sayso uses.
 

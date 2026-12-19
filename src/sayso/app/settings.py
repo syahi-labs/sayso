@@ -122,6 +122,9 @@ class SmartHook(Protocol):
         switched on, and `on_message` with a sentence to show the user."""
         ...
     def cancel(self) -> None: ...
+    def unwant(self) -> None:
+        """The user chose another tier: a running download carries on but will not switch."""
+        ...
 
 
 class StubSmartHook:
@@ -135,6 +138,9 @@ class StubSmartHook:
         on_message("Smart clean-up is not available in this version yet.")
 
     def cancel(self) -> None:
+        pass
+
+    def unwant(self) -> None:
         pass
 
 

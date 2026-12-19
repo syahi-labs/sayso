@@ -76,6 +76,7 @@ class SmartModelHook:
                  opener=None, free_bytes=None) -> None:
         import threading
 
+        self._directory = directory
         self._run_async = run_async or (lambda fn: threading.Thread(
             target=fn, name="sayso-smart", daemon=True).start())
         self._runtime_check = runtime_check
@@ -99,25 +100,39 @@ class SmartModelHook:
 
     def select(self, on_ready: Callable[[], None], on_message: Callable[[str], None]) -> None:
         """The user chose Smart. `on_ready` is called (on any thread) when Smart may be switched
-        on, `on_message` with a sentence to show. Never blocks."""
+        on, `on_message` with a sentence to show. Never blocks: the work runs on a worker, since
+        checking a file can mean hashing it."""
         self._on_ready, self._on_message = on_ready, on_message
+        self._wanted = True
+        self._run_async(self._select)
+
+    def _select(self) -> None:
         if self.present():
-            self._wanted = True
-            self._run_async(self._ready_when_runs)
-            return
+            # A file that is there must be the right one: one that only matches in size is hashed
+            # now, once. One that is not the model is removed and fetched again below.
+            if smart_model.ready_path(self._directory()) is not None:
+                self._ready_when_runs()
+                return
+            smart_model.discard(self._directory())
         if self.download.state in (dl.DOWNLOADING, dl.VERIFYING):
-            self._wanted = True
-            on_message(ALREADY)
+            self._on_message(ALREADY)
             return
         if not smart_model.is_published():
-            on_message(NOT_PUBLISHED)
+            self._wanted = False
+            self._on_message(NOT_PUBLISHED)
             return
-        self._wanted = True
+        # A state of DONE with the file gone (deleted, or another folder) starts again: see
+        # ModelDownload.start.
         started = self.download.start()
         # A start that fails at once (no room on the disk) already told us through `_changed`,
         # and the intro would only contradict it.
         if started and self.download.state != dl.FAILED:
-            on_message(INTRO.format(size=dl.format_bytes(smart_model.SIZE)))
+            self._on_message(INTRO.format(size=dl.format_bytes(smart_model.SIZE)))
+
+    def unwant(self) -> None:
+        """The user chose another tier. A download that is running keeps going (the file will be
+        there next time) but no longer switches to Smart when it ends."""
+        self._wanted = False
 
     def cancel(self) -> None:
         self._wanted = False

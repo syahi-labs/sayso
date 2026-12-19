@@ -100,7 +100,7 @@ class Engine:
         if session.refiner is not old:
             close = getattr(old, "close", None)
             if close is not None:
-                close()   # Smart holds a model in memory; give it back
+                self._run_async(close)   # Smart holds a model; it may wait on a generation
         if getattr(session.refiner, "name", "") == "smart":
             # Load the model now, off the main thread (the first load can take a while), so the
             # first dictation after the switch does not pay for it.

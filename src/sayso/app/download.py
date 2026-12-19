@@ -249,8 +249,11 @@ class ModelDownload:
     def start(self) -> bool:
         """Begin (or begin again after a failure or a cancel). False when it cannot start."""
         with self._lock:
-            if self._state in (DOWNLOADING, VERIFYING, DONE):
+            if self._state in (DOWNLOADING, VERIFYING):
                 return False
+            if self._state == DONE and (self.source.present() or self.source.bundled()):
+                return False
+            # DONE but the file has gone (deleted, or the folder setting changed): start again.
         if self.source.present() or self.source.bundled():
             self._set(state=DONE)
             return False

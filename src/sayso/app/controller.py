@@ -57,11 +57,11 @@ class AppController:
         self._run_async = run_async or (lambda fn: threading.Thread(
             target=fn, name="sayso-worker", daemon=True).start())
         self._guide_seen, self._mark_guide_seen = guide_seen, mark_guide_seen
-        self.cfg: Config = Config()   # replaced just below; the Smart hook reads the folder from it
-        self.smart = smart or self._default_smart()
         self._check_runner, self._mic_tester = check_runner, mic_tester
         self._model_source = model_source
         self.cfg = self._read_cfg()
+        # After the settings are read: the Smart hook finds its folder from them.
+        self.smart = smart or self._default_smart()
         self.guide = self._make_guide()
 
     # ---- set-up ------------------------------------------------------------------------------
@@ -200,6 +200,8 @@ class AppController:
         backend = TIER_BACKENDS.get(tier)
         if backend is None:
             return
+        if tier != TIER_SMART:
+            self.smart.unwant()   # a Smart download still running must not flip back at its end
         # Already on a backend of this tier (Power on an OpenAI-compatible server): nothing to
         # write, and the person's server stays as it is.
         if settings.tier_of(self.cfg.refine.backend) != tier:

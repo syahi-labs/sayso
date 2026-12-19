@@ -214,6 +214,73 @@ def test_the_cancel_row_reaches_the_hook(tmp_path):
         def cancel(self):
             Hook.cancelled += 1
 
+        def unwant(self):
+            pass
+
     c, _ = controller(Hook(), tmp_path)
     c.handle(mm.ACT_SMART_CANCEL)
     assert Hook.cancelled == 1
+
+
+# ---- review fixes ----------------------------------------------------------------------------
+
+def test_a_done_download_whose_file_has_gone_downloads_again(published, tmp_path):
+    h, c = hook(tmp_path, opener=net()), Calls()
+    h.select(c.on_ready, c.on_message)
+    assert c.ready == 1 and h.download.state == dl.DONE
+    (tmp_path / sm.FILENAME).unlink()
+    sm.sidecar_path(tmp_path).unlink()
+    h.select(c.on_ready, c.on_message)
+    assert (tmp_path / sm.FILENAME).read_bytes() == PAYLOAD and c.ready == 2
+
+
+def test_a_file_that_only_matches_in_size_is_hashed_and_replaced_when_wrong(published, tmp_path):
+    (tmp_path / sm.FILENAME).write_bytes(bytes(reversed(PAYLOAD)))     # right size, wrong bytes
+    h, c = hook(tmp_path, opener=net()), Calls()
+    h.select(c.on_ready, c.on_message)
+    assert (tmp_path / sm.FILENAME).read_bytes() == PAYLOAD and c.ready == 1
+
+
+def test_a_right_file_with_no_sidecar_is_hashed_once_then_trusted(published, tmp_path):
+    (tmp_path / sm.FILENAME).write_bytes(PAYLOAD)
+    h, c = hook(tmp_path), Calls()
+    h.select(c.on_ready, c.on_message)
+    assert c.ready == 1 and sm.model_verified(tmp_path)
+
+
+def test_the_hook_follows_the_models_folder_setting_not_a_placeholder(published, tmp_path):
+    folder = tmp_path / "elsewhere"
+    folder.mkdir()
+    (folder / sm.FILENAME).write_bytes(PAYLOAD)
+    shell, state = FakeShell(), AppState()
+    perms = FakePermissions()
+    perms.grant_all()
+    cfg = config.load_config(None, {"stt.whispercpp_models_dir": str(folder)})
+    c = ctl.AppController(shell, state=state, engine=FakeEngine(), permissions=perms,
+                          login=FakeLogin(), load_cfg=lambda: cfg, run_async=run_now,
+                          guide_seen=lambda: True, model_source=lambda cfg: FakeSource(present=True))
+    assert c.smart.present() is True
+    assert c.smart.source.folder() == folder
+
+
+def test_choosing_another_tier_mid_download_stops_it_switching_to_smart_at_the_end(published, tmp_path):
+    queue = []
+    h = SmartModelHook(lambda: tmp_path, run_async=queue.append, runtime_check=lambda: "",
+                       opener=net(), free_bytes=lambda p: 10 ** 12)
+    c, shell = controller(h, tmp_path)
+    c.handle("tier:smart")
+    queue.pop(0)()                    # the select job: it starts the download, which is queued
+    assert h.download.state == dl.DOWNLOADING and len(queue) == 1
+    c.handle("tier:basic")            # the user changes their mind while it runs
+    assert c.engine.applied == ["basic"]
+    queue.pop(0)()                    # the download finishes
+    assert (tmp_path / sm.FILENAME).exists() and h.present()
+    assert c.engine.applied == ["basic"]                    # not flipped to smart
+    assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.backend == "basic"
+
+
+def test_the_hook_unwant_keeps_a_running_download_going(published, tmp_path):
+    h = hook(tmp_path, opener=net())
+    h._wanted = True
+    h.unwant()
+    assert h._wanted is False

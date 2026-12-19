@@ -27,31 +27,49 @@ from ..textstats import trim_repetition_loops
 from . import smart_model
 from .base import MODES, RefineResult
 from .guards import guard_reply
-from .qmark import fix_question_marks
+from .qmark import fix_question_marks, latin_danda_to_period
 
 SYSTEM_PROMPT = "Clean this dictation. Keep every word."
 IM_END = "<|im_end|>"
 NAME = "smart"
 
-N_CTX = 4096
-# A reply is about as long as the transcript. Past this many prompt tokens the reply could not be
-# sure to fit, and a cut-off reply would be refused anyway, so the transcript is left alone.
-MAX_PROMPT_TOKENS = 1800
+N_CTX = 2048
 MAX_NEW_TOKENS = 1536
 DEFAULT_TIMEOUT_S = 10.0
+# Measured on an M1 Pro: about 110 generated tokens a second. A reply is about as long as the
+# transcript, so the longest prompt worth sending is what the time limit can pay for, with a
+# margin. Above it the dictation would burn the whole limit and fall back anyway.
+GEN_TOKENS_PER_S = 110
+CEILING_MARGIN = 0.7
+# How long a failure (no file, a load error) is remembered, so a broken Smart does not retry the
+# load on every dictation.
+FAILURE_MEMORY_S = 60.0
 
 REASON_NO_MODEL = "no_model"
 REASON_NO_RUNTIME = "no_runtime"
 REASON_MODE = "mode_unsupported"
 REASON_TOO_LONG = "too_long"
 REASON_TRUNCATED = "truncated"
+REASON_LOADING = "loading"
+REASON_CLOSED = "closed"
+
+# A transcript containing "<|" would be read as a special token (the prompt is tokenised with
+# special tokens on). A zero width space between the two characters stops that, and is taken out
+# of the reply again.
+_ESC = "<\u200b|"
 
 
 def build_prompt(text: str) -> str:
     """The training format, character for character. The assistant turn is left open."""
+    text = text.replace("<|", _ESC)
     return (f"<|im_start|>system\n{SYSTEM_PROMPT}{IM_END}\n"
             f"<|im_start|>user\n{text}{IM_END}\n"
             f"<|im_start|>assistant\n")
+
+
+def prompt_ceiling(timeout_s: float, n_ctx: int = N_CTX) -> int:
+    """The most prompt tokens Smart will take, from the time limit and the context size."""
+    return max(32, min(int(timeout_s * GEN_TOKENS_PER_S * CEILING_MARGIN), n_ctx - 256))
 
 
 def runtime_problem() -> str:
@@ -94,7 +112,7 @@ def _default_loader(path: Path, n_ctx: int, n_threads: int | None, use_gpu: bool
 class SmartRefiner:
     name = NAME
 
-    def __init__(self, path_fn: Callable[[], Path | None] = smart_model.usable_path, *,
+    def __init__(self, path_fn: Callable[[], Path | None] = smart_model.ready_path, *,
                  timeout_s: float = DEFAULT_TIMEOUT_S, strict_word_guard: bool = True,
                  n_ctx: int = N_CTX, n_threads: int | None = None, use_gpu: bool = True,
                  loader: Callable | None = None,
@@ -105,17 +123,26 @@ class SmartRefiner:
         self._loader = loader or _default_loader
         self._clock = clock
         self._llm = None
-        self._load_lock = threading.Lock()
-        self._run_lock = threading.Lock()
+        # One lock for everything that touches the model: loading, tokenising, generating and
+        # closing. llama.cpp objects are not safe to use from two threads, and a close must never
+        # free the handle under a tokenise or a generation.
+        self._lock = threading.Lock()
+        self._closed = False
+        self._failed: tuple[float, str] | None = None   # (until, reason)
         self.last_warmup_error = ""
 
-    # ---- model -------------------------------------------------------------------------------
+    # ---- model (call with the lock held) -----------------------------------------------------
 
-    def _model(self):
-        """The loaded model, loading it on first use. Raises `_Unavailable` with a reason."""
-        with self._load_lock:
-            if self._llm is not None:
-                return self._llm
+    def _model(self, retry: bool = False):
+        if self._closed:
+            raise _Unavailable(REASON_CLOSED)
+        if self._llm is not None:
+            return self._llm
+        if retry:
+            self._failed = None
+        if self._failed is not None and self._clock() < self._failed[0]:
+            raise _Unavailable(self._failed[1])
+        try:
             path = self._path_fn()
             if path is None:
                 raise _Unavailable(REASON_NO_MODEL)
@@ -125,18 +152,24 @@ class SmartRefiner:
                 raise _Unavailable(REASON_NO_RUNTIME) from None
             except Exception as exc:  # noqa: BLE001 - a file llama.cpp refuses, or no memory
                 raise _Unavailable(type(exc).__name__) from None
-            return self._llm
+        except _Unavailable as exc:
+            self._failed = (self._clock() + FAILURE_MEMORY_S, str(exc))
+            raise
+        return self._llm
 
     def close(self) -> None:
-        """Let go of the model (and its memory). Safe to call twice."""
-        with self._load_lock, self._run_lock:
+        """Let go of the model (and its memory) and refuse any later use. The flag is set first, so
+        a generation in flight stops at its next token and the lock comes free quickly. Call it
+        off the main thread: it waits for that. Safe to call twice."""
+        self._closed = True
+        with self._lock:
             llm, self._llm = self._llm, None
-        close = getattr(llm, "close", None)
-        if close is not None:
-            try:
-                close()
-            except Exception:  # noqa: BLE001
-                pass
+            close = getattr(llm, "close", None)
+            if close is not None:
+                try:
+                    close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     # ---- the Refiner protocol ----------------------------------------------------------------
 
@@ -155,6 +188,12 @@ class SmartRefiner:
         if not trimmed_text.strip():
             return RefineResult(text=trimmed_text, used_fallback=False, reason="",
                                 backend=self.name, loop_trimmed=input_loop_trimmed)
+        if self._closed:
+            return fallback(REASON_CLOSED)
+        # A load that is still running (the warm-up) or another generation holds the lock. The
+        # paste must not wait longer than the time limit for it.
+        if not self._lock.acquire(timeout=self.timeout_s):
+            return fallback(REASON_LOADING)
         try:
             llm = self._model()
             t0 = self._clock()   # the time limit is for the writing, not for a first-use load
@@ -163,54 +202,60 @@ class SmartRefiner:
             return fallback(str(exc))
         except Exception as exc:  # noqa: BLE001 - fallback is the contract
             return fallback(type(exc).__name__)
+        finally:
+            self._lock.release()
         if why:
             return fallback(why)
-        out = raw.strip()
+        out = raw.replace(_ESC, "<|").strip()
         if not out:
             return fallback("empty")
-        return guard_reply(trimmed_text, fix_question_marks(out), mode, self.name,
-                           input_loop_trimmed, self.strict_word_guard)
+        return guard_reply(trimmed_text, latin_danda_to_period(fix_question_marks(out)), mode,
+                           self.name, input_loop_trimmed, self.strict_word_guard)
 
     def _generate(self, llm, text: str, t0: float) -> tuple[str, str]:
-        """(reply, why-not). Streams so the clock is checked between tokens: a slow Mac must not
-        hold the paste."""
+        """(reply, why-not). Called with the lock held. Streams so the clock and the closed flag
+        are checked between tokens: a slow Mac must not hold the paste."""
         prompt = build_prompt(text)
         # special=True so <|im_start|> and <|im_end|> are the single tokens the model was trained on
         n_prompt = len(llm.tokenize(prompt.encode("utf-8"), add_bos=False, special=True))
-        if n_prompt > MAX_PROMPT_TOKENS:
+        if n_prompt > prompt_ceiling(self.timeout_s, self.n_ctx):
             return "", REASON_TOO_LONG
         budget = min(MAX_NEW_TOKENS, self.n_ctx - n_prompt)
         parts: list[str] = []
         finish = ""
-        with self._run_lock:
-            stream = llm.create_completion(prompt, max_tokens=budget, temperature=0.0,
-                                           stop=[IM_END], stream=True)
-            try:
-                for chunk in stream:
-                    choice = chunk["choices"][0]
-                    parts.append(choice.get("text") or "")
-                    finish = choice.get("finish_reason") or finish
-                    if self._clock() - t0 > self.timeout_s:
-                        return "", "timeout"
-            finally:
-                close = getattr(stream, "close", None)
-                if close is not None:
-                    close()   # stop generating now, do not leave it half-run
+        stream = llm.create_completion(prompt, max_tokens=budget, temperature=0.0,
+                                       stop=[IM_END], stream=True)
+        try:
+            for chunk in stream:
+                choice = chunk["choices"][0]
+                parts.append(choice.get("text") or "")
+                finish = choice.get("finish_reason") or finish
+                if self._closed:
+                    return "", REASON_CLOSED
+                if self._clock() - t0 > self.timeout_s:
+                    return "", "timeout"
+        finally:
+            close = getattr(stream, "close", None)
+            if close is not None:
+                close()   # stop generating now, do not leave it half-run
         if finish == "length":
             return "", REASON_TRUNCATED   # cut off by the token budget: never paste half a reply
         return "".join(parts), ""
 
     def warmup(self, timeout_s: float | None = None) -> float:
-        """Load the model so the first dictation does not pay for it. Best effort: a missing file
-        or runtime is recorded in `last_warmup_error` and the dictation path falls back."""
+        """Load the model so the first dictation does not pay for it, and hash a file that only
+        matched in size. Best effort: a missing file or runtime is recorded in `last_warmup_error`
+        and the dictation path falls back. `timeout_s` is accepted for the Refiner protocol and
+        not used: a load is not cut short. Waits for the lock, so run it off the main thread."""
         t0 = self._clock()
         self.last_warmup_error = ""
-        try:
-            self._model()
-        except _Unavailable as exc:
-            self.last_warmup_error = str(exc)
-        except Exception as exc:  # noqa: BLE001
-            self.last_warmup_error = type(exc).__name__
+        with self._lock:
+            try:
+                self._model(retry=True)
+            except _Unavailable as exc:
+                self.last_warmup_error = str(exc)
+            except Exception as exc:  # noqa: BLE001
+                self.last_warmup_error = type(exc).__name__
         return self._clock() - t0
 
 

@@ -107,6 +107,35 @@ def usable_path(directory: Path | None = None) -> Path | None:
     return model_path(directory) if model_present(directory) else None
 
 
+def ready_path(directory: Path | None = None) -> Path | None:
+    """The file to load, or None. The copy inside the app is trusted (the code signature seals it).
+    A file in the models folder must have been hashed: when only its size matches (one the user
+    copied in, or a sidecar gone stale) it is hashed here, once, and remembered. Reads the whole
+    file in that case, so call it off the main thread. A file that does not hash right is not
+    deleted here and not used."""
+    bundled = bundled_model_path()
+    if bundled is not None:
+        return bundled
+    if model_verified(directory):
+        return model_path(directory)
+    if not model_present(directory):
+        return None
+    if _m._sha256(model_path(directory)) != SHA256:
+        return None
+    _remember_verified(directory)
+    return model_path(directory)
+
+
+def discard(directory: Path | None = None) -> None:
+    """Remove a file in the models folder that does not match the pin, with its sidecar, so a
+    fresh download can take its place."""
+    for path in (model_path(directory), sidecar_path(directory)):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
 def _remember_verified(directory: Path | None) -> None:
     import json
 

@@ -208,3 +208,39 @@ def test_a_bundled_file_of_the_wrong_size_does_not_count(tiny, tmp_path):
 def test_the_models_folder_is_the_speech_models_folder(monkeypatch, tmp_path):
     monkeypatch.setenv(models.MODELS_DIR_ENV, str(tmp_path))
     assert sm.model_path() == tmp_path / sm.FILENAME
+
+
+# ---- review fixes ----------------------------------------------------------------------------
+
+def test_ready_path_trusts_a_verified_file_without_reading_it(tiny, tmp_path, monkeypatch):
+    sm.ensure_model(tmp_path, opener=Net(), free_bytes=roomy)
+    monkeypatch.setattr(models, "_sha256", lambda *a, **k: pytest.fail("must not hash"))
+    monkeypatch.setattr(models, "bundled_models_dir", lambda: None)
+    assert sm.ready_path(tmp_path) == tmp_path / sm.FILENAME
+
+
+def test_ready_path_hashes_a_size_only_match_once_and_remembers(tiny, tmp_path, monkeypatch):
+    monkeypatch.setattr(models, "bundled_models_dir", lambda: None)
+    (tmp_path / sm.FILENAME).write_bytes(PAYLOAD)
+    assert sm.ready_path(tmp_path) == tmp_path / sm.FILENAME and sm.model_verified(tmp_path)
+
+
+def test_ready_path_refuses_a_same_size_file_with_the_wrong_bytes_and_keeps_it(tiny, tmp_path, monkeypatch):
+    monkeypatch.setattr(models, "bundled_models_dir", lambda: None)
+    (tmp_path / sm.FILENAME).write_bytes(bytes(reversed(PAYLOAD)))
+    assert sm.ready_path(tmp_path) is None and (tmp_path / sm.FILENAME).exists()
+    sm.discard(tmp_path)
+    assert not (tmp_path / sm.FILENAME).exists()
+
+
+def test_ready_path_is_none_with_no_file(tiny, tmp_path, monkeypatch):
+    monkeypatch.setattr(models, "bundled_models_dir", lambda: None)
+    assert sm.ready_path(tmp_path) is None
+
+
+def test_the_download_url_is_https_and_a_tag_build_needs_a_published_model():
+    assert sm.URL_TEMPLATE.startswith("https://")
+    import pathlib
+    ci = (pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows" / "build.yml").read_text(
+        encoding="utf-8")
+    assert "smart_model.is_published()" in ci and "startsWith(github.ref, 'refs/tags/')" in ci

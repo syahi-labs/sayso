@@ -93,7 +93,7 @@ def make_refiner(cfg: Config):
         from .stt.models import models_dir
 
         folder = Path(models_dir(cfg.stt.whispercpp_models_dir))
-        return SmartRefiner(lambda: smart_model.usable_path(folder), timeout_s=cfg.refine.timeout_s,
+        return SmartRefiner(lambda: smart_model.ready_path(folder), timeout_s=cfg.refine.timeout_s,
                             strict_word_guard=cfg.refine.strict_word_guard)
     if cfg.refine.backend == "ollama":
         from .refine.ollama_refiner import OllamaRefiner

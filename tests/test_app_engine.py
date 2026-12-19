@@ -293,7 +293,9 @@ def test_switching_to_smart_loads_its_model_off_the_main_thread_and_frees_the_ol
     engine.session = FakeSession(Config())
     engine.session.refiner = Old()
     engine.apply_refine_backend(Config())
-    assert closed == [1] and engine.session.refiner.name == "smart"
-    assert len(started) == 1 and SmartLike.warmed == 0     # queued, not run on this thread
-    started[0]()
-    assert SmartLike.warmed == 1
+    assert engine.session.refiner.name == "smart"
+    # the close and the warm-up are both queued for a worker, neither ran on this thread
+    assert closed == [] and SmartLike.warmed == 0 and len(started) == 2
+    for job in started:
+        job()
+    assert closed == [1] and SmartLike.warmed == 1
