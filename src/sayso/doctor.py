@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import re
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -28,6 +29,13 @@ GLOBE_KEY_FIX = 'System Settings > Keyboard > "Press Globe key to" > Do Nothing'
 GLOBE_KEY_ACTIONS = {0: "Do Nothing", 1: "Change Input Source", 2: "Show Emoji & Symbols",
                      3: "Start Dictation"}
 WHISPERCPP_INSTALL_FIX = "uv sync --extra whispercpp (Apple Silicon, Python 3.11 or 3.12)"
+# The packaged app does not carry pywhispercpp yet, and there is nothing to `uv sync` in it.
+WHISPERCPP_FROZEN_FIX = ("the Sayso app does not include whisper.cpp yet: set stt.backend = whisper, "
+                         "or run Sayso from a source checkout with `uv sync --extra whispercpp`")
+
+
+def whispercpp_install_fix() -> str:
+    return WHISPERCPP_FROZEN_FIX if getattr(sys, "frozen", False) else WHISPERCPP_INSTALL_FIX
 REMOTE_STT_FIX = ("check that the server is running and reachable "
                   "(or wait: /health says ready=false while it is loading or waiting for GPU memory)")
 REMOTE_STT_TIMEOUT_S = 3.0
@@ -282,7 +290,7 @@ def _whispercpp_checks(cfg: Config, p: dict) -> list[Check]:
     out.append(Check("whispercpp_install", installed,
                      f"pywhispercpp {runtime.get('version') or ''}".strip() if installed
                      else f"pywhispercpp not importable ({runtime.get('error', 'missing')})",
-                     "" if installed else WHISPERCPP_INSTALL_FIX))
+                     "" if installed else whispercpp_install_fix()))
     present = bool(p["whispercpp_model"](name, cfg.stt.whispercpp_models_dir))
     size_mb = get_model(name).size // 1_000_000
     out.append(Check("whispercpp_model", present,

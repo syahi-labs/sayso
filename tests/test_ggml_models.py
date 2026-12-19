@@ -4,13 +4,16 @@ No network: `ensure_model` is handed a fake opener that serves made-up bytes, an
 patched to a tiny model whose size and SHA256 match them."""
 import hashlib
 import io
+import os
+import threading
+import urllib.request
 
 import pytest
 
 from sayso.stt import models
 from sayso.stt.models import (MODEL_NAMES, ModelDownloadError, Progress, default_models_dir,
-                              ensure_model, get_model, model_path, model_present, models_dir,
-                              verify_model)
+                              ensure_model, get_model, model_path, model_present, model_verified,
+                              models_dir, sidecar_path, verify_model)
 
 PAYLOAD = bytes(range(256)) * 40          # 10 240 bytes
 GOOD_SHA = hashlib.sha256(PAYLOAD).hexdigest()
@@ -155,7 +158,7 @@ def test_a_bad_hash_deletes_the_file_and_raises(tmp_path):
     net = FakeNet(payload=PAYLOAD[:-1] + b"X")
     with pytest.raises(ModelDownloadError, match="SHA256"):
         ensure_model("tiny-test", tmp_path, opener=net, free_bytes=roomy)
-    assert list(tmp_path.iterdir()) == []
+    assert [f.name for f in tmp_path.iterdir() if f.suffix != ".lock"] == []
 
 
 def test_a_cut_connection_keeps_the_part_and_the_next_run_resumes_it(tmp_path):
@@ -204,3 +207,164 @@ def test_the_request_names_no_user_data(tmp_path):
     ensure_model("tiny-test", tmp_path, opener=net, free_bytes=roomy)
     url, headers = net.requests[0]
     assert "?" not in url and set(headers) <= {"User-agent", "Range"}
+
+
+# ---- trust: a file is hashed once, then remembered --------------------------------------------
+
+def test_a_file_the_user_copied_in_is_hashed_once_then_remembered(tmp_path, monkeypatch):
+    model_path("tiny-test", tmp_path).write_bytes(PAYLOAD)
+    assert not model_verified("tiny-test", tmp_path)          # present is not verified
+    ensure_model("tiny-test", tmp_path, opener=FakeNet(), free_bytes=roomy)
+    assert model_verified("tiny-test", tmp_path) and sidecar_path("tiny-test", tmp_path).is_file()
+    monkeypatch.setattr(models, "_sha256", lambda *a, **k: pytest.fail("hashed again"))
+    net = FakeNet()
+    ensure_model("tiny-test", tmp_path, opener=net, free_bytes=roomy)
+    assert net.requests == []
+
+
+def test_a_copied_in_file_with_the_wrong_hash_is_deleted(tmp_path):
+    path = model_path("tiny-test", tmp_path)
+    path.write_bytes(PAYLOAD[:-1] + b"X")
+    with pytest.raises(ModelDownloadError, match="failed its SHA256 check and was deleted"):
+        ensure_model("tiny-test", tmp_path, opener=FakeNet(), free_bytes=roomy)
+    assert not path.exists()
+
+
+def test_a_changed_file_is_no_longer_verified(tmp_path):
+    ensure_model("tiny-test", tmp_path, opener=FakeNet(), free_bytes=roomy)
+    path = model_path("tiny-test", tmp_path)
+    assert model_verified("tiny-test", tmp_path)
+    path.write_bytes(PAYLOAD)                                   # same size, new mtime
+    os.utime(path, ns=(1, 1))
+    assert not model_verified("tiny-test", tmp_path)
+    side = sidecar_path("tiny-test", tmp_path)
+    side.write_text("not json")
+    assert not model_verified("tiny-test", tmp_path)
+
+
+def test_a_download_leaves_the_verified_note(tmp_path):
+    ensure_model("tiny-test", tmp_path, opener=FakeNet(), free_bytes=roomy)
+    assert model_verified("tiny-test", tmp_path)
+
+
+def test_the_part_is_flushed_to_disk_before_it_gets_its_name(tmp_path, monkeypatch):
+    order = []
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda fd: (order.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(os, "replace", lambda a, b: (order.append("replace"), real_replace(a, b))[1])
+    ensure_model("tiny-test", tmp_path, opener=FakeNet(), free_bytes=roomy)
+    assert order.index("fsync") < order.index("replace")
+
+
+# ---- too big is corrupt ------------------------------------------------------------------------
+
+def test_a_download_that_comes_out_larger_is_deleted_and_says_so(tmp_path):
+    with pytest.raises(ModelDownloadError, match="larger than expected"):
+        ensure_model("tiny-test", tmp_path, opener=FakeNet(payload=PAYLOAD + b"extra"),
+                     free_bytes=roomy)
+    assert [f.name for f in tmp_path.iterdir() if f.suffix != ".lock"] == []
+
+
+def test_an_oversized_leftover_part_is_thrown_away_and_the_file_fetched_again(tmp_path):
+    model_path("tiny-test", tmp_path).with_name("ggml-tiny-test.bin.part").write_bytes(PAYLOAD * 2)
+    net = FakeNet()
+    assert ensure_model("tiny-test", tmp_path, opener=net, free_bytes=roomy).read_bytes() == PAYLOAD
+    assert "Range" not in net.requests[0][1]
+
+
+def test_an_oversized_final_file_is_deleted_and_the_file_fetched_again(tmp_path):
+    model_path("tiny-test", tmp_path).write_bytes(PAYLOAD + b"more")
+    assert ensure_model("tiny-test", tmp_path, opener=FakeNet(), free_bytes=roomy
+                        ).read_bytes() == PAYLOAD
+
+
+# ---- https only ---------------------------------------------------------------------------------
+
+def _redirect(new_url):
+    handler = models._HttpsOnlyRedirect()
+    req = urllib.request.Request("https://huggingface.co/x")
+    return handler.redirect_request(req, io.BytesIO(), 302, "Found", {}, new_url)
+
+
+def test_a_redirect_to_http_is_refused():
+    with pytest.raises(ModelDownloadError, match="not https"):
+        _redirect("http://cdn.example/file")
+    with pytest.raises(ModelDownloadError, match="not https"):
+        _redirect("ftp://cdn.example/file")
+
+
+def test_a_redirect_to_https_is_followed():
+    assert _redirect("https://cdn-lfs.huggingface.co/file").full_url == \
+        "https://cdn-lfs.huggingface.co/file"
+
+
+def test_the_default_opener_uses_the_https_only_redirect_handler(monkeypatch):
+    seen = {}
+
+    class Opener:
+        def open(self, request, timeout=None):
+            seen["timeout"] = timeout
+            return "response"
+
+    def build_opener(*handlers):
+        seen["handlers"] = handlers
+        return Opener()
+
+    monkeypatch.setattr(urllib.request, "build_opener", build_opener)
+    assert models._https_urlopen(urllib.request.Request("https://x"), timeout=3) == "response"
+    assert seen["handlers"] == (models._HttpsOnlyRedirect,) and seen["timeout"] == 3
+
+
+def test_a_model_url_that_is_not_https_is_never_opened(tmp_path, monkeypatch):
+    monkeypatch.setattr(models, "URL_TEMPLATE", "http://example.com/{revision}/{name}")
+    net = FakeNet()
+    with pytest.raises(ModelDownloadError, match="not https"):
+        ensure_model("tiny-test", tmp_path, opener=net, free_bytes=roomy)
+    assert net.requests == []
+
+
+# ---- two processes -----------------------------------------------------------------------------
+
+def test_the_download_runs_under_an_exclusive_lock_on_a_lock_file(tmp_path):
+    import fcntl
+
+    seen = {}
+
+    class LockCheckingNet(FakeNet):
+        def __call__(self, request, timeout=None):
+            lock = model_path("tiny-test", tmp_path).with_name("ggml-tiny-test.bin.lock")
+            with open(lock, "a+b") as other:
+                try:
+                    fcntl.flock(other.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    seen["held"] = False
+                except OSError:
+                    seen["held"] = True
+            return super().__call__(request, timeout)
+
+    ensure_model("tiny-test", tmp_path, opener=LockCheckingNet(), free_bytes=roomy)
+    assert seen["held"] is True
+
+
+def test_a_second_caller_waits_then_finds_the_file_done_and_downloads_nothing(tmp_path):
+    first_in, release = threading.Event(), threading.Event()
+
+    class SlowNet(FakeNet):
+        def __call__(self, request, timeout=None):
+            first_in.set()
+            assert release.wait(5)
+            return super().__call__(request, timeout)
+
+    slow, quick, out = SlowNet(), FakeNet(), {}
+    t1 = threading.Thread(target=lambda: ensure_model("tiny-test", tmp_path, opener=slow,
+                                                      free_bytes=roomy))
+    t2 = threading.Thread(target=lambda: out.update(
+        path=ensure_model("tiny-test", tmp_path, opener=quick, free_bytes=roomy)))
+    t1.start()
+    assert first_in.wait(5)
+    t2.start()
+    t2.join(0.3)
+    assert t2.is_alive()                      # blocked on the lock, not downloading in parallel
+    release.set()
+    t1.join(5)
+    t2.join(5)
+    assert quick.requests == [] and out["path"].read_bytes() == PAYLOAD

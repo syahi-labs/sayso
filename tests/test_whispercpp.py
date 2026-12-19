@@ -1,14 +1,18 @@
 """What is specific to the whisper.cpp backend: the compensations for what pywhispercpp does not
 give us, the parameter set, the load facts. A fake engine stands in for pywhispercpp: no model is
 loaded, no GPU is touched, no network."""
+import json
 import math
 import random
+import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from sayso.stt import whispercpp
+from sayso.stt.guards import NO_SPEECH_PROB_SILENT
 from sayso.stt.whispercpp import (MIN_DECODE_S, WhisperCppTranscriber, is_annotation, parse_gpu,
                                   read_load_status, write_load_status)
 
@@ -265,19 +269,26 @@ def test_default_factory_fetches_with_the_progress_callback_then_loads(monkeypat
 
 # ---- Metal -------------------------------------------------------------------------------------
 
-REAL_METAL_LOG = """ggml_metal_device_init: GPU name:   MTL0 (Apple M1 Pro)
-ggml_metal_device_init: GPU family: MTLGPUFamilyApple7  (1007)
-whisper_init_with_params_no_state: use gpu    = 1
-whisper_backend_init_gpu: using MTL0 backend
-"""
+FIXTURES = Path(__file__).parent / "fixtures"
+# Captured from a real run on the GitHub macos-15 runner (run 50477336473, pywhispercpp 1.5.1):
+# the device and backend lines of a Metal load that worked, for the two models.
+METAL_TURBO = (FIXTURES / "whispercpp_metal_vm_turbo.log").read_text(encoding="utf-8")
+METAL_MEDIUM = (FIXTURES / "whispercpp_metal_vm_medium.log").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("log, expect", [
-    (REAL_METAL_LOG, True),
+    (METAL_TURBO, True),
+    (METAL_MEDIUM, True),
     ("whisper_init_with_params_no_state: use gpu    = 0\n", False),
     ("whisper_backend_init_gpu: no GPU found\n", False),
     ("ggml_metal_init: failed to initialize Metal\n", False),
+    ("ggml_metal_init: error: failed to create the Metal device\n", False),
+    ("ggml_metal_device_init: failed to create command queue\n", False),
+    ("ggml_metal_library_init: error: failed to compile the library\n", False),
+    ("whisper_init_with_params_no_state: failed to initialize the gpu\n", False),
     ("whisper_model_load: loading model\n", None),
+    ("whisper_init_with_params_no_state: use gpu    = 1\n", None),     # asked for, not shown
+    ("ggml_metal_init: allocating\n", None),                          # starts, proves nothing
     ("", None)])
 def test_parse_gpu(log, expect):
     assert parse_gpu(log) is expect
@@ -329,3 +340,250 @@ def test_say_progress_prints_one_line_per_ten_percent():
     cb(Progress("m", "done", 100, 100))
     lines = out.getvalue().splitlines()
     assert lines[0] == "m: downloading 0%" and lines[-1] == "m: ready" and len(lines) == 12
+
+
+def test_a_failure_after_a_start_up_line_is_still_off():
+    log = METAL_TURBO + "ggml_metal_init: failed to compile pipeline kernel_mul_mm\n"
+    assert parse_gpu(log) is False
+
+
+def test_the_captured_logs_carry_only_device_lines():
+    # They are fixtures, committed: nothing in them is a path, a user or a text.
+    for log in (METAL_TURBO, METAL_MEDIUM):
+        assert "Users" not in log and "loading model from" not in log
+
+
+# ---- a character cut between two segments ------------------------------------------------------
+
+BAD = "\ufffd"
+
+
+def test_a_half_character_at_the_end_of_a_segment_is_merged_into_the_next():
+    e = Engine([raw("हाँ " + BAD, 0, 100, 0.8), raw(BAD + "ठीक है", 100, 200, 0.6)])
+    segs, _ = make(e)._decode(tone(), language="hi", prompt=None, vad_filter=False)
+    assert [s.text for s in segs] == ["हाँठीक है"]
+    assert segs[0].start == 0.0 and segs[0].end == 2.0
+    assert segs[0].avg_logprob == pytest.approx((math.log(0.8) + math.log(0.6)) / 2)
+
+
+def test_a_half_character_followed_by_a_clean_segment_joins_with_a_space():
+    e = Engine([raw("हाँ " + BAD, 0, 100), raw("ठीक है", 100, 200)])
+    segs, _ = make(e)._decode(tone(), language="hi", prompt=None, vad_filter=False)
+    assert [s.text for s in segs] == ["हाँ ठीक है"]
+
+
+def test_a_half_character_in_the_last_segment_is_stripped():
+    e = Engine([raw("ठीक है", 0, 100), raw("हाँ " + BAD, 100, 200)])
+    segs, _ = make(e)._decode(tone(), language="hi", prompt=None, vad_filter=False)
+    assert [s.text for s in segs] == ["ठीक है", "हाँ"]
+
+
+def test_a_segment_that_was_only_a_half_character_vanishes():
+    e = Engine([raw("ठीक है", 0, 100), raw(BAD, 100, 200)])
+    segs, _ = make(e)._decode(tone(), language="hi", prompt=None, vad_filter=False)
+    assert [s.text for s in segs] == ["ठीक है"]
+
+
+def test_no_replacement_character_reaches_the_paste():
+    e = Engine([raw("हाँ " + BAD, 0, 100), raw(BAD + BAD + "ठीक" + BAD + " है", 100, 200),
+                raw("ok " + BAD, 200, 300)])
+    t = make(e).transcribe(tone(), SR, "hi")
+    assert BAD not in t.text and t.text
+
+
+# ---- the second signal for a stock phrase ------------------------------------------------------
+
+def quiet(seconds=3.0):
+    return np.random.default_rng(1).normal(0, 0.001, int(seconds * SR)).astype(np.float32)
+
+
+def test_an_unsure_stock_phrase_over_a_quiet_clip_is_dropped_without_no_speech_prob():
+    e = Engine([raw(" Thank you.", 0, 200, p=0.3)])         # logprob -1.2, under the limit
+    t = make(e).transcribe(quiet(), SR, "en")
+    assert t.text == "" and make(e).name == "whispercpp"
+
+
+def test_the_proxy_is_set_only_on_the_flagged_segment():
+    e = Engine([raw(" Thank you.", 0, 100, p=0.3), raw(" real words here", 100, 200, p=0.9)])
+    segs, _ = make(e)._decode(quiet(), language="en", prompt=None, vad_filter=False)
+    assert [s.no_speech_prob for s in segs] == [NO_SPEECH_PROB_SILENT, None]
+
+
+def test_an_unsure_stock_phrase_at_the_edge_of_a_longer_clip_over_quiet_audio_is_dropped():
+    audio = np.concatenate([tone(2.0), quiet(2.0)])
+    e = Engine([raw(" the meeting is at noon", 0, 200, p=0.9), raw(" Thank you.", 200, 400, p=0.3)])
+    t = make(e).transcribe(audio, SR, "en")
+    assert t.text == "the meeting is at noon" and t.edge_phrases_dropped == 1
+
+
+def test_a_confident_stock_phrase_over_quiet_audio_is_kept():
+    e = Engine([raw(" Thank you.", 0, 200, p=0.9)])        # sure of itself: no flag
+    segs, _ = make(e)._decode(quiet(), language="en", prompt=None, vad_filter=False)
+    assert segs[0].no_speech_prob is None
+
+
+def test_an_unsure_stock_phrase_over_real_speech_audio_is_kept():
+    e = Engine([raw(" Thank you.", 0, 200, p=0.3)])
+    t = make(e).transcribe(tone(2.0), SR, "en")
+    assert t.text == "Thank you."
+
+
+def test_an_unsure_phrase_that_is_not_a_stock_phrase_is_kept_even_over_quiet_audio():
+    e = Engine([raw(" send the report", 0, 200, p=0.3)])
+    segs, _ = make(e)._decode(quiet(), language="en", prompt=None, vad_filter=False)
+    assert segs[0].no_speech_prob is None
+
+
+def test_known_gap_stock_phrase_over_loud_non_speech_is_kept():
+    """The residual gap, pinned: "Thank you." written over loud noise (a door slam, music) has
+    plenty of voiced frames, so neither signal flags it. faster-whisper has the same gap whenever
+    its no_speech_prob stays low. If this starts failing, the gap was closed: update the
+    docstring in whispercpp.py and delete this test."""
+    loud_noise = np.random.default_rng(2).normal(0, 0.2, 3 * SR).astype(np.float32)
+    e = Engine([raw(" Thank you.", 0, 300, p=0.3)])
+    t = make(e).transcribe(loud_noise, SR, "en")
+    assert t.text == "Thank you."
+
+
+# ---- avg_logprob is not faster-whisper's -------------------------------------------------------
+
+def test_this_backend_says_its_logprob_is_not_the_calibrated_one():
+    from sayso.stt.whisper_local import WhisperLocalTranscriber
+    assert WhisperLocalTranscriber.logprob_calibrated is True
+    assert WhisperCppTranscriber.logprob_calibrated is False
+
+
+def test_whispercpp_cannot_be_the_remote_fallback_until_the_floor_is_recalibrated():
+    from sayso.stt.remote import RemoteTranscriber
+    with pytest.raises(ValueError, match="recalibrate|Recalibrate"):
+        RemoteTranscriber("http://x", 5, "", 5, fallback=make(Engine()))
+
+
+def test_the_avg_logprob_floor_gate_still_names_only_the_faster_whisper_fallback():
+    import inspect
+    from sayso import session
+    src = inspect.getsource(session)
+    assert "FALLBACK_NAME and transcript.avg_logprob is not None" in src
+
+
+# ---- repetition is judged per 30 s window ------------------------------------------------------
+
+NATURAL_HINDI = [
+    "कल की मीटिंग में हमने तय किया कि अगले हफ्ते तक रिपोर्ट तैयार हो जाएगी।",
+    "क्लाइंट ने बजट के बारे में कुछ सवाल पूछे, और मैंने कहा कि हम शाम तक जवाब भेज देंगे।",
+    "आप चाहें तो मैं पूरा प्लान एक बार फिर से समझा देता हूँ, ताकि कोई भ्रम न रहे।",
+    "टीम के बाकी लोग भी इस काम में हाथ बँटाएँगे, लेकिन ज़िम्मेदारी मेरी ही रहेगी।",
+    "सबसे पहले हमें पुराने आँकड़े जाँचने होंगे, फिर नए आँकड़ों से उनका मिलान करना होगा।",
+    "अगर कहीं कोई गड़बड़ी दिखे तो तुरंत बता देना, क्योंकि समय बहुत कम बचा है।",
+    "मौसम आज सुबह से ही खराब था, इसलिए दफ़्तर पहुँचने में काफ़ी देर हो गई।",
+    "मुझे लगता है कि हमें नई वेबसाइट का डिज़ाइन दोबारा देखना चाहिए, वह थोड़ा पुराना लगता है।",
+    "पिछले महीने की बिक्री उम्मीद से बेहतर रही, खासकर दिल्ली और पुणे के बाज़ारों में।",
+    "शुक्रवार को सब लोग जल्दी निकल सकते हैं, बशर्ते सारे ज़रूरी काम खत्म हो जाएँ।",
+    "ग्राहक सेवा विभाग को एक नया प्रशिक्षण देना होगा, ताकि शिकायतें जल्दी सुलझ सकें।",
+    "आख़िर में, मैं सभी का धन्यवाद करना चाहूँगा जिन्होंने इस प्रोजेक्ट में मेहनत की।"]
+
+
+def test_long_natural_hindi_is_not_mistaken_for_a_loop():
+    from sayso.stt.guards import compression_ratio
+    # 12 distinct sentences, ten seconds each: three to a 30 s window
+    results = [raw(" " + text, i * 1000, i * 1000 + 900) for i, text in enumerate(NATURAL_HINDI)]
+    whole = compression_ratio(" ".join(NATURAL_HINDI))
+    assert whole > 2.4                                       # the old whole-text test would retry
+    e = Engine(results, [raw(" should never be asked for")])
+    audio = np.tile(tone(10.0), 12)                          # 120 s
+    segs, _ = make(e)._decode(audio, language="hi", prompt=None, vad_filter=False)
+    assert len(e.calls) == 1 and [s.text for s in segs] == NATURAL_HINDI
+
+
+def test_a_loop_inside_one_window_still_retries_among_long_clean_text():
+    results = [raw(" " + t, i * 1000, i * 1000 + 900) for i, t in enumerate(NATURAL_HINDI[:6])]
+    results.append(raw(LOOP, 6000, 6900))
+    e = Engine(results, [raw(" a clean sentence", 0, 100)])
+    make(e)._decode(np.tile(tone(10.0), 7), language="hi", prompt=None, vad_filter=False)
+    assert [c[1]["temperature"] for c in e.calls] == [0.0, 0.4]
+
+
+def test_window_ratio_groups_by_thirty_seconds_of_segment_time():
+    segs = [whispercpp.Seg("a b c", 0.0, 1.0), whispercpp.Seg("a b c", 29.9, 31.0),
+            whispercpp.Seg("x y z", 30.1, 32.0)]
+    assert WhisperCppTranscriber._window_ratio([]) == 0.0
+    assert WhisperCppTranscriber._window_ratio(segs) > 0
+
+
+# ---- one whisper.cpp context: one call at a time -----------------------------------------------
+
+class BarrierEngine:
+    """Every call waits at a two-party barrier. Two calls inside at once trip it; a call alone
+    times out. So `overlapped` is True exactly when the engine was entered concurrently."""
+
+    def __init__(self):
+        self.barrier = threading.Barrier(2)
+        self.overlapped = False
+        self.gpu = True
+
+    def _enter(self):
+        try:
+            self.barrier.wait(timeout=0.4)
+            self.overlapped = True
+        except threading.BrokenBarrierError:
+            self.barrier.reset()
+
+    def transcribe(self, audio, **params):
+        self._enter()
+        return [raw(" hello")]
+
+    def language_probs(self, audio):
+        self._enter()
+        return {"hi": 0.9}
+
+
+def _run_both(tr):
+    threads = [threading.Thread(target=lambda: tr._decode(tone(), language="en", prompt=None,
+                                                          vad_filter=False)),
+               threading.Thread(target=lambda: tr._language_probs(tone()))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+
+
+def test_a_decode_and_a_language_probe_never_run_at_the_same_time():
+    engine = BarrierEngine()
+    _run_both(make(engine))
+    assert engine.overlapped is False
+
+
+def test_the_barrier_engine_does_catch_an_overlap_when_the_lock_is_removed():
+    class NoLock:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    engine = BarrierEngine()
+    tr = make(engine)
+    tr._run_lock = NoLock()
+    _run_both(tr)
+    assert engine.overlapped is True
+
+
+# ---- the status file is written atomically -----------------------------------------------------
+
+def test_the_load_status_is_renamed_into_place_and_leaves_no_temp_file(tmp_path, monkeypatch):
+    calls = []
+    real = whispercpp.os.replace
+    monkeypatch.setattr(whispercpp.os, "replace", lambda a, b: (calls.append((a, b)), real(a, b))[1])
+    write_load_status(tmp_path, "medium-q5_0", True)
+    assert [b.name for _, b in calls] == [whispercpp.LOAD_STATUS_FILE]
+    assert [f.name for f in tmp_path.iterdir()] == [whispercpp.LOAD_STATUS_FILE]
+    assert json.loads((tmp_path / whispercpp.LOAD_STATUS_FILE).read_text())["gpu"] is True
+
+
+def test_a_failed_status_write_leaves_the_old_file_and_no_temp(tmp_path, monkeypatch):
+    write_load_status(tmp_path, "medium-q5_0", True)
+    monkeypatch.setattr(whispercpp.os, "replace",
+                        lambda a, b: (_ for _ in ()).throw(OSError("full")))
+    write_load_status(tmp_path, "large-v3-turbo", False)
+    assert read_load_status(tmp_path)["model"] == "medium-q5_0"
+    assert [f.name for f in tmp_path.iterdir()] == [whispercpp.LOAD_STATUS_FILE]

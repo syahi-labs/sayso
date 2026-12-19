@@ -445,6 +445,20 @@ def test_a_missing_package_names_the_extra():
     assert not c.ok and "--extra whispercpp" in c.fix
 
 
+def test_a_missing_package_in_the_packaged_app_points_at_the_whisper_backend(monkeypatch):
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    c = by_name(run_checks(cpp_cfg(), cpp_probes(installed=False)))["whispercpp_install"]
+    assert not c.ok and "uv sync" in c.fix and "source checkout" in c.fix
+    assert c.fix.startswith("the Sayso app does not include whisper.cpp")
+    assert "stt.backend = whisper" in c.fix
+
+
+def test_from_source_the_advice_is_the_extra(monkeypatch):
+    monkeypatch.delattr("sys.frozen", raising=False)
+    c = by_name(run_checks(cpp_cfg(), cpp_probes(installed=False)))["whispercpp_install"]
+    assert c.fix.startswith("uv sync --extra whispercpp")
+
+
 def test_metal_in_use_at_the_last_load():
     c = by_name(run_checks(cpp_cfg(), cpp_probes(last={"gpu": True})))["whispercpp_metal"]
     assert c.ok and "in use" in c.detail

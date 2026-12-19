@@ -10,17 +10,30 @@ What whisper.cpp does not give us, and what stands in:
 - Segment `no_speech_prob`: the binding does not expose it. whisper.cpp still applies its own
   no-speech rule inside the decode (a segment is dropped when no_speech_prob is over
   `no_speech_thold` AND its avg_logprob is under `logprob_thold`). The stock-phrase guards lose
-  their second signal and keep the independent audio test (voiced-frame RMS), which is the one that
-  caught the clips whisper's own no_speech_prob missed. `Transcript.no_speech_prob` is None.
-- `avg_logprob`: the binding gives the geometric mean of a segment's token probabilities (the
-  special and timestamp tokens included). Its natural log is the same quantity faster-whisper
-  reports, up to which tokens are counted. The remote-fallback gate (`fallback_min_avg_logprob`)
-  was calibrated on faster-whisper; scripts/parity_whisper.py prints both backends' means so the
-  floor can be checked before the two are mixed.
+  their model-side signal and keep the independent audio test (voiced-frame RMS), which is the one
+  that caught the clips whisper's own no_speech_prob missed. A second signal replaces it here:
+  a stock phrase ("Thank you.") that the model itself was unsure of (segment probability under
+  `STOCK_LOW_LOGPROB`) and that sits on audio that is mostly quiet (voiced under
+  `STOCK_MAX_VOICED_FRACTION`, looser than the guard's own 10% test) is given a proxy
+  `no_speech_prob` at the guards' silence threshold (0.6), so the shared guards drop it. The proxy is set only on such a flagged
+  segment, never measured, and is the only way `Transcript.no_speech_prob` is not None on this
+  backend. KNOWN GAP: a stock phrase written over loud non-speech (a door slam, music, a cough
+  fit) has plenty of voiced frames and is not flagged; the faster-whisper backend has the same
+  gap when its no_speech_prob stays low. Pinned by
+  `test_known_gap_stock_phrase_over_loud_non_speech_is_kept`.
+- `avg_logprob`: the natural log of the binding's per-segment probability, which averages ALL the
+  tokens whisper.cpp decoded for the segment, special and timestamp tokens included. That is not
+  faster-whisper's quantity (text tokens only), and it usually reads higher, so a number from one
+  backend must not be compared with a floor calibrated on the other. It gates nothing today:
+  `fallback_min_avg_logprob` (-1.0) applies only to the faster-whisper fallback of a remote
+  backend, and `RemoteTranscriber` refuses a fallback that is not `logprob_calibrated`, so
+  whisper.cpp cannot be wired in there without recalibrating first. `scripts/parity_whisper.py`
+  prints the mean of each backend and their difference.
 - `compression_ratio_threshold`: whisper.cpp has no such option (its `entropy_thold` is a floor on
-  token entropy, a different test). The zlib ratio of each decode's text is checked here against
-  faster-whisper's thresholds (2.4, and 2.2 for a chunk), and a decode over it is re-run once at
-  temperature 0.4 and the less repetitive result is kept.
+  token entropy, a different test). The zlib ratio is checked here against faster-whisper's
+  thresholds (2.4, and 2.2 for a chunk), per 30 s window of segment time as faster-whisper does,
+  not over the whole text (long natural Hindi compresses past 2.4 as a whole). A decode with a
+  window over the limit is re-run once at temperature 0.4 and the less repetitive result is kept.
 - `vad_filter`: whisper.cpp's own VAD needs a second model download. The silero VAD that ships
   inside faster-whisper (already a dependency, and what chunking uses) crops the clip to its speech
   spans before the decode, and segment times are mapped back onto the original timeline. A clip
@@ -46,7 +59,7 @@ import re
 import sys
 import tempfile
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -54,7 +67,7 @@ import numpy as np
 
 from .base import WHISPER_SR
 from .chunking import CHUNK_COMPRESSION_RATIO_THRESHOLD, CHUNK_NO_SPEECH_THRESHOLD
-from .guards import compression_ratio
+from .guards import NO_SPEECH_PROB_SILENT, compression_ratio, is_stock_phrase, voiced_seconds
 from .models import DEFAULT_MODEL, ProgressCallback, ensure_model, models_dir
 from .whisper_local import PROBE_MAX_NEW_TOKENS, WhisperLocalTranscriber
 
@@ -70,10 +83,21 @@ TEMPERATURE_INC = 0.2
 # Where the last real load left its facts (Metal or not), for `sayso doctor`.
 LOAD_STATUS_FILE = "whispercpp-last-load.json"
 
-# Evidence in whisper.cpp's start-up log. "use gpu = 0" is the explicit off switch; a Metal device
-# line or a Metal backend name is the on switch.
-_GPU_OFF = re.compile(r"use gpu\s*=\s*0|no GPU found|failed to initialize (?:the )?metal", re.I)
-_GPU_ON = re.compile(r"\bMTL\d*\b|ggml_metal_[a-z_]*init|using metal|found device", re.I)
+# Evidence in whisper.cpp's start-up log. Off wins: "use gpu = 0" is the explicit switch, and a
+# Metal init that says failed or error, or no GPU found, is a fallback to the CPU. On needs a
+# success line that only a working device prints: its name, or the backend that was picked. A line
+# that merely mentions Metal ("ggml_metal_init: allocating", which precedes a failure) is not one.
+_GPU_OFF = re.compile(
+    r"use gpu\s*=\s*0|no GPU found|failed to initialize (?:the )?(?:gpu|metal)"
+    r"|ggml_metal[a-z_]*:\s*(?:failed|error)|failed to (?:create|init\w*) (?:the )?metal"
+    r"|metal (?:is )?(?:not available|unavailable|disabled)", re.I)
+_GPU_ON = re.compile(r"GPU name:\s*\S|using MTL\d* backend|found GPU device", re.I)
+# Stock phrase on quiet audio, the second signal in place of no_speech_prob (see the docstring).
+STOCK_LOW_LOGPROB = -0.5
+STOCK_MAX_VOICED_FRACTION = 0.30
+# faster-whisper judges repetition per 30 s window; so does `_window_ratio`.
+WINDOW_S = 30.0
+UTF8_BAD = "\ufffd"
 
 _DEVICE_LINE = re.compile(r"\bgpu\b|metal|\bMTL\d*\b|backend", re.I)
 
@@ -152,6 +176,11 @@ class PyWhisperCppEngine:
     def __init__(self, path: Path, *, beam_size: int, use_gpu: bool, n_threads: int = 0) -> None:
         from pywhispercpp.model import Model
 
+        # pywhispercpp points file descriptor 2 (stderr) at this file while the model loads, which
+        # is the only way to catch whisper.cpp's C-level log, and it does so for the whole process:
+        # anything else that writes to stderr during the load (a thread, a warning) goes into the
+        # file too, and is lost. The load runs once, at warm-up, before any dictation, so this is
+        # accepted; the file holds only device and backend lines and is deleted straight after.
         fd, log_path = tempfile.mkstemp(prefix="sayso-ggml-", suffix=".log")
         os.close(fd)
         kwargs: dict = dict(context_params={"use_gpu": bool(use_gpu)}, print_progress=False,
@@ -201,11 +230,19 @@ def write_load_status(directory: Path, model: str, gpu: bool | None) -> None:
     """Remember what the last real load found. Best effort: a read-only folder must not stop
     dictation. Holds no audio and no text."""
     version = pywhispercpp_version()
+    target = load_status_path(directory)
+    temp = target.with_name(target.name + f".{os.getpid()}.tmp")
     try:
-        load_status_path(directory).write_text(
-            json.dumps({"model": model, "gpu": gpu, "pywhispercpp": version}), encoding="utf-8")
+        # Written beside the file and renamed over it, so a reader (doctor) or a second Sayso
+        # never sees half a file.
+        temp.write_text(json.dumps({"model": model, "gpu": gpu, "pywhispercpp": version}),
+                        encoding="utf-8")
+        os.replace(temp, target)
     except OSError:
-        pass
+        try:
+            temp.unlink()
+        except OSError:
+            pass
 
 
 def read_load_status(directory: Path) -> dict | None:
@@ -231,6 +268,10 @@ def make_engine_factory(*, directory: Path | None = None, use_gpu: bool = True, 
 
 class WhisperCppTranscriber(WhisperLocalTranscriber):
     name = BACKEND_NAME
+    # Its avg_logprob is not faster-whisper's quantity (see the module docstring), so the
+    # fallback floor calibrated on faster-whisper does not apply to it. RemoteTranscriber refuses
+    # a fallback that says False here.
+    logprob_calibrated = False
 
     def __init__(self, model_name: str, initial_prompt: str, beam_size: int, *,
                  model_factory: Callable | None = None, chunk_language: str = "auto",
@@ -266,6 +307,9 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
     def _rule_device(self) -> str:
         # chunking.should_chunk and the English retry only recognise "cuda". Metal counts as the
         # same kind of device here; an unconfirmed or CPU-only run keeps both rules off.
+        # `_get_model()` is deliberate: whether Metal initialised is only known once the model has
+        # loaded, so asking the rule loads it. That is the same load the decode that follows would
+        # do (warm-up has normally done it already), never an extra one.
         return "cuda" if getattr(self._get_model(), "gpu", None) else "cpu"
 
     # ---- the model calls -------------------------------------------------------------------
@@ -308,15 +352,62 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
 
     @staticmethod
     def _segments(raw, restore: Callable | None) -> list[Seg]:
-        out: list[Seg] = []
+        # whisper.cpp can cut a multi-byte character between two segments; each half then reads
+        # as U+FFFD ("हाँ \ufffd"). The lost bytes cannot be recovered from the text, but the
+        # replacement must never reach a paste: a segment that ends in one is merged with the
+        # next (joined with no space when that one begins with one too), and any that is left
+        # over, at the very end, is stripped.
+        parts = []
         for r in raw:
-            text = str(getattr(r, "text", "")).strip()
+            parts.append([str(getattr(r, "text", "")).strip(), float(r.t0) / 100.0,
+                          float(r.t1) / 100.0, [_logprob(getattr(r, "probability", None))]])
+        merged: list[list] = []
+        for part in parts:
+            if merged and merged[-1][0].endswith(UTF8_BAD):
+                head = merged[-1]
+                glue = "" if part[0].startswith(UTF8_BAD) else " "
+                head[0] = head[0].rstrip(UTF8_BAD).rstrip() + glue + part[0].lstrip(UTF8_BAD)
+                head[2] = part[2]
+                head[3] += part[3]
+            else:
+                merged.append(part)
+        out: list[Seg] = []
+        for text, start, end, probs in merged:
+            text = text.replace(UTF8_BAD, "").strip()
             if not text or is_annotation(text):
                 continue
-            start, end = float(r.t0) / 100.0, float(r.t1) / 100.0
+            known = [p for p in probs if p is not None]
+            logprob = sum(known) / len(known) if known else None
             if restore is not None:
                 start, end = restore(start), restore(end, True)
-            out.append(Seg(text, start, end, _logprob(getattr(r, "probability", None)), None))
+            out.append(Seg(text, start, end, logprob, None))
+        return out
+
+    @staticmethod
+    def _window_ratio(segs: list[Seg]) -> float:
+        """The highest zlib compression ratio over the 30 s windows of segment time, which is how
+        faster-whisper judges repetition: a long, natural text as a whole compresses past the
+        limit without being a loop."""
+        windows: dict[int, list[str]] = {}
+        for seg in segs:
+            windows.setdefault(int(seg.start // WINDOW_S), []).append(seg.text)
+        return max((compression_ratio(" ".join(t)) for t in windows.values()), default=0.0)
+
+    @staticmethod
+    def _flag_quiet_stock_phrases(segs: list[Seg], audio16: np.ndarray) -> list[Seg]:
+        """The stand-in for the missing no_speech_prob: a stock phrase the model was unsure of,
+        over audio that is mostly quiet, gets a proxy no_speech_prob so the shared guards drop
+        it. A confident one, or one over loud audio (the known gap), is left alone."""
+        out = []
+        for seg in segs:
+            if (seg.avg_logprob is not None and seg.avg_logprob < STOCK_LOW_LOGPROB
+                    and is_stock_phrase(seg.text)):
+                a = max(0, int(seg.start * WHISPER_SR))
+                b = min(len(audio16), int(seg.end * WHISPER_SR))
+                if b > a and voiced_seconds(audio16[a:b]) / ((b - a) / WHISPER_SR) \
+                        < STOCK_MAX_VOICED_FRACTION:
+                    seg = replace(seg, no_speech_prob=NO_SPEECH_PROB_SILENT)
+            out.append(seg)
         return out
 
     def _decode(self, audio16: np.ndarray, *, language: str | None, prompt: str | None,
@@ -336,13 +427,12 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
         limit = CHUNK_COMPRESSION_RATIO_THRESHOLD if chunk else COMPRESSION_RATIO_THRESHOLD
         segs = self._segments(self._run(engine, audio, self._params(language, prompt, chunk=chunk)),
                               restore)
-        if self.fallback_ladder and compression_ratio(" ".join(s.text for s in segs)) > limit:
+        if self.fallback_ladder and self._window_ratio(segs) > limit:
             again = self._segments(self._run(engine, audio, self._params(
                 language, prompt, chunk=chunk, temperature=REPEAT_RETRY_TEMPERATURE)), restore)
-            if again and (compression_ratio(" ".join(s.text for s in again))
-                          < compression_ratio(" ".join(s.text for s in segs))):
+            if again and self._window_ratio(again) < self._window_ratio(segs):
                 segs = again
-        return segs, language
+        return self._flag_quiet_stock_phrases(segs, audio16), language
 
     def _language_probs_of(self, engine, audio: np.ndarray) -> dict:
         with self._run_lock:

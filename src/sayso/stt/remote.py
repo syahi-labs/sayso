@@ -195,6 +195,14 @@ class RemoteTranscriber:
         # dictation too, not only the local fallback (I3).
         self.mode = mode
         self.refine = refine
+        if fallback is not None and getattr(fallback, "logprob_calibrated", True) is False:
+            # The low-confidence gate (`stt.fallback_min_avg_logprob`) compares this fallback's
+            # avg_logprob with a floor measured on faster-whisper. A backend whose score is a
+            # different quantity would be gated by the wrong number, silently.
+            raise ValueError(
+                f"{type(fallback).__name__} cannot be the remote fallback: its avg_logprob is not "
+                f"the quantity stt.fallback_min_avg_logprob was calibrated on. Recalibrate the "
+                f"floor and set logprob_calibrated = True first.")
         self.fallback = fallback
         self.last_reason = ""
         # True when the last transcribe() retried once after a `server_busy` 503, whether the

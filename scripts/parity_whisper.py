@@ -15,6 +15,12 @@ REFERENCES.jsonl has one object per line:
 (hi, en or auto) is optional and defaults to --language. Any audio format faster-whisper can
 decode works.
 
+Setup: run it from the locked environment (`uv sync --locked --extra whispercpp`, then
+`uv run python scripts/parity_whisper.py ...`), not from a loose pip install. Two things differ
+by platform. On Linux, pywhispercpp may have no wheel for your Python and then builds from source
+(it needs cmake and a C++ compiler). And PyAV 16 or newer breaks `faster_whisper.audio.decode_audio`
+(which this script uses to read the clips); the lock pins a working one, otherwise install `av<16`.
+
 Needs both engines installed (`uv sync --extra whispercpp`). It works on Linux CPU: faster-whisper
 runs on `--faster-device cpu`, and the pywhispercpp Linux wheel is a CPU build. On a CUDA box use
 `--faster-device cuda --faster-compute float16`. The two sides then differ in which rules run:
@@ -140,15 +146,28 @@ def rules_on(transcriber) -> dict:
     return {"chunking_and_english_retry": bool(_CUDA_DEVICE.match(transcriber._rule_device()))}
 
 
+def faster_factory(threads: int):
+    """faster-whisper's own factory, or one that sets the CPU thread count when asked to."""
+    if threads <= 0:
+        return None
+
+    def factory(size: str, compute_type: str, device: str = "cpu"):
+        from faster_whisper import WhisperModel
+
+        return WhisperModel(size, device=device, compute_type=compute_type, cpu_threads=threads)
+    return factory
+
+
 def build_transcribers(args, prompt: str) -> dict:
     from sayso.stt.whisper_local import WhisperLocalTranscriber
     from sayso.stt.whispercpp import WhisperCppTranscriber
 
     return {
         "whisper": lambda: WhisperLocalTranscriber(
-            args.faster_model, args.faster_compute, prompt, args.beam, device=args.faster_device),
+            args.faster_model, args.faster_compute, prompt, args.beam, device=args.faster_device,
+            model_factory=faster_factory(args.threads)),
         "whispercpp": lambda: WhisperCppTranscriber(
-            args.cpp_model, prompt, args.beam, use_gpu=not args.cpp_cpu,
+            args.cpp_model, prompt, args.beam, use_gpu=not args.cpp_cpu, n_threads=args.threads,
             models_directory=Path(args.models_dir).expanduser() if args.models_dir else None),
     }
 
@@ -199,6 +218,11 @@ def compare(rows: list[Row], results: dict[str, dict[str, Result]]) -> dict:
             "text": {a: ra.text, b: rb.text, "reference": row.reference},
             "flags": {a: ra.flags, b: rb.flags},
         })
+    la = summary["backends"][a]["mean_avg_logprob"]
+    lb = summary["backends"][b]["mean_avg_logprob"]
+    # Not a quality number: the two avg_logprobs are different quantities (whisper.cpp averages
+    # special and timestamp tokens too). It says how far apart the scales sit, for recalibration.
+    summary["avg_logprob_delta"] = None if la is None or lb is None else lb - la
     summary["disagreements"].sort(key=lambda d: -abs(d.get("delta", 0.0)))
     summary["identical_clips"] = len(rows) - len(summary["disagreements"])
     return summary
@@ -220,7 +244,12 @@ def render(summary: dict, rules: dict, limit: int = 20) -> str:
         rtf = "n/a" if s["rtf"] is None else f"{s['rtf']:.2f}"
         lines.append(f"| {name} | {pct(s['wer'])} | {pct(s['mean_clip_wer'])} | {lp} | {rtf} "
                      f"| {s['guard_flags']} | {s['failed_clips']} |")
-    lines += ["", "Chunking and English retry on: " +
+    delta = summary.get("avg_logprob_delta")
+    lines += ["", "Mean avg_logprob, whisper.cpp minus faster-whisper: " +
+              ("n/a" if delta is None else f"{delta:+.3f}") +
+              " (different quantities, see whispercpp.py: do not apply a floor from one to the "
+              "other; the remote-fallback floor is " + "faster-whisper's only).", "",
+              "Chunking and English retry on: " +
               ", ".join(f"{k} {'yes' if v['chunking_and_english_retry'] else 'no'}"
                         for k, v in rules.items()) + ".", "",
               f"Disagreements ({len(summary['disagreements'])}, largest first; "
@@ -254,6 +283,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cpp-model", default="large-v3-turbo-q5_0")
     ap.add_argument("--cpp-cpu", action="store_true", help="keep whisper.cpp off the GPU")
     ap.add_argument("--models-dir", default="", help="where the ggml models live")
+    ap.add_argument("--threads", type=int, default=0,
+                    help="CPU threads for both backends (0: each library's own default)")
     ap.add_argument("--limit", type=int, default=0, help="only the first N clips")
     ap.add_argument("--out", type=Path, help="write the full JSON report here")
     args = ap.parse_args(argv)

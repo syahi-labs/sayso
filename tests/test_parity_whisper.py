@@ -206,3 +206,58 @@ def test_a_clip_that_raises_is_recorded_and_the_run_goes_on(monkeypatch):
     audio = {r.name: np.zeros(16000, np.float32) for r in rows}
     out = pw.run_backend(Boom("whisper", ["x", "y", "z"]), rows, audio)
     assert out["c1"].error.startswith("RuntimeError") and out["c2"].text == "z"
+
+
+def test_the_report_prints_the_avg_logprob_delta():
+    results = {"whisper": {c.name: res(c.reference, lp=-0.40) for c in rows3()},
+               "whispercpp": {c.name: res(c.reference, lp=-0.15) for c in rows3()}}
+    s = pw.compare(rows3(), results)
+    assert s["avg_logprob_delta"] == pytest.approx(0.25)
+    text = pw.render(s, {"whisper": {"chunking_and_english_retry": False},
+                         "whispercpp": {"chunking_and_english_retry": False}})
+    assert "whisper.cpp minus faster-whisper: +0.250" in text
+    assert "different quantities" in text and chr(0x2014) not in text
+
+
+def test_the_delta_is_n_a_when_one_side_has_no_score():
+    results = {"whisper": {c.name: res(c.reference, lp=None) for c in rows3()},
+               "whispercpp": {c.name: res(c.reference) for c in rows3()}}
+    s = pw.compare(rows3(), results)
+    assert s["avg_logprob_delta"] is None
+    assert "faster-whisper: n/a" in pw.render(s, {"whisper": {"chunking_and_english_retry": False},
+                                                  "whispercpp": {"chunking_and_english_retry": False}})
+
+
+def test_threads_reach_both_backends(monkeypatch):
+    seen = {}
+
+    class Local:
+        def __init__(self, *a, **kw):
+            seen["local"] = kw
+
+    class Cpp:
+        def __init__(self, *a, **kw):
+            seen["cpp"] = kw
+
+    import sayso.stt.whisper_local as wl
+    import sayso.stt.whispercpp as wc
+    monkeypatch.setattr(wl, "WhisperLocalTranscriber", Local)
+    monkeypatch.setattr(wc, "WhisperCppTranscriber", Cpp)
+    args = SimpleNamespace(faster_model="m", faster_compute="int8", beam=5, faster_device="cpu",
+                           cpp_model="x", cpp_cpu=False, models_dir="", threads=6)
+    makers = pw.build_transcribers(args, "p")
+    makers["whisper"](), makers["whispercpp"]()
+    assert seen["cpp"]["n_threads"] == 6 and callable(seen["local"]["model_factory"])
+    args.threads = 0
+    pw.build_transcribers(args, "p")["whisper"]()
+    assert seen["local"]["model_factory"] is None
+
+
+def test_the_threads_flag_exists_and_defaults_to_the_librarys_own():
+    src = Path(pw.__file__).read_text(encoding="utf-8")
+    assert '"--threads"' in src and "default=0" in src
+
+
+def test_the_setup_note_names_the_pyav_and_build_caveats():
+    doc = pw.__doc__
+    assert "locked environment" in doc and "av<16" in doc and "builds from source" in doc

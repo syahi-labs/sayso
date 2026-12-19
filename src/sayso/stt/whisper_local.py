@@ -126,6 +126,9 @@ def _mean(values: list[float]) -> float | None:
 
 class WhisperLocalTranscriber:
     name = "whisper"
+    # True when this backend's avg_logprob is the quantity `stt.fallback_min_avg_logprob` was
+    # calibrated on (faster-whisper's). Another backend sets False; see RemoteTranscriber.
+    logprob_calibrated = True
 
     def __init__(
         self,
