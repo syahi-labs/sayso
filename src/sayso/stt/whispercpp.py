@@ -15,9 +15,9 @@ What whisper.cpp does not give us, and what stands in:
   a stock phrase ("Thank you.") that the model itself was unsure of (segment probability under
   `STOCK_LOW_LOGPROB`) and that sits on audio that is mostly quiet (voiced under
   `STOCK_MAX_VOICED_FRACTION`, looser than the guard's own 10% test) is given a proxy
-  `no_speech_prob` at the guards' silence threshold (0.6), so the shared guards drop it. The proxy is set only on such a flagged
-  segment, never measured, and is the only way `Transcript.no_speech_prob` is not None on this
-  backend. KNOWN GAP: a stock phrase written over loud non-speech (a door slam, music, a cough
+  `no_speech_prob` at the guards' silence threshold (0.6), so the shared guards drop it. The
+  proxy is set only on such a flagged segment, never measured, and is the only way
+  `Transcript.no_speech_prob` is not None on this backend. KNOWN GAP: a stock phrase written over loud non-speech (a door slam, music, a cough
   fit) has plenty of voiced frames and is not flagged; the faster-whisper backend has the same
   gap when its no_speech_prob stays low. Pinned by
   `test_known_gap_stock_phrase_over_loud_non_speech_is_kept`.
