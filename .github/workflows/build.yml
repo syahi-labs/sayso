@@ -3,7 +3,6 @@ name: build
 on:
   push:
     tags: ["v*"]
-    branches: ["feat/whispercpp-default"]   # TEMPORARY: proves the build on the PR branch
   workflow_dispatch:
 
 permissions:
