@@ -13,7 +13,6 @@ from sayso.stt.models import ModelDownloadError
 
 PAYLOAD = bytes(range(256)) * 40
 GOOD_SHA = hashlib.sha256(PAYLOAD).hexdigest()
-COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 
 @pytest.fixture(autouse=True)
@@ -48,7 +47,10 @@ class Net:
             raise self.fail
         rng = request.get_header("Range")
         if rng and self.honour_range:
-            return Resp(self.payload[int(rng.split("=")[1].rstrip("-")):], 206)
+            start, total = int(rng.split("=")[1].rstrip("-")), len(self.payload)
+            resp = Resp(self.payload[start:], 206)
+            resp.headers = {"Content-Range": f"bytes {start}-{total - 1}/{total}"}
+            return resp
         return Resp(self.payload)
 
 
@@ -56,7 +58,6 @@ class Net:
 def tiny(monkeypatch):
     monkeypatch.setattr(sm, "SIZE", len(PAYLOAD))
     monkeypatch.setattr(sm, "SHA256", GOOD_SHA)
-    monkeypatch.setattr(sm, "REVISION", COMMIT)
     monkeypatch.setattr(models, "CHUNK_BYTES", 1000)
 
 
@@ -75,27 +76,21 @@ def test_the_pins_are_the_v3_q4_k_m_export():
 def test_the_url_is_the_pinned_file_on_our_own_host_on_https():
     assert sm.url() == "https://models.syahi.sh/sayso-smart-v3-q4_k_m.gguf"
     assert sm.url() == f"https://models.syahi.sh/{sm.FILENAME}"
-    assert sm.REVISION == "r2-v1"
 
 
-def test_with_a_source_set_the_model_is_published():
+def test_the_download_is_turned_on():
     # The host is not pinned to a commit, so the SHA256 and size are what pin the file; the
     # wrong-hash and wrong-size tests below are the ones that make that true.
-    assert sm.is_published() is True
+    assert sm.DOWNLOAD_ENABLED is True and sm.is_published() is True
 
 
-def test_an_empty_revision_turns_the_download_off(monkeypatch):
-    monkeypatch.setattr(sm, "REVISION", "")
+def test_the_flag_turns_the_download_off(monkeypatch):
+    monkeypatch.setattr(sm, "DOWNLOAD_ENABLED", False)
     assert sm.is_published() is False
 
 
-def test_a_real_commit_counts_as_published(tiny):
-    assert sm.is_published() is True
-    assert sm.is_published.__doc__
-
-
 def test_the_unpublished_state_never_touches_the_network(tmp_path, monkeypatch):
-    monkeypatch.setattr(sm, "REVISION", "")
+    monkeypatch.setattr(sm, "DOWNLOAD_ENABLED", False)
     called = []
     with pytest.raises(ModelDownloadError, match="not published yet"):
         sm.ensure_model(tmp_path, opener=lambda *a, **k: called.append(1), free_bytes=lambda p: 10 ** 12)
@@ -260,3 +255,48 @@ def test_the_download_url_is_https_and_a_tag_build_needs_a_published_model():
     ci = (pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows" / "build.yml").read_text(
         encoding="utf-8")
     assert "smart_model.is_published()" in ci and "startsWith(github.ref, 'refs/tags/')" in ci
+
+
+# ---- a server that misbehaves ---------------------------------------------------------------
+
+class LocalServer:
+    """A stand-in for the host, with real HTTP headers (`http.client.HTTPMessage`), serving
+    whatever body it is given. No socket: the suite never touches the network."""
+
+    def __init__(self, body, status=200, length=None):
+        import http.client
+
+        self.body, self.status = body, status
+        self.headers = http.client.HTTPMessage()
+        if length is not None:
+            self.headers["Content-Length"] = str(length)
+        self.sent = None
+
+    def __call__(self, request, timeout=None):
+        self.sent = Resp(self.body, self.status)
+        self.sent.headers = self.headers
+        return self.sent
+
+
+def test_a_server_sending_three_times_the_file_stops_at_the_size_and_keeps_nothing(tiny, tmp_path):
+    server = LocalServer(PAYLOAD * 3)
+    with pytest.raises(ModelDownloadError, match="larger than expected"):
+        sm.ensure_model(tmp_path, opener=server, free_bytes=roomy)
+    assert server.sent.tell() <= sm.SIZE + models.CHUNK_BYTES
+    assert not (tmp_path / (sm.FILENAME + ".part")).exists() and not sm.model_present(tmp_path)
+
+
+def test_a_content_length_other_than_the_pinned_size_is_refused(tiny, tmp_path):
+    with pytest.raises(ModelDownloadError, match="wrong size"):
+        sm.ensure_model(tmp_path, opener=LocalServer(PAYLOAD * 3, length=len(PAYLOAD) * 3),
+                        free_bytes=roomy)
+    assert not (tmp_path / (sm.FILENAME + ".part")).exists()
+
+
+def test_a_404_keeps_its_status_in_the_error(tiny, tmp_path):
+    import urllib.error
+
+    err = urllib.error.HTTPError(sm.url(), 404, "Not Found", {}, None)
+    with pytest.raises(ModelDownloadError, match="HTTPError 404") as info:
+        sm.ensure_model(tmp_path, opener=Net(fail=err), free_bytes=roomy)
+    assert info.value.status == 404

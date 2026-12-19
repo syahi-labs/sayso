@@ -172,8 +172,15 @@ def friendly_download_error(exc: BaseException, source: ModelSource, disk_full: 
         return f"The {_noun(source)} has not been published yet, so there is nothing to download."
     if isinstance(exc, PermissionError) or "permission" in low:
         return "Sayso cannot write to the folder where the model is kept. Check its permissions."
-    if "sha256" in low or "larger than expected" in low:
+    if "sha256" in low or "larger than expected" in low or "wrong size" in low:
         return "The download was damaged, so it was thrown away. Press Try again."
+    status = getattr(exc, "status", None)
+    if isinstance(status, int) and 400 <= status < 500:
+        # The server is up and said no (404, 403 ...): not a dropped connection, and Try again
+        # will not help until the file is there.
+        return getattr(source, "unavailable",
+                       f"The {_noun(source)} is not available from the server right now. Try "
+                       f"again later.")
     return ("The download did not finish, most likely because the internet connection dropped. "
             "Press Try again and it will carry on from where it stopped.")
 

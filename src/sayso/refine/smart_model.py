@@ -11,9 +11,9 @@ The file is served from our own host, `https://models.syahi.sh/<FILENAME>`. That
 to a commit the way a Hugging Face link is, so the SHA256 and size below are what pin it: a file
 that does not match them is deleted and never used. The file name carries the model version, so a
 new model is a new name, a new hash and a new size, never a new file under an old name.
-`REVISION` names the hosting layout ("r2-v1": the file at the root of `HOST`). Setting it to
-"" turns the download off (`is_published()` is False and the app says Smart cannot be downloaded
-yet; a file already in the models folder, or inside the app, still works).
+`DOWNLOAD_ENABLED = False` turns the download off (`is_published()` is False and the app says
+Smart cannot be downloaded yet; a file already in the models folder, or inside the app, still
+works).
 
 Only the model file is fetched. No audio and no text is ever sent. The one network call is a plain
 GET of that file, which is why this file is on the list of changes a maintainer merges.
@@ -28,13 +28,16 @@ from typing import Callable
 from ..stt import models as _m
 from ..stt.models import ModelDownloadError, Progress, ProgressCallback
 
+# Our own host (Cloudflare R2 behind models.syahi.sh). Layout: each model file sits at the root
+# of HOST under its own versioned FILENAME; there are no folders and no commits in the URL.
 HOST = "https://models.syahi.sh"
-# The hosting layout of HOST: "r2-v1" is FILENAME at the root. "" means no download.
-REVISION = "r2-v1"
+# False turns the download off; the app then says Smart cannot be downloaded yet.
+DOWNLOAD_ENABLED = True
 FILENAME = "sayso-smart-v3-q4_k_m.gguf"
 URL_TEMPLATE = HOST + "/{filename}"
-# What the file on disk must be. Taken from the v3 q4_k_m export that passed the gate (see
-# dictate-notes/sayso/smart/gate-v3.md).
+# What the file on disk must be: the v3 q4_k_m export that passed the release gate (a frozen
+# held-out set, hand-written lines and a question set, scored against Basic; no lost or invented
+# words, and every reply passed the guards or fell back).
 SIZE = 396_704_608
 SHA256 = "892fa1cd309d6cb5f9a7def0a42eb35f57fb9f91d674e50be4703db44462f4af"
 NAME = "smart-v3-q4_k_m"
@@ -42,9 +45,9 @@ LABEL = "Smart clean-up model"
 
 
 def is_published() -> bool:
-    """True when a download source is set (REVISION is not ""), so a download can be tried. The
+    """True when the download is turned on (`DOWNLOAD_ENABLED`), so a download can be tried. The
     SHA256 and size still decide whether what came down is used."""
-    return bool(REVISION)
+    return bool(DOWNLOAD_ENABLED)
 
 
 def url() -> str:
@@ -198,28 +201,8 @@ def _ensure_locked(folder: Path, target: Path, progress, opener, free) -> Path:
             f"not enough disk space for the Smart model: needs about {need // 1_000_000} MB free "
             f"in {folder}")
     if have < SIZE:
-        try:
-            response = _m._open(url(), have, opener)
-            with response:
-                status = getattr(response, "status", 200)
-                if have and status != 206:
-                    have = 0  # the server ignored the Range request: start again
-                with open(part, "ab" if have else "wb") as out:
-                    done = have
-                    if report:
-                        report("download", done)
-                    while block := response.read(_m.CHUNK_BYTES):
-                        out.write(block)
-                        done += len(block)
-                        if report:
-                            report("download", done)
-                    out.flush()
-        except ModelDownloadError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - one clean line, never a traceback with a URL query
-            raise ModelDownloadError(
-                f"could not download the Smart model ({type(exc).__name__}); run again to resume, "
-                f"or put {FILENAME} in {folder} yourself") from None
+        _m.fetch_part(url(), part, SIZE, have, opener, report, "the Smart model",
+                      f"run again to resume, or put {FILENAME} in {folder} yourself")
     size = part.stat().st_size
     if size > SIZE:
         part.unlink()

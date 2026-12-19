@@ -20,9 +20,10 @@ GOOD_SHA = hashlib.sha256(PAYLOAD).hexdigest()
 
 
 class FakeResponse(io.BytesIO):
-    def __init__(self, data, status=200):
+    def __init__(self, data, status=200, headers=None):
         super().__init__(data)
         self.status = status
+        self.headers = headers or {}
 
     def __enter__(self):
         return self
@@ -48,7 +49,9 @@ class FakeNet:
             data = data[:self.stop_at]
         if rng and self.honour_range:
             start = int(rng.split("=")[1].rstrip("-"))
-            return FakeResponse(data[start:], 206)
+            total = len(self.payload)
+            return FakeResponse(data[start:], 206,
+                                {"Content-Range": f"bytes {start}-{total - 1}/{total}"})
         return FakeResponse(data, 200)
 
 
@@ -368,3 +371,73 @@ def test_a_second_caller_waits_then_finds_the_file_done_and_downloads_nothing(tm
     t1.join(5)
     t2.join(5)
     assert quick.requests == [] and out["path"].read_bytes() == PAYLOAD
+
+
+# ---- the shared download loop (fetch_part) ---------------------------------------------------
+
+class Served:
+    """A fake server that answers every request with the given replies in turn."""
+
+    def __init__(self, *replies):
+        self.replies, self.requests, self.served = list(replies), [], []
+
+    def __call__(self, request, timeout=None):
+        self.requests.append(dict(request.header_items()))
+        reply = self.replies.pop(0)
+        self.served.append(reply)
+        return reply
+
+
+def test_a_resume_with_the_right_content_range_is_one_request(tmp_path):
+    part = model_path("tiny-test", tmp_path).with_name("ggml-tiny-test.bin.part")
+    part.write_bytes(PAYLOAD[:3000])
+    net = FakeNet()
+    ensure_model("tiny-test", tmp_path, opener=net, free_bytes=lambda p: 10 ** 12)
+    assert len(net.requests) == 1 and net.requests[0][1]["Range"] == "bytes=3000-"
+    assert model_path("tiny-test", tmp_path).read_bytes() == PAYLOAD
+
+
+def test_a_206_that_starts_elsewhere_asks_again_for_the_whole_file(tmp_path):
+    part = model_path("tiny-test", tmp_path).with_name("ggml-tiny-test.bin.part")
+    part.write_bytes(PAYLOAD[:3000])
+    size = len(PAYLOAD)
+    elsewhere = {"Content-Range": f"bytes 1000-{size - 1}/{size}"}
+    net = Served(FakeResponse(PAYLOAD[1000:], 206, elsewhere),
+                 FakeResponse(PAYLOAD, 200, {"Content-Length": str(size)}))
+    ensure_model("tiny-test", tmp_path, opener=net, free_bytes=lambda p: 10 ** 12)
+    assert net.requests[0]["Range"] == "bytes=3000-" and "Range" not in net.requests[1]
+    assert model_path("tiny-test", tmp_path).read_bytes() == PAYLOAD
+
+
+def test_a_206_with_no_content_range_is_not_trusted(tmp_path):
+    part = model_path("tiny-test", tmp_path).with_name("ggml-tiny-test.bin.part")
+    part.write_bytes(PAYLOAD[:3000])
+    net = Served(FakeResponse(PAYLOAD[3000:], 206), FakeResponse(PAYLOAD, 200))
+    ensure_model("tiny-test", tmp_path, opener=net, free_bytes=lambda p: 10 ** 12)
+    assert len(net.requests) == 2
+    assert model_path("tiny-test", tmp_path).read_bytes() == PAYLOAD
+
+
+def test_a_content_length_that_is_not_the_model_size_writes_nothing(tmp_path):
+    net = Served(FakeResponse(PAYLOAD, 200, {"Content-Length": str(len(PAYLOAD) + 1)}))
+    with pytest.raises(ModelDownloadError, match="wrong size"):
+        ensure_model("tiny-test", tmp_path, opener=net, free_bytes=lambda p: 10 ** 12)
+    assert not model_path("tiny-test", tmp_path).with_name("ggml-tiny-test.bin.part").exists()
+
+
+def test_a_server_that_sends_too_much_is_cut_off_at_the_size_and_deleted(tmp_path):
+    reply = FakeResponse(PAYLOAD * 3, 200)          # no Content-Length to warn us
+    with pytest.raises(ModelDownloadError, match="larger than expected"):
+        ensure_model("tiny-test", tmp_path, opener=Served(reply), free_bytes=lambda p: 10 ** 12)
+    assert reply.tell() <= len(PAYLOAD) + models.CHUNK_BYTES   # stopped reading at the size
+    assert not model_path("tiny-test", tmp_path).with_name("ggml-tiny-test.bin.part").exists()
+    assert not model_path("tiny-test", tmp_path).exists()
+
+
+def test_an_http_error_keeps_its_status(tmp_path):
+    import urllib.error
+
+    err = urllib.error.HTTPError("https://x", 404, "Not Found", {}, None)
+    with pytest.raises(ModelDownloadError, match="HTTPError 404") as info:
+        ensure_model("tiny-test", tmp_path, opener=FakeNet(fail=err), free_bytes=lambda p: 10 ** 12)
+    assert info.value.status == 404
