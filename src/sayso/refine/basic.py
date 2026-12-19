@@ -9,6 +9,10 @@ Four steps, in this order, and nothing else:
    That is the rule `textnorm.fix_sentence_enders` applies afterwards in `finalize`, so the two
    never disagree.
 
+A removed filler leaves a hole, not a gap: only its letters go, and every bracket, quote and mark
+around them stays until `_settle_holes` deletes a bracket pair that holds nothing but holes and
+, ; : . ? ! marks, whole. So a balanced input always gives a balanced output, across lines too.
+
 Lexical words that are only sometimes fillers (like, you know, matlab, toh, basically, so, na)
 are never touched: telling the two uses apart needs a model, which is the Smart tier's job.
 Short sounds that are also real words or abbreviations (mm, er, hm, हं) are not in the default
@@ -55,9 +59,6 @@ _LETTER = re.compile(rf"[A-Za-z{_DEVA}]")
 _TERMINAL = ".?!।॥…"
 _CLOSERS = "\"'”’)]}"
 _OPENERS = "\"'“‘([{"
-# Straight quotes map to themselves: an opener is cancelled by any later copy of the same quote
-# in the filler token's own trailing run, which is safe because the run holds no letters.
-_CLOSER_OF = {"(": ")", "[": "]", "{": "}", "\"": "\"", "'": "'", "“": "”", "‘": "’"}
 # What a filler token may carry around its core: sentence punctuation and quotes.
 _EDGE = " \t.,;:!?()[]{}\"'“”‘’।॥…"
 
@@ -73,6 +74,47 @@ _CODE_CALL = re.compile(r"[A-Za-z0-9_.]\([^()]*\)\Z")
 # Abbreviations whose full stop does not end a sentence, on top of the shared list in textnorm.
 _ABBREVIATIONS_LOCAL = {"prof.", "inc.", "ltd.", "co.", "corp.", "dept.", "govt."}
 _PLAIN_WORD = re.compile(r"([a-z][a-z'’\-]*)([^A-Za-z0-9" + _DEVA + r"]*)")
+
+
+_HOLE = "\x00"  # where a filler's letters were; settled by _settle_holes
+_BLANK = "\x02"  # a line that was blank in the input
+_PAIRS = ("()", "[]", "{}", "“”", "‘’")
+_GAP = r"[ \t\n,;:.?!।॥…\x00]*"
+_OPEN_CTX = r"(?<![^\s(\[{“‘])"  # a straight quote that opens: start, space or opener before
+_CLOSE_AFTER = r"(?=[)\]}”’]|[\"'](?=[\s,;:.?!।)\]}”’…]|\Z))"
+
+
+def _settle_holes(text: str) -> str:
+    """Remove the holes left by dropped fillers. Only a bracket pair that holds nothing but
+    holes, spaces and , ; : is ever deleted, and then whole, so a balanced input stays balanced
+    (across lines too). Everything else a filler carried (sentence marks, quotes, brackets)
+    stays where it was."""
+    pairs = [
+        (re.compile(re.escape(o) + _GAP + _HOLE + _GAP + re.escape(c)), _HOLE) for o, c in _PAIRS
+    ] + [
+        (re.compile(_OPEN_CTX + q + _GAP + _HOLE + _GAP + q), _HOLE) for q in "\"'"
+    ]
+    rules = [
+        (re.compile(_HOLE + r"[ \t]*[,;:]+"), _HOLE),  # the filler's own comma goes with it
+        (re.compile(rf"[,;:]+[ \t]*({_HOLE})(?=[.?!।॥])"), r"\1"),  # "ship; um?" is "ship?"
+        (re.compile(rf"(?m)^[ \t]*{_HOLE}[ \t,;:.?!।…{_HOLE}]*"), ""),  # a line led by one
+        (re.compile(rf"([(\[{{“‘]|{_OPEN_CTX}[\"'])[ \t\n]*{_HOLE}[ \t\n]*"), r"\1"),
+        (re.compile(rf"[ \t]*[,;:]*[ \t]*{_HOLE}[ \t]*{_CLOSE_AFTER}"), ""),
+        (re.compile(rf"([{_DEVA}][)\]}}”’\"']*)[ \t,;:]*{_HOLE}[ \t]*\.(?!\.)"), r"\1।"),
+    ]
+    for _ in range(200):
+        before = text
+        for _ in range(200):  # innermost pairs first, then the outer ones they emptied
+            inner = text
+            for pat, rep_ in pairs:
+                text = pat.sub(rep_, text)
+            if text == inner:
+                break
+        for pat, rep_ in rules:
+            text = pat.sub(rep_, text)
+        if text == before:
+            break
+    return text.replace(_HOLE, "")
 
 
 def _norm(word: str) -> str:
@@ -185,84 +227,25 @@ class BasicRefiner:
 
     # -- step 1 ------------------------------------------------------------------------------
 
-    def _survivors(self, toks: list[str], start: int = 0) -> list[str]:
-        """The tokens `_drop_fillers` keeps (a filler's own closers do not count as later ones)."""
-        out = []
-        for i in range(start, len(toks)):
-            tok = toks[i]
-            prev_core = _core(toks[i - 1]) if i else ""
-            next_core = _core(toks[i + 1]) if i + 1 < len(toks) else ""
-            if prev_core[-1:].isdigit() or next_core[:1].isdigit() or not self.is_filler(_core(tok)):
-                out.append(tok)
-        return out
-
-    def _drop_fillers(self, line: str, removed: list[str], carry: list[str],
-                      after: str = "") -> str:
+    def _drop_fillers(self, line: str, removed: list[str]) -> str:
+        """Replace each filler's letters with a hole and keep every mark around them; the holes
+        are settled afterwards by `_settle_holes`, so no bracket or quote is ever lost."""
         toks = line.split()
-        kept: list[str] = []
+        out: list[str] = []
         changed = False
-        pending = carry[0]  # openers a removed filler carried, owed to the next kept token
         for i, tok in enumerate(toks):
             prev_core = _core(toks[i - 1]) if i else ""
             next_core = _core(toks[i + 1]) if i + 1 < len(toks) else ""
             near_digit = prev_core[-1:].isdigit() or next_core[:1].isdigit()
             if near_digit or not self.is_filler(_core(tok)):
-                lead_off = tok.lstrip(",;:")
-                if pending and any(c.isalnum() for c in lead_off):
-                    # "(um, ok)" keeps its bracket on "ok"; a comma that led "(um ,ok)" goes.
-                    # Only an opener whose closer still comes later is kept ("ok (um" + newline
-                    # + "New para" drops it). A bare ",," or ":)" token waits for a real word.
-                    rest = self._survivors(toks, i + 1)
-                    later = " ".join([lead_off] + rest) + "\n" + after
-                    keep_open = ""
-                    for ch in pending:
-                        pos = later.find(_CLOSER_OF[ch])
-                        if pos >= 0:
-                            keep_open += ch
-                            later = later[:pos] + later[pos + 1:]
-                    tok = keep_open + lead_off
-                    pending = ""
-                    changed = True
-                kept.append(tok)
+                out.append(tok)
                 continue
             changed = True
             removed.append(tok)
-            lead = tok[:len(tok) - len(tok.lstrip(_OPENERS))]
-            tail = tok[len(tok.rstrip(_EDGE)):]
-            for ch in lead:
-                # "(um)" opens and closes on the filler itself; punctuation may sit between
-                # the closer and the end of the token ("(um),", '"um".', "(उम्म)।").
-                if _CLOSER_OF[ch] in tail:
-                    tail = tail.replace(_CLOSER_OF[ch], "", 1)
-                else:
-                    pending += ch
-            # What is left of the tail may close an opener an earlier filler left pending:
-            # "(um, um) ok" removes both and the bracket with them.
-            spent = ""
-            for ch in tail:
-                for k in range(len(pending) - 1, -1, -1):
-                    if _CLOSER_OF[pending[k]] == ch:
-                        pending = pending[:k] + pending[k + 1:]
-                        spent += ch
-                        break
-            m = re.search(rf"([.?!।॥]*)[…]*([{re.escape(_CLOSERS)}]*)\Z", tok)
-            marks, closers = m.group(1), m.group(2)
-            for ch in spent:  # a closer that shut a pending opener is not carried back
-                closers = closers.replace(ch, "", 1)
-            if kept and marks and not _ends_sentence(kept[-1]):
-                # "we ship on Monday, um." keeps the full stop the filler was carrying, in the
-                # script of the word it now follows.
-                prev_letters = [c for c in kept[-1] if _LETTER.match(c)]
-                if marks == "." and prev_letters and re.match(f"[{_DEVA}]", prev_letters[-1]):
-                    marks = "।"
-                kept[-1] = kept[-1].rstrip(",;:") + marks
-            # A filler with its own opener "(um)" takes its closer with it; only a stray closer
-            # ('"ठीक है um."') belongs to an earlier opener and is carried back.
-            if kept and closers and tok[:1] not in _OPENERS \
-                    and not kept[-1].endswith(closers):
-                kept[-1] += closers  # '"ठीक है um."' keeps its closing quote
-        carry[0] = pending
-        return " ".join(kept) if changed else line
+            lead = tok[:len(tok) - len(tok.lstrip(_EDGE))]
+            # A filler's own ellipsis is a pause for the filler and goes with it.
+            out.append((lead + _HOLE + tok[len(tok.rstrip(_EDGE)):]).replace("…", ""))
+        return " ".join(out) if changed else line
 
     # -- step 2 ------------------------------------------------------------------------------
 
@@ -316,15 +299,14 @@ class BasicRefiner:
     def clean(self, text: str) -> tuple[str, list[str]]:
         """The four steps. Returns the cleaned text and the whitespace tokens removed as fillers."""
         removed: list[str] = []
-        lines = []
-        carry = [""]  # an opener left by a filler at a line end is owed to the next line
-        src = text.split("\n")
-        for n, ln in enumerate(src):
-            new = self._drop_fillers(ln, removed, carry, "\n".join(
-                " ".join(self._survivors(x.split())) for x in src[n + 1:]))
-            if ln.strip() and not new.strip():
-                continue  # a line that was only fillers leaves no blank line behind
-            lines.append(new)
+        parts = [self._drop_fillers(ln, removed) if ln.strip() else _BLANK
+                 for ln in text.split("\n")]
+        joined = "\n".join(parts)
+        if _HOLE in joined:
+            joined = _settle_holes(joined)
+        # A line that was only fillers leaves no blank line behind; a blank input line stays.
+        lines = [ln.replace(_BLANK, "") for ln in joined.split("\n")
+                 if ln.strip() or _BLANK in ln]
         lines = [self._capitalise(self._tidy(ln)) for ln in lines]
         return self._end_mark("\n".join(lines).strip()), removed
 
