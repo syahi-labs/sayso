@@ -185,6 +185,17 @@ class BasicRefiner:
 
     # -- step 1 ------------------------------------------------------------------------------
 
+    def _survivors(self, toks: list[str], start: int = 0) -> list[str]:
+        """The tokens `_drop_fillers` keeps (a filler's own closers do not count as later ones)."""
+        out = []
+        for i in range(start, len(toks)):
+            tok = toks[i]
+            prev_core = _core(toks[i - 1]) if i else ""
+            next_core = _core(toks[i + 1]) if i + 1 < len(toks) else ""
+            if prev_core[-1:].isdigit() or next_core[:1].isdigit() or not self.is_filler(_core(tok)):
+                out.append(tok)
+        return out
+
     def _drop_fillers(self, line: str, removed: list[str], carry: list[str],
                       after: str = "") -> str:
         toks = line.split()
@@ -201,7 +212,8 @@ class BasicRefiner:
                     # "(um, ok)" keeps its bracket on "ok"; a comma that led "(um ,ok)" goes.
                     # Only an opener whose closer still comes later is kept ("ok (um" + newline
                     # + "New para" drops it). A bare ",," or ":)" token waits for a real word.
-                    later = " ".join([lead_off] + toks[i + 1:]) + "\n" + after
+                    rest = self._survivors(toks, i + 1)
+                    later = " ".join([lead_off] + rest) + "\n" + after
                     keep_open = ""
                     for ch in pending:
                         pos = later.find(_CLOSER_OF[ch])
@@ -224,8 +236,19 @@ class BasicRefiner:
                     tail = tail.replace(_CLOSER_OF[ch], "", 1)
                 else:
                     pending += ch
+            # What is left of the tail may close an opener an earlier filler left pending:
+            # "(um, um) ok" removes both and the bracket with them.
+            spent = ""
+            for ch in tail:
+                for k in range(len(pending) - 1, -1, -1):
+                    if _CLOSER_OF[pending[k]] == ch:
+                        pending = pending[:k] + pending[k + 1:]
+                        spent += ch
+                        break
             m = re.search(rf"([.?!।॥]*)[…]*([{re.escape(_CLOSERS)}]*)\Z", tok)
             marks, closers = m.group(1), m.group(2)
+            for ch in spent:  # a closer that shut a pending opener is not carried back
+                closers = closers.replace(ch, "", 1)
             if kept and marks and not _ends_sentence(kept[-1]):
                 # "we ship on Monday, um." keeps the full stop the filler was carrying, in the
                 # script of the word it now follows.
@@ -297,7 +320,8 @@ class BasicRefiner:
         carry = [""]  # an opener left by a filler at a line end is owed to the next line
         src = text.split("\n")
         for n, ln in enumerate(src):
-            new = self._drop_fillers(ln, removed, carry, "\n".join(src[n + 1:]))
+            new = self._drop_fillers(ln, removed, carry, "\n".join(
+                " ".join(self._survivors(x.split())) for x in src[n + 1:]))
             if ln.strip() and not new.strip():
                 continue  # a line that was only fillers leaves no blank line behind
             lines.append(new)

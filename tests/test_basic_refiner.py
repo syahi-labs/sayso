@@ -120,8 +120,8 @@ def test_a_comma_between_a_filler_and_its_word_does_not_strand_the_bracket():
 
 
 @pytest.mark.parametrize("raw,want", [
-    ("(um ,, ok)", ", (Ok)."),
-    ("(um, :) ok)", ":) (Ok)."),
+    ("(um ,, ok)", ", (ok)."),
+    ("(um, :) ok)", ":) (ok)."),
     ("(um ;) ok", ";) ok."),
 ])
 def test_a_punctuation_only_token_after_a_filler_is_kept_as_is(raw, want):
@@ -131,6 +131,18 @@ def test_a_punctuation_only_token_after_a_filler_is_kept_as_is(raw, want):
 def test_an_opener_crosses_a_newline_only_when_its_closer_comes_later():
     assert clean("(um,\nok)") == "(Ok)."
     assert clean("ok (um\nNew para here") == "Ok\nNew para here."
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("(um, um) ok", "Ok."),
+    ("(um, um), ok", "Ok."),
+    ("{uh! uh.}. fine", "Fine."),
+    ("“um? uh?” हम्म. haan", "Haan."),
+    ("[हम्म;]? [uh है। “um?”!]: haan!", "है। Haan!"),
+    ("((um, um), um) ok", "Ok."),
+])
+def test_a_bracket_opened_on_one_filler_and_closed_on_another_goes_whole(raw, want):
+    assert clean(raw) == want
 
 
 def test_a_bracket_holding_only_a_filler_goes_with_it():
@@ -574,3 +586,35 @@ def test_r2_a_carried_mark_follows_the_script_of_the_word_before():
 def test_r2_a_line_that_was_only_fillers_leaves_no_blank_line():
     assert clean("5 mm\num\nER") == "5 mm\nER."
     assert clean("first\n\nsecond") == "First\n\nSecond."
+
+
+def test_property_balanced_input_stays_balanced_and_no_real_word_is_dropped():
+    rng = random.Random(20261219)
+    pairs = [("(", ")"), ("[", "]"), ("{", "}"), ("\"", "\""), ("“", "”"), ("‘", "’")]
+    fillers = ["um", "uh", "hmm", "उम्म", "हम्म"]
+    words = ["ok", "fine", "haan", "उम्मीद", "है", "ठीक", "then", "left"]
+    marks = [",", ";", ":", ".", "?", "!", "।", ""]
+
+    def build(depth):
+        out = []
+        for _ in range(rng.randint(1, 3)):
+            r = rng.random()
+            if r < 0.3 and depth < 2:
+                o, c = rng.choice(pairs)
+                out.append(o + build(depth + 1) + c + rng.choice(marks))
+            else:
+                out.append(rng.choice(fillers + words) + rng.choice(marks))
+        return rng.choice([" ", " ", "\n"]).join(out)
+
+    def balance(t):
+        return [t.count(o) - t.count(c) for o, c in pairs if o != c] + \
+               [t.count('"') % 2]
+
+    for _ in range(3000):
+        raw = build(0)
+        res = B.refine(raw, "clean")
+        assert res.used_fallback is False, (raw, res.reason)
+        if balance(raw) == [0, 0, 0, 0, 0]:
+            assert balance(res.text) == [0, 0, 0, 0, 0], (raw, res.text)
+        kept = [w for w in _tokenize(raw) if w not in {"um", "uh", "hmm", "उम्म", "हम्म"}]
+        assert _tokenize(res.text) == kept, (raw, res.text)
