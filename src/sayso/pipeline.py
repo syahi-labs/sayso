@@ -9,6 +9,7 @@ from typing import Callable
 
 from .config import RefineCfg
 from .names import NameCorrector
+from .refine.basic import BasicRefiner
 from .textnorm import normalize
 from .textstats import (REPETITION_LOOP_REASON, has_whole_repeat_note, is_short_and_clean,
                         trim_repetition_loops)
@@ -45,6 +46,9 @@ class Finalized:
     # How many known names names.py turned back into their Latin spelling (a count only: the
     # names themselves never go on a record or into a log).
     names_corrected: int = 0
+    # True when the refiner's answer was rejected (or never came) and the pasted text is the
+    # Basic tier's cleaning of the transcript rather than the transcript itself.
+    fallback_basic: bool = False
 
 
 def finalize(raw: str, cfg: RefineCfg, refiner,
@@ -81,7 +85,8 @@ def finalize(raw: str, cfg: RefineCfg, refiner,
     # hallucinations, not refiner ones). loop_trimmed (below) is the fuller picture: it stays
     # true even when a real fallback reason takes this slot instead.
     loop_reason = REPETITION_LOOP_REASON if raw_loop_trimmed else ""
-    if cfg.backend != "none" and is_short_and_clean(trimmed_raw, cfg.skip_short_words):
+    # The Basic tier is excluded: a short, clean line still wants its capital and its end mark.
+    if cfg.backend not in ("none", "basic") and is_short_and_clean(trimmed_raw, cfg.skip_short_words):
         # Already clean and short enough that the refiner could only hurt or waste time. Cheaper
         # than the yield check below too (no /api/ps round trip), so it runs first.
         text, corrected = named(trimmed_raw)
@@ -99,11 +104,17 @@ def finalize(raw: str, cfg: RefineCfg, refiner,
         except Exception:  # noqa: BLE001 - a broken yield check must never block a dictation
             yielding, holding = False, []
         if yielding:
-            text, corrected = named(trimmed_raw)
+            # The model is not asked, but the Basic rules are cheap and need no GPU.
+            yield_text, yield_basic = trimmed_raw, False
+            if cfg.fallback == "basic":
+                basic = BasicRefiner.from_cfg(cfg).refine(trimmed_raw, cfg.mode)
+                yield_text, yield_basic = basic.text, not basic.used_fallback
+            text, corrected = named(yield_text)
             return Finalized(normalize(text), raw, SKIP_YIELD_GPU_BUSY, False, loop_reason,
                              0, backend, loop_trimmed=raw_loop_trimmed,
                              collapsed_implausible_rate=collapsed_rate,
-                             yield_holding=tuple(holding), names_corrected=corrected)
+                             yield_holding=tuple(holding), names_corrected=corrected,
+                             fallback_basic=yield_basic)
     t0 = clock()
     result = refiner.refine(trimmed_raw, cfg.mode)
     refine_ms = int((clock() - t0) * 1000)
@@ -113,7 +124,15 @@ def finalize(raw: str, cfg: RefineCfg, refiner,
     # to choose: it is true if either side trimmed anything at all.
     reason = result.reason or loop_reason
     loop_trimmed = raw_loop_trimmed or result.loop_trimmed
-    text, corrected = named(result.text)
+    result_text, fallback_basic = result.text, False
+    if result.used_fallback and cfg.fallback == "basic" and backend != "basic":
+        # The model's answer was rejected: paste the transcript with the Basic rules applied
+        # instead of bare. Basic has its own guards and returns the transcript untouched if
+        # they trip, so this can never be worse than the raw fallback it replaces.
+        basic = BasicRefiner.from_cfg(cfg).refine(result.text, cfg.mode)
+        result_text, fallback_basic = basic.text, not basic.used_fallback
+    text, corrected = named(result_text)
     return Finalized(normalize(text), raw, "", result.used_fallback, reason,
                      refine_ms, result.backend or backend, loop_trimmed=loop_trimmed,
-                     collapsed_implausible_rate=collapsed_rate, names_corrected=corrected)
+                     collapsed_implausible_rate=collapsed_rate, names_corrected=corrected,
+                     fallback_basic=fallback_basic)

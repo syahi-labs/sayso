@@ -27,7 +27,9 @@ def test_defaults_when_no_file(tmp_path):
         "हाँ, तो आज का plan यह है: पहले meeting, फिर client call. "
         "Let's get started. Okay, done. ठीक है।"
     )
-    assert cfg.refine.backend == "none"
+    assert cfg.refine.backend == "basic"
+    assert cfg.refine.fallback == "basic"
+    assert cfg.refine.basic_fillers_extra == () and cfg.refine.basic_keep == ()
     assert cfg.refine.model == "qwen2.5-coder:7b"
     assert cfg.refine.mode == "clean"
     assert cfg.refine.timeout_s == 10.0

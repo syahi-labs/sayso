@@ -16,6 +16,8 @@ DEFAULT_VOCABULARY_PATH = Path("~/.config/sayso/vocabulary.txt").expanduser()
 RETENTION_KEYS = ("recordings_days", "history_days")
 # (section, key) pairs that must be a positive whole number
 POSITIVE_INT_KEYS = (("refine", "num_ctx"),)
+# (section, key) -> the only values it accepts
+CHOICE_KEYS = {("refine", "fallback"): ("basic", "raw")}
 
 SEED_CONFIG = """# sayso starter config, privacy retention defaults.
 # 0 for either value below keeps everything forever.
@@ -145,7 +147,17 @@ class SttCfg:
 
 @dataclass(frozen=True)
 class RefineCfg:
-    backend: str = "none"  # none | ollama (a built-in Basic tier comes later)
+    # basic (built in, rules only, the default) | ollama (Power tier) | none (passthrough)
+    backend: str = "basic"
+    # What to paste when the ollama refiner is asked and its answer is rejected or never comes
+    # (a guardrail, a timeout, an error): "basic" runs the Basic rules on the transcript, "raw"
+    # pastes it as it arrived. Not used by the basic and none backends.
+    fallback: str = "basic"
+    # Basic tier only. Extra standalone filler tokens to remove, on top of the built-in list
+    # (um, uh, hmm, अं, हम्म ...). Whole tokens only, case-insensitive, one word each.
+    basic_fillers_extra: tuple[str, ...] = ()
+    # Basic tier only. Tokens that are never removed, built-in or extra: a way to keep "ah".
+    basic_keep: tuple[str, ...] = ()
     model: str = "qwen2.5-coder:7b"
     mode: str = "clean"  # clean | hindi | english | formal
     timeout_s: float = 10.0
@@ -246,6 +258,15 @@ def _coerce(section: Any, where: str, key: str, value: Any) -> Any:
                 return int(value)
             except (TypeError, ValueError):
                 raise ValueError(f"bad value for {where}: {value!r} is not a valid int") from None
+    if tname.startswith("tuple"):
+        if isinstance(value, str):
+            value = [part for part in value.split(",") if part.strip()]
+        if not isinstance(value, (list, tuple)) or not all(isinstance(v, str) for v in value):
+            raise ValueError(f"{where} must be a list of words, got {value!r}")
+        words = tuple(v.strip() for v in value)
+        if any(not w or any(c.isspace() for c in w) for w in words):
+            raise ValueError(f"{where} takes single words, got {value!r}")
+        return words
     if tname == "bool":
         if not isinstance(value, bool):
             raise ValueError(f"{where} must be true or false, got {value!r}")
@@ -278,6 +299,9 @@ def _apply(cfg: Config, section_name: str, key: str, value: Any) -> Config:
     if (section_name, key) in POSITIVE_INT_KEYS and isinstance(value, float) and not value.is_integer():
         raise ValueError(f"{where} must be a positive whole number, got {value!r}")
     coerced = _coerce(section, where, key, value)
+    if (section_name, key) in CHOICE_KEYS and coerced not in CHOICE_KEYS[(section_name, key)]:
+        raise ValueError(f"{where} must be one of {', '.join(CHOICE_KEYS[(section_name, key)])}, "
+                         f"got {coerced!r}")
     if (section_name, key) in POSITIVE_INT_KEYS and coerced < 1:
         raise ValueError(f"{where} must be a positive whole number, got {coerced}")
     # Negative retention is rejected once, at config load, for every command.

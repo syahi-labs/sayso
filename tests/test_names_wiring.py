@@ -57,7 +57,7 @@ def test_a_refiner_fallback_to_raw_text_is_corrected_too(names):
 
 
 def test_a_yielding_refiner_path_is_corrected(names):
-    fin = finalize("रिंकी जी आइये", RefineCfg(backend="ollama", skip_short_words=0), YieldingRefiner(), names=names)
+    fin = finalize("रिंकी जी आइये", RefineCfg(backend="ollama", fallback="raw", skip_short_words=0), YieldingRefiner(), names=names)
     assert fin.skipped == SKIP_YIELD_GPU_BUSY
     assert fin.text == "Rinki ji आइये" and fin.names_corrected == 1
 

@@ -110,7 +110,8 @@ def format_record(rec: dict) -> str:
         if rec.get("refine_skipped"):
             tags.append(f"skip:{rec['refine_skipped']}")
         elif rec.get("used_fallback"):
-            tags.append(f"raw:{rec.get('fallback_reason') or 'fallback'}")
+            kind = "basic" if rec.get("fallback_basic") else "raw"
+            tags.append(f"{kind}:{rec.get('fallback_reason') or 'fallback'}")
         # A trimmed repetition loop is a fact about the text on its own, independent of
         # whether the refiner ran, was skipped, or fell back: a whisper-side loop can be
         # trimmed on any of those paths (it is caught ahead of the skip check and inside a

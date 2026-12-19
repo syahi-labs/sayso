@@ -142,7 +142,7 @@ def test_a_danda_run_is_resolved_in_one_pass_and_is_idempotent(raw, want):
     assert normalize(once) == once
 
 
-_CFG = RefineCfg(backend="ollama")
+_CFG = RefineCfg(backend="ollama", fallback="raw")
 _LATIN_Q = "is this the right build to ship today?" + DANDA
 _HINDI = "\u0915\u0932 \u092e\u093f\u0932\u0924\u0947 \u0939\u0948\u0902" + DANDA
 

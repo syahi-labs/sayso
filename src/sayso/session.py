@@ -273,6 +273,7 @@ class Session:
                 rec["refine_reason"] = fin.reason
                 rec["fallback_reason"] = fin.reason if fin.used_fallback else ""
                 rec["loop_trimmed"] = fin.loop_trimmed
+                rec["fallback_basic"] = fin.fallback_basic
                 collapsed_rate = fin.collapsed_implausible_rate
                 rec["names_corrected"] = fin.names_corrected
                 if fin.skipped:
@@ -298,6 +299,11 @@ class Session:
             with self._inject_lock:
                 if self._closing:
                     rec["inject_skipped"] = "shutdown"
+                    rec["injected"] = False
+                elif not final.strip():
+                    # Nothing left after clean-up (the whole dictation was fillers): there is
+                    # nothing to paste, and it is not an error, so no error cue either.
+                    rec["inject_skipped"] = "nothing_to_paste"
                     rec["injected"] = False
                 else:
                     t = self.clock()

@@ -47,6 +47,10 @@ def make_refiner(cfg: Config):
         from .refine.none import NoneRefiner
 
         return NoneRefiner()
+    if cfg.refine.backend == "basic":
+        from .refine.basic import BasicRefiner
+
+        return BasicRefiner.from_cfg(cfg.refine)
     if cfg.refine.backend == "ollama":
         from .refine.ollama_refiner import OllamaRefiner
 
