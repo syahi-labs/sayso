@@ -94,9 +94,17 @@ class Engine:
             return
         from ..factories import make_refiner
 
-        session.refiner = make_refiner(cfg)
+        old, session.refiner = session.refiner, make_refiner(cfg)
         session.cfg = cfg
         self.cfg = cfg
+        if session.refiner is not old:
+            close = getattr(old, "close", None)
+            if close is not None:
+                close()   # Smart holds a model in memory; give it back
+        if getattr(session.refiner, "name", "") == "smart":
+            # Load the model now, off the main thread (the first load can take a while), so the
+            # first dictation after the switch does not pay for it.
+            self._run_async(session.refiner.warmup)
 
     def stop(self) -> None:
         """Give the microphone back. Called as the app quits."""

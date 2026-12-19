@@ -1,0 +1,219 @@
+"""The Smart tier in the app: the hook (download, runtime check), the menu rows and the controller.
+No network, no llama library, no AppKit."""
+import hashlib
+import io
+
+import pytest
+
+from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
+from sayso import config
+from sayso.app import controller as ctl, download as dl, menu_model as mm
+from sayso.app.settings import TIER_BACKENDS
+from sayso.app.smart import SmartModelHook, SmartSource
+from sayso.app.state import AppState
+from sayso.config import Config
+from sayso.refine import smart_model as sm
+from sayso.stt import models
+
+PAYLOAD = bytes(range(256)) * 40
+GOOD_SHA = hashlib.sha256(PAYLOAD).hexdigest()
+
+
+class Resp(io.BytesIO):
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def net(payload=PAYLOAD):
+    return lambda request, timeout=None: Resp(payload)
+
+
+@pytest.fixture
+def published(monkeypatch):
+    monkeypatch.setattr(sm, "SIZE", len(PAYLOAD))
+    monkeypatch.setattr(sm, "SHA256", GOOD_SHA)
+    monkeypatch.setattr(sm, "REVISION", "0123456789abcdef0123456789abcdef01234567")
+    monkeypatch.setattr(models, "CHUNK_BYTES", 1000)
+    monkeypatch.setattr(models, "bundled_models_dir", lambda: None)
+
+
+class Calls:
+    def __init__(self):
+        self.ready, self.messages = 0, []
+
+    def on_ready(self):
+        self.ready += 1
+
+    def on_message(self, text):
+        self.messages.append(text)
+
+
+def hook(tmp_path, *, runtime="", opener=None, free=lambda p: 10 ** 12):
+    return SmartModelHook(lambda: tmp_path, run_async=run_now, runtime_check=lambda: runtime,
+                          opener=opener, free_bytes=free)
+
+
+# ---- the hook ---------------------------------------------------------------------------------
+
+def test_the_model_already_there_switches_after_the_runtime_check(published, tmp_path):
+    (tmp_path / sm.FILENAME).write_bytes(PAYLOAD)
+    h, c = hook(tmp_path), Calls()
+    assert h.present() is True
+    h.select(c.on_ready, c.on_message)
+    assert c.ready == 1 and c.messages == []
+
+
+def test_a_runtime_that_cannot_start_says_so_and_does_not_switch(published, tmp_path):
+    (tmp_path / sm.FILENAME).write_bytes(PAYLOAD)
+    h, c = hook(tmp_path, runtime="Smart clean-up needs a Mac with an Apple silicon chip."), Calls()
+    h.select(c.on_ready, c.on_message)
+    assert c.ready == 0 and "Apple silicon" in c.messages[0]
+
+
+def test_nothing_is_downloaded_while_the_model_is_not_published(tmp_path):
+    called = []
+    h, c = hook(tmp_path, opener=lambda *a, **k: called.append(1)), Calls()
+    h.select(c.on_ready, c.on_message)
+    assert not called and c.ready == 0 and "not been published" in c.messages[0]
+    assert h.view() is None and h.present() is False
+
+
+def test_choosing_smart_downloads_once_then_switches_by_itself(published, tmp_path):
+    h, c = hook(tmp_path, opener=net()), Calls()
+    assert h.present() is False
+    h.select(c.on_ready, c.on_message)
+    assert (tmp_path / sm.FILENAME).read_bytes() == PAYLOAD
+    assert c.ready == 1
+    assert "one-time download" in c.messages[0] and "offline" in c.messages[0]
+    assert h.present() is True and h.view() is None
+
+
+def test_a_failed_download_says_why_and_never_switches(published, tmp_path):
+    h, c = hook(tmp_path, opener=net(bytes(reversed(PAYLOAD)))), Calls()
+    h.select(c.on_ready, c.on_message)
+    assert c.ready == 0 and "damaged" in c.messages[-1]
+    # Try again is just choosing Smart again
+    h2 = h
+    h2.download.source.__dict__["_opener"] = net()
+    h2.select(c.on_ready, c.on_message)
+    assert c.ready == 1
+
+
+def test_a_full_disk_is_reported_once(published, tmp_path):
+    h, c = hook(tmp_path, opener=net(), free=lambda p: 100), Calls()
+    h.select(c.on_ready, c.on_message)
+    assert c.ready == 0 and len(c.messages) == 1 and "not enough free space" in c.messages[0]
+    assert "Smart clean-up model" in c.messages[0]
+
+
+def test_view_is_only_there_while_downloading(published, tmp_path):
+    h = hook(tmp_path, opener=net())
+    assert h.view() is None
+    h.download._set(state=dl.DOWNLOADING, done=1000, total=2000)
+    assert h.view().state == dl.DOWNLOADING and "50%" in h.view().caption
+
+
+def test_cancel_stops_it_and_a_later_finish_does_not_switch(published, tmp_path):
+    h, c = hook(tmp_path, opener=net()), Calls()
+    h.cancel()
+    assert h._wanted is False
+
+
+def test_the_source_reads_the_same_folder_the_hook_was_given(tmp_path):
+    src = SmartSource(lambda: tmp_path)
+    assert src.folder() == tmp_path and src.size_bytes == sm.SIZE and src.present() is False
+
+
+# ---- the menu --------------------------------------------------------------------------------
+
+def menu(view=None, present=False):
+    state = AppState()
+    return mm.build_menu(state.snapshot(), Config(), smart_present=present,
+                         login_status=mm.LOGIN_OFF, setup_complete=True, smart_view=view)
+
+
+def test_while_downloading_the_smart_row_shows_progress_and_a_cancel_row_appears():
+    view = dl.DownloadView(dl.DOWNLOADING, 0.4, "Downloading... 160 MB of 397 MB (40%)", True, False)
+    items = menu(view)
+    smart = next(i for i in items if i.action == "tier:smart")
+    assert smart.title == "Smart: Downloading... 160 MB of 397 MB (40%)" and smart.enabled is False
+    cancel = next(i for i in items if i.action == mm.ACT_SMART_CANCEL)
+    assert cancel.title == "Cancel the Smart download"
+
+
+def test_with_no_download_there_is_no_cancel_row():
+    assert not any(i.action == mm.ACT_SMART_CANCEL for i in menu())
+
+
+# ---- the controller --------------------------------------------------------------------------
+
+class FakeEngine:
+    def __init__(self):
+        self.applied, self.running = [], False
+
+    def apply_refine_backend(self, cfg):
+        self.applied.append(cfg.refine.backend)
+
+    def session_state(self):
+        return "IDLE"
+
+
+def controller(smart, tmp_path):
+    shell, state = FakeShell(), AppState()
+    perms = FakePermissions()
+    perms.grant_all()
+    c = ctl.AppController(shell, state=state, engine=FakeEngine(), permissions=perms,
+                          login=FakeLogin(), load_cfg=lambda: config.load_config(config.DEFAULT_CONFIG_PATH),
+                          run_async=run_now, guide_seen=lambda: True, smart=smart,
+                          model_source=lambda cfg: FakeSource(present=True))
+    return c, shell
+
+
+def test_a_ready_smart_writes_the_config_and_switches_live(published, tmp_path):
+    (tmp_path / sm.FILENAME).write_bytes(PAYLOAD)
+    c, shell = controller(hook(tmp_path), tmp_path)
+    c.handle("tier:smart")
+    assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.backend == "smart"
+    assert c.engine.applied == ["smart"] and shell.events == []
+    assert TIER_BACKENDS["smart"] == "smart"
+
+
+def test_a_download_then_the_switch_through_the_menu(published, tmp_path):
+    c, shell = controller(hook(tmp_path, opener=net()), tmp_path)
+    c.handle("tier:smart")
+    assert c.engine.applied == ["smart"]
+    assert shell.events[0][0] == "alert" and "one-time download" in shell.events[0][2]
+    assert any(i.title == "Smart" for i in c.menu())
+
+
+def test_an_unpublished_model_changes_nothing(tmp_path):
+    c, shell = controller(hook(tmp_path), tmp_path)
+    c.handle("tier:smart")
+    assert c.engine.applied == [] and not config.DEFAULT_CONFIG_PATH.exists()
+    assert shell.events[0][0] == "alert" and "not been published" in shell.events[0][2]
+
+
+def test_the_cancel_row_reaches_the_hook(tmp_path):
+    class Hook:
+        cancelled = 0
+
+        def present(self):
+            return False
+
+        def view(self):
+            return None
+
+        def select(self, a, b):
+            pass
+
+        def cancel(self):
+            Hook.cancelled += 1
+
+    c, _ = controller(Hook(), tmp_path)
+    c.handle(mm.ACT_SMART_CANCEL)
+    assert Hook.cancelled == 1

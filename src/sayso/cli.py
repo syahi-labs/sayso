@@ -448,9 +448,13 @@ def cmd_run(args) -> int:
                   file=sys.stderr, flush=True)
         warmup_error = getattr(session.refiner, "last_warmup_error", "")
         if warmup_error:
-            server = "the refiner server" if cfg.refine.backend == "openai" else "Ollama"
-            print(f"refiner unreachable ({warmup_error}); pasting raw text until {server} is up",
-                  file=sys.stderr, flush=True)
+            if cfg.refine.backend == "smart":
+                print(f"smart clean-up unavailable ({warmup_error}); using the fallback until it "
+                      f"is", file=sys.stderr, flush=True)
+            else:
+                server = "the refiner server" if cfg.refine.backend == "openai" else "Ollama"
+                print(f"refiner unreachable ({warmup_error}); pasting raw text until {server} "
+                      f"is up", file=sys.stderr, flush=True)
         print(format_ready_line(cfg), flush=True)
         run_hotkey_loop(cfg.hotkey.chord, cfg.hotkey.mode, session)
     except MicStalled as e:
@@ -670,7 +674,8 @@ def cmd_selftest(args) -> int:
 
     `--expect-stub` is what the app build runs: it asserts that the `av` module faster-whisper
     imported is the Sayso stand-in and not real PyAV. `--expect-whispercpp` asserts that pywhispercpp
-    imports and its Metal library is present, and `--expect-bundled-model` that the offline
+    imports and its Metal library is present, `--expect-llama` that llama-cpp-python imports with
+    Metal offload (the Smart tier), and `--expect-bundled-model` that the offline
     installer's model is inside the app. No model is ever loaded.
     """
     if args.ui:
@@ -696,7 +701,34 @@ def cmd_selftest(args) -> int:
     should_chunk(len(audio) / WHISPER_SR, True, "hi", "cpu")
     print("selftest ok: faster-whisper imports, av stand-in" if args.expect_stub
           else "selftest ok: faster-whisper imports")
-    return _selftest_whispercpp(args)
+    code = _selftest_whispercpp(args)
+    return code or _selftest_llama(args)
+
+
+def _selftest_llama(args) -> int:
+    """The Smart tier's half of the selftest: llama-cpp-python and its libraries import inside the
+    frozen app, and GPU offload (Metal) is built in. No model is loaded and nothing is generated.
+    The import is real only with `--expect-llama` (the first one on a Mac can spend many seconds
+    preparing Metal's shaders); without it the line only says whether the package is installed."""
+    from .refine import smart
+
+    if not args.expect_llama:
+        import importlib.util
+
+        found = importlib.util.find_spec("llama_cpp") is not None
+        print(f"selftest llama.cpp: llama-cpp-python {'installed' if found else 'not installed'} "
+              f"(not imported; use --expect-llama to import it)")
+        return 0
+    problem = smart.runtime_problem()
+    if problem:
+        print(f"selftest llama.cpp: llama-cpp-python did not import ({problem})")
+    else:
+        print(f"selftest llama.cpp: llama-cpp-python {smart.llama_version() or '?'} imports, "
+              f"Metal {'present' if smart.metal_available() else 'MISSING'}")
+    if problem or not smart.metal_available():
+        print("selftest FAILED: llama.cpp is not usable in this build", file=sys.stderr)
+        return 1
+    return 0
 
 
 def _selftest_whispercpp(args) -> int:
@@ -813,6 +845,7 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--expect-stub", action="store_true")
     st.add_argument("--expect-whispercpp", action="store_true")
     st.add_argument("--expect-bundled-model", action="store_true")
+    st.add_argument("--expect-llama", action="store_true")
     st.add_argument("--ui", action="store_true")
     st.set_defaults(fn=cmd_selftest)
     v = sub.add_parser("vocab", help="show the custom vocabulary and the effective prompt")

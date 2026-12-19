@@ -66,6 +66,10 @@ The speech model is downloaded from Hugging Face the first time you need it. Onl
 
 With whisper.cpp (the default on Apple Silicon, or `stt.backend = "whispercpp"`) the model is a single ggml file from the official whisper.cpp repository on Hugging Face (`ggerganov/whisper.cpp`), fetched with a plain request that carries no user data and checked against a pinned SHA256 before it is used. It is kept in `~/Library/Application Support/Sayso/models` (or `stt.whispercpp_models_dir`, or `SAYSO_MODELS_DIR`) beside a small `whispercpp-last-load.json` that records only the model name and whether the GPU was in use. `sayso doctor` reads that file. `Sayso-offline.dmg` carries this model inside the app, so nothing is downloaded at all.
 
+### Smart clean-up (optional)
+
+If you choose Smart (`refine.backend = "smart"`), Sayso downloads one model file, about 397 MB, the first time: a plain request to `huggingface.co/syahi-labs/sayso-smart-qwen3-0.6b` at a pinned commit, with no audio, no text and no user data, checked against a pinned SHA256 before it is used. It is kept in the same folder as the speech models. After that the clean-up runs on your Mac and your text goes nowhere. Choosing Smart again is not a download if the file is there.
+
 ### Clean-up with Ollama (optional)
 
 If you set `refine.backend = "ollama"`, the raw transcript is sent to the Ollama server at `refine.host`. The default is `http://127.0.0.1:11434`, which is your own Mac. If you point it at another machine, your text goes to that machine.

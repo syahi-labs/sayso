@@ -23,7 +23,7 @@ jobs:
           # No cache on tag builds: a release is built from a clean environment.
           enable-cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - name: Sync
-        run: uv sync --locked --python 3.11 --group build --extra whispercpp
+        run: uv sync --locked --python 3.11 --group build --extra whispercpp --extra smart
       - name: Cache the speech model
         # Not on tag builds: a release fetches the model fresh, like it syncs without a cache.
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -42,15 +42,15 @@ jobs:
         run: ./packaging/build_dmg.sh
       - name: Bundle check
         run: |
-          uv run python packaging/check_bundle.py dist/Sayso.app --require-whispercpp
-          uv run python packaging/check_bundle.py dist/offline/Sayso.app --require-whispercpp
+          uv run python packaging/check_bundle.py dist/Sayso.app --require-whispercpp --require-llama
+          uv run python packaging/check_bundle.py dist/offline/Sayso.app --require-whispercpp --require-llama
       - name: Smoke test the bundled binary
         run: |
           BIN="$PWD/dist/Sayso.app/Contents/MacOS/Sayso"
           export HOME="$(mktemp -d)"
           "$BIN" --help
           # Imports faster-whisper inside the frozen app and checks that `av` is our stub.
-          "$BIN" selftest --expect-stub --expect-whispercpp
+          "$BIN" selftest --expect-stub --expect-whispercpp --expect-llama
           # Builds the menu bar app's menu, icons and windows without showing them or asking
           # for any permission, and proves the PyObjC frameworks are inside the bundle.
           # The output must say "selftest ui ok": a skip (no window server) would not prove the
@@ -73,7 +73,7 @@ jobs:
           BIN="$PWD/dist/offline/Sayso.app/Contents/MacOS/Sayso"
           export HOME="$(mktemp -d)"
           # The model must be found inside the app, before any download. No model is loaded.
-          "$BIN" selftest --expect-stub --expect-whispercpp --expect-bundled-model
+          "$BIN" selftest --expect-stub --expect-whispercpp --expect-llama --expect-bundled-model
           set +e
           "$BIN" doctor > doctor-offline.txt 2>&1
           code=$?

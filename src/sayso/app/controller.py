@@ -17,7 +17,7 @@ from .download import ModelDownload, source_for
 from .engine import Engine, prepare_config
 from .guide import Guide
 from .permissions import LoginItem, MacLoginItem, MacPermissions, Permissions
-from .settings import TIER_BACKENDS, TIER_SMART, SmartHook, StubSmartHook
+from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from .state import NEEDS_SETUP, AppState
 
 
@@ -54,10 +54,11 @@ class AppController:
         self.engine = engine or Engine(self.state, load_cfg=load_cfg)
         self.permissions = permissions or MacPermissions()
         self.login = login or MacLoginItem()
-        self.smart = smart or StubSmartHook()
         self._run_async = run_async or (lambda fn: threading.Thread(
             target=fn, name="sayso-worker", daemon=True).start())
         self._guide_seen, self._mark_guide_seen = guide_seen, mark_guide_seen
+        self.cfg: Config = Config()   # replaced just below; the Smart hook reads the folder from it
+        self.smart = smart or self._default_smart()
         self._check_runner, self._mic_tester = check_runner, mic_tester
         self._model_source = model_source
         self.cfg = self._read_cfg()
@@ -75,6 +76,14 @@ class AppController:
 
         self.state.set_hotkey_words(describe_chord(cfg.hotkey.chord))
         return cfg
+
+    def _default_smart(self) -> SmartHook:
+        from ..stt.models import models_dir
+        from .smart import SmartModelHook
+
+        # The folder follows the setting, so Smart's file sits beside the speech model.
+        return SmartModelHook(lambda: models_dir(self.cfg.stt.whispercpp_models_dir),
+                              run_async=self._run_async)
 
     def _make_guide(self) -> Guide:
         from ..hotkey import describe_chord
@@ -114,7 +123,8 @@ class AppController:
         self.guide.refresh()
         return mm.build_menu(self.state.snapshot(), self.cfg, smart_present=self.smart.present(),
                              login_status=self.login.status(),
-                             setup_complete=self.guide.setup_complete())
+                             setup_complete=self.guide.setup_complete(),
+                             smart_view=self.smart.view())
 
     def handle(self, action: str) -> None:
         try:
@@ -125,6 +135,8 @@ class AppController:
     def _handle(self, action: str) -> None:
         if action.startswith(mm.ACT_TIER):
             self._choose_tier(action[len(mm.ACT_TIER):])
+        elif action == mm.ACT_SMART_CANCEL:
+            self.smart.cancel()
         elif action == mm.ACT_LOGIN:
             self._toggle_login()
         elif action == mm.ACT_CHECK_SETUP:
@@ -176,9 +188,15 @@ class AppController:
 
     def _choose_tier(self, tier: str) -> None:
         if tier == TIER_SMART:
-            # The hook decides what happens: today it only says Smart is not available yet.
-            self.shell.alert("Smart clean-up", self.smart.select())
+            # The hook downloads the model if it is missing, checks that llama.cpp runs, and calls
+            # back (from any thread) when Smart may be switched on.
+            self.smart.select(lambda: self.shell.on_main(self._smart_ready),
+                              lambda text: self.shell.on_main(
+                                  lambda: self.shell.alert("Smart clean-up", text)))
             return
+        self._apply_tier(tier)
+
+    def _apply_tier(self, tier: str) -> None:
         backend = TIER_BACKENDS.get(tier)
         if backend is None:
             return
@@ -201,6 +219,13 @@ class AppController:
                 what = ("Power clean-up uses Ollama on this Mac. If Ollama is not running, "
                         "Sayso cleans up with Basic instead.")
             self.shell.alert("Power clean-up", what)
+
+    def _smart_ready(self) -> None:
+        """The Smart model is on disk and llama.cpp runs: switch to it."""
+        try:
+            self._apply_tier(TIER_SMART)
+        except Exception as exc:  # noqa: BLE001 - called from a callback, not from handle()
+            self.shell.alert("Smart clean-up", errors.friendly_error(exc).help)
 
     # ---- start at login ----------------------------------------------------------------------
 

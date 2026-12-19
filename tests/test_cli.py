@@ -1547,3 +1547,27 @@ def test_run_says_when_whispercpp_is_not_on_the_gpu(monkeypatch, tmp_path, capsy
                      "--set", f"history.path={tmp_path / 'h.jsonl'}"])
     assert code == 0
     assert "Metal did not initialise" in capsys.readouterr().err
+
+
+def test_selftest_does_not_import_llama_unless_asked(capsys, monkeypatch):
+    from sayso.cli import main
+    from sayso.refine import smart
+
+    monkeypatch.setattr(smart, "runtime_problem", lambda: pytest.fail("must not import llama"))
+    assert main(["selftest"]) == 0
+    assert "selftest llama.cpp: llama-cpp-python" in capsys.readouterr().out
+
+
+def test_selftest_expect_llama_needs_the_library_and_metal(capsys, monkeypatch):
+    from sayso.cli import main
+    from sayso.refine import smart
+
+    monkeypatch.setattr(smart, "runtime_problem", lambda: "ImportError")
+    assert main(["selftest", "--expect-llama"]) == 1
+    monkeypatch.setattr(smart, "runtime_problem", lambda: "")
+    monkeypatch.setattr(smart, "metal_available", lambda: False)
+    assert main(["selftest", "--expect-llama"]) == 1
+    monkeypatch.setattr(smart, "metal_available", lambda: True)
+    monkeypatch.setattr(smart, "llama_version", lambda: "9.9.9")
+    assert main(["selftest", "--expect-llama"]) == 0
+    assert "llama-cpp-python 9.9.9 imports, Metal present" in capsys.readouterr().out

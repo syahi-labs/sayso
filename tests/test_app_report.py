@@ -111,3 +111,12 @@ def test_test_microphone_uses_the_probe_and_catches_its_failures():
         raise RuntimeError("x")
 
     assert "could not use the microphone" in report.test_microphone(boom)
+
+
+def test_smart_lines_show_only_when_smart_is_chosen():
+    smart_cfg = dataclasses.replace(Config(), refine=dataclasses.replace(Config().refine, backend="smart"))
+    checks = [doctor.Check("smart_model", False, "x"), doctor.Check("smart_runtime", True, "llama ok")]
+    assert report.format_report(checks, Config()) == []
+    lines = report.format_report(checks, smart_cfg)
+    assert [l.label for l in lines] == ["Smart clean-up model", "Smart clean-up engine"]
+    assert "Choose Smart" in lines[0].text

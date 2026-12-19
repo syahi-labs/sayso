@@ -28,10 +28,22 @@ dependencies = [
 [project.optional-dependencies]
 # whisper.cpp on the Mac GPU (Metal). Optional: its macOS wheel is Apple Silicon only.
 whispercpp = ["pywhispercpp>=1.5.1,<2"]
+# The Smart clean-up tier: llama.cpp (MIT) with Metal, Apple Silicon only. PyPI carries only the
+# source archive (it needs cmake and a compiler), so the prebuilt Metal wheel comes from the
+# project's own wheel index (see [tool.uv.index] below). uv.lock pins its SHA256.
+smart = ["llama-cpp-python==0.3.38; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 
 [project.urls]
 Homepage = "https://syahi.sh"
 Repository = "https://github.com/syahi-labs/sayso"
+
+[[tool.uv.index]]
+name = "llama-cpp-metal"
+url = "https://abetlen.github.io/llama-cpp-python/whl/metal"
+explicit = true
+
+[tool.uv.sources]
+llama-cpp-python = { index = "llama-cpp-metal" }
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-timeout>=2.3"]

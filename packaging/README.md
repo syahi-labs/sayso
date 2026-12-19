@@ -47,6 +47,14 @@ The pywhispercpp wheel puts its compiled module and `libwhisper`, `libggml`, `li
 
 `check_bundle.py` also checks that every `@rpath`, `@loader_path` and `@executable_path` link of every Mach-O resolves to a file inside the bundle (through that file's `LC_RPATH`s and the executable's), and that any other link is in `/usr/lib` or `/System/Library`. It allows those names (and only those: a lookalike such as `libggml-cuda` fails) and `--require-whispercpp` fails the build if any of them is missing. `Sayso selftest --expect-whispercpp` imports pywhispercpp inside the frozen app and reports whether the Metal library is there. It loads no model and starts no GPU work.
 
+## llama.cpp is in the app (Smart clean-up)
+
+The Smart clean-up tier runs a 0.6B model with llama-cpp-python. PyPI carries only its source archive (it needs cmake and a compiler), so the build installs the prebuilt Apple Silicon Metal wheel from the project's own wheel index (`[[tool.uv.index]]` in `pyproject.toml`, extra `smart`); `uv.lock` pins the wheel's SHA256, so the build is the same every time and nothing is fetched when the app runs. To build it yourself instead: `CMAKE_ARGS="-DGGML_METAL=on" uv pip install llama-cpp-python==0.3.38 --no-binary llama-cpp-python`.
+
+The wheel carries its own ggml in `llama_cpp/lib`, a different version from the one inside pywhispercpp (file names `libggml*.1.dylib` against `libggml*.0.13.1.dylib`), so the two do not share a file. Both load in one process: the probe for this change loaded whisper.cpp and llama.cpp in either order, ran a transcription of a short tone and a generation, and neither disturbed the other. `sayso.spec` ships the libraries into `llama_cpp/lib` (the plain and `.1` names; the wheel's third copy, `.1.0.0`, is left out), which is where the Python wrapper looks.
+
+`check_bundle.py --require-llama` allows `libllama`, `libmtmd` and the ggml names, requires libllama and the ggml CPU, base and Metal libraries inside a `llama_cpp` folder, and, for every Mach-O in the app, requires each `@rpath`, `@loader_path` and `@executable_path` link to resolve to a file inside the bundle (system libraries under `/usr/lib` and `/System` are fine; a Homebrew path fails). `Sayso selftest --expect-llama` imports llama-cpp-python in the frozen app and confirms GPU offload (Metal) is built in. It loads no model and generates nothing. The model file itself is not in the app: it is downloaded on first use, or put in `Contents/Resources/models` by a later offline installer (the app looks there first).
+
 ## Two installers
 
 `build_dmg.sh` always makes `dist/Sayso.dmg` (about 65 MB). The app inside downloads the speech model once on first run, from the official whisper.cpp repository at a pinned commit, and checks it against a pinned SHA256 before using it.

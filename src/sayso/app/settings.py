@@ -1,5 +1,5 @@
 """Where the app keeps things, the one setting it can change (the clean-up tier), and the Smart
-tier hook.
+tier hook (the real one is in `smart.py`).
 
 Writing config.toml is done line by line, not by loading and dumping the file, so the comments and
 the order a person wrote stay exactly as they were."""
@@ -10,16 +10,16 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Callable, Protocol
 
 from .. import config as config_module
 
 TIER_BASIC, TIER_SMART, TIER_POWER = "basic", "smart", "power"
 TIERS = (TIER_BASIC, TIER_SMART, TIER_POWER)
 TIER_LABELS = {TIER_BASIC: "Basic", TIER_SMART: "Smart", TIER_POWER: "Power"}
-# tier -> the value of refine.backend the menu writes. Smart has no backend yet: another change
-# adds it. Power stands for two backends (see POWER_BACKENDS); the menu writes "ollama".
-TIER_BACKENDS = {TIER_BASIC: "basic", TIER_POWER: "ollama"}
+# tier -> the value of refine.backend the menu writes. Power stands for two backends (see
+# POWER_BACKENDS); the menu writes "ollama".
+TIER_BACKENDS = {TIER_BASIC: "basic", TIER_SMART: "smart", TIER_POWER: "ollama"}
 # Every refine.backend value that is the Power tier: Ollama, or any OpenAI-compatible server.
 POWER_BACKENDS = ("ollama", "openai")
 SMART_DOWNLOAD_LABEL = "Download (about 400 MB)"
@@ -110,20 +110,32 @@ def set_config_value(path: Path, section: str, key: str, value: str) -> None:
 
 
 class SmartHook(Protocol):
-    """The Smart clean-up tier. A later change supplies the real one; this build has a stub."""
+    """The Smart clean-up tier: its model, its download and the checks before it is switched on.
+    The real one is `app.smart.SmartModelHook`; `StubSmartHook` says Smart is not there."""
 
     def present(self) -> bool: ...
-    def select(self) -> str:
-        """Called when the user chooses Smart. Returns a sentence for the status line."""
+    def view(self):
+        """A `download.DownloadView` while the model is downloading, else None."""
         ...
+    def select(self, on_ready: Callable[[], None], on_message: Callable[[str], None]) -> None:
+        """Called when the user chooses Smart. Calls `on_ready` (any thread) when Smart may be
+        switched on, and `on_message` with a sentence to show the user."""
+        ...
+    def cancel(self) -> None: ...
 
 
 class StubSmartHook:
     def present(self) -> bool:
         return False
 
-    def select(self) -> str:
-        return "Smart clean-up is not available in this version yet."
+    def view(self):
+        return None
+
+    def select(self, on_ready: Callable[[], None], on_message: Callable[[str], None]) -> None:
+        on_message("Smart clean-up is not available in this version yet.")
+
+    def cancel(self) -> None:
+        pass
 
 
 @dataclass(frozen=True)

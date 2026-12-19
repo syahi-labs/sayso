@@ -1,6 +1,6 @@
 """Build-time check: fail if PyAV or FFmpeg codecs ended up in Sayso.app.
 
-Usage: python packaging/check_bundle.py dist/Sayso.app [--require-whispercpp]
+Usage: python packaging/check_bundle.py dist/Sayso.app [--require-whispercpp] [--require-llama]
 
 It is an allowlist, not a blocklist, so a renamed library cannot slip through:
   - every .dylib in the bundle (hidden `.dylibs` or PyInstaller's `__dot__dylibs` folders
@@ -13,6 +13,8 @@ It is an allowlist, not a blocklist, so a renamed library cannot slip through:
     /usr/lib or /System/Library; a dylib's own install-name ID is not a link;
   - with --require-whispercpp, libwhisper, the ggml CPU, base and Metal libraries and the
     compiled pywhispercpp module must all be there;
+  - with --require-llama, llama.cpp (the Smart clean-up tier, from llama-cpp-python) must be there:
+    libllama and its own ggml CPU, base and Metal libraries inside a `llama_cpp` folder;
   - no real PyAV files (av.libs, av-*.dist-info, compiled av modules, an `av` folder that is
     not our stub), and exactly one stub `av` package.
 """
@@ -31,10 +33,16 @@ ALLOWED_DYLIB = re.compile(
     r"|sqlite3|ssl|tinfow|z"
     # whisper.cpp and ggml (MIT), from the pywhispercpp wheel: the CPU, BLAS (Accelerate) and Metal
     # backends. None of them links a codec library, which the link and byte scans below confirm.
-    r"|whisper|ggml(?:-base|-blas|-cpu|-metal)?)(?:\.[\d.]+)?(?:\.dylib)$"
+    r"|whisper|ggml(?:-base|-blas|-cpu|-metal)?"
+    # llama.cpp (MIT), from the llama-cpp-python wheel: the Smart clean-up tier. Its own ggml copy
+    # sits in llama_cpp/lib and has other version numbers than whisper.cpp's, so the two never
+    # share a file name. libmtmd (multimodal) is loaded by the Python wrapper at import.
+    r"|llama|mtmd)(?:\.[\d.]+)?(?:\.dylib)$"
 )
 # What a bundle that ships whisper.cpp must contain (`--require-whispercpp`), by file name stem.
 REQUIRED_WHISPERCPP = ("libwhisper", "libggml-metal", "libggml-cpu", "libggml-base", "_pywhispercpp")
+# What a bundle that ships llama.cpp must contain (`--require-llama`), inside a llama_cpp folder.
+REQUIRED_LLAMA = ("libllama", "libggml-metal", "libggml-cpu", "libggml-base")
 BAD_LINK = re.compile(
     r"(libav\w*|libsw(?:scale|resample)|libpostproc|libx26[45]|libvpx|libSvtAv1\w*|libopus"
     r"|libmp3lame|libdav1d|libopencore\w*|libwebp\w*|libsharpyuv)", re.IGNORECASE)
@@ -127,7 +135,7 @@ def unresolved_links(app: Path, path: Path, links: list[str], rpaths: list[str],
 
 
 def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
-             require_whispercpp: bool = False,
+             require_whispercpp: bool = False, require_llama: bool = False,
              rpaths_of: Callable[[Path], list[str]] = otool_rpaths) -> list[str]:
     found: list[str] = []
     if not app.is_dir():
@@ -184,15 +192,22 @@ def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
         for stem in REQUIRED_WHISPERCPP:
             if not any(n.startswith(stem) for n in names):
                 found.append(f"whisper.cpp is missing from the bundle: no {stem}* file")
+    if require_llama:
+        inside = [p.name for p in app.rglob("*") if not p.is_dir() and "llama_cpp" in p.parts]
+        for stem in REQUIRED_LLAMA:
+            if not any(n.startswith(stem) for n in inside):
+                found.append(f"llama.cpp is missing from the bundle: no llama_cpp/**/{stem}* file")
     return found
 
 
 def main(argv: list[str]) -> int:
-    args = [a for a in argv[1:] if a != "--require-whispercpp"]
+    flags = ("--require-whispercpp", "--require-llama")
+    args = [a for a in argv[1:] if a not in flags]
     if len(args) != 1:
         print(__doc__)
         return 2
-    bad = problems(Path(args[0]), require_whispercpp="--require-whispercpp" in argv[1:])
+    bad = problems(Path(args[0]), require_whispercpp="--require-whispercpp" in argv[1:],
+                   require_llama="--require-llama" in argv[1:])
     if bad:
         print("bundle check FAILED:")
         for line in bad:

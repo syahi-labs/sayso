@@ -270,3 +270,30 @@ def test_start_warms_the_per_app_styles_only_when_some_are_set():
     engine, _, sessions = make(cfg=with_apps)
     engine.start()
     assert sessions[0].styles.warmed == 1
+
+
+def test_switching_to_smart_loads_its_model_off_the_main_thread_and_frees_the_old_refiner(monkeypatch):
+    started, closed = [], []
+
+    class Old(FakeRefiner):
+        def close(self):
+            closed.append(1)
+
+    class SmartLike:
+        name = "smart"
+        warmed = 0
+
+        def warmup(self, timeout_s=None):
+            SmartLike.warmed += 1
+            return 0.0
+
+    import sayso.factories as factories
+    monkeypatch.setattr(factories, "make_refiner", lambda cfg: SmartLike())
+    engine = eng.Engine(AppState(), load_cfg=Config, run_async=started.append)
+    engine.session = FakeSession(Config())
+    engine.session.refiner = Old()
+    engine.apply_refine_backend(Config())
+    assert closed == [1] and engine.session.refiner.name == "smart"
+    assert len(started) == 1 and SmartLike.warmed == 0     # queued, not run on this thread
+    started[0]()
+    assert SmartLike.warmed == 1
