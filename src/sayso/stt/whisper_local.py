@@ -19,9 +19,9 @@ from .chunking import (
     majority_language,
     should_chunk,
 )
-from .guards import (NO_SPEECH_PROB_SILENT, all_devanagari, collapse_repeat, drop_edge_stock_phrases,
+from .guards import (all_devanagari, collapse_repeat, drop_edge_stock_phrases,
                      drop_foreign_script, has_latin, is_silence_hallucination,
-                     latin_only_prompt, retry_echoes_prompt, voiced_seconds)
+                     latin_only_prompt, model_doubts, retry_echoes_prompt)
 
 HF_HUB_DIR = Path("~/.cache/huggingface/hub")
 CHUNK_LANGUAGE_MODES = ("auto", "configured")
@@ -130,12 +130,12 @@ class WhisperLocalTranscriber:
     # calibrated on (faster-whisper's). Another backend sets False; see RemoteTranscriber.
     logprob_calibrated = True
     # The model's own doubt, required before the whole-clip stock-phrase guard blanks a clip. One
-    # rule for every local backend: a clip with practically no voice is blanked without doubt (see
-    # WHOLE_CLIP_NIL_VOICED_S); otherwise the guard blanks only when the model agrees, that is its
-    # mean no_speech_prob is at or over NO_SPEECH_PROB_SILENT or the transcript's mean avg_logprob
-    # is under this limit. whisper.cpp has no no_speech_prob, so there only the logprob counts.
+    # rule for every local backend (`guards.model_doubts`): a clip with no voice run (3
+    # consecutive voiced 30 ms frames) is blanked without doubt; otherwise the guard blanks only
+    # when the model agrees, that is its mean no_speech_prob is at or over NO_SPEECH_PROB_SILENT
+    # or its mean avg_logprob is under this limit. whisper.cpp has no no_speech_prob, so there
+    # only the logprob counts.
     whole_clip_doubt_logprob: float = -1.1
-    WHOLE_CLIP_NIL_VOICED_S = 0.06
 
     def __init__(
         self,
@@ -247,17 +247,11 @@ class WhisperLocalTranscriber:
 
     def _model_doubts(self, mean_logprob: float | None, audio16: np.ndarray,
                       mean_no_speech: float | None = None) -> bool:
-        """False only when the clip has some voice in it and the model was sure of its text: no
-        no_speech_prob at the silent limit and a mean logprob at or over the doubt limit. Effectively
-        no voice (under WHOLE_CLIP_NIL_VOICED_S) or no logprob at all counts as doubt, so true
-        silence stays blanked."""
-        if mean_logprob is None:
-            return True
-        if voiced_seconds(audio16) < self.WHOLE_CLIP_NIL_VOICED_S:
-            return True
-        if mean_no_speech is not None and mean_no_speech >= NO_SPEECH_PROB_SILENT:
-            return True
-        return mean_logprob < self.whole_clip_doubt_logprob
+        """True when the stock phrase should be blanked: the clip has no voice run, there is no
+        logprob, the mean no_speech_prob is at or over the silent limit, or the mean logprob is
+        under `whole_clip_doubt_logprob`. It uses the same mean no_speech_prob as
+        `is_silence_hallucination` (one 30 s window, so mean equals max here)."""
+        return model_doubts(audio16, mean_logprob, mean_no_speech, self.whole_clip_doubt_logprob)
 
     def _transcribe_whole(self, audio16: np.ndarray, language: str, prompt: str,
                           vad_filter: bool):

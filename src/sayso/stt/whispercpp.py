@@ -23,8 +23,8 @@ What whisper.cpp does not give us, and what stands in:
   flagged; the faster-whisper backend has the same gap when its no_speech_prob stays low. Pinned
   by `test_known_gap_stock_phrase_over_loud_non_speech_is_kept`.
   The whole-clip guard (a stock phrase as the entire transcript) follows this rule: blanked when
-  the clip has practically no voice (under two 30 ms frames, `WHOLE_CLIP_NIL_VOICED_S`), whatever
-  the model thought; otherwise blanked only when the audio is mostly silent AND the clip-wide
+  the clip has no voice run (fewer than 3 consecutive voiced 30 ms frames, `guards.has_voice`, so
+  a click never counts), whatever the model thought; otherwise blanked only when the audio is mostly silent AND the clip-wide
   mean logprob is under `STOCK_LOW_LOGPROB` (-1.1). The remaining gap: a confident stock phrase
   over very quiet but non-empty audio (some voice, logprob above -1.1) is kept, because real
   short speech looks the same. Pinned by the whole-clip tests in tests/test_whispercpp.py.
@@ -298,11 +298,10 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
     logprob_calibrated = False
     # No no_speech_prob here, so the whole-clip stock-phrase guard's doubt is the logprob alone: the
     # same limit as the segment proxy (faster-whisper shares it and also accepts no_speech_prob),
-    # except on a clip with effectively no voice (see WHOLE_CLIP_NIL_VOICED_S), which is blanked
-    # whatever the model thought. A clip whose
-    # stock phrase was said with logprob -0.69 over 0.12 s of voice is short real speech, not a
-    # hallucination. The doubt check uses the clip-wide mean logprob, while the segment proxy
-    # judges each segment on its own.
+    # except on a clip with no voice run (see `guards.has_voice`), which is blanked whatever the
+    # model thought. A clip whose stock phrase was said with logprob -0.69 over 0.12 s of voice
+    # is short real speech, not a hallucination. The doubt check uses the clip-wide mean logprob,
+    # while the segment proxy judges each segment on its own.
     whole_clip_doubt_logprob = STOCK_LOW_LOGPROB
 
     def __init__(self, model_name: str, initial_prompt: str, beam_size: int, *,

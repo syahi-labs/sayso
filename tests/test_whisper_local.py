@@ -871,7 +871,7 @@ def test_lazy_model_load_is_serialised_so_two_threads_load_one_model():
 
 def test_stock_phrase_on_a_near_silent_clip_is_empty_with_a_reason():
     audio = np.zeros(19 * 16000, dtype=np.float32)
-    audio[:480] = 0.5  # a click (one 30 ms frame), then nothing; two frames would count as voice
+    audio[:960] = 0.5  # a click, then nothing
     tr = make(FakeModel(segs=[seg(" Thanks for watching!", avg_logprob=-0.3, no_speech_prob=0.2)]))
     t = tr.transcribe(audio, 16000, "hi")
     assert t.text == "" and tr.last_reason == "silence_phrase"
@@ -953,15 +953,48 @@ def test_no_speech_prob_limit_is_inclusive_and_logprob_limit_exclusive():
     assert _run([_stock(" Thank you.", -1.1001, 0.0)], audio)[0].text == ""
 
 
-@pytest.mark.parametrize("frames", [0, 1])
 @pytest.mark.parametrize("logprob", [-0.1, -0.63, -1.5])
-def test_true_silence_and_one_voiced_frame_are_blanked_at_any_logprob(frames, logprob):
-    t, tr = _run([_stock(" Thank you.", logprob, 1e-9)], _quiet_voiced(1.5, frames))
+def test_true_silence_is_blanked_at_any_logprob(logprob):
+    t, tr = _run([_stock(" Thank you.", logprob, 1e-9)], _quiet_voiced(1.5, 0))
     assert t.text == "" and tr.last_reason == "silence_phrase"
 
 
-def test_two_voiced_frames_are_enough_to_keep_a_confident_phrase():
-    assert _run([_stock(" Thank you.", -0.63, 1e-9)], _quiet_voiced(1.5, 2))[0].text == "Thank you."
+def _clicks(seconds, at_samples, width):
+    out = np.random.default_rng(1).normal(0, 0.001, int(seconds * 16000)).astype(np.float32)
+    for a in at_samples:
+        out[a:a + width] = 0.5
+    return out
+
+
+@pytest.mark.parametrize("logprob", [-0.1, -0.3, -0.63, -1.5])
+@pytest.mark.parametrize("name, audio", [
+    ("click aligned in one frame", _clicks(1.5, [480], 480)),
+    ("10 ms click straddling a frame boundary", _clicks(1.5, [470], 160)),
+    ("20 sample click straddling a boundary", _clicks(1.5, [470], 20)),
+    ("two frames lit by one click", _clicks(1.5, [480], 960)),
+    ("two separate one-frame clicks", _clicks(1.5, [480, 4800], 480)),
+])
+def test_a_click_is_not_voice_whatever_the_logprob(name, audio, logprob):
+    t, tr = _run([_stock(" Thank you.", logprob, 0.2)], audio)
+    assert t.text == "" and tr.last_reason == "silence_phrase", name
+
+
+def test_a_long_silence_then_a_click_then_a_confident_outro_is_blanked():
+    audio = _clicks(19.0, [470], 160)
+    t, tr = _run([seg(" Thanks for watching!", start=0.0, end=19.0,
+                      avg_logprob=-0.3, no_speech_prob=0.2)], audio, "hi")
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+@pytest.mark.parametrize("start", [0, 240, 470, 480])
+def test_a_continuous_120_ms_burst_is_kept_at_any_alignment(start):
+    audio = _clicks(1.5, [8000 + start], 1920)          # 0.12 s, aligned or not
+    assert _run([_stock(" Thank you.", -0.63, 1e-9)], audio)[0].text == "Thank you."
+
+
+def test_three_voiced_frames_in_a_row_keep_a_confident_phrase_and_two_do_not():
+    assert _run([_stock(" Thank you.", -0.63, 1e-9)], _quiet_voiced(1.5, 3))[0].text == "Thank you."
+    assert _run([_stock(" Thank you.", -0.63, 1e-9)], _quiet_voiced(1.5, 2))[0].text == ""
 
 
 def test_a_missing_logprob_still_blanks():
@@ -982,3 +1015,10 @@ def test_a_hindi_stock_phrase_follows_the_same_rule():
 def test_a_stock_phrase_over_loud_speech_is_kept_even_when_unsure():
     loud = _quiet_voiced(3.0, 60)                      # 1.8 s voiced: not mostly silent
     assert _run([_stock(" Thank you.", -1.5, 0.1, 3.0)], loud)[0].text == "Thank you."
+
+
+def test_a_high_no_speech_prob_blanks_a_stock_phrase_over_a_loud_clip():
+    """Pins the no_speech branch of _model_doubts: loud audio, confident logprob, no_speech 0.9."""
+    loud = _quiet_voiced(3.0, 60)
+    t, tr = _run([_stock(" Thank you.", -0.3, 0.9, 3.0)], loud)
+    assert t.text == "" and tr.last_reason == "silence_phrase"

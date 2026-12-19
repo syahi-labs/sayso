@@ -548,8 +548,8 @@ def test_a_confident_stock_phrase_over_true_silence_is_blanked():
     assert t.text == "" and tr.last_reason == "silence_phrase"
 
 
-@pytest.mark.parametrize("frames,blanked", [(0, True), (1, True), (2, False), (4, False)])
-def test_the_nil_voice_tier_ends_between_one_and_two_voiced_frames(frames, blanked):
+@pytest.mark.parametrize("frames,blanked", [(0, True), (1, True), (2, True), (3, False), (4, False)])
+def test_the_nil_voice_tier_ends_between_two_and_three_voiced_frames(frames, blanked):
     audio = voiced_clip(1.5, frames)
     tr = make(Engine([raw(" Thank you.", 0, 150, p=math.exp(-0.4))]))
     assert (tr.transcribe(audio, SR, "en").text == "") is blanked
