@@ -23,10 +23,9 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from ..textstats import trim_repetition_loops
 from . import smart_model
 from .base import MODES, RefineResult
-from .guards import guard_reply
+from .guards import fallback_result, guard_reply, prepare_input
 from .qmark import fix_question_marks, latin_danda_to_period
 
 SYSTEM_PROMPT = "Clean this dictation. Keep every word."
@@ -187,12 +186,10 @@ class SmartRefiner:
     def refine(self, text: str, mode: str) -> RefineResult:
         if mode not in MODES:
             raise ValueError(f"unknown refine mode: {mode}")
-        trimmed_text, input_notes = trim_repetition_loops(text)
-        input_loop_trimmed = bool(input_notes)
+        trimmed_text, input_loop_trimmed = prepare_input(text)
 
         def fallback(reason: str) -> RefineResult:
-            return RefineResult(text=trimmed_text, used_fallback=True, reason=reason,
-                                backend=self.name, loop_trimmed=input_loop_trimmed)
+            return fallback_result(trimmed_text, reason, self.name, input_loop_trimmed)
 
         if mode != "clean":
             return fallback(REASON_MODE)

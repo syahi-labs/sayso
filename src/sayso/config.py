@@ -174,8 +174,8 @@ class RefineCfg:
     # (passthrough)
     backend: str = "basic"
     # What to paste when the smart, ollama or openai refiner is asked and its answer is rejected
-    # or never comes (a guardrail, a timeout, an error): "basic" runs the Basic rules on the transcript, "raw"
-    # pastes it as it arrived. Not used by the basic and none backends.
+    # or never comes (a guardrail, a timeout, an error): "basic" runs the Basic rules on the
+    # transcript, "raw" pastes it as it arrived. Not used by the basic and none backends.
     # (smart uses `timeout_s` and `strict_word_guard` too, and only does `mode = clean`.)
     fallback: str = "basic"
     # Basic tier only. Extra standalone filler tokens to remove, on top of the built-in list
