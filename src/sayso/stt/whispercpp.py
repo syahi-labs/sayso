@@ -24,10 +24,11 @@ What whisper.cpp does not give us, and what stands in:
   by `test_known_gap_stock_phrase_over_loud_non_speech_is_kept`.
   The whole-clip guard (a stock phrase as the entire transcript) follows this rule: blanked when
   the clip has no voice run (fewer than 3 consecutive voiced 30 ms frames, `guards.has_voice`, so
-  a click never counts), whatever the model thought; otherwise blanked only when the audio is mostly silent AND the clip-wide
-  mean logprob is under `STOCK_LOW_LOGPROB` (-1.1). The remaining gap: a confident stock phrase
-  over very quiet but non-empty audio (some voice, logprob above -1.1) is kept, because real
-  short speech looks the same. Pinned by the whole-clip tests in tests/test_whispercpp.py.
+  a click never counts), whatever the model thought; otherwise blanked only when the audio is
+  mostly silent AND the clip-wide mean logprob is under `STOCK_LOW_LOGPROB` (-1.1). The remaining
+  gap: a confident stock phrase (logprob above -1.1) over any sustained sound of about 90 ms or
+  more (a breath, keyboard, a loud clack) is kept, because real short speech looks the same.
+  Pinned by the whole-clip tests in tests/test_whispercpp.py.
 - `avg_logprob`: the natural log of the binding's per-segment probability, which averages ALL the
   tokens whisper.cpp decoded for the segment, special and timestamp tokens included. That is not
   faster-whisper's quantity (text tokens only), and it usually reads higher, so a number from one
