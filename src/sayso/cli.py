@@ -1,4 +1,4 @@
-"""Entry point: sayso run | once | last | doctor | bench | record-fixture | vocab | init | wipe."""
+"""Entry point: sayso app | run | once | last | doctor | bench | record-fixture | vocab | init | wipe."""
 from __future__ import annotations
 
 import argparse
@@ -172,6 +172,30 @@ RANGED_HOTKEY_FIELDS = (
 def cfg_value(cfg: Config, dotted: str):
     section, _, key = dotted.partition(".")
     return getattr(getattr(cfg, section), key)
+
+
+def config_problem(cfg: Config) -> str | None:
+    """The first thing wrong with a loaded config, as one sentence, or None when it is usable.
+    Shared by `sayso run` and the menu bar app, so both refuse the same typos."""
+    for where, value, allowed in (("hotkey.mode", cfg.hotkey.mode, HOTKEY_MODES),
+                                  ("refine.mode", cfg.refine.mode, REFINE_MODES),
+                                  ("stt.language", cfg.stt.language, STT_LANGUAGES),
+                                  ("stt.chunk_language", cfg.stt.chunk_language, CHUNK_LANGUAGES)):
+        if value not in allowed:
+            return f"{where} is {value!r}, expected one of {', '.join(allowed)}."
+    for where, low, high in RANGED_HOTKEY_FIELDS:
+        value = cfg_value(cfg, where)
+        if not low <= value <= high:
+            return f"{where} is {value}, expected {low} to {high}."
+    window, threshold = cfg.hotkey.combo_window_ms, cfg.hotkey.hold_threshold_ms
+    if window and window >= threshold:
+        return (f"hotkey.combo_window_ms is {window}, expected 0 or under "
+                f"hotkey.hold_threshold_ms ({threshold}), or a short hold ends before its start "
+                f"cue.")
+    problem = chord_problem(cfg.hotkey.chord, cfg.hotkey.mode)
+    if problem:
+        return f"{problem}."
+    return None
 
 
 def format_ready_line(cfg: Config, version: str = __version__) -> str:
@@ -355,28 +379,9 @@ def cmd_run(args) -> int:
         return 2
     # Checked before the warm-up: a typo must not cost a model load, and refine.mode used to
     # surface only as one raised ValueError per dictation.
-    for where, value, allowed in (("hotkey.mode", cfg.hotkey.mode, HOTKEY_MODES),
-                                  ("refine.mode", cfg.refine.mode, REFINE_MODES),
-                                  ("stt.language", cfg.stt.language, STT_LANGUAGES),
-                                  ("stt.chunk_language", cfg.stt.chunk_language, CHUNK_LANGUAGES)):
-        if value not in allowed:
-            print(f"bad config: {where} is {value!r}, expected one of {', '.join(allowed)}.",
-                  file=sys.stderr)
-            return 2
-    for where, low, high in RANGED_HOTKEY_FIELDS:
-        value = cfg_value(cfg, where)
-        if not low <= value <= high:
-            print(f"bad config: {where} is {value}, expected {low} to {high}.", file=sys.stderr)
-            return 2
-    window, threshold = cfg.hotkey.combo_window_ms, cfg.hotkey.hold_threshold_ms
-    if window and window >= threshold:
-        print(f"bad config: hotkey.combo_window_ms is {window}, expected 0 or under "
-              f"hotkey.hold_threshold_ms ({threshold}), or a short hold ends before its start "
-              f"cue.", file=sys.stderr)
-        return 2
-    problem = chord_problem(cfg.hotkey.chord, cfg.hotkey.mode)
+    problem = config_problem(cfg)
     if problem:
-        print(f"bad config: {problem}.", file=sys.stderr)
+        print(f"bad config: {problem}", file=sys.stderr)
         return 2
     if seed_vocabulary(cfg.stt.vocabulary_path):
         print(f"seeded custom vocabulary at {cfg.stt.vocabulary_path}", flush=True)
@@ -623,14 +628,53 @@ def cmd_doctor(args) -> int:
     return 1 if fatal else 0
 
 
+def _selftest_ui() -> int:
+    """`selftest --ui`: build the menu bar app's menu, icons and windows without showing any of
+    them, and read (never request) the permission statuses. No prompt, no microphone, no model."""
+    if sys.platform != "darwin":
+        print("selftest ui skipped: the menu bar app is macOS only")
+        return 0
+    from .app.ui import build_for_selftest, framework_problems, window_server_available
+
+    if not window_server_available():
+        # No windows can be made here, but the bundle can still be proven to hold the frameworks.
+        problems = framework_problems()
+        if problems:
+            print("selftest ui FAILED: " + "; ".join(problems), file=sys.stderr)
+            return 1
+        print("selftest ui skipped (windows): no window server in this session; the PyObjC "
+              "frameworks and symbols are present")
+        return 0
+    problems = build_for_selftest()
+    if problems:
+        print("selftest ui FAILED: " + "; ".join(problems), file=sys.stderr)
+        return 1
+    print("selftest ui ok: menu, icons, guide and report windows built, nothing shown")
+    return 0
+
+
+def cmd_app(args) -> int:
+    """Run the menu bar app from a terminal (what double-clicking Sayso.app does)."""
+    if sys.platform != "darwin":
+        print("the menu bar app needs macOS; use `sayso run` here", file=sys.stderr)
+        return 2
+    from .app.ui import run_app
+
+    return run_app()
+
+
 def cmd_selftest(args) -> int:
     """Hidden build check: the imports a dictation needs, without loading a speech model.
+
+    `--ui` instead builds the menu bar app's objects headless (see `_selftest_ui`).
 
     `--expect-stub` is what the app build runs: it asserts that the `av` module faster-whisper
     imported is the Sayso stand-in and not real PyAV. `--expect-whispercpp` asserts that pywhispercpp
     imports and its Metal library is present, and `--expect-bundled-model` that the offline
     installer's model is inside the app. No model is ever loaded.
     """
+    if args.ui:
+        return _selftest_ui()
     import numpy as np
 
     import faster_whisper  # noqa: F401
@@ -741,6 +785,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--config", help="path to config.toml")
         sp.add_argument("--set", action="append", metavar="key=value", help="override, e.g. refine.backend=none")
 
+    a = sub.add_parser("app", help="run the menu bar app (what double-clicking Sayso.app does)")
+    a.set_defaults(fn=cmd_app)
     r = sub.add_parser("run", help="listen for the hotkey and dictate")
     common(r)
     r.add_argument("--no-history", action="store_true", help="do not write history.jsonl this session")
@@ -767,6 +813,7 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--expect-stub", action="store_true")
     st.add_argument("--expect-whispercpp", action="store_true")
     st.add_argument("--expect-bundled-model", action="store_true")
+    st.add_argument("--ui", action="store_true")
     st.set_defaults(fn=cmd_selftest)
     v = sub.add_parser("vocab", help="show the custom vocabulary and the effective prompt")
     common(v)

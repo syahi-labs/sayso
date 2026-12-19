@@ -14,10 +14,15 @@ dependencies = [
   "pynput>=1.7",
   "ollama>=0.5",
   "psutil>=5.9",
-  # styles.py reads the front window (Quartz) and its app (AppKit); pynput pulls Quartz in
-  # already, but a direct import should be a declared dependency.
-  "pyobjc-framework-Cocoa>=10; sys_platform == 'darwin'",
-  "pyobjc-framework-Quartz>=10; sys_platform == 'darwin'",
+  # The menu bar app (src/sayso/app) and the per-app styles (src/sayso/styles.py). pynput
+  # already pulls in Cocoa, ApplicationServices and Quartz; they are named here because the
+  # app imports them directly. AVFoundation is the microphone permission, ServiceManagement
+  # is Start at login. All MIT, macOS only.
+  "pyobjc-framework-Cocoa>=12.2,<13; sys_platform == 'darwin'",
+  "pyobjc-framework-ApplicationServices>=12.2,<13; sys_platform == 'darwin'",
+  "pyobjc-framework-Quartz>=12.2,<13; sys_platform == 'darwin'",
+  "pyobjc-framework-AVFoundation>=12.2,<13; sys_platform == 'darwin'",
+  "pyobjc-framework-ServiceManagement>=12.2,<13; sys_platform == 'darwin'",
 ]
 
 [project.optional-dependencies]

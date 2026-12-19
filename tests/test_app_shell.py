@@ -1,0 +1,188 @@
+"""How the app is wired into the CLI and the bundle, and that only ui.py touches AppKit.
+Nothing here opens a window: `selftest --ui` and `app` are called with the AppKit module faked."""
+import ast
+import importlib.util
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+from sayso import cli
+
+ROOT = Path(__file__).resolve().parent.parent
+APP_DIR = ROOT / "src" / "sayso" / "app"
+
+
+def load_entry():
+    spec = importlib.util.spec_from_file_location("sayso_entry", ROOT / "packaging" / "entry.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_launching_the_app_with_no_arguments_starts_the_menu_bar_app():
+    entry = load_entry()
+    assert entry.argv_for_cli(["Sayso"]) == ["app"]
+    assert entry.argv_for_cli(["Sayso", "-psn_0_12345"]) == ["app"]
+
+
+def test_any_argument_still_goes_to_the_cli():
+    entry = load_entry()
+    assert entry.argv_for_cli(["Sayso", "doctor"]) == ["doctor"]
+    assert entry.argv_for_cli(["Sayso", "run", "--no-history"]) == ["run", "--no-history"]
+    assert entry.argv_for_cli(["Sayso", "--help"]) == ["--help"]
+
+
+def fake_ui(monkeypatch, **attrs):
+    attrs.setdefault("window_server_available", lambda: True)
+    attrs.setdefault("framework_problems", lambda: [])
+    mod = types.ModuleType("sayso.app.ui")
+    for k, v in attrs.items():
+        setattr(mod, k, v)
+    monkeypatch.setitem(sys.modules, "sayso.app.ui", mod)
+
+
+def test_the_app_subcommand_runs_the_menu_bar_app(monkeypatch):
+    calls = []
+    fake_ui(monkeypatch, run_app=lambda: calls.append("run") or 0)
+    assert cli.main(["app"]) == 0 and calls == ["run"]
+
+
+def test_the_app_subcommand_refuses_off_a_mac(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert cli.main(["app"]) == 2
+    assert "needs macOS" in capsys.readouterr().err
+
+
+def test_selftest_ui_passes_when_the_build_check_finds_nothing(monkeypatch, capsys):
+    fake_ui(monkeypatch, build_for_selftest=lambda: [])
+    assert cli.main(["selftest", "--ui"]) == 0
+    assert "selftest ui ok" in capsys.readouterr().out
+
+
+def test_selftest_ui_skips_cleanly_without_a_window_server(monkeypatch, capsys):
+    fake_ui(monkeypatch, window_server_available=lambda: False, framework_problems=lambda: [],
+            build_for_selftest=lambda: pytest.fail("built windows with no window server"))
+    assert cli.main(["selftest", "--ui"]) == 0
+    out = capsys.readouterr().out
+    assert "skipped (windows)" in out and "selftest ui ok" not in out
+
+
+def test_selftest_ui_without_a_window_server_still_fails_on_a_missing_framework(monkeypatch, capsys):
+    fake_ui(monkeypatch, window_server_available=lambda: False,
+            framework_problems=lambda: ["cannot import AVFoundation (ImportError)"],
+            build_for_selftest=lambda: pytest.fail("built windows with no window server"))
+    assert cli.main(["selftest", "--ui"]) == 1
+    assert "AVFoundation" in capsys.readouterr().err
+
+
+def test_the_ci_step_requires_the_ok_line():
+    text = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    assert 'grep -q "selftest ui ok" ui.txt' in text
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="PyObjC is macOS only")
+def test_the_real_framework_check_finds_nothing_missing():
+    from sayso.app.ui import framework_problems
+    assert framework_problems() == []
+
+
+def test_selftest_ui_names_every_problem_and_fails(monkeypatch, capsys):
+    fake_ui(monkeypatch, build_for_selftest=lambda: ["missing PyObjC symbol AVFoundation.AVCaptureDevice",
+                                                      "the menu came out too short"])
+    assert cli.main(["selftest", "--ui"]) == 1
+    err = capsys.readouterr().err
+    assert "selftest ui FAILED" in err and "AVCaptureDevice" in err and "too short" in err
+
+
+def test_selftest_ui_loads_no_speech_model(monkeypatch):
+    fake_ui(monkeypatch, build_for_selftest=lambda: [])
+    monkeypatch.setattr("sayso.stt.whisper_local.WhisperLocalTranscriber",
+                        lambda *a, **k: pytest.fail("selftest --ui built a transcriber"))
+    assert cli.main(["selftest", "--ui"]) == 0
+
+
+def test_config_problem_is_what_run_prints():
+    cfg = cli.load_config(None, {"hotkey.mode": "toggle", "hotkey.hold_threshold_ms": 40})
+    assert cli.config_problem(cli.load_config(None)) is None
+    assert "hold_threshold_ms is 40, expected 50 to 2000" in cli.config_problem(cfg)
+
+
+def imported_modules(path: Path) -> set[str]:
+    out = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            out |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            out.add(node.module.split(".")[0])
+    return out
+
+
+def test_only_ui_py_imports_appkit_and_it_is_never_imported_by_the_logic():
+    appkit = {"AppKit", "Foundation", "objc", "PyObjCTools"}
+    for path in APP_DIR.glob("*.py"):
+        mods = imported_modules(path)
+        if path.name == "ui.py":
+            assert appkit & mods
+        else:
+            assert not (appkit & mods), f"{path.name} imports AppKit"
+            text = path.read_text(encoding="utf-8")
+            assert "from .ui" not in text and "import ui" not in text, path.name
+
+
+def test_importing_the_logic_does_not_import_a_pyobjc_framework():
+    code = ("import sys; import sayso.app.controller, sayso.app.guide, sayso.app.menu_model, "
+            "sayso.app.permissions, sayso.app.download, sayso.app.engine, sayso.app.report; "
+            "bad = [m for m in ('AppKit', 'objc', 'AVFoundation', 'ServiceManagement') if m in sys.modules]; "
+            "print(bad)")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "[]"
+
+
+def test_ui_creates_nothing_at_import_time_that_shows_or_asks():
+    text = (APP_DIR / "ui.py").read_text(encoding="utf-8")
+    top_level = [n for n in ast.parse(text).body if isinstance(n, ast.Expr)]
+    assert top_level == [] or all(isinstance(n.value, ast.Constant) for n in top_level)
+    for forbidden in ("requestAccessForMediaType", "AXIsProcessTrustedWithOptions",
+                      "CGRequestListenEventAccess", "registerAndReturnError"):
+        assert forbidden not in text
+
+
+def test_the_spec_is_a_menu_bar_app_with_the_usage_strings():
+    spec = (ROOT / "packaging" / "sayso.spec").read_text(encoding="utf-8")
+    assert '"LSUIElement": True' in spec
+    assert "NSMicrophoneUsageDescription" in spec
+    assert "only while you hold" not in spec
+    assert "thrown away, never stored or sent" in spec
+    assert "hear your dictation key" not in spec and "so dictation starts the moment" in spec
+    assert '"NSSupportsAutomaticTermination": False' in spec
+    for framework in ("AppKit", "AVFoundation", "ServiceManagement", "ApplicationServices", "Quartz"):
+        assert f'"{framework}"' in spec
+
+
+def test_the_pyobjc_frameworks_are_declared_dependencies():
+    import tomllib
+    deps = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+    joined = " ".join(deps).lower()
+    for name in ("pyobjc-framework-cocoa", "pyobjc-framework-avfoundation",
+                 "pyobjc-framework-servicemanagement", "pyobjc-framework-applicationservices",
+                 "pyobjc-framework-quartz"):
+        assert name in joined
+    assert all("darwin" in d for d in deps if d.lower().startswith("pyobjc"))
+
+
+def test_third_party_notices_name_the_new_pyobjc_frameworks():
+    text = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8").lower()
+    for name in ("pyobjc-framework-avfoundation", "pyobjc-framework-servicemanagement",
+                 "pyobjc-framework-coreaudio", "pyobjc-framework-coremedia"):
+        assert name in text
+
+
+def test_the_readme_has_the_section_the_guide_links_to():
+    from sayso.app.guide import UNSIGNED_LINK
+    anchor = UNSIGNED_LINK.rsplit("#", 1)[1]
+    headings = [l.lstrip("# ").strip().lower().replace(" ", "-")
+                for l in (ROOT / "README.md").read_text(encoding="utf-8").splitlines() if l.startswith("#")]
+    assert anchor in headings

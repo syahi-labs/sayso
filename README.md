@@ -43,6 +43,20 @@ The first run downloads the speech model from Hugging Face. After that, dictatio
 
 The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-licensed FFmpeg codecs. Sayso never calls PyAV for decoding, and the Sayso app will not include it.
 
+## The menu bar app
+
+On a Mac, open `Sayso.app`. It puts a small microphone in the menu bar and never needs a Terminal. The icon shows what Sayso is doing: an outline when it is ready, solid with sound arcs while it listens, three dots while it writes what you said, and a line through it when something needs you.
+
+The first time, a short guide asks for the three things macOS wants you to allow (Microphone, Accessibility so Sayso can paste, and Input Monitoring so it can hear the dictation key), downloads the speech model if it is not there yet, and lets you try a dictation. Open it again any time from the menu with Setup guide.
+
+The menu lets you pick the clean-up tier (Basic, Smart or Power), shows which speech model is in use, turns Start at login on or off, runs Check setup (it does not touch the microphone unless you press Test microphone), opens the settings folder and quits. When something goes wrong the menu says so in plain words and offers the fix.
+
+From a terminal, `uv run sayso app` starts the same app, and every command below still works as before.
+
+### Permissions after an update
+
+Sayso is not signed with a paid Apple developer certificate yet. macOS ties each permission to the app's signature, and an unsigned app gets a new signature with every build, so after you install an update macOS may treat it as a different app and forget what you allowed. If dictation stops after an update, open System Settings > Privacy & Security, remove Sayso from Microphone, Accessibility and Input Monitoring, add it again, then choose Setup guide from the menu to check each step. The first time you open an unsigned build, see `packaging/README.md` for the "Open Anyway" step.
+
 ## Use it
 
 | Gesture | What happens |

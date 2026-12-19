@@ -1,0 +1,172 @@
+"""The engine: the same dictation the `sayso run` command does, run on background threads for the
+menu bar app. It never touches AppKit. It reports to an `AppState`, and every blocking call (model
+load, microphone open, the hotkey listener) happens on its own thread, never the main one.
+
+`start()` runs: check memory, load the settings, build the session, load the models, open the
+microphone, then block in the hotkey loop until it ends. Any failure becomes a friendly error on
+the state, and `start()` can be called again (the menu's Try again)."""
+from __future__ import annotations
+
+import os
+import threading
+from pathlib import Path
+from typing import Callable
+
+from .. import config as config_module
+from ..config import Config, load_config, seed_config
+from ..vocabulary import seed_vocabulary
+from . import errors
+from ..session import PROCESSING
+from .state import AppState
+
+QUIT_FORCE_EXIT_S = 3.0
+QUIT_GRACE_S = 8.0
+
+
+def prepare_config(config_path: Path | None = None) -> Config:
+    """Load the settings. On a true fresh install (no config, no history, no data folder) write
+    the starter config with the privacy retention defaults, as `sayso run` does. A mistake in the
+    file or in a value raises errors.ConfigError with one sentence."""
+    from ..cli import config_problem
+
+    path = Path(config_path) if config_path else config_module.DEFAULT_CONFIG_PATH
+    try:
+        cfg = load_config(path)
+        if (config_path is None and not os.path.lexists(path) and not os.path.lexists(cfg.history.path)
+                and not os.path.lexists(cfg.history.path.parent)):
+            if seed_config(path):
+                cfg = load_config(path)
+    except ValueError as exc:   # includes TOMLDecodeError
+        raise errors.ConfigError(str(exc)) from None
+    problem = config_problem(cfg)
+    if problem:
+        raise errors.ConfigError(problem)
+    return cfg
+
+
+class Engine:
+    def __init__(self, state: AppState, *,
+                 load_cfg: Callable[[], Config] = prepare_config,
+                 build_session: Callable[..., object] | None = None,
+                 run_hotkey_loop: Callable[..., None] | None = None,
+                 free_ram_gb: Callable[[], float] | None = None,
+                 run_async: Callable[[Callable[[], None]], None] | None = None) -> None:
+        self.state = state
+        self._load_cfg = load_cfg
+        self._build_session = build_session
+        self._run_hotkey_loop = run_hotkey_loop
+        self._free_ram_gb = free_ram_gb
+        self._run_async = run_async or self._thread
+        self._lock = threading.Lock()
+        self._running = False
+        self.session = None
+        self.cfg: Config | None = None
+
+    @staticmethod
+    def _thread(fn: Callable[[], None]) -> None:
+        threading.Thread(target=fn, name="sayso-engine", daemon=True).start()
+
+    @property
+    def running(self) -> bool:
+        with self._lock:
+            return self._running
+
+    def start(self) -> bool:
+        """Start the engine on its own thread. False when it is already running."""
+        with self._lock:
+            if self._running:
+                return False
+            self._running = True
+        self.state.starting()
+        self._run_async(self._run)
+        return True
+
+    def session_state(self) -> str:
+        session = self.session
+        return getattr(session, "state", "IDLE") if session is not None else "IDLE"
+
+    # ---- live changes ------------------------------------------------------------------------
+
+    def apply_refine_backend(self, cfg: Config) -> None:
+        """Switch the clean-up tier on the running session, with no restart."""
+        session = self.session
+        if session is None:
+            return
+        from ..factories import make_refiner
+
+        session.refiner = make_refiner(cfg)
+        session.cfg = cfg
+        self.cfg = cfg
+
+    def stop(self) -> None:
+        """Give the microphone back. Called as the app quits."""
+        from .. import cli
+
+        # Same order as `sayso run` on its way out: arm the hard exit first, because closing a
+        # wedged audio stream can block, then give the mic back, then let a dictation that is
+        # still being written finish (briefly: the user asked to quit). Armed even when there is
+        # no session yet (a model still loading): the process must end either way.
+        session = self.session
+        cli.force_exit_after(QUIT_FORCE_EXIT_S, 0, max_grace_s=QUIT_GRACE_S,
+                             still_working=lambda: getattr(session, "state", None) == PROCESSING)
+        if session is None:
+            return
+        cli.shutdown(session)
+        wait_idle = getattr(session, "wait_idle", None)
+        if wait_idle is not None:
+            wait_idle(QUIT_GRACE_S)
+
+    # ---- the thread --------------------------------------------------------------------------
+
+    def _run(self) -> None:
+        try:
+            self._serve()
+        except BaseException as exc:  # noqa: BLE001 - the thread must end in a message, not a traceback
+            self.state.fail(errors.friendly_error(exc), engine_stopped=True)
+        else:
+            # The hotkey loop returned without raising: the listener ended on its own.
+            if self.state.snapshot().error is None:
+                self.state.stopped()
+        finally:
+            session, self.session = self.session, None
+            # Cleared before the slow part, so Try again never finds a finished run still
+            # marked as running while the old session closes its microphone.
+            with self._lock:
+                self._running = False
+            if session is not None:
+                try:
+                    from ..cli import shutdown
+
+                    shutdown(session)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _serve(self) -> None:
+        from .. import cli
+        from ..hotkey import describe_chord
+
+        cfg = self._load_cfg()
+        self.cfg = cfg
+        self.state.set_hotkey_words(describe_chord(cfg.hotkey.chord))
+        free = (self._free_ram_gb or cli.free_ram_gb)()
+        if free < cfg.safety.min_free_ram_gb:
+            raise MemoryError(f"{free:.1f} GB free, need {cfg.safety.min_free_ram_gb:.1f} GB")
+        seed_vocabulary(cfg.stt.vocabulary_path)
+        build = self._build_session or cli.build_session
+        session = build(cfg, on_record=self.state.observe_record)
+        self.session = session
+        session.transcriber.warmup()
+        session.refiner.warmup()
+        if cfg.refine.apps:   # the first lookup imports AppKit and Quartz: not on the first press
+            session.styles.warmup()
+        try:
+            session.history.prune()
+        except Exception:  # noqa: BLE001 - retention is best effort at start-up
+            pass
+        stop_pruning = cli.start_prune_loop(session.history.prune)
+        try:
+            session.recorder.open()
+            self.state.ready()
+            (self._run_hotkey_loop or cli.run_hotkey_loop)(cfg.hotkey.chord, cfg.hotkey.mode, session)
+        finally:
+            stop_pruning.set()

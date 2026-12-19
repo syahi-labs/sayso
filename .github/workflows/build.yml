@@ -51,6 +51,12 @@ jobs:
           "$BIN" --help
           # Imports faster-whisper inside the frozen app and checks that `av` is our stub.
           "$BIN" selftest --expect-stub --expect-whispercpp
+          # Builds the menu bar app's menu, icons and windows without showing them or asking
+          # for any permission, and proves the PyObjC frameworks are inside the bundle.
+          # The output must say "selftest ui ok": a skip (no window server) would not prove the
+          # windows build, and a macOS runner is expected to have one.
+          "$BIN" selftest --ui | tee ui.txt
+          grep -q "selftest ui ok" ui.txt
           # doctor may report a missing model or permissions on a runner, and exits 1 then.
           # What must not happen is a crash: a traceback, a signal, or an exit code above 1.
           set +e
