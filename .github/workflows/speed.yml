@@ -23,7 +23,7 @@ jobs:
         run: uv sync --python 3.11
       - name: Time the models
         env:
-          MODELS: ${{ inputs.models }}
+          MODELS: ${{ inputs.models || 'medium large-v3-turbo large-v3' }}
         run: |
           # shellcheck disable=SC2086
           uv run python scripts/mac_speed.py --models $MODELS --out speed.md
