@@ -1,0 +1,72 @@
+# PyInstaller spec for Sayso.app. Build with packaging/build_dmg.sh (or see README.md).
+# One-folder, windowed, menu-bar style app (no Dock icon). No PyAV: see stubs/av.
+import tomllib
+from pathlib import Path
+
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
+
+HERE = Path(SPECPATH).resolve()
+ROOT = HERE.parent
+VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+BUNDLE_ID = "sh.syahi.sayso"
+
+# The real PyAV is excluded by name, so neither it nor its FFmpeg dylibs (libx264, libx265,
+# libav*) can be collected. faster-whisper still imports `av` at module level, so a tiny
+# stand-in package is shipped as plain data next to the app code; the frozen app has the
+# bundle folder on sys.path, so `import av` finds it. See stubs/av/__init__.py.
+STUB_AV = HERE / "stubs" / "av" / "__init__.py"
+
+datas, binaries, hiddenimports = [(str(STUB_AV), "av")], [], []
+for pkg in ("faster_whisper", "ctranslate2", "tokenizers", "onnxruntime", "sounddevice", "_sounddevice_data"):
+    try:
+        datas += collect_data_files(pkg)
+        binaries += collect_dynamic_libs(pkg)
+    except Exception:
+        pass
+hiddenimports += collect_submodules("sayso")
+hiddenimports += ["pynput.keyboard._darwin", "pynput.mouse._darwin"]
+
+a = Analysis(
+    [str(HERE / "entry.py")],
+    pathex=[str(ROOT / "src")],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    excludes=["av", "tkinter", "matplotlib", "pytest"],
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="Sayso",
+    console=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+)
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="Sayso")
+app = BUNDLE(
+    coll,
+    name="Sayso.app",
+    icon=None,
+    bundle_identifier=BUNDLE_ID,
+    version=VERSION,
+    info_plist={
+        "CFBundleName": "Sayso",
+        "CFBundleDisplayName": "Sayso",
+        "CFBundleShortVersionString": VERSION,
+        "CFBundleVersion": VERSION,
+        "LSMinimumSystemVersion": "13.0",
+        "LSUIElement": True,
+        "NSHighResolutionCapable": True,
+        "NSMicrophoneUsageDescription": (
+            "Sayso listens to your microphone only while you hold the dictation key, "
+            "so it can turn what you say into text. Audio is processed on this Mac."
+        ),
+    },
+)

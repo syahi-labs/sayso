@@ -1,0 +1,53 @@
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - name: Sync
+        run: uv sync --python 3.11 --group build
+      - name: Build Sayso.app and Sayso.dmg
+        run: ./packaging/build_dmg.sh
+      - name: Bundle check
+        run: uv run python packaging/check_bundle.py dist/Sayso.app
+      - name: Smoke test the bundled binary
+        run: |
+          BIN="$PWD/dist/Sayso.app/Contents/MacOS/Sayso"
+          export HOME="$(mktemp -d)"
+          "$BIN" --help
+          # doctor may report a missing model or permissions on a runner, and exits 1 then.
+          # What must not happen is a crash: a traceback, a signal, or an exit code above 1.
+          set +e
+          "$BIN" doctor > doctor.txt 2>&1
+          code=$?
+          set -e
+          cat doctor.txt
+          if [ "$code" -gt 1 ] || grep -q "Traceback" doctor.txt; then
+            echo "doctor crashed (exit $code)"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Sayso.dmg
+          path: dist/Sayso.dmg
+          if-no-files-found: error
+      - name: Draft release (tags only, never published)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/Sayso.dmg --draft --verify-tag \
+            --title "Sayso $TAG" --notes "Draft. Not published."
