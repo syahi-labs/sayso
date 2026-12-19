@@ -227,12 +227,17 @@ class RemoteTranscriber:
         self._post = post or _default_post
         self._get = get or _default_get
 
-    def transcribe(self, audio: np.ndarray, sample_rate: int, language: str) -> Transcript:
+    # The session passes `mode=` to a transcriber that sets this, so a per-app style reaches the
+    # server; every other transcriber is called without it.
+    supports_mode = True
+
+    def transcribe(self, audio: np.ndarray, sample_rate: int, language: str,
+                   mode: str | None = None) -> Transcript:
         self.last_reason = ""
         self.last_busy_retry = False
         self.last_ready_wait = False
         fields = {"model": self.model, "language": language, "response_format": "verbose_json",
-                  "prompt": self.initial_prompt, "mode": self.mode,
+                  "prompt": self.initial_prompt, "mode": mode or self.mode,
                   "refine": "true" if self.refine else "false"}
         body, content_type = encode_multipart(fields, "file", "dictation.wav",
                                               encode_wav(audio, sample_rate))

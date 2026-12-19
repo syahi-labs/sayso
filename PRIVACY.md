@@ -27,6 +27,10 @@ To save no audio at all, set `keep_audio_days = 0` under `[history]`.
 
 `~/.config/sayso/vocabulary.txt` holds the words you add. Nothing deletes it.
 
+### Per-app styles
+
+If you set a `[refine.apps]` table (see the README), Sayso asks macOS which app is in front when a recording starts and reads its bundle id, for example `com.apple.mail`. This needs no permission. The bundle id is used on your Mac only, to pick a clean-up mode from your table. It is not written to `history.jsonl`, not printed in the terminal line, and not sent anywhere. With no table, the front app is not read at all. What can travel onward is the chosen mode and nothing else about the app. A remote server you configured gets it as the mode word (for example `formal`) in the request described below. An Ollama server gets the transcript with a clean-up prompt written for that mode. `history.jsonl` keeps that mode, as it always has, but not the app.
+
 ### Clipboard
 
 Sayso pastes through the system clipboard. With `inject.restore_clipboard = false` (the default) the text stays on the clipboard. With `true`, your previous clipboard is put back after the paste.
@@ -68,7 +72,7 @@ If you set `refine.backend = "ollama"`, the raw transcript is sent to the Ollama
 
 ### A remote backend (optional)
 
-If you set `stt.backend = "remote"`, your audio goes to the server named in `stt.remote_url`. That is the Syahi API if you were given an invite, or any server you choose. The request carries your audio, the language and mode, and the transcription prompt. The prompt contains your vocabulary words, apart from Latin-only aliases, which stay on your Mac.
+If you set `stt.backend = "remote"`, your audio goes to the server named in `stt.remote_url`. That is the Syahi API if you were given an invite, or any server you choose. The request carries your audio, the language, the clean-up mode, whether clean-up is wanted, the model name, and the transcription prompt. The prompt contains your vocabulary words, apart from Latin-only aliases, which stay on your Mac.
 
 With a remote backend, how long the server keeps your audio and text is that server's choice. Read the privacy policy of whoever runs it before you use it. `refine.backend` and `stt.backend` can point at different machines.
 

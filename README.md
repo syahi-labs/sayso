@@ -91,6 +91,19 @@ Basic treats every mode as `clean`. The `hindi`, `english` and `formal` modes ne
 
 Known limits of Basic: a brand typed in lower case (git, iphone) gets a capital at the start of a sentence, a lone "i" in code or a list is written "I", and a full stop after an abbreviation such as `a.m.` or `prof.` is read as part of it. When the Power tier yields to other GPU work, Basic cleans the text too (unless `refine.fallback = "raw"`).
 
+## Per-app styles
+
+Pick a clean-up mode for each app. When a dictation starts, Sayso notes which app is in front and uses the mode you set for it, else `refine.mode`. In `~/.config/sayso/config.toml`:
+
+    [refine]
+    mode = "clean"
+
+    [refine.apps]
+    "com.apple.mail" = "formal"
+    "com.tinyspeck.slackmacgap" = "clean"
+
+Keys are macOS bundle ids. Values are `clean`, `hindi`, `english` or `formal`. A bad key or value is a config error. The app is read when recording starts, so switching windows before the text lands changes nothing. `sayso styles` lists the table and the app in front now, without recording; `sayso styles --wait 5` waits 5 seconds first so you can switch to the app you want to check. Quote each key, since an unquoted `com.apple.mail = ...` is read as nested tables. `sayso once` always uses `refine.mode`, because no app is involved. Basic treats every mode as `clean`, so styles change the text only with the Power tier (`refine.backend = "ollama"`) or a remote server that cleans up the text. `history.jsonl` records the mode that was used, never the app.
+
 ## Custom vocabulary
 
 `~/.config/sayso/vocabulary.txt` holds one word or phrase per line. These words are added to the speech model's prompt, so it spells them the way you do. Lines starting with `#` are comments.

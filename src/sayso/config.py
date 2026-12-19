@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .stt.models import DEFAULT_MODEL, MODEL_NAMES
+from .styles import validate_app_styles
 
 DEFAULT_CONFIG_PATH = Path("~/.config/sayso/config.toml").expanduser()
 # Read by SttCfg's default_factory on every construction rather than baked into the dataclass,
@@ -176,6 +177,10 @@ class RefineCfg:
     basic_keep: tuple[str, ...] = ()
     model: str = "qwen2.5-coder:7b"
     mode: str = "clean"  # clean | hindi | english | formal
+    # Per-app modes: (bundle id, mode) pairs, written as a `[refine.apps]` table of
+    # "com.apple.mail" = "formal". The mode comes from the app in front when recording starts;
+    # any other app uses `mode` above. See styles.py.
+    apps: tuple[tuple[str, str], ...] = ()
     timeout_s: float = 10.0
     host: str = "http://127.0.0.1:11434"
     keep_alive: str = "10m"  # 7B resident for half an hour is half an hour of swap on a 16 GB Mac
@@ -314,6 +319,9 @@ def _apply(cfg: Config, section_name: str, key: str, value: Any) -> Config:
         raise ValueError(f"{where} must be a whole number of days, got {value!r}")
     if (section_name, key) in POSITIVE_INT_KEYS and isinstance(value, float) and not value.is_integer():
         raise ValueError(f"{where} must be a positive whole number, got {value!r}")
+    if (section_name, key) == ("refine", "apps"):
+        return dataclasses.replace(cfg, refine=dataclasses.replace(
+            section, apps=validate_app_styles(value, where)))
     coerced = _coerce(section, where, key, value)
     if (section_name, key) in CHOICE_KEYS and coerced not in CHOICE_KEYS[(section_name, key)]:
         raise ValueError(f"{where} must be one of {', '.join(CHOICE_KEYS[(section_name, key)])}, "

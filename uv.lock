@@ -892,6 +892,8 @@ dependencies = [
     { name = "ollama" },
     { name = "psutil" },
     { name = "pynput" },
+    { name = "pyobjc-framework-cocoa", marker = "sys_platform == 'darwin'" },
+    { name = "pyobjc-framework-quartz", marker = "sys_platform == 'darwin'" },
     { name = "sounddevice" },
 ]
 
@@ -916,6 +918,8 @@ requires-dist = [
     { name = "ollama", specifier = ">=0.5" },
     { name = "psutil", specifier = ">=5.9" },
     { name = "pynput", specifier = ">=1.7" },
+    { name = "pyobjc-framework-cocoa", marker = "sys_platform == 'darwin'", specifier = ">=10" },
+    { name = "pyobjc-framework-quartz", marker = "sys_platform == 'darwin'", specifier = ">=10" },
     { name = "pywhispercpp", marker = "extra == 'whispercpp'", specifier = ">=1.5.1,<2" },
     { name = "sounddevice", specifier = ">=0.5" },
 ]
