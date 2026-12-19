@@ -456,17 +456,66 @@ def test_short_unsure_stock_phrase_over_voiced_audio_is_kept_even_at_a_very_low_
     assert segs[0].no_speech_prob is None
 
 
-def test_a_short_stock_phrase_over_a_quiet_clip_needs_a_much_lower_logprob():
-    e = Engine([raw(" Thank you.", 0, 150, p=0.42)])         # -0.87: unsure but not enough
-    segs, _ = make(e)._decode(quiet(1.5), language="en", prompt=None, vad_filter=False)
-    assert segs[0].no_speech_prob is None
-    e = Engine([raw(" Thank you.", 0, 150, p=0.2)])          # -1.61: well under the short limit
-    segs, _ = make(e)._decode(quiet(1.5), language="en", prompt=None, vad_filter=False)
-    assert segs[0].no_speech_prob == NO_SPEECH_PROB_SILENT
+def voiced_clip(seconds, voiced_frames):
+    """A quiet clip with `voiced_frames` 30 ms frames of loud tone starting at 0.5 s."""
+    out = quiet(seconds)
+    n = voiced_frames * int(0.03 * SR)
+    out[int(0.5 * SR):int(0.5 * SR) + n] = 0.3
+    return out
 
 
-def test_the_proxy_never_fires_looser_than_the_guards_own_silence_test():
-    assert whispercpp.STOCK_MAX_VOICED_FRACTION <= 0.10
+def flagged(text, logprob, audio, start=0.0, end=None):
+    end = len(audio) / SR if end is None else end
+    seg = whispercpp.Seg(text, start, end, logprob, None)
+    return WhisperCppTranscriber._flag_quiet_stock_phrases([seg], audio)[0].no_speech_prob \
+        == NO_SPEECH_PROB_SILENT
+
+
+def test_a_stock_phrase_over_a_quiet_clip_needs_a_much_lower_logprob():
+    assert not flagged(" Thank you.", -0.87, quiet(1.5))
+    assert flagged(" Thank you.", -1.61, quiet(1.5))
+
+
+@pytest.mark.parametrize("end", [2.99, 3.0, 3.01, 6.0])
+def test_the_limit_does_not_depend_on_how_long_whisper_stretched_the_segment(end):
+    """Whisper stretches a segment over trailing silence: 0.1 s of voice can sit in a 3 s segment.
+    Real speech at -0.6 is kept at every length, and a very unsure one is flagged at every length."""
+    audio = voiced_clip(end, 3)                       # 0.09 s voiced
+    assert not flagged(" Thank you.", -0.6, audio, 0.0, end)
+    assert flagged(" Thank you.", -1.3, audio, 0.0, end)
+
+
+def test_the_limit_itself_is_exclusive_at_minus_1_1():
+    audio = quiet(1.5)
+    assert not flagged(" Thank you.", -1.1, audio)
+    assert flagged(" Thank you.", -1.1001, audio)
+
+
+@pytest.mark.parametrize("frames", [9, 10, 11])
+def test_the_audio_test_is_the_guards_own_at_the_ten_percent_boundary(frames):
+    audio = voiced_clip(3.0, frames)                  # 100 frames: 9, 10 and 11 voiced
+    from sayso.stt.guards import is_mostly_silent
+    assert flagged(" Thank you.", -1.3, audio) == is_mostly_silent(audio)
+    assert flagged(" Thank you.", -1.3, voiced_clip(3.0, 9))
+    assert not flagged(" Thank you.", -1.3, voiced_clip(3.0, 11))
+
+
+def test_a_long_window_with_over_a_second_voiced_is_not_flagged_even_under_ten_percent():
+    """The guard needs the voiced time under 1 s AND the fraction under 10%. 1.5 s voiced in a
+    20 s segment is 7.5%, so a fraction-only test would flag it."""
+    audio = voiced_clip(20.0, 50)
+    from sayso.stt.guards import SILENT_MAX_VOICED_S, voiced_seconds
+    assert voiced_seconds(audio) > SILENT_MAX_VOICED_S and voiced_seconds(audio) / 20.0 < 0.10
+    assert not flagged(" Thank you.", -1.5, audio)
+
+
+def test_a_hindi_stock_phrase_follows_the_same_rule():
+    import unicodedata
+    for word in ("धन्यवाद", "शुक्रिया।"):
+        text = unicodedata.normalize("NFC", " " + word)
+        assert flagged(text, -1.3, quiet(1.5))
+        assert not flagged(text, -0.9, quiet(1.5))
+        assert not flagged(text, -1.3, voiced_clip(1.5, 9))     # 18% voiced: speech
 
 
 def test_known_gap_stock_phrase_over_loud_non_speech_is_kept():
