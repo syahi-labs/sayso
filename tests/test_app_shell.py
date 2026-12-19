@@ -156,6 +156,7 @@ def test_the_spec_is_a_menu_bar_app_with_the_usage_strings():
     assert "NSMicrophoneUsageDescription" in spec
     assert "only while you hold" not in spec
     assert "thrown away, never stored or sent" in spec
+    assert "hear your dictation key" not in spec and "so dictation starts the moment" in spec
     assert '"NSSupportsAutomaticTermination": False' in spec
     for framework in ("AppKit", "AVFoundation", "ServiceManagement", "ApplicationServices", "Quartz"):
         assert f'"{framework}"' in spec
