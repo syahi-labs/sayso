@@ -20,7 +20,7 @@ Get the installer from the [latest release](https://github.com/syahi-labs/sayso/
 | `Sayso.dmg` | about 65 MB | You are online. Sayso downloads its speech model (574 MB) once, the first time you set it up. |
 | `Sayso-offline.dmg` | about 605 MB | You want no download at all. The speech model is already inside the app. |
 
-Open the dmg and drag Sayso to Applications. The app needs macOS 13 or later. The installers are built on an Apple Silicon Mac. See [docs/install.md](docs/install.md) for Intel Macs, every step, and how to uninstall.
+Open the dmg and drag Sayso to Applications. The app needs macOS 13 or later. The installers are for Apple Silicon Macs (M1 or later). They are untested on Intel, so on an Intel Mac install from source instead. See [docs/install.md](docs/install.md) for every step, Intel Macs and how to uninstall.
 
 ## First launch
 
@@ -59,10 +59,25 @@ The menu also lets you pick the clean-up tier, turn Start at login on or off, ru
 After speech becomes text, Sayso tidies it. You pick how much in the menu, under Clean-up.
 
 - **Basic** (the default). Built in, no download. It removes filler sounds like "um" and "uh", fixes spacing and punctuation, and capitalises the start of a sentence. It never adds, drops or reorders a word.
-- **Smart** (optional). Our own small model, about 397 MB, that runs on your Mac. The first time you choose Smart, the menu shows a one-time download with a Cancel row. After that it works offline. It also removes fillers that Basic cannot tell from real words, and fixes question marks. It needs an Apple Silicon Mac. If it ever changes your words, Sayso pastes the Basic clean-up of what you said instead.
+- **Smart** (optional). Our own small model, about 397 MB, that runs on your Mac. The Smart download becomes available with the release. Once it is, the first time you choose Smart the menu shows a one-time download with a Cancel row. After that it works offline. It also removes fillers that Basic cannot tell from real words, and fixes question marks. It needs an Apple Silicon Mac. If it ever changes your words, Sayso pastes the Basic clean-up of what you said instead.
 - **Power** (optional). Sends the text to [Ollama](https://ollama.com), which you run yourself. By default that is on your own Mac. You choose the model in the settings file. Same word checks as Smart.
 
 More in [Clean-up](#clean-up).
+
+### A different style for each app
+
+You can tell Sayso to clean up differently in different apps, for example more formally in your mail app. Each style is one of `clean`, `hindi`, `english` or `formal`. Add a table to `~/.config/sayso/config.toml`, with each app's bundle id in quotes:
+
+    [refine]
+    mode = "clean"
+
+    [refine.apps]
+    "com.apple.mail" = "formal"
+    "com.tinyspeck.slackmacgap" = "clean"
+
+Apps not in the table use `refine.mode`. To check what Sayso will do, run `sayso styles`. It lists your table and the app in front now, and records nothing. Run `sayso styles --wait 5` to wait 5 seconds first, so you can switch to the app you want to check.
+
+Sayso looks at which app is in front once, when you start speaking. It uses that only to pick the style, and it never stores or sends the app's name. Styles change the text only with the Power tier, because Basic treats every style as `clean`. See [Per-app styles](#per-app-styles) for the rest.
 
 ## Privacy
 
