@@ -1518,3 +1518,10 @@ def test_a_low_confidence_record_is_never_what_dictate_last_returns(tmp_path, mo
                      "--set", f"history.path={only}"]) == 1
     assert written == []
     assert "no successful dictation" in capsys.readouterr().err
+
+
+def test_selftest_imports_without_loading_a_model(capsys):
+    from sayso.cli import main
+
+    assert main(["selftest"]) == 0
+    assert "selftest ok" in capsys.readouterr().out

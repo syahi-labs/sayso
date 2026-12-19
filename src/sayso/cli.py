@@ -592,6 +592,36 @@ def cmd_doctor(args) -> int:
     return 1 if fatal else 0
 
 
+def cmd_selftest(args) -> int:
+    """Hidden build check: the imports a dictation needs, without loading a speech model.
+
+    `--expect-stub` is what the app build runs: it asserts that the `av` module faster-whisper
+    imported is the Sayso stand-in and not real PyAV.
+    """
+    import numpy as np
+
+    import faster_whisper  # noqa: F401
+    import faster_whisper.audio  # noqa: F401  (the module-level `import av` lives here)
+    import faster_whisper.transcribe  # noqa: F401
+    import faster_whisper.vad  # noqa: F401
+    import av
+
+    if args.expect_stub and not str(getattr(av, "__version__", "")).endswith("sayso-stub"):
+        print(f"selftest FAILED: av is not the Sayso stub ({getattr(av, '__file__', '?')})",
+              file=sys.stderr)
+        return 1
+    from .stt.base import WHISPER_SR, to_16k
+    from .stt.chunking import should_chunk
+    from .stt.whisper_local import WhisperLocalTranscriber
+
+    WhisperLocalTranscriber("tiny", "int8", "", 5, model_factory=lambda *a, **k: None)
+    audio = to_16k(np.zeros(8000, dtype=np.float32), 8000)
+    should_chunk(len(audio) / WHISPER_SR, True, "hi", "cpu")
+    print("selftest ok: faster-whisper imports, av stand-in" if args.expect_stub
+          else "selftest ok: faster-whisper imports")
+    return 0
+
+
 def cmd_init(args) -> int:
     """Write a starter config with the privacy retention defaults."""
     _cfg_from_args(args)  # validate: init must not bless a broken config
@@ -669,6 +699,9 @@ def build_parser() -> argparse.ArgumentParser:
     b.set_defaults(fn=cmd_bench)
     d = sub.add_parser("doctor", help="check permissions, models, mic level, and memory")
     common(d); d.set_defaults(fn=cmd_doctor)
+    st = sub.add_parser("selftest", help=argparse.SUPPRESS)
+    st.add_argument("--expect-stub", action="store_true")
+    st.set_defaults(fn=cmd_selftest)
     v = sub.add_parser("vocab", help="show the custom vocabulary and the effective prompt")
     common(v)
     v.add_argument("--check", action="store_true", help="warn about entries longer than 40 characters")
