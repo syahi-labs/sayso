@@ -434,6 +434,41 @@ def test_an_unsure_phrase_that_is_not_a_stock_phrase_is_kept_even_over_quiet_aud
     assert segs[0].no_speech_prob is None
 
 
+def synthetic_speech(seconds=1.5):
+    """Short synthetic speech: one 0.4 s voiced burst in a quiet clip, 27% voiced. That is over the
+    guards' 10% silence test but under the old 30% proxy limit, so the first version blanked it."""
+    out = quiet(seconds)
+    out[int(0.5 * SR):int(0.9 * SR)] = tone(0.4)
+    return out
+
+
+@pytest.mark.parametrize("p", [0.5, 0.42, 0.38])        # logprob -0.69, -0.87, -0.97
+def test_short_real_speech_that_sounds_like_a_stock_phrase_is_not_blanked(p):
+    audio = synthetic_speech()
+    e = Engine([raw(" Thank you.", 0, 150, p=p)])
+    t = make(e).transcribe(audio, SR, "en")
+    assert t.text == "Thank you." and t.no_speech_prob is None
+
+
+def test_short_unsure_stock_phrase_over_voiced_audio_is_kept_even_at_a_very_low_logprob():
+    e = Engine([raw(" Thank you.", 0, 150, p=0.1)])
+    segs, _ = make(e)._decode(synthetic_speech(), language="en", prompt=None, vad_filter=False)
+    assert segs[0].no_speech_prob is None
+
+
+def test_a_short_stock_phrase_over_a_quiet_clip_needs_a_much_lower_logprob():
+    e = Engine([raw(" Thank you.", 0, 150, p=0.42)])         # -0.87: unsure but not enough
+    segs, _ = make(e)._decode(quiet(1.5), language="en", prompt=None, vad_filter=False)
+    assert segs[0].no_speech_prob is None
+    e = Engine([raw(" Thank you.", 0, 150, p=0.2)])          # -1.61: well under the short limit
+    segs, _ = make(e)._decode(quiet(1.5), language="en", prompt=None, vad_filter=False)
+    assert segs[0].no_speech_prob == NO_SPEECH_PROB_SILENT
+
+
+def test_the_proxy_never_fires_looser_than_the_guards_own_silence_test():
+    assert whispercpp.STOCK_MAX_VOICED_FRACTION <= 0.10
+
+
 def test_known_gap_stock_phrase_over_loud_non_speech_is_kept():
     """The residual gap, pinned: "Thank you." written over loud noise (a door slam, music) has
     plenty of voiced frames, so neither signal flags it. faster-whisper has the same gap whenever

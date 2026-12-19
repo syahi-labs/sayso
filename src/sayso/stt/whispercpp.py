@@ -13,8 +13,9 @@ What whisper.cpp does not give us, and what stands in:
   their model-side signal and keep the independent audio test (voiced-frame RMS), which is the one
   that caught the clips whisper's own no_speech_prob missed. A second signal replaces it here:
   a stock phrase ("Thank you.") that the model itself was unsure of (segment probability under
-  `STOCK_LOW_LOGPROB`) and that sits on audio that is mostly quiet (voiced under
-  `STOCK_MAX_VOICED_FRACTION`, looser than the guard's own 10% test) is given a proxy
+  `STOCK_LOW_LOGPROB`, or `STOCK_SHORT_LOW_LOGPROB` when the segment is under
+  `STOCK_SHORT_S`) and that sits on audio that is mostly quiet (voiced under
+  `STOCK_MAX_VOICED_FRACTION`, which is the guard's own 10% silence test, never looser) is given a proxy
   `no_speech_prob` at the guards' silence threshold (0.6), so the shared guards drop it. The
   proxy is set only on such a flagged segment, never measured, and is the only way
   `Transcript.no_speech_prob` is not None on this backend. KNOWN GAP: a stock phrase written
@@ -67,7 +68,8 @@ import numpy as np
 
 from .base import WHISPER_SR
 from .chunking import CHUNK_COMPRESSION_RATIO_THRESHOLD, CHUNK_NO_SPEECH_THRESHOLD
-from .guards import NO_SPEECH_PROB_SILENT, compression_ratio, is_stock_phrase, voiced_seconds
+from .guards import (NO_SPEECH_PROB_SILENT, SILENT_MAX_FRACTION, compression_ratio, is_stock_phrase,
+                     voiced_seconds)
 from .models import DEFAULT_MODEL, ProgressCallback, ensure_model, models_dir
 from .whisper_local import PROBE_MAX_NEW_TOKENS, WhisperLocalTranscriber
 
@@ -93,8 +95,21 @@ _GPU_OFF = re.compile(
     r"|metal (?:is )?(?:not available|unavailable|disabled)", re.I)
 _GPU_ON = re.compile(r"GPU name:\s*\S|using MTL\d* backend|found GPU device", re.I)
 # Stock phrase on quiet audio, the second signal in place of no_speech_prob (see the docstring).
+#
+# Both limits exist because the first version blanked 3 of 200 short real gold clips (about 1.5 s,
+# two-word references, segment logprob -0.69 to -0.97). A blank for real speech is worse than an
+# occasional hallucination, so the proxy errs toward keeping:
+# - The voiced fraction must be under the guards' own silence test (SILENT_MAX_FRACTION, 10%).
+#   The old 30% was looser than the guard, so it fired on audio the guard itself calls speech.
+# - A short segment (under STOCK_SHORT_S) must be far less sure: logprob under -1.1, which is a
+#   segment probability under about 0.33. A short real "thank you" is often said with a low
+#   per-token probability (every token weighs the same in a 2-word segment), so -0.5 was far too
+#   eager. -1.1 sits clear of the observed real range (-0.97 and above) and still catches the
+#   hallucinations, which sit well under (pinned by the tests at logprob -1.2).
 STOCK_LOW_LOGPROB = -0.5
-STOCK_MAX_VOICED_FRACTION = 0.30
+STOCK_SHORT_LOW_LOGPROB = -1.1
+STOCK_SHORT_S = 3.0
+STOCK_MAX_VOICED_FRACTION = SILENT_MAX_FRACTION
 # faster-whisper judges repetition per 30 s window; so does `_window_ratio`.
 WINDOW_S = 30.0
 UTF8_BAD = "\ufffd"
@@ -401,7 +416,9 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
         it. A confident one, or one over loud audio (the known gap), is left alone."""
         out = []
         for seg in segs:
-            if (seg.avg_logprob is not None and seg.avg_logprob < STOCK_LOW_LOGPROB
+            limit = STOCK_SHORT_LOW_LOGPROB if seg.end - seg.start < STOCK_SHORT_S \
+                else STOCK_LOW_LOGPROB
+            if (seg.avg_logprob is not None and seg.avg_logprob < limit
                     and is_stock_phrase(seg.text)):
                 a = max(0, int(seg.start * WHISPER_SR))
                 b = min(len(audio16), int(seg.end * WHISPER_SR))
