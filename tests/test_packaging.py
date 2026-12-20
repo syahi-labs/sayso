@@ -454,45 +454,154 @@ def test_the_licence_check_needs_the_repository_texts(check, tmp_path):
     assert any("has no licence texts" in p for p in found)
 
 
+REPO_X = "/opt/ci/checkout/sayso"      # a made-up checkout and home for these tests
+HOME_X = "/opt/builds/kavya"
+
+
+def _needles(check, ci=False, homes=(HOME_X,)):
+    env = {"GITHUB_ACTIONS": "true"} if ci else {}
+    return check.build_paths(Path(REPO_X), env=env, homes=list(homes))
+
+
 def test_a_direct_url_record_fails(check, tmp_path):
     app = _make_app(tmp_path)
     info = app / "Contents" / "Resources" / "syahi_sayso-0.1.0.dist-info"
     info.mkdir()
     (info / "direct_url.json").write_text('{"url": "file:///build", "dir_info": {"editable": true}}')
-    assert any("direct_url.json" in p for p in check.problems(app, home=""))
+    assert any("direct_url.json" in p for p in check.problems(app, needles={}))
 
 
 @pytest.mark.parametrize("name", ["thing.pyc", "base_library.zip", "libfoo.so"])
 def test_the_builders_home_path_in_any_file_fails(check, tmp_path, name):
     app = _make_app(tmp_path)
-    (app / "Contents" / "Resources" / name).write_bytes(b"..file:///opt/builds/kavya/src/sayso..")
-    found = check.problems(app, home="/opt/builds/kavya")
+    (app / "Contents" / "Resources" / name).write_bytes(b"..x /opt/builds/kavya/.cache/y..")
+    found = check.problems(app, needles=_needles(check))
     assert found == [f"Contents/Resources/{name} contains the builder's home folder path"]
 
 
+@pytest.mark.parametrize("text", [b"file:///opt/ci/checkout/sayso", b"/opt/ci/checkout/sayso\0"])
+def test_the_checkout_path_fails_even_on_ci(check, tmp_path, text):
+    app = _make_app(tmp_path)
+    (app / "Contents" / "Resources" / "x.json").write_bytes(text)
+    found = check.problems(app, needles=_needles(check, ci=True))
+    assert found == ["Contents/Resources/x.json contains the checkout path"]
+
+
+def test_a_percent_encoded_checkout_path_fails(check, tmp_path):
+    app = _make_app(tmp_path)
+    (app / "Contents" / "Resources" / "x.json").write_bytes(b'"file:///opt/my%20builds/sayso"')
+    found = check.problems(app, needles=check.build_paths(Path("/opt/my builds/sayso"), env={}, homes=[]))
+    assert found == ["Contents/Resources/x.json contains the checkout path"]
+
+
+def test_on_ci_the_runners_home_in_third_party_files_passes(check, tmp_path):
+    # GitHub's macOS runner home is /Users/runner, and wheels built on such runners carry it.
+    app = _make_app(tmp_path)
+    runner = "/Users/" + "runner"
+    (app / "Contents" / "Resources" / "tokenizers.abi3.so").write_bytes(
+        (runner + "/.cargo/registry/src/x.rs").encode())
+    (app / "Contents" / "Resources" / "x.json").write_bytes((runner + "/work/sayso/sayso").encode())
+    needles = check.build_paths(Path(runner + "/work/sayso/sayso"),
+                                env={"GITHUB_ACTIONS": "true"}, homes=[runner])
+    assert check.problems(app, needles=needles) == [
+        "Contents/Resources/x.json contains the checkout path"]
+
+
+def test_a_home_matches_only_with_its_slash(check, tmp_path):
+    app = _make_app(tmp_path)
+    (app / "Contents" / "Resources" / "thing.so").write_bytes(b"/opt/builds/kavyalabs/x")
+    assert check.problems(app, needles=_needles(check)) == []
+
+
 def test_other_peoples_build_paths_pass(check, tmp_path):
-    # Third-party wheels keep their own build paths; they name no one who built Sayso.
     app = _make_app(tmp_path)
     (app / "Contents" / "Resources" / "thing.so").write_bytes(b"/Users/" + b"runner/work/ggml.c")
-    assert check.problems(app, home="/opt/builds/kavya") == []
+    assert check.problems(app, needles=_needles(check)) == []
 
 
-def test_the_home_scan_uses_the_builders_home_by_default(check, tmp_path, monkeypatch):
-    app = _make_app(tmp_path)
-    monkeypatch.setattr(check.Path, "home", classmethod(lambda cls: tmp_path / "builder"))
-    (app / "Contents" / "Resources" / "thing.pyc").write_bytes(str(tmp_path / "builder" / "x").encode())
-    assert any("builder's home folder path" in p for p in check.problems(app))
+def test_a_temp_home_does_not_hide_the_account_home(check, tmp_path, monkeypatch):
+    monkeypatch.setattr(check.Path, "home", classmethod(lambda cls: tmp_path / "temp-home"))
+    monkeypatch.setattr(check, "account_home", lambda: HOME_X)
+    needles = check.build_paths(Path(REPO_X), env={})
+    labels = {n.decode(): label for n, label in needles.items()}
+    assert labels[HOME_X + "/"] == "the builder's home folder path"
+    assert labels[str(tmp_path / "temp-home") + "/"] == "the builder's home folder path"
 
 
-def test_a_home_too_short_to_search_for_is_skipped(check, monkeypatch):
-    monkeypatch.setattr(check.Path, "home", classmethod(lambda cls: check.Path("/")))
-    assert check.builder_home() == ""
+def test_a_home_too_short_to_search_for_is_skipped(check):
+    needles = check.build_paths(Path(REPO_X), env={}, homes=["/", ""])
+    assert set(needles.values()) == {"the checkout path"}
 
 
-def test_an_empty_file_passes_the_home_scan(check, tmp_path):
+def test_an_empty_file_passes_the_path_scan(check, tmp_path):
     app = _make_app(tmp_path)
     (app / "Contents" / "Resources" / "empty.typed").write_bytes(b"")
-    assert check.problems(app, home="/Users/kavya") == []
+    assert check.problems(app, needles=_needles(check)) == []
+
+
+def test_a_path_inside_a_zip_is_found(check, tmp_path):
+    import zipfile
+
+    app = _make_app(tmp_path)
+    with zipfile.ZipFile(app / "Contents" / "Resources" / "base_library.zip", "w",
+                         compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("os.pyc", b"\0" * 64 + REPO_X.encode() + b"/os.py")
+    found = check.problems(app, needles=_needles(check))
+    assert found == ["Contents/Resources/base_library.zip (packed base_library.zip:os.pyc) "
+                     "contains the checkout path"]
+
+
+def _pyinstaller_archive(tmp_path: Path, exe: Path, constant: str, data_text: bytes) -> None:
+    """A real CArchive at `exe`: a PYZ holding one compiled module with `constant` among its
+    constants, and one compressed data entry."""
+    writers = pytest.importorskip("PyInstaller.archive.writers")
+    src = tmp_path / "leak.py"
+    src.write_text("X = 1\n")
+    pyz = tmp_path / "PYZ-00.pyz"
+    writers.ZlibArchiveWriter(str(pyz), [("leak", str(src), "PYMODULE")],
+                              {"leak": compile(f"X = {constant!r}\n", "leak.py", "exec")})
+    data = tmp_path / "data.txt"
+    data.write_bytes(data_text)
+    writers.CArchiveWriter(str(exe), [("PYZ-00.pyz", str(pyz), False, "z"),
+                                      ("data.txt", str(data), True, "x")], "libpython3.11.dylib")
+
+
+def test_paths_inside_the_executables_pyinstaller_archive_are_found(check, tmp_path):
+    app = _make_app(tmp_path)
+    exe = app / "Contents" / "MacOS" / "Sayso"
+    exe.parent.mkdir()
+    _pyinstaller_archive(tmp_path, exe, REPO_X + "/src/sayso/data.txt",
+                         b"cache at " + HOME_X.encode() + b"/.cache/x" + b" " * 200)
+    assert REPO_X.encode() not in exe.read_bytes()  # only a decompressing scan can find these
+    found = check.problems(app, needles=_needles(check), linked=lambda p: [], rpaths_of=lambda p: [])
+    assert sorted(found) == [
+        "Contents/MacOS/Sayso (packed Sayso:PYZ-00.pyz:leak) contains the checkout path",
+        "Contents/MacOS/Sayso (packed Sayso:data.txt) contains the builder's home folder path"]
+
+
+def test_a_clean_pyinstaller_archive_passes(check, tmp_path):
+    app = _make_app(tmp_path)
+    exe = app / "Contents" / "MacOS" / "Sayso"
+    exe.parent.mkdir()
+    _pyinstaller_archive(tmp_path, exe, "sayso/data.txt", b"nothing personal")
+    assert check.problems(app, needles=_needles(check), linked=lambda p: [], rpaths_of=lambda p: []) == []
+
+
+def test_a_missing_notice_in_the_repository_is_a_problem(check, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "licenses" / "extra").mkdir(parents=True)
+    (repo / "LICENSE").write_text("licence")
+    (repo / "licenses" / "MIT.txt").write_text("mit")
+    (repo / "licenses" / "extra" / "BSD.txt").write_text("bsd")
+    app = tmp_path / "Sayso.app"
+    res = app / "Contents" / "Resources"
+    (res / "licenses").mkdir(parents=True)
+    (res / "LICENSE").write_text("licence")
+    (res / "licenses" / "MIT.txt").write_text("mit")
+    assert check.notice_problems(app, repo) == [
+        "licence text missing from the repository: NOTICE",
+        "licence text missing from the repository: THIRD_PARTY_NOTICES.md",
+        "licence text missing from the bundle: Contents/Resources/licenses/extra/BSD.txt"]
 
 
 def test_the_spec_ships_the_licence_texts_and_drops_direct_url():

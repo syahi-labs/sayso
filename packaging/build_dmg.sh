@@ -41,7 +41,7 @@ uv run --group build --extra whispercpp --extra smart pyinstaller packaging/says
 # CI sets SKIP_BUNDLE_CHECK=1 and runs the check as its own visible step.
 if [ -z "${SKIP_BUNDLE_CHECK:-}" ]; then
   echo "==> Bundle check (no PyAV, no codecs, whisper.cpp and llama.cpp present)"
-  uv run python packaging/check_bundle.py "$APP" --require-whispercpp --require-llama
+  uv run --group build python packaging/check_bundle.py "$APP" --require-whispercpp --require-llama
 fi
 
 echo "==> Ad-hoc signature and DMG (downloads the model on first run)"

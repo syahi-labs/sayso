@@ -19,19 +19,30 @@ It is an allowlist, not a blocklist, so a renamed library cannot slip through:
     not our stub), and exactly one stub `av` package;
   - the licence texts are in Contents/Resources: LICENSE, NOTICE, THIRD_PARTY_NOTICES.md and
     every file of the repository's licenses/ folder, byte for byte;
-  - no direct_url.json (it holds the folder a package was installed from), and no file holds the
-    builder's home folder path, so a download built on a personal Mac carries no personal name.
-    Other people's home paths are expected: third-party wheels keep their own build paths
-    (pyobjc, onnxruntime and the Python runtime all do), and they name no one who built Sayso.
+  - no direct_url.json (it holds the folder a package was installed from), and no file holds a
+    build path: the checkout's own path (plain or percent-encoded, as in a file:// URL), and, on a
+    build outside GitHub Actions, the builder's home folder (both `Path.home()` and the account's
+    home from the password database, so a temp HOME cannot hide it). Files packed inside
+    PyInstaller's archives (the executable's CArchive, its PYZ of compiled modules, and any .zip
+    such as base_library.zip) are decompressed and scanned too, so a personal name cannot ship in
+    a public download. Other people's home paths are expected: third-party wheels keep their own
+    build paths (pyobjc, onnxruntime, tokenizers and the Python runtime all do, and on a GitHub
+    runner they are /Users/runner/... like the runner's own home), and they name no one who built
+    Sayso. Reading the archives needs PyInstaller (the `build` dependency group).
 """
 from __future__ import annotations
 
+import io
 import mmap
+import os
+import pwd
 import re
 import subprocess
 import sys
+import urllib.parse
+import zipfile
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator, Mapping
 
 # Expected shared libraries, by name with version digits allowed. Add to this list on purpose,
 # after checking what the new library is.
@@ -147,49 +158,127 @@ def unresolved_links(app: Path, path: Path, links: list[str], rpaths: list[str],
 def notice_problems(app: Path, repo: Path = REPO) -> list[str]:
     """The licence texts that are missing from the app or differ from the repository's."""
     resources = app / "Contents" / "Resources"
-    wanted = [(name, repo / name) for name in NOTICE_FILES]
+    found = [f"licence text missing from the repository: {name}"
+             for name in NOTICE_FILES if not (repo / name).is_file()]
+    wanted = [(name, repo / name) for name in NOTICE_FILES if (repo / name).is_file()]
     licenses = repo / "licenses"
-    texts = sorted(p for p in licenses.iterdir() if p.is_file()) if licenses.is_dir() else []
+    texts = sorted(p for p in licenses.rglob("*") if p.is_file()) if licenses.is_dir() else []
     if not texts:
-        return [f"the repository has no licence texts in {licenses}"]
-    wanted += [(f"licenses/{p.name}", p) for p in texts]
-    found = []
+        found.append(f"the repository has no licence texts in {licenses}")
+    wanted += [(f"licenses/{p.relative_to(licenses).as_posix()}", p) for p in texts]
     for rel, source in wanted:
         shipped = resources / rel
         if not shipped.is_file():
             found.append(f"licence text missing from the bundle: Contents/Resources/{rel}")
-        elif source.is_file() and shipped.read_bytes() != source.read_bytes():
+        elif shipped.read_bytes() != source.read_bytes():
             found.append(f"licence text differs from the repository: Contents/Resources/{rel}")
     return found
 
 
-def holds(path: Path, needle: str) -> bool:
-    """Whether the bytes of `path` contain `needle`. Read through mmap, so a large model file
-    costs no memory."""
-    if not needle:
-        return False
+def account_home() -> str:
+    """The home folder of the account running the check, from the password database: a temp
+    HOME (as the tests and some build scripts set) does not hide it."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except (KeyError, OSError):
+        return ""
+
+
+def build_paths(repo: Path = REPO, env: Mapping[str, str] | None = None,
+                homes: list[str] | None = None) -> dict[bytes, str]:
+    """The byte strings no bundled file may hold, each with a label for the report.
+
+    The checkout path is always searched for, plain and percent-encoded (a file:// URL), with no
+    trailing slash so the folder itself counts. The
+    builder's home is searched for only outside GitHub Actions: there it is /Users/runner, which
+    third-party wheels built on GitHub runners carry in their own build paths. A home is matched
+    with its trailing slash, so /Users/ann does not match /Users/anna, and a home too short to
+    mean anything (`/`) is skipped."""
+    env = os.environ if env is None else env
+    found: dict[bytes, str] = {}
+    checkout = str(repo).rstrip("/")
+    for form in (checkout, urllib.parse.quote(checkout)):
+        found.setdefault(form.encode(), "the checkout path")
+    if env.get("GITHUB_ACTIONS") != "true":
+        for home in (homes if homes is not None else [str(Path.home()), account_home()]):
+            home = home.rstrip("/")
+            if home.count("/") >= 2:
+                for form in (home, urllib.parse.quote(home)):
+                    found.setdefault((form + "/").encode(), "the builder's home folder path")
+    return found
+
+
+def archive_members(path: Path) -> Iterator[tuple[str, bytes]]:
+    """The decompressed members of a PyInstaller archive or a zip file at `path`, by name. A
+    file that is neither yields nothing. The CArchive appended to the app's executable holds
+    the PYZ of compiled modules, whose entries are opened as well."""
+    if zipfile.is_zipfile(path) and path.suffix in {".zip", ".pyz", ".egg", ".whl"}:
+        yield from _zip_members(path.read_bytes(), path.name)
+        return
+    from PyInstaller.archive.readers import (PKG_ITEM_PYZ, PKG_ITEM_ZIPFILE, ArchiveReadError,
+                                             CArchiveReader, NotAnArchiveError, ZlibArchiveReader)
+    try:
+        reader = CArchiveReader(str(path))
+    except (NotAnArchiveError, ArchiveReadError, ValueError, OSError):
+        try:
+            pyz = ZlibArchiveReader(str(path))
+        except (NotAnArchiveError, ArchiveReadError, ValueError, OSError):
+            return
+        yield from _pyz_members(pyz, path.name)
+        return
+    for name, entry in reader.toc.items():
+        typecode = entry[-1]
+        if typecode == PKG_ITEM_PYZ:
+            yield from _pyz_members(reader.open_embedded_archive(name), f"{path.name}:{name}")
+        elif typecode == PKG_ITEM_ZIPFILE:
+            yield from _zip_members(reader.extract(name), f"{path.name}:{name}")
+        else:
+            yield f"{path.name}:{name}", reader.extract(name)
+
+
+def _pyz_members(pyz, label: str) -> Iterator[tuple[str, bytes]]:
+    for name in pyz.toc:
+        data = pyz.extract(name, raw=True)
+        if data:
+            yield f"{label}:{name}", data
+
+
+def _zip_members(data: bytes, label: str) -> Iterator[tuple[str, bytes]]:
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        for info in zf.infolist():
+            if not info.is_dir():
+                yield f"{label}:{info.filename}", zf.read(info)
+
+
+def is_archive_candidate(app: Path, path: Path) -> bool:
+    """Files that can hold a PyInstaller archive or a zip: the executables in Contents/MacOS,
+    and any .pkg, .pyz or .zip."""
+    return path.parent == app / "Contents" / "MacOS" or path.suffix in {".pkg", ".pyz", ".zip"}
+
+
+def path_hits(data, needles: Mapping[bytes, str]) -> list[str]:
+    """The labels of the needles found in `data` (bytes or an mmap), once each."""
+    return sorted({label for needle, label in needles.items() if data.find(needle) != -1})
+
+
+def file_hits(path: Path, needles: Mapping[bytes, str]) -> list[str]:
+    """`path_hits` over the raw bytes of `path`, read through mmap so a large model file costs
+    no memory."""
     try:
         with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            return data.find(needle.encode()) != -1
+            return path_hits(data, needles)
     except ValueError:  # an empty file cannot be mapped
-        return False
-
-
-def builder_home() -> str:
-    """The builder's home folder, as the build would have written it; empty when it is too short
-    to search for (a home of `/` would match everything)."""
-    home = str(Path.home())
-    return home if home.count("/") >= 2 else ""
+        return []
 
 
 def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
              require_whispercpp: bool = False, require_llama: bool = False,
              rpaths_of: Callable[[Path], list[str]] = otool_rpaths,
-             home: str | None = None, repo: Path = REPO) -> list[str]:
+             needles: Mapping[bytes, str] | None = None, repo: Path = REPO) -> list[str]:
     found: list[str] = []
     if not app.is_dir():
         return [f"{app} is not a directory"]
-    home = builder_home() if home is None else home
+    needles = build_paths(repo) if needles is None else needles
     found += notice_problems(app, repo)
     stubs = 0
     exe_rpaths: list[str] = []
@@ -217,8 +306,18 @@ def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
             continue
         if name == "direct_url.json":
             found.append(f"install-source record in bundle (holds the build folder): {rel}")
-        if holds(path, home):
-            found.append(f"{rel} contains the builder's home folder path")
+        for label in file_hits(path, needles):
+            found.append(f"{rel} contains {label}")
+        if is_archive_candidate(app, path):
+            try:
+                for member, data in archive_members(path):
+                    for label in path_hits(data, needles):
+                        found.append(f"{rel} (packed {member}) contains {label}")
+            except ImportError:
+                found.append(f"cannot read the archives in {rel}: PyInstaller is not installed "
+                             f"(run with `uv run --group build`)")
+            except Exception as exc:  # a damaged archive must fail the check, not pass it
+                found.append(f"cannot read the archive {rel}: {exc}")
         if name.lower().endswith(".dylib") and not ALLOWED_DYLIB.match(name):
             found.append(f"unexpected dylib: {rel}")
         if "av" in rel.parts[:-1] and path.suffix in {".so", ".dylib"}:

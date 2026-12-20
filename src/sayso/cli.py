@@ -688,9 +688,9 @@ def cmd_selftest(args) -> int:
     import faster_whisper.vad  # noqa: F401
     import av
 
-    if os.environ.get("ORT_DISABLE_TELEMETRY") != "1":
-        print("selftest FAILED: onnxruntime telemetry is not switched off (ORT_DISABLE_TELEMETRY)",
-              file=sys.stderr)
+    telemetry = _selftest_onnxruntime_telemetry()
+    if telemetry:
+        print(f"selftest FAILED: {telemetry}", file=sys.stderr)
         return 1
     if args.expect_stub and not str(getattr(av, "__version__", "")).endswith("sayso-stub"):
         print(f"selftest FAILED: av is not the Sayso stub ({getattr(av, '__file__', '?')})",
@@ -707,6 +707,42 @@ def cmd_selftest(args) -> int:
           if args.expect_stub else "selftest ok: faster-whisper imports, onnxruntime telemetry off")
     code = _selftest_whispercpp(args)
     return code or _selftest_llama(args)
+
+
+def _selftest_onnxruntime_telemetry() -> str:
+    """Prove onnxruntime's built-in usage telemetry is off: the variable is set, onnxruntime was
+    not loaded before the sayso package set it, and a real session (the Silero VAD model that
+    ships inside faster-whisper, run on a few silent frames) writes nothing to the telemetry
+    folder in the home folder. Takes well under a second. Returns the problem, or ""."""
+    import sayso
+
+    if os.environ.get("ORT_DISABLE_TELEMETRY") != "1":
+        return "onnxruntime telemetry is not switched off (ORT_DISABLE_TELEMETRY)"
+    if sayso.ORT_LOADED_FIRST:
+        return "onnxruntime was loaded before sayso switched its telemetry off"
+    folder = _onnxruntime_session_wrote_telemetry()
+    return f"an onnxruntime session wrote telemetry data to {folder}" if folder else ""
+
+
+def _onnxruntime_session_wrote_telemetry() -> str:
+    """Run one real onnxruntime session and return the telemetry folder if the session wrote to
+    it, or "" if it did not."""
+    from pathlib import Path
+
+    folder = Path.home() / "Library" / "Application Support" / "Microsoft" / "DeveloperTools" / ".onnxruntime"
+
+    def snapshot() -> dict[str, float]:
+        try:
+            return {str(p): p.stat().st_mtime for p in folder.rglob("*")}
+        except OSError:
+            return {}
+
+    before = snapshot()
+    import numpy as np
+    from faster_whisper.vad import get_vad_model
+
+    get_vad_model()(np.zeros(512 * 4, dtype=np.float32))
+    return str(folder) if snapshot() != before else ""
 
 
 def _selftest_llama(args) -> int:

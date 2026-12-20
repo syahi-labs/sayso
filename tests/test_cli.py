@@ -1,4 +1,6 @@
 import json
+import os
+import sys
 import threading
 import wave
 
@@ -1534,6 +1536,43 @@ def test_selftest_fails_if_onnxruntime_telemetry_is_on(capsys, monkeypatch):
     monkeypatch.setenv("ORT_DISABLE_TELEMETRY", "0")
     assert main(["selftest"]) == 1
     assert "telemetry is not switched off" in capsys.readouterr().err
+
+
+def _run_python(code: str, tmp_path) -> "subprocess.CompletedProcess":
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if k != "ORT_DISABLE_TELEMETRY"}
+    env["HOME"] = str(tmp_path)
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env,
+                          timeout=120)
+
+
+def test_selftest_fails_if_onnxruntime_was_loaded_before_sayso(tmp_path):
+    out = _run_python("import sys, onnxruntime, sayso\n"
+                      "from sayso.cli import main\n"
+                      "sys.exit(main(['selftest']))", tmp_path)
+    assert out.returncode == 1
+    assert "loaded before sayso switched its telemetry off" in out.stderr
+
+
+def test_the_selftest_session_check_sees_telemetry_written_to_the_home_folder(tmp_path):
+    # The control: with the variable taken away again before the session, onnxruntime's
+    # telemetry is on, and the session check must see what it writes.
+    out = _run_python("import os, sayso\n"
+                      "del os.environ['ORT_DISABLE_TELEMETRY']\n"
+                      "from sayso.cli import _onnxruntime_session_wrote_telemetry as t\n"
+                      "print(t())", tmp_path)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().endswith("DeveloperTools/.onnxruntime")
+
+
+def test_the_selftest_session_check_passes_with_telemetry_off(tmp_path):
+    out = _run_python("import sayso\n"
+                      "from sayso.cli import _selftest_onnxruntime_telemetry as t\n"
+                      "print(repr(t()))", tmp_path)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "''"
+    assert not (tmp_path / "Library" / "Application Support" / "Microsoft").exists()
 
 
 def test_max_grace_s_treats_whispercpp_as_a_local_backend_like_whisper():
