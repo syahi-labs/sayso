@@ -22,10 +22,10 @@ VOCAB = """\
 Gyan = ज्ञान
 Dak = डाक
 Kamal = कमल
-Parakh = परख
-Mantri = मंत्री
-Naksha = नक्शा
-Vakil = वकील
+Patang = पतंग
+Sandesh = संदेश
+Dhaga = धागा
+Kinara = किनारा
 """
 
 
@@ -101,16 +101,16 @@ def test_a_name_entry_is_corrected_with_or_without_an_honorific(nc):
 
 
 def test_an_ordinary_hindi_word_in_an_ordinary_sentence_is_untouched(nc):
-    for text in ("यह ज्ञान बहुत अच्छी है", "ज्ञान", "मैंने कमल उठाई", "डाक आ गई", "इसकी परख करो",
-                 "मंत्री ने कहा", "नक्शा दिखाओ", "वकील साहब आए"):
+    for text in ("यह ज्ञान बहुत अच्छी है", "ज्ञान", "मैंने कमल उठाई", "डाक आ गई", "पतंग लाओ",
+                 "संदेश भेजो", "धागा दिखाओ", "किनारा दूर है"):
         assert nc.correct(text) == (text, 0)
 
 
 def test_an_ordinary_word_becomes_the_company_name_only_before_an_honorific(nc):
     assert nc.correct("ज्ञान जी") == ("Gyan ji", 1)
     assert nc.correct("ज्ञानजी") == ("Gyan ji", 1)
-    assert nc.correct("मंत्री जी आए") == ("Mantri ji आए", 1)
-    assert nc.correct("वकील जी, बताइये") == ("Vakil ji, बताइये", 1)
+    assert nc.correct("संदेश जी आए") == ("Sandesh ji आए", 1)
+    assert nc.correct("किनारा जी, बताइये") == ("Kinara ji, बताइये", 1)
     assert nc.correct("ज्ञान ji") == ("Gyan ji", 1)
     assert nc.correct("ज्ञान, जी") == ("ज्ञान, जी", 0)
 
@@ -200,7 +200,7 @@ def test_spelling_variants_of_a_listed_alias_match_without_being_listed(nc):
     assert nc.correct("रिँकी") == ("Rinki", 1)
     assert nc.correct("विवेद्ध") == ("विवेद्ध", 0)  # a different consonant cluster is not a variant
     assert nc.correct("विवेक") == ("Vivek", 1)
-    assert nc.correct("मन्त्री जी") == ("Mantri ji", 1)
+    assert nc.correct("सन्देश जी") == ("Sandesh ji", 1)
 
 
 def test_a_skeleton_match_never_reaches_a_different_ordinary_word(nc):
@@ -329,7 +329,7 @@ def test_an_alias_with_plain_spaces_between_words_is_fine(tmp_path):
 
 def test_ji_idioms_after_an_ordinary_word_are_not_an_honorific(nc):
     for text in ("ज्ञान जी जान से करेंगे", "ज्ञान जी भर के की", "ज्ञान जी हाँ", "ज्ञान जी हां",
-                 "ज्ञान जी नहीं", "ज्ञानजी जान से", "मंत्री जी भर के"):
+                 "ज्ञान जी नहीं", "ज्ञानजी जान से", "संदेश जी भर के"):
         assert nc.correct(text) == (text, 0), text
     assert nc.correct("ज्ञान जी आइये") == ("Gyan ji आइये", 1)
     assert nc.correct("ज्ञान जी, जान") == ("Gyan ji, जान", 1)   # a comma ends the idiom
