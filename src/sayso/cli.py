@@ -668,7 +668,9 @@ def cmd_app(args) -> int:
 
 
 def cmd_selftest(args) -> int:
-    """Hidden build check: the imports a dictation needs, without loading a speech model.
+    """Hidden build check: the imports a dictation needs, without loading a speech model. The
+    small Silero VAD model (inside faster-whisper) runs once on silence, to prove onnxruntime's
+    telemetry is off (see `_selftest_onnxruntime_telemetry`).
 
     `--ui` instead builds the menu bar app's objects headless (see `_selftest_ui`).
 
@@ -676,7 +678,7 @@ def cmd_selftest(args) -> int:
     imported is the Sayso stand-in and not real PyAV. `--expect-whispercpp` asserts that pywhispercpp
     imports and its Metal library is present, `--expect-llama` that llama-cpp-python imports with
     Metal offload (the Smart tier), and `--expect-bundled-model` that the offline
-    installer's model is inside the app. No model is ever loaded.
+    installer's model is inside the app. No speech or clean-up model is ever loaded.
     """
     if args.ui:
         return _selftest_ui()

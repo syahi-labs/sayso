@@ -208,24 +208,47 @@ def build_paths(repo: Path = REPO, env: Mapping[str, str] | None = None,
     return found
 
 
+# The markers of the two PyInstaller archive formats: the cookie at the end of a CArchive (the
+# one inside the app's executable) and the first bytes of a PYZ. A file with neither is never
+# handed to PyInstaller's readers, so PyInstaller is needed only when there is an archive to read.
+CARCHIVE_COOKIE = b"MEI\014\013\012\013\016"
+PYZ_MAGIC = b"PYZ\0"
+# The file names that can be an archive, besides the executables in Contents/MacOS.
+ARCHIVE_SUFFIXES = frozenset({".pkg", ".pyz", ".zip"})
+
+
+def archive_kind(path: Path) -> str:
+    """"zip", "carchive", "pyz" or "" for a file that is none of them, from the file's own
+    bytes."""
+    if path.suffix in ARCHIVE_SUFFIXES and zipfile.is_zipfile(path):
+        return "zip"
+    try:
+        with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            if data.rfind(CARCHIVE_COOKIE) != -1:
+                return "carchive"
+            if data[:len(PYZ_MAGIC)] == PYZ_MAGIC:
+                return "pyz"
+    except ValueError:  # an empty file cannot be mapped
+        pass
+    return ""
+
+
 def archive_members(path: Path) -> Iterator[tuple[str, bytes]]:
     """The decompressed members of a PyInstaller archive or a zip file at `path`, by name. A
-    file that is neither yields nothing. The CArchive appended to the app's executable holds
-    the PYZ of compiled modules, whose entries are opened as well."""
-    if zipfile.is_zipfile(path) and path.suffix in {".zip", ".pyz", ".egg", ".whl"}:
+    file that is neither yields nothing (and needs no PyInstaller). The CArchive appended to the
+    app's executable holds the PYZ of compiled modules, whose entries are opened as well."""
+    kind = archive_kind(path)
+    if kind == "zip":
         yield from _zip_members(path.read_bytes(), path.name)
         return
-    from PyInstaller.archive.readers import (PKG_ITEM_PYZ, PKG_ITEM_ZIPFILE, ArchiveReadError,
-                                             CArchiveReader, NotAnArchiveError, ZlibArchiveReader)
-    try:
-        reader = CArchiveReader(str(path))
-    except (NotAnArchiveError, ArchiveReadError, ValueError, OSError):
-        try:
-            pyz = ZlibArchiveReader(str(path))
-        except (NotAnArchiveError, ArchiveReadError, ValueError, OSError):
-            return
-        yield from _pyz_members(pyz, path.name)
+    if not kind:
         return
+    from PyInstaller.archive.readers import (PKG_ITEM_PYZ, PKG_ITEM_ZIPFILE, CArchiveReader,
+                                             ZlibArchiveReader)
+    if kind == "pyz":
+        yield from _pyz_members(ZlibArchiveReader(str(path)), path.name)
+        return
+    reader = CArchiveReader(str(path))
     for name, entry in reader.toc.items():
         typecode = entry[-1]
         if typecode == PKG_ITEM_PYZ:
@@ -253,7 +276,7 @@ def _zip_members(data: bytes, label: str) -> Iterator[tuple[str, bytes]]:
 def is_archive_candidate(app: Path, path: Path) -> bool:
     """Files that can hold a PyInstaller archive or a zip: the executables in Contents/MacOS,
     and any .pkg, .pyz or .zip."""
-    return path.parent == app / "Contents" / "MacOS" or path.suffix in {".pkg", ".pyz", ".zip"}
+    return path.parent == app / "Contents" / "MacOS" or path.suffix in ARCHIVE_SUFFIXES
 
 
 def path_hits(data, needles: Mapping[bytes, str]) -> list[str]:
@@ -274,7 +297,11 @@ def file_hits(path: Path, needles: Mapping[bytes, str]) -> list[str]:
 def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
              require_whispercpp: bool = False, require_llama: bool = False,
              rpaths_of: Callable[[Path], list[str]] = otool_rpaths,
-             needles: Mapping[bytes, str] | None = None, repo: Path = REPO) -> list[str]:
+             needles: Mapping[bytes, str] | None = None, repo: Path = REPO,
+             expect_archive: bool = True) -> list[str]:
+    """Everything wrong with `app`. `expect_archive=False` is for the tests' fake apps, whose
+    executables are stand-ins: a real Sayso.app's executable must carry PyInstaller's archive,
+    or its packed files would go unscanned."""
     found: list[str] = []
     if not app.is_dir():
         return [f"{app} is not a directory"]
@@ -310,9 +337,14 @@ def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
             found.append(f"{rel} contains {label}")
         if is_archive_candidate(app, path):
             try:
+                members = 0
                 for member, data in archive_members(path):
+                    members += 1
                     for label in path_hits(data, needles):
                         found.append(f"{rel} (packed {member}) contains {label}")
+                if (expect_archive and not members and path.parent == app / "Contents" / "MacOS"
+                        and is_macho(path)):
+                    found.append(f"found no PyInstaller archive in {rel}: packed files not scanned")
             except ImportError:
                 found.append(f"cannot read the archives in {rel}: PyInstaller is not installed "
                              f"(run with `uv run --group build`)")

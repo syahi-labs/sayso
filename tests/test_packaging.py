@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -75,11 +76,8 @@ ROOT = PACKAGING.parent
 def _add_notices(app: Path) -> None:
     resources = app / "Contents" / "Resources"
     for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
-        (resources / name).write_bytes((ROOT / name).read_bytes())
-    (resources / "licenses").mkdir()
-    for text in (ROOT / "licenses").iterdir():
-        if text.is_file():
-            (resources / "licenses" / text.name).write_bytes(text.read_bytes())
+        shutil.copyfile(ROOT / name, resources / name)
+    shutil.copytree(ROOT / "licenses", resources / "licenses")
 
 
 def _make_app(tmp_path: Path, with_stub: bool = True) -> Path:
@@ -286,7 +284,7 @@ GOOD = {"libwhisper.1.dylib": ["@rpath/libggml-base.0.13.1.dylib", "/usr/lib/lib
 
 def test_the_current_layout_resolves(check, tmp_path):
     app, linked, rpaths_of = _linked_layout(tmp_path, GOOD, {"libwhisper.1.dylib": ["@loader_path"]})
-    assert check.problems(app, linked=linked, rpaths_of=rpaths_of) == []
+    assert check.problems(app, linked=linked, rpaths_of=rpaths_of, expect_archive=False) == []
 
 
 def test_a_broken_rpath_link_fails(check, tmp_path):
@@ -304,7 +302,7 @@ def test_an_rpath_link_with_no_rpath_fails(check, tmp_path):
 def test_the_executables_rpath_counts(check, tmp_path):
     app, linked, rpaths_of = _linked_layout(
         tmp_path, GOOD, {"Sayso": ["@executable_path/../Frameworks"]})
-    assert check.problems(app, linked=linked, rpaths_of=rpaths_of) == []
+    assert check.problems(app, linked=linked, rpaths_of=rpaths_of, expect_archive=False) == []
 
 
 def test_a_link_to_a_file_outside_the_bundle_fails(check, tmp_path):
@@ -554,7 +552,7 @@ def test_a_path_inside_a_zip_is_found(check, tmp_path):
 def _pyinstaller_archive(tmp_path: Path, exe: Path, constant: str, data_text: bytes) -> None:
     """A real CArchive at `exe`: a PYZ holding one compiled module with `constant` among its
     constants, and one compressed data entry."""
-    writers = pytest.importorskip("PyInstaller.archive.writers")
+    from PyInstaller.archive import writers
     src = tmp_path / "leak.py"
     src.write_text("X = 1\n")
     pyz = tmp_path / "PYZ-00.pyz"
@@ -635,3 +633,42 @@ def test_the_app_entry_sets_the_variable_before_importing_sayso():
         if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("sayso"):
             order.append("import")
     assert order == ["set", "import"]
+
+
+def test_an_executable_without_a_pyinstaller_archive_fails(check, tmp_path):
+    # Fail closed: if the archive cannot be found, its packed files were not scanned.
+    app = _make_app(tmp_path)
+    exe = app / "Contents" / "MacOS" / "Sayso"
+    exe.parent.mkdir()
+    exe.write_bytes(MACHO + b"no archive here")
+    found = check.problems(app, needles=_needles(check), linked=lambda p: [], rpaths_of=lambda p: [])
+    assert found == ["found no PyInstaller archive in Contents/MacOS/Sayso: packed files not scanned"]
+    assert check.problems(app, needles=_needles(check), linked=lambda p: [], rpaths_of=lambda p: [],
+                          expect_archive=False) == []
+
+
+@pytest.mark.parametrize("name", ["base_library.zip", "thing.pyz", "x.pkg"])
+def test_a_file_without_archive_markers_needs_no_pyinstaller(check, tmp_path, monkeypatch, name):
+    # Only a file carrying a CArchive cookie or a PYZ header is handed to PyInstaller's readers.
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_pyinstaller(module, *args, **kwargs):
+        if module.startswith("PyInstaller"):
+            raise ImportError("not installed")
+        return real_import(module, *args, **kwargs)
+
+    path = tmp_path / name
+    path.write_bytes(b"plain bytes")
+    monkeypatch.setattr(builtins, "__import__", no_pyinstaller)
+    assert check.archive_kind(path) == ""
+    assert list(check.archive_members(path)) == []
+
+
+def test_archive_markers_are_read_from_the_bytes(check, tmp_path):
+    cookie, pyz = tmp_path / "Sayso", tmp_path / "x.pyz"
+    cookie.write_bytes(MACHO + b"..." + check.CARCHIVE_COOKIE + b"\0" * 80)
+    pyz.write_bytes(check.PYZ_MAGIC + b"rest")
+    assert check.archive_kind(cookie) == "carchive"
+    assert check.archive_kind(pyz) == "pyz"

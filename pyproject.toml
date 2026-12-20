@@ -49,6 +49,11 @@ llama-cpp-python = { index = "llama-cpp-metal" }
 dev = ["pytest>=8", "pytest-timeout>=2.3"]
 build = ["pyinstaller>=6.10"]
 
+[tool.uv]
+# The build group is installed by default too: the bundle check's tests build and read real
+# PyInstaller archives, so they must run (never skip) in the plain test environment.
+default-groups = ["dev", "build"]
+
 [project.scripts]
 sayso = "sayso.cli:main"
 

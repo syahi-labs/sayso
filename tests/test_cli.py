@@ -1523,7 +1523,7 @@ def test_a_low_confidence_record_is_never_what_dictate_last_returns(tmp_path, mo
     assert "no successful dictation" in capsys.readouterr().err
 
 
-def test_selftest_imports_without_loading_a_model(capsys):
+def test_selftest_loads_no_speech_model_and_runs_the_vad_once(capsys):
     from sayso.cli import main
 
     assert main(["selftest"]) == 0
@@ -1538,13 +1538,22 @@ def test_selftest_fails_if_onnxruntime_telemetry_is_on(capsys, monkeypatch):
     assert "telemetry is not switched off" in capsys.readouterr().err
 
 
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+NO_NETWORK = "(version 1)(allow default)(deny network-outbound (remote ip))"
+
+
 def _run_python(code: str, tmp_path) -> "subprocess.CompletedProcess":
+    """Run `code` in a child with onnxruntime's telemetry possibly on, so with all outbound
+    network denied: whatever it queues can never be uploaded. Skips where sandbox-exec is
+    missing."""
     import subprocess
 
+    if not os.path.exists(SANDBOX_EXEC):
+        pytest.skip("needs /usr/bin/sandbox-exec to keep the telemetry-on child off the network")
     env = {k: v for k, v in os.environ.items() if k != "ORT_DISABLE_TELEMETRY"}
     env["HOME"] = str(tmp_path)
-    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env,
-                          timeout=120)
+    return subprocess.run([SANDBOX_EXEC, "-p", NO_NETWORK, sys.executable, "-c", code],
+                          capture_output=True, text=True, env=env, timeout=120)
 
 
 def test_selftest_fails_if_onnxruntime_was_loaded_before_sayso(tmp_path):
