@@ -16,10 +16,17 @@ It is an allowlist, not a blocklist, so a renamed library cannot slip through:
   - with --require-llama, llama.cpp (the Smart clean-up tier, from llama-cpp-python) must be there:
     libllama and its own ggml CPU, base and Metal libraries inside a `llama_cpp` folder;
   - no real PyAV files (av.libs, av-*.dist-info, compiled av modules, an `av` folder that is
-    not our stub), and exactly one stub `av` package.
+    not our stub), and exactly one stub `av` package;
+  - the licence texts are in Contents/Resources: LICENSE, NOTICE, THIRD_PARTY_NOTICES.md and
+    every file of the repository's licenses/ folder, byte for byte;
+  - no direct_url.json (it holds the folder a package was installed from), and no file holds the
+    builder's home folder path, so a download built on a personal Mac carries no personal name.
+    Other people's home paths are expected: third-party wheels keep their own build paths
+    (pyobjc, onnxruntime and the Python runtime all do), and they name no one who built Sayso.
 """
 from __future__ import annotations
 
+import mmap
 import re
 import subprocess
 import sys
@@ -50,6 +57,9 @@ BAD_BYTES = (b"x264", b"x265", b"avcodec_")
 MACHO_MAGIC = {b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe",
                b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
 STUB_MARKER = "audio file decoding is not available in the Sayso app"
+# The licence texts the app must carry, relative to Contents/Resources (see sayso.spec).
+REPO = Path(__file__).resolve().parent.parent
+NOTICE_FILES = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md")
 
 
 def is_macho(path: Path) -> bool:
@@ -134,12 +144,53 @@ def unresolved_links(app: Path, path: Path, links: list[str], rpaths: list[str],
     return bad
 
 
+def notice_problems(app: Path, repo: Path = REPO) -> list[str]:
+    """The licence texts that are missing from the app or differ from the repository's."""
+    resources = app / "Contents" / "Resources"
+    wanted = [(name, repo / name) for name in NOTICE_FILES]
+    licenses = repo / "licenses"
+    texts = sorted(p for p in licenses.iterdir() if p.is_file()) if licenses.is_dir() else []
+    if not texts:
+        return [f"the repository has no licence texts in {licenses}"]
+    wanted += [(f"licenses/{p.name}", p) for p in texts]
+    found = []
+    for rel, source in wanted:
+        shipped = resources / rel
+        if not shipped.is_file():
+            found.append(f"licence text missing from the bundle: Contents/Resources/{rel}")
+        elif source.is_file() and shipped.read_bytes() != source.read_bytes():
+            found.append(f"licence text differs from the repository: Contents/Resources/{rel}")
+    return found
+
+
+def holds(path: Path, needle: str) -> bool:
+    """Whether the bytes of `path` contain `needle`. Read through mmap, so a large model file
+    costs no memory."""
+    if not needle:
+        return False
+    try:
+        with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            return data.find(needle.encode()) != -1
+    except ValueError:  # an empty file cannot be mapped
+        return False
+
+
+def builder_home() -> str:
+    """The builder's home folder, as the build would have written it; empty when it is too short
+    to search for (a home of `/` would match everything)."""
+    home = str(Path.home())
+    return home if home.count("/") >= 2 else ""
+
+
 def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
              require_whispercpp: bool = False, require_llama: bool = False,
-             rpaths_of: Callable[[Path], list[str]] = otool_rpaths) -> list[str]:
+             rpaths_of: Callable[[Path], list[str]] = otool_rpaths,
+             home: str | None = None, repo: Path = REPO) -> list[str]:
     found: list[str] = []
     if not app.is_dir():
         return [f"{app} is not a directory"]
+    home = builder_home() if home is None else home
+    found += notice_problems(app, repo)
     stubs = 0
     exe_rpaths: list[str] = []
     for exe in sorted((app / "Contents" / "MacOS").glob("*")):
@@ -164,6 +215,10 @@ def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
                 else:
                     found.append(f"an `av` folder that is not the stub: {rel}")
             continue
+        if name == "direct_url.json":
+            found.append(f"install-source record in bundle (holds the build folder): {rel}")
+        if holds(path, home):
+            found.append(f"{rel} contains the builder's home folder path")
         if name.lower().endswith(".dylib") and not ALLOWED_DYLIB.match(name):
             found.append(f"unexpected dylib: {rel}")
         if "av" in rel.parts[:-1] and path.suffix in {".so", ".dylib"}:
@@ -213,7 +268,8 @@ def main(argv: list[str]) -> int:
         for line in bad:
             print(f"  {line}")
         return 1
-    print("bundle check ok: no PyAV, no unexpected dylib, no codec links or strings, stub av present")
+    print("bundle check ok: no PyAV, no unexpected dylib, no codec links or strings, stub av present, "
+          "licence texts present, no build path")
     return 0
 
 

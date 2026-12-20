@@ -6,9 +6,14 @@ Double-clicking the app starts the menu bar app (`sayso app`). Any argument is p
 from __future__ import annotations
 
 import multiprocessing
+import os
 import sys
 
-from sayso.cli import main
+# Before anything can import onnxruntime: switch off its built-in usage telemetry. The sayso
+# package sets this too; it is repeated here so the app never depends on import order.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
+from sayso.cli import main  # noqa: E402
 
 
 def argv_for_cli(argv: list[str]) -> list[str]:

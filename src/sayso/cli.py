@@ -688,6 +688,10 @@ def cmd_selftest(args) -> int:
     import faster_whisper.vad  # noqa: F401
     import av
 
+    if os.environ.get("ORT_DISABLE_TELEMETRY") != "1":
+        print("selftest FAILED: onnxruntime telemetry is not switched off (ORT_DISABLE_TELEMETRY)",
+              file=sys.stderr)
+        return 1
     if args.expect_stub and not str(getattr(av, "__version__", "")).endswith("sayso-stub"):
         print(f"selftest FAILED: av is not the Sayso stub ({getattr(av, '__file__', '?')})",
               file=sys.stderr)
@@ -699,8 +703,8 @@ def cmd_selftest(args) -> int:
     WhisperLocalTranscriber("tiny", "int8", "", 5, model_factory=lambda *a, **k: None)
     audio = to_16k(np.zeros(8000, dtype=np.float32), 8000)
     should_chunk(len(audio) / WHISPER_SR, True, "hi", "cpu")
-    print("selftest ok: faster-whisper imports, av stand-in" if args.expect_stub
-          else "selftest ok: faster-whisper imports")
+    print("selftest ok: faster-whisper imports, av stand-in, onnxruntime telemetry off"
+          if args.expect_stub else "selftest ok: faster-whisper imports, onnxruntime telemetry off")
     code = _selftest_whispercpp(args)
     return code or _selftest_llama(args)
 

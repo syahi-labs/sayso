@@ -1528,6 +1528,14 @@ def test_selftest_imports_without_loading_a_model(capsys):
     assert "selftest ok" in capsys.readouterr().out
 
 
+def test_selftest_fails_if_onnxruntime_telemetry_is_on(capsys, monkeypatch):
+    from sayso.cli import main
+
+    monkeypatch.setenv("ORT_DISABLE_TELEMETRY", "0")
+    assert main(["selftest"]) == 1
+    assert "telemetry is not switched off" in capsys.readouterr().err
+
+
 def test_max_grace_s_treats_whispercpp_as_a_local_backend_like_whisper():
     local = cli.max_grace_s(cli.load_config(None, {"stt.backend": "whisper"}))
     assert cli.max_grace_s(cli.load_config(None, {"stt.backend": "whispercpp"})) == local

@@ -62,6 +62,8 @@ A small `history.jsonl.lock` file sits beside the history file. It stops two Say
 
 Nothing about your dictation leaves your Mac.
 
+One library Sayso uses, onnxruntime (it runs the voice-activity model for faster-whisper), has Microsoft usage telemetry built in. Sayso switches it off before the library loads, by setting `ORT_DISABLE_TELEMETRY=1` in its own process, in the app and in a pip install alike. So onnxruntime writes no device id and sends nothing to Microsoft.
+
 The speech model is downloaded from Hugging Face the first time you need it. Only the model files are downloaded. None of your audio or text is sent. After that, dictation works offline.
 
 With whisper.cpp (the default on Apple Silicon, or `stt.backend = "whispercpp"`) the model is a single ggml file from the official whisper.cpp repository on Hugging Face (`ggerganov/whisper.cpp`), fetched with a plain request that carries no user data and checked against a pinned SHA256 before it is used. It is kept in `~/Library/Application Support/Sayso/models` (or `stt.whispercpp_models_dir`, or `SAYSO_MODELS_DIR`) beside a small `whispercpp-last-load.json` that records only the model name and whether the GPU was in use. `sayso doctor` reads that file. `Sayso-offline.dmg` carries this model inside the app, so nothing is downloaded at all.

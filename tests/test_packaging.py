@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -68,9 +69,23 @@ def test_stub_keeps_dunder_lookups_ordinary(stub):
     assert not hasattr(stub, "__not_a_real_dunder__")
 
 
+ROOT = PACKAGING.parent
+
+
+def _add_notices(app: Path) -> None:
+    resources = app / "Contents" / "Resources"
+    for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
+        (resources / name).write_bytes((ROOT / name).read_bytes())
+    (resources / "licenses").mkdir()
+    for text in (ROOT / "licenses").iterdir():
+        if text.is_file():
+            (resources / "licenses" / text.name).write_bytes(text.read_bytes())
+
+
 def _make_app(tmp_path: Path, with_stub: bool = True) -> Path:
     app = tmp_path / "Sayso.app"
     (app / "Contents" / "Resources").mkdir(parents=True)
+    _add_notices(app)
     if with_stub:
         av = app / "Contents" / "Resources" / "av"
         av.mkdir()
@@ -413,3 +428,101 @@ def test_the_build_script_and_ci_require_llama():
     ci = (root / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
     assert "--extra smart" in build and "--require-llama" in build
     assert "--extra smart" in ci and "--require-llama" in ci and "--expect-llama" in ci
+
+
+# ---- licence texts and build paths in the bundle -------------------------------------------------
+
+@pytest.mark.parametrize("missing", ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md",
+                                     "licenses/MIT.txt", "licenses/LGPL-3.0.txt"])
+def test_a_bundle_without_a_licence_text_fails(check, tmp_path, missing):
+    app = _make_app(tmp_path)
+    (app / "Contents" / "Resources" / missing).unlink()
+    found = check.problems(app)
+    assert found == [f"licence text missing from the bundle: Contents/Resources/{missing}"]
+
+
+def test_a_changed_licence_text_fails(check, tmp_path):
+    app = _make_app(tmp_path)
+    (app / "Contents" / "Resources" / "licenses" / "Apache-2.0.txt").write_text("shortened")
+    assert check.problems(app) == [
+        "licence text differs from the repository: Contents/Resources/licenses/Apache-2.0.txt"]
+
+
+def test_the_licence_check_needs_the_repository_texts(check, tmp_path):
+    app = _make_app(tmp_path)
+    found = check.problems(app, repo=tmp_path / "no-repo")
+    assert any("has no licence texts" in p for p in found)
+
+
+def test_a_direct_url_record_fails(check, tmp_path):
+    app = _make_app(tmp_path)
+    info = app / "Contents" / "Resources" / "syahi_sayso-0.1.0.dist-info"
+    info.mkdir()
+    (info / "direct_url.json").write_text('{"url": "file:///build", "dir_info": {"editable": true}}')
+    assert any("direct_url.json" in p for p in check.problems(app, home=""))
+
+
+@pytest.mark.parametrize("name", ["thing.pyc", "base_library.zip", "libfoo.so"])
+def test_the_builders_home_path_in_any_file_fails(check, tmp_path, name):
+    app = _make_app(tmp_path)
+    (app / "Contents" / "Resources" / name).write_bytes(b"..file:///opt/builds/kavya/src/sayso..")
+    found = check.problems(app, home="/opt/builds/kavya")
+    assert found == [f"Contents/Resources/{name} contains the builder's home folder path"]
+
+
+def test_other_peoples_build_paths_pass(check, tmp_path):
+    # Third-party wheels keep their own build paths; they name no one who built Sayso.
+    app = _make_app(tmp_path)
+    (app / "Contents" / "Resources" / "thing.so").write_bytes(b"/Users/" + b"runner/work/ggml.c")
+    assert check.problems(app, home="/opt/builds/kavya") == []
+
+
+def test_the_home_scan_uses_the_builders_home_by_default(check, tmp_path, monkeypatch):
+    app = _make_app(tmp_path)
+    monkeypatch.setattr(check.Path, "home", classmethod(lambda cls: tmp_path / "builder"))
+    (app / "Contents" / "Resources" / "thing.pyc").write_bytes(str(tmp_path / "builder" / "x").encode())
+    assert any("builder's home folder path" in p for p in check.problems(app))
+
+
+def test_a_home_too_short_to_search_for_is_skipped(check, monkeypatch):
+    monkeypatch.setattr(check.Path, "home", classmethod(lambda cls: check.Path("/")))
+    assert check.builder_home() == ""
+
+
+def test_an_empty_file_passes_the_home_scan(check, tmp_path):
+    app = _make_app(tmp_path)
+    (app / "Contents" / "Resources" / "empty.typed").write_bytes(b"")
+    assert check.problems(app, home="/Users/kavya") == []
+
+
+def test_the_spec_ships_the_licence_texts_and_drops_direct_url():
+    spec = (PACKAGING / "sayso.spec").read_text(encoding="utf-8")
+    for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
+        assert f'"{name}"' in spec
+    assert '(str(ROOT / "licenses"), "licenses")' in spec
+    assert '!= "direct_url.json"' in spec
+
+
+# ---- onnxruntime telemetry ------------------------------------------------------------------------
+
+def test_importing_sayso_switches_onnxruntime_telemetry_off():
+    import subprocess
+
+    env = {**os.environ, "ORT_DISABLE_TELEMETRY": "0"}
+    out = subprocess.run(
+        [sys.executable, "-c", "import os, sayso; print(os.environ['ORT_DISABLE_TELEMETRY'])"],
+        capture_output=True, text=True, env=env, check=True)
+    assert out.stdout.strip() == "1"
+
+
+def test_the_app_entry_sets_the_variable_before_importing_sayso():
+    import ast
+
+    tree = ast.parse((PACKAGING / "entry.py").read_text(encoding="utf-8"))
+    order = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and "ORT_DISABLE_TELEMETRY" in ast.unparse(node):
+            order.append("set")
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("sayso"):
+            order.append("import")
+    assert order == ["set", "import"]
