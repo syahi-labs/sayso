@@ -70,6 +70,13 @@ except metadata.PackageNotFoundError:
     pass
 # the app reads its own version from installed metadata (sayso.__version__)
 datas += copy_metadata("syahi-sayso")
+# The licence texts a binary-only download must carry: Sayso's own LICENSE and NOTICE, the
+# third-party notices, and the standard texts they point to (licenses/), for the packages and the
+# whisper.cpp, llama.cpp and ggml libraries that ship no text of their own. They land in
+# Contents/Resources. check_bundle.py fails the build if any of them is missing.
+NOTICE_FILES = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md")
+datas += [(str(ROOT / name), ".") for name in NOTICE_FILES]
+datas += [(str(ROOT / "licenses"), "licenses")]
 hiddenimports += collect_submodules("sayso")
 hiddenimports += ["pynput.keyboard._darwin", "pynput.mouse._darwin"]
 # The menu bar app (src/sayso/app/ui.py) imports these frameworks, some of them only inside a
@@ -88,6 +95,11 @@ a = Analysis(
     excludes=["av", "tkinter", "matplotlib", "pytest"],
     noarchive=False,
 )
+# direct_url.json records where a package was installed from. For Sayso itself (an editable
+# install of this checkout) that is `file://<build folder>`, a path in the builder's home, which
+# must not ship in a public download. Nothing reads it at run time. check_bundle.py fails if one
+# is left, or if any file holds the builder's home path.
+a.datas = [d for d in a.datas if Path(d[0]).name != "direct_url.json"]
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,

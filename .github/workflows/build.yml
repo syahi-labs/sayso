@@ -55,8 +55,8 @@ jobs:
         run: ./packaging/build_dmg.sh
       - name: Bundle check
         run: |
-          uv run python packaging/check_bundle.py dist/Sayso.app --require-whispercpp --require-llama
-          uv run python packaging/check_bundle.py dist/offline/Sayso.app --require-whispercpp --require-llama
+          uv run --group build python packaging/check_bundle.py dist/Sayso.app --require-whispercpp --require-llama
+          uv run --group build python packaging/check_bundle.py dist/offline/Sayso.app --require-whispercpp --require-llama
       - name: Smoke test the bundled binary
         run: |
           BIN="$PWD/dist/Sayso.app/Contents/MacOS/Sayso"

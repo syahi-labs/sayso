@@ -205,7 +205,7 @@ def test_a_yielding_refiner_pastes_raw_text_and_records_the_skip():
     """Mirrors the server's own SKIP_YIELD_GPU_BUSY path (pipeline.finalize() is shared): the
     Mac's own local refine goes through the same check, and history/format_record must show it
     the same way as any other skip."""
-    long_text = "client से कोई reply आया इस बारे में मुझे नहीं पता चला अभी तक"
+    long_text = "supplier का कोई message आया इस बारे में मुझे पता नहीं चला अब तक"
     s, p = build(transcriber=FakeTranscriber(text=long_text), refiner=YieldingRefiner())
     s.toggle(); s.toggle()
     assert p["refiner"].modes == []  # never actually asked to refine
@@ -217,7 +217,7 @@ def test_a_yielding_refiner_pastes_raw_text_and_records_the_skip():
 
 
 def test_a_long_transcript_still_calls_the_refiner():
-    long_text = "client से कोई reply आया इस बारे में मुझे नहीं पता चला अभी तक"  # 14 tokens, over the default 8-word limit
+    long_text = "supplier का कोई message आया इस बारे में मुझे पता नहीं चला अब तक"  # 14 tokens, over the default 8-word limit
     s, p = build(transcriber=FakeTranscriber(text=long_text))
     s.toggle(); s.toggle()
     assert p["refiner"].modes == ["clean"]

@@ -31,9 +31,9 @@ def test_refiner_output_is_normalized_and_timed():
 
 def test_short_clean_transcript_skips_the_refiner():
     ref = FakeRefiner(out="SHOULD NOT BE USED")
-    fin = finalize("client से कोई reply आया", RefineCfg(backend="ollama", skip_short_words=8), ref)
+    fin = finalize("supplier का कोई message आया", RefineCfg(backend="ollama", skip_short_words=8), ref)
     assert fin.skipped == SKIP_SHORT_CLEAN
-    assert fin.text == "client से कोई reply आया"
+    assert fin.text == "supplier का कोई message आया"
     assert fin.used_fallback is False and fin.reason == "" and fin.refine_ms == 0
     assert ref.modes == []
 
@@ -85,7 +85,7 @@ def test_short_clean_skip_trims_a_repetition_loop_and_reports_the_reason():
 
 def test_short_clean_skip_with_no_loop_reports_no_reason():
     ref = FakeRefiner(out="SHOULD NOT BE USED")
-    fin = finalize("client से कोई reply आया", RefineCfg(backend="ollama", skip_short_words=8), ref)
+    fin = finalize("supplier का कोई message आया", RefineCfg(backend="ollama", skip_short_words=8), ref)
     assert fin.skipped == SKIP_SHORT_CLEAN
     assert fin.reason == ""
 
@@ -147,7 +147,7 @@ def test_the_short_clean_skip_wins_over_the_yield_check_and_never_asks_it():
     """Already clean and short enough that the refiner could only hurt or waste time: no need
     to spend an /api/ps round trip finding that out too."""
     ref = YieldingRefiner()
-    fin = finalize("client से कोई reply आया", RefineCfg(backend="ollama", skip_short_words=8), ref)
+    fin = finalize("supplier का कोई message आया", RefineCfg(backend="ollama", skip_short_words=8), ref)
     assert fin.skipped == SKIP_SHORT_CLEAN
     assert ref.yield_calls == 0
 
