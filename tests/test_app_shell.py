@@ -192,3 +192,18 @@ def test_the_readme_has_the_section_the_guide_links_to():
     headings = [l.lstrip("# ").strip().lower().replace(" ", "-")
                 for l in (ROOT / "README.md").read_text(encoding="utf-8").splitlines() if l.startswith("#")]
     assert anchor in headings
+
+
+def test_the_guide_window_has_a_default_button_voiceover_labels_and_reduce_motion():
+    """The window cannot be opened in the suite, so its promises are checked in the source;
+    `selftest --ui` builds it and draws every step offscreen."""
+    text = (APP_DIR / "ui.py").read_text(encoding="utf-8")
+    guide_window = text[text.index("class GuideWindow"):text.index("class ReportWindow")]
+    assert 'self.primary.setKeyEquivalent_("\\r")' in guide_window     # blue, Return
+    assert "accessibilityDisplayShouldReduceMotion" in text
+    assert "if animate and not _reduce_motion()" in guide_window
+    assert guide_window.count("setAccessibilityLabel_") >= 4
+    assert "NSAccessibilityAnnouncementRequestedNotification" in text
+    assert "makeFirstResponder_(self.box)" in guide_window   # Try it pastes into the box
+    assert "_check_guide_window(GuideWindow(controller))" in text
+    assert "_fit(" not in guide_window                       # one size: the window never jumps

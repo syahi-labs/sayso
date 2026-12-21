@@ -20,8 +20,13 @@ DEFAULT_VOCABULARY_PATH = Path("~/.config/sayso/vocabulary.txt").expanduser()
 RETENTION_KEYS = ("recordings_days", "history_days")
 # (section, key) pairs that must be a positive whole number
 POSITIVE_INT_KEYS = (("refine", "num_ctx"),)
+# How the Hindi words of a dictation are written: Devanagari ("कल मिलते हैं", what Sayso does
+# today) or Roman script ("kal milte hain").
+HINDI_SCRIPT_DEVANAGARI, HINDI_SCRIPT_ROMAN = "devanagari", "roman"
+HINDI_SCRIPTS = (HINDI_SCRIPT_DEVANAGARI, HINDI_SCRIPT_ROMAN)
 # (section, key) -> the only values it accepts
 CHOICE_KEYS = {("refine", "fallback"): ("basic", "raw"),
+               ("refine", "hindi_script"): HINDI_SCRIPTS,
                ("stt", "whispercpp_model"): MODEL_NAMES,
                ("recording_bar", "show"): ("always", "while_dictating", "off"),
                ("recording_bar", "position"): ("centre", "left", "right")}
@@ -192,6 +197,10 @@ class RefineCfg:
     # transcript, "raw" pastes it as it arrived. Not used by the basic and none backends.
     # (smart uses `timeout_s` and `strict_word_guard` too, and only does `mode = clean`.)
     fallback: str = "basic"
+    # devanagari | roman. How the Hindi words of a dictation should be written. The app's setup
+    # guide asks once and writes it here. Saved only for now: the output does not follow it yet,
+    # so Hindi words still come out in Devanagari either way.
+    hindi_script: str = HINDI_SCRIPT_DEVANAGARI
     # Basic tier only. Extra standalone filler tokens to remove, on top of the built-in list
     # (um, uh, hmm, अं, हम्म ...). Whole tokens only, case-insensitive, one word each.
     basic_fillers_extra: tuple[str, ...] = ()

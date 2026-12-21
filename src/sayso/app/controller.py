@@ -15,7 +15,7 @@ from ..config import Config
 from . import bar_model, errors, menu_model as mm, report, settings
 from .download import ModelDownload, source_for
 from .engine import Engine, prepare_config
-from .guide import Guide
+from .guide import FileStore, Guide, GuideStore
 from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissions, Permissions
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_NOT_PASTED,
@@ -73,7 +73,8 @@ class AppController:
                  guide_seen: Callable[[], bool] = settings.guide_seen,
                  mark_guide_seen: Callable[[], None] = settings.mark_guide_seen,
                  check_runner=report.run_setup_checks, mic_tester=report.test_microphone,
-                 model_source: Callable[[Config], object] = source_for) -> None:
+                 model_source: Callable[[Config], object] = source_for,
+                 guide_store: GuideStore | None = None) -> None:
         self.shell = shell
         self.state = state or AppState()
         self._load_cfg = load_cfg
@@ -85,6 +86,8 @@ class AppController:
         self._guide_seen, self._mark_guide_seen = guide_seen, mark_guide_seen
         self._check_runner, self._mic_tester = check_runner, mic_tester
         self._model_source = model_source
+        # What the person did in the setup guide, so a guide closed halfway carries on.
+        self._guide_store = guide_store or FileStore(settings.guide_state_path())
         # (history file key, its last transcript, this run's last text when it was read),
         # filled on a worker; see _has_last_text.
         self._history_cache: tuple | None = None
@@ -121,13 +124,25 @@ class AppController:
                               run_async=self._run_async)
 
     def _make_guide(self) -> Guide:
-        from ..hotkey import describe_chord
+        from ..hotkey import chord_has_fn, describe_chord
 
         source = self._model_source(self.cfg)
         download = ModelDownload(source, on_change=lambda: self.shell.on_main(self.shell.refresh_guide)) \
             if source is not None else None
         return Guide(self.permissions, download, hotkey_words=describe_chord(self.cfg.hotkey.chord),
-                     engine_running=lambda: self.engine.running and self.state.snapshot().phase == "ready")
+                     hotkey_mode=self.cfg.hotkey.mode, uses_fn=chord_has_fn(self.cfg.hotkey.chord),
+                     engine_running=lambda: self.engine.running and self.state.snapshot().phase == "ready",
+                     last_dictation=lambda: self.state.snapshot().last_text,
+                     script=self.cfg.refine.hindi_script, save_script=self._save_hindi_script,
+                     store=self._guide_store)
+
+    def _save_hindi_script(self, script: str) -> None:
+        """The guide's Hindi words step: write the choice to config.toml for the output to follow."""
+        settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "hindi_script",
+                                  script)
+        # Not re-read from disk, for the same reason as a tier switch.
+        self.cfg = dataclasses.replace(self.cfg, refine=dataclasses.replace(
+            self.cfg.refine, hindi_script=script))
 
     def launch(self) -> None:
         """Called once when the app is up. Starts listening when setup is done, otherwise shows the

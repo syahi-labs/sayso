@@ -33,6 +33,10 @@ With `history.enabled = false` or `--no-history`, nothing is counted. Zero the c
 
 `~/.config/sayso/vocabulary.txt` holds the words you add. Nothing deletes it.
 
+### Setup guide
+
+`~/Library/Application Support/Sayso/guide-seen` and `guide-state.json` record only that the setup guide was opened and which of its steps you finished or skipped. They hold no text and no audio. Your choice of how Hindi words are written goes to `refine.hindi_script` in `config.toml`. The Try it step looks at your last dictation in memory, only to tell that one landed, and keeps no copy. The guide reads the macOS "Press Globe key to" setting to show whether it is set to Do Nothing, and never changes it.
+
 ### Per-app styles
 
 If you set a `[refine.apps]` table (see the README), Sayso asks macOS which app is in front when a recording starts and reads its bundle id, for example `com.apple.mail`. This needs no permission. The bundle id is used on your Mac only, to pick a clean-up mode from your table. It is not written to `history.jsonl`, not printed in the terminal line, and not sent anywhere. With no table, the front app is not read for styles. (The paste reads it once to check for a remote-desktop app; see Clipboard.) What can travel onward is the chosen mode and nothing else about the app. A remote server you configured gets it as the mode word (for example `formal`) in the request described below. An Ollama server, or an OpenAI-compatible server such as LM Studio, gets the transcript with a clean-up prompt written for that mode. `history.jsonl` keeps that mode, as it always has, but not the app.

@@ -17,13 +17,17 @@ from typing import Callable
 
 import objc
 from AppKit import (NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion,
-                    NSAboutPanelOptionCredits, NSAboutPanelOptionVersion, NSAlert,
-                    NSAlertFirstButtonReturn, NSApplication,
-                    NSApplicationActivationPolicyAccessory, NSBackingStoreBuffered, NSBezierPath,
-                    NSBitmapImageRep, NSButton, NSColor, NSFont, NSGraphicsContext, NSImage, NSMakeRect,
-                    NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSProgressIndicator,
-                    NSScrollView, NSStackView, NSStatusBar, NSTextField, NSTextView, NSTimer,
-                    NSVariableStatusItemLength, NSWindow, NSWindowStyleMaskClosable,
+                    NSAboutPanelOptionCredits, NSAboutPanelOptionVersion,
+                    NSAccessibilityAnnouncementKey, NSAccessibilityAnnouncementRequestedNotification,
+                    NSAccessibilityPostNotificationWithUserInfo, NSAccessibilityPriorityHigh,
+                    NSAccessibilityPriorityKey, NSAlert, NSAlertFirstButtonReturn,
+                    NSAnimationContext, NSApplication, NSApplicationActivationPolicyAccessory,
+                    NSBackingStoreBuffered, NSBezierPath, NSBitmapImageRep, NSBox, NSButton,
+                    NSColor, NSFont, NSGraphicsContext, NSImage, NSImageView, NSMakeRect, NSMenu,
+                    NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSProgressIndicator,
+                    NSScrollView, NSStackView, NSStackViewGravityLeading,
+                    NSStackViewGravityTrailing, NSStatusBar, NSTextField, NSTextView, NSTimer,
+                    NSVariableStatusItemLength, NSView, NSWindow, NSWindowStyleMaskClosable,
                     NSWindowStyleMaskTitled, NSWorkspace)
 from Foundation import NSAttributedString, NSObject, NSRunLoop, NSRunLoopCommonModes, NSURL
 from PyObjCTools import AppHelper
@@ -98,14 +102,14 @@ class _Action(NSObject):
 
 
 def _label(text: str, *, bold: bool = False, size: float = 13.0, secondary: bool = False,
-           wrap: bool = True) -> "NSTextField":
+           wrap: bool = True, width: float = TEXT_WIDTH) -> "NSTextField":
     label = NSTextField.wrappingLabelWithString_(text) if wrap else NSTextField.labelWithString_(text)
     label.setFont_(NSFont.boldSystemFontOfSize_(size) if bold else NSFont.systemFontOfSize_(size))
     if secondary:
         label.setTextColor_(NSColor.secondaryLabelColor())
     if wrap:
-        label.setPreferredMaxLayoutWidth_(TEXT_WIDTH)
-        label.widthAnchor().constraintEqualToConstant_(TEXT_WIDTH).setActive_(True)
+        label.setPreferredMaxLayoutWidth_(width)
+        label.widthAnchor().constraintEqualToConstant_(width).setActive_(True)
     return label
 
 
@@ -142,89 +146,281 @@ def _bring_front(window: "NSWindow") -> None:
 
 # ---- the guide window -----------------------------------------------------------------------
 
+GUIDE_WIDTH, GUIDE_HEIGHT = 700, 430
+SIDEBAR_WIDTH = 170
+GUIDE_INSETS = (24, 20, 20, 24)            # top, left, bottom, right
+CONTENT_WIDTH = GUIDE_WIDTH - GUIDE_INSETS[1] - GUIDE_INSETS[3] - SIDEBAR_WIDTH - 2 * 20 - 1
+FADE_SECONDS = 0.18
+
+# The symbol and colour beside each step in the step list, and what VoiceOver says for it.
+STEP_MARKS = {
+    "done": ("checkmark.circle.fill", "systemGreenColor", "done"),
+    "skipped": ("minus.circle", "secondaryLabelColor", "skipped"),
+    "current": ("circle.inset.filled", "controlAccentColor", "current step"),
+    "todo": ("circle", "tertiaryLabelColor", "not done yet"),
+}
+
+
+def _symbol(name: str, description: str) -> "NSImage":
+    return NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, description)
+
+
+def _reduce_motion() -> bool:
+    try:
+        return bool(NSWorkspace.sharedWorkspace().accessibilityDisplayShouldReduceMotion())
+    except Exception:  # noqa: BLE001 - when in doubt, do not animate
+        return True
+
+
+def _announce(window: "NSWindow", text: str) -> None:
+    """Have VoiceOver read `text` (the new step's heading). Does nothing without VoiceOver."""
+    try:
+        NSAccessibilityPostNotificationWithUserInfo(
+            window, NSAccessibilityAnnouncementRequestedNotification,
+            {NSAccessibilityAnnouncementKey: text,
+             NSAccessibilityPriorityKey: NSAccessibilityPriorityHigh})
+    except Exception:  # noqa: BLE001 - an announcement is a nicety
+        pass
+
+
 class GuideWindow:
-    """Draws `Guide.rows()`. All state lives in the guide; `reload` re-reads it."""
+    """Draws `Guide.view()` and `Guide.rows()`: a step list on the left with a green check for
+    each finished step, and the one step on show on the right with its single default button
+    (blue, Return). All state lives in the guide; `reload` re-reads it. The window keeps one size,
+    so it never jumps as steps change."""
 
     def __init__(self, controller: AppController) -> None:
         self.controller = controller
         self._keep: list = []
-        self._rows: dict[str, dict] = {}
-        self.window = _window("Set up Sayso")
+        self._step_rows: dict[str, tuple] = {}
+        self._shown_step: str | None = None
+        self.window = _window("Set Up Sayso", GUIDE_WIDTH, GUIDE_HEIGHT)
+        self.window.setAutorecalculatesKeyViewLoop_(True)
         self._build()
 
     def _button(self, title: str, fn: Callable[[], None]) -> "NSButton":
         target = _Action.alloc().initWithFn_(lambda _sender: fn())
         self._keep.append(target)
-        button = NSButton.buttonWithTitle_target_action_(title, target, "fire:")
-        return button
+        return NSButton.buttonWithTitle_target_action_(title, target, "fire:")
 
     def _build(self) -> None:
-        views = [_label("Set up Sayso", bold=True, size=18),
-                 _label(guide_mod.INTRO, secondary=True)]
-        guide = self.controller.guide
-        for row in guide.rows():
-            title = _label(row.title, bold=True)
-            message = _label(row.message, secondary=True)
-            main = self._button(row.button or "Continue",
-                                lambda step=row.step: self._act(step))
-            settings_link = self._button("Open System Settings",
-                                         lambda step=row.step: guide.open_pane_for(step))
-            cancel = self._button("Cancel", self.controller.guide.cancel_download)
-            bar = NSProgressIndicator.alloc().initWithFrame_(NSMakeRect(0, 0, 300, 12))
-            bar.setStyle_(0)
-            bar.setIndeterminate_(False)
-            bar.setMinValue_(0.0)
-            bar.setMaxValue_(1.0)
-            buttons = _stack([main, settings_link, cancel], vertical=False, spacing=8)
-            parts = [title, message]
-            field = None
-            if row.step == guide_mod.TRY_IT:
-                field = NSTextField.alloc().initWithFrame_(NSMakeRect(0, 0, TEXT_WIDTH, 24))
-                field.setPlaceholderString_("Your dictated words will appear here")
-                field.widthAnchor().constraintEqualToConstant_(TEXT_WIDTH).setActive_(True)
-                parts.append(field)
-            else:
-                parts += [bar, buttons]
-            group = _stack(parts, spacing=4)
-            views.append(group)
-            self._rows[row.step] = dict(title=title, message=message, main=main, link=settings_link,
-                                        cancel=cancel, bar=bar, buttons=buttons, field=field)
-        footer = _label(guide_mod.UNSIGNED_NOTE, secondary=True, size=11)
-        learn = self._button("Learn more", lambda: webbrowser.open(guide_mod.UNSIGNED_LINK))
-        done = self._button("Close", lambda: self.window.close())
-        views += [footer, _stack([learn, done], vertical=False, spacing=8)]
-        self.stack = _stack(views, spacing=14)
-        self.stack.setEdgeInsets_((20, 20, 20, 20))
-        self.window.setContentView_(self.stack)
+        # The step list.
+        side = []
+        for step in guide_mod.STEPS:
+            mark = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, 16, 16))
+            mark.widthAnchor().constraintEqualToConstant_(16).setActive_(True)
+            mark.heightAnchor().constraintEqualToConstant_(16).setActive_(True)
+            mark.setAccessibilityElement_(False)   # the label says the status
+            name = _label(guide_mod.TITLES[step], wrap=False)
+            row = _stack([mark, name], vertical=False, spacing=8)
+            side.append(row)
+            self._step_rows[step] = (row, mark, name)
+        sidebar = _stack(side, spacing=10)
+        sidebar.widthAnchor().constraintEqualToConstant_(SIDEBAR_WIDTH).setActive_(True)
+        sidebar.setAccessibilityLabel_("Setup steps")
+
+        line = NSBox.alloc().initWithFrame_(NSMakeRect(0, 0, 1, 100))
+        line.setBoxType_(2)   # separator
+        line.widthAnchor().constraintEqualToConstant_(1).setActive_(True)
+        line.heightAnchor().constraintEqualToConstant_(
+            GUIDE_HEIGHT - GUIDE_INSETS[0] - GUIDE_INSETS[2]).setActive_(True)
+
+        # The step on show.
+        self.counter = _label("", secondary=True, size=11, width=CONTENT_WIDTH)
+        self.check = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, 22, 22))
+        self.check.setImage_(_symbol("checkmark.circle.fill", "Done"))
+        self.check.setContentTintColor_(NSColor.systemGreenColor())
+        self.check.widthAnchor().constraintEqualToConstant_(22).setActive_(True)
+        self.check.heightAnchor().constraintEqualToConstant_(22).setActive_(True)
+        self.heading = _label("", bold=True, size=20, wrap=False)
+        heading_row = _stack([self.check, self.heading], vertical=False, spacing=8)
+        self.message = _label("", size=13, width=CONTENT_WIDTH)
+        self.detail = _label("", secondary=True, size=12, width=CONTENT_WIDTH)
+        self.link = self._button(guide_mod.LEARN_MORE, self._open_link)
+        self.link.setBordered_(False)
+        self.link.setContentTintColor_(NSColor.linkColor())
+
+        self.radios: dict[str, "NSButton"] = {}
+        choices = []
+        for script in guide_mod.SCRIPT_CHOICES:
+            target = _Action.alloc().initWithFn_(lambda _s, script=script: self._choose(script))
+            self._keep.append(target)
+            radio = NSButton.radioButtonWithTitle_target_action_(
+                guide_mod.SCRIPT_LABELS[script], target, "fire:")
+            radio.setAccessibilityLabel_(f"{guide_mod.SCRIPT_LABELS[script]}, for example "
+                                         f"{guide_mod.SCRIPT_EXAMPLES[script]}")
+            example = _label(guide_mod.SCRIPT_EXAMPLES[script], size=17, wrap=False)
+            example.setAccessibilityElement_(False)   # the radio button already says it
+            indented = _stack([example], vertical=False)
+            indented.setEdgeInsets_((0, 22, 0, 0))
+            choices.append(_stack([radio, indented], spacing=2))
+            self.radios[script] = radio
+        self.choices = _stack(choices, spacing=12)
+
+        self.box = NSTextField.alloc().initWithFrame_(NSMakeRect(0, 0, CONTENT_WIDTH, 64))
+        self.box.setPlaceholderString_("Your words appear here")
+        self.box.setAccessibilityLabel_("Try it box")
+        self.box.cell().setWraps_(True)
+        self.box.cell().setScrollable_(False)
+        self.box.setUsesSingleLineMode_(False)
+        self.box.widthAnchor().constraintEqualToConstant_(CONTENT_WIDTH).setActive_(True)
+        self.box.heightAnchor().constraintEqualToConstant_(64).setActive_(True)
+
+        self.bar = NSProgressIndicator.alloc().initWithFrame_(NSMakeRect(0, 0, CONTENT_WIDTH, 12))
+        self.bar.setStyle_(0)
+        self.bar.setIndeterminate_(False)
+        self.bar.setMinValue_(0.0)
+        self.bar.setMaxValue_(1.0)
+        self.bar.setAccessibilityLabel_("Download progress")
+        self.bar.widthAnchor().constraintEqualToConstant_(CONTENT_WIDTH).setActive_(True)
+
+        self.back = self._button(guide_mod.BACK, self._back)
+        self.back.setKeyEquivalent_("[")
+        self.back.setKeyEquivalentModifierMask_(1 << 20)   # Command-[
+        self.skip = self._button(guide_mod.SKIP, self._skip)
+        self.cancel = self._button(guide_mod.CANCEL, self._cancel)
+        self.cancel.setKeyEquivalent_("\x1b")             # Esc
+        self.primary = self._button(guide_mod.CONTINUE, self._primary)
+        self.primary.setKeyEquivalent_("\r")              # the default button: blue, Return
+        buttons = NSStackView.alloc().initWithFrame_(NSMakeRect(0, 0, CONTENT_WIDTH, 32))
+        buttons.setOrientation_(0)
+        buttons.setSpacing_(8)
+        buttons.addView_inGravity_(self.back, NSStackViewGravityLeading)
+        for button in (self.skip, self.cancel, self.primary):
+            buttons.addView_inGravity_(button, NSStackViewGravityTrailing)
+        buttons.widthAnchor().constraintEqualToConstant_(CONTENT_WIDTH).setActive_(True)
+        # A fixed height, or the row loses it when Back is hidden and drifts up the window.
+        buttons.heightAnchor().constraintEqualToConstant_(32).setActive_(True)
+
+        # The step's views hang from the top, the buttons sit on the bottom edge. Pinned with
+        # constraints, not stack gravity, so a short step never floats.
+        top = _stack([self.counter, heading_row, self.message, self.choices, self.box, self.bar,
+                      self.detail, self.link], spacing=12)
+        content = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, CONTENT_WIDTH, 300))
+        content.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        for view in (top, buttons):
+            view.setTranslatesAutoresizingMaskIntoConstraints_(False)
+            content.addSubview_(view)
+            view.leadingAnchor().constraintEqualToAnchor_(content.leadingAnchor()).setActive_(True)
+        top.topAnchor().constraintEqualToAnchor_(content.topAnchor()).setActive_(True)
+        buttons.bottomAnchor().constraintEqualToAnchor_(content.bottomAnchor()).setActive_(True)
+        content.widthAnchor().constraintEqualToConstant_(CONTENT_WIDTH).setActive_(True)
+        content.heightAnchor().constraintEqualToConstant_(
+            GUIDE_HEIGHT - GUIDE_INSETS[0] - GUIDE_INSETS[2]).setActive_(True)
+        self.content = content
+
+        root = NSStackView.alloc().initWithFrame_(NSMakeRect(0, 0, GUIDE_WIDTH, GUIDE_HEIGHT))
+        root.setOrientation_(0)
+        root.setAlignment_(3)      # top
+        root.setSpacing_(20)
+        root.setEdgeInsets_(GUIDE_INSETS)
+        for view in (sidebar, line, content):
+            root.addArrangedSubview_(view)
+        self.window.setContentView_(root)
+        self.window.setContentSize_((GUIDE_WIDTH, GUIDE_HEIGHT))
+        self.window.setInitialFirstResponder_(self.primary)
         self.reload()
 
-    def _act(self, step: str) -> None:
-        self.controller.guide.act(step)
+    # ---- clicks ------------------------------------------------------------------------------
+
+    def _primary(self) -> None:
+        if self.controller.guide.primary():
+            self.window.close()
+            return
         self.reload()
+
+    def _back(self) -> None:
+        self.controller.guide.back()
+        self.reload()
+
+    def _skip(self) -> None:
+        self.controller.guide.skip()
+        self.reload()
+
+    def _cancel(self) -> None:
+        self.controller.guide.cancel_download()
+        self.reload()
+
+    def _choose(self, script: str) -> None:
+        self.controller.guide.choose_script(script)
+        self.reload()
+
+    def _open_link(self) -> None:
+        link = self.controller.guide.view().link
+        if link:
+            webbrowser.open(link[1])
+
+    # ---- drawing -----------------------------------------------------------------------------
 
     def reload(self) -> None:
         guide = self.controller.guide
+        view = guide.view()
+        steps = guide.steps()
         for row in guide.rows():
-            w = self._rows[row.step]
-            mark = {"done": "Done", "skipped": "Not needed", "todo": ""}[row.status]
-            w["title"].setStringValue_(row.title + (f"  -  {mark}" if mark else ""))
-            w["message"].setStringValue_(row.message)
-            downloading = row.progress is not None and row.progress.can_cancel
-            w["main"].setTitle_(row.button or "Continue")
-            w["main"].setHidden_(not row.button or row.status != "todo")
-            permission = row.step in (guide_mod.MICROPHONE, guide_mod.ACCESSIBILITY, guide_mod.INPUT_MONITORING)
-            w["link"].setHidden_(not (permission and row.status == "todo")
-                                 or row.button == "Open System Settings")
-            w["cancel"].setHidden_(not downloading)
-            show_bar = row.progress is not None and row.progress.state in ("downloading", "verifying")
-            w["bar"].setHidden_(not show_bar)
-            if row.progress is not None:
-                w["bar"].setDoubleValue_(row.progress.fraction)
-        _fit(self.window, self.stack)
+            _stack_row, mark, name = self._step_rows[row.step]
+            key = "current" if row.current and row.status == "todo" else row.status
+            symbol, colour, words = STEP_MARKS[key]
+            mark.setImage_(_symbol(symbol, words))
+            mark.setContentTintColor_(getattr(NSColor, colour)())
+            name.setFont_(NSFont.boldSystemFontOfSize_(13) if row.current
+                          else NSFont.systemFontOfSize_(13))
+            name.setTextColor_(NSColor.labelColor() if row.status != "skipped" or row.current
+                               else NSColor.secondaryLabelColor())
+            name.setAccessibilityLabel_(f"{row.title}, {words}")
+        for step, (stack_row, _mark, _name) in self._step_rows.items():
+            stack_row.setHidden_(step not in steps)
+
+        self.counter.setStringValue_(f"Step {view.number} of {view.total}")
+        self.heading.setStringValue_(view.heading)
+        self.check.setHidden_(view.status != "done")
+        self.message.setStringValue_(view.message)
+        self.detail.setStringValue_(view.detail)
+        self.detail.setHidden_(not view.detail)
+        self.link.setHidden_(view.link is None)
+        if view.link is not None:
+            self.link.setTitle_(view.link[0])
+        self.choices.setHidden_(view.script_choice is None)
+        for script, radio in self.radios.items():
+            radio.setState_(1 if script == view.script_choice else 0)
+        self.box.setHidden_(not view.shows_try_box)
+        downloading = view.progress is not None and view.progress.state in ("downloading", "verifying")
+        self.bar.setHidden_(not downloading)
+        if view.progress is not None:
+            self.bar.setDoubleValue_(view.progress.fraction)
+        self.back.setHidden_(not view.can_back)
+        self.skip.setHidden_(not view.can_skip)
+        self.cancel.setHidden_(not view.can_cancel)
+        self.primary.setTitle_(view.primary)
+        self.primary.setEnabled_(view.primary_enabled)
+
+        if view.step != self._shown_step:
+            first = self._shown_step is None
+            self._shown_step = view.step
+            self._step_changed(view, animate=not first)
+
+    def _step_changed(self, view, *, animate: bool) -> None:
+        """A new step came on show: fade it in (not with Reduce Motion), tell VoiceOver, and put
+        the keyboard where the step needs it."""
+        if animate and not _reduce_motion():
+            self.content.setAlphaValue_(0.0)
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.currentContext().setDuration_(FADE_SECONDS)
+            self.content.animator().setAlphaValue_(1.0)
+            NSAnimationContext.endGrouping()
+        else:
+            self.content.setAlphaValue_(1.0)
+        if self.window.isVisible():
+            _announce(self.window, view.heading)
+            # Try it: the dictation is pasted where the keyboard focus is, so put it in the box.
+            focus = self.box if view.shows_try_box else self.primary
+            self.window.makeFirstResponder_(focus)
 
     def show(self) -> None:
+        self.controller.guide.resume()
         self.reload()
         _bring_front(self.window)
+        if self.controller.guide.view().shows_try_box:
+            self.window.makeFirstResponder_(self.box)
 
 
 # ---- the Check Setup window -----------------------------------------------------------------
@@ -535,6 +731,23 @@ def framework_problems() -> list[str]:
     return problems
 
 
+def _check_guide_window(window: GuideWindow) -> list[str]:
+    """Draw every step of the guide in the hidden window, and check each has a heading and a
+    default button. Moves the guide only (`go_to`), so nothing is asked, saved or downloaded."""
+    problems = []
+    guide = window.controller.guide
+    for step in guide.steps():
+        guide.go_to(step)
+        window.reload()
+        if not window.heading.stringValue() or not window.primary.title():
+            problems.append(f"the guide's {step} step came out empty")
+        if window.primary.keyEquivalent() != "\r":
+            problems.append(f"the guide's {step} step has no default button")
+    if window.window.isVisible():
+        problems.append("the guide window was shown")
+    return problems
+
+
 def build_for_selftest() -> list[str]:
     """Make the menu, the icons, both windows and the recording bar without showing any of them,
     and read the permission statuses (which never prompt). Returns problems; empty means fine."""
@@ -556,12 +769,13 @@ def build_for_selftest() -> list[str]:
             shell = AppKitShell()
             controller = AppController(_QuietShell(), load_cfg=lambda: Config(),
                                        permissions=permissions, login=MacLoginItem(),
-                                       guide_seen=lambda: True, mark_guide_seen=lambda: None)
+                                       guide_seen=lambda: True, mark_guide_seen=lambda: None,
+                                       guide_store=guide_mod.MemoryStore())
             shell.bind(controller)
             menu = build_menu(controller.menu(), shell.delegate)
             if menu.numberOfItems() < 8:
                 problems.append("the menu came out too short")
-            GuideWindow(controller)
+            problems += _check_guide_window(GuideWindow(controller))
             ReportWindow(controller)
             from .bar import build_for_selftest as build_bar
 

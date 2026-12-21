@@ -639,3 +639,43 @@ def test_copy_with_nothing_to_copy_says_so(tmp_path):
     c, shell, *_ = make(granted(), cfg=history_cfg(tmp_path))
     c.handle(mm.ACT_COPY_LAST)
     assert shell.events[-1] == ("alert", "Sayso", ctl.NOTHING_TO_COPY)
+
+
+# ---- the setup guide's wiring ------------------------------------------------------------------
+
+def test_the_guides_hindi_words_choice_is_written_to_the_settings_file():
+    from sayso.app import guide as g
+
+    c, *_ = make(granted(), load_cfg=lambda: config.load_config(config.DEFAULT_CONFIG_PATH),
+                 guide_store=g.MemoryStore())
+    c.guide.go_to(g.SCRIPT)
+    c.guide.choose_script("roman")
+    c.guide.primary()
+    assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.hindi_script == "roman"
+    assert c.cfg.refine.hindi_script == "roman"
+    assert c.guide.status(g.SCRIPT) == "done"
+
+
+def test_the_guide_gets_the_shortcut_mode_fn_and_the_last_dictation_from_the_app():
+    from sayso.app import guide as g
+
+    cfg = dataclasses.replace(Config(), hotkey=dataclasses.replace(
+        Config().hotkey, chord="<ctrl>+<shift>+<space>", mode="toggle"))
+    c, _, _, state, _ = make(granted(), cfg=cfg, guide_store=g.MemoryStore())
+    assert not c.guide.uses_fn and g.GLOBE_KEY not in c.guide.steps()
+    assert c.guide.hotkey_mode == "toggle"
+    c.launch()
+    c.guide.go_to(g.TRY_IT)
+    state.observe_record({"status": "ok", "refined": "Kavya Labs ko mail karo."})
+    c.guide.refresh()
+    assert c.guide.status(g.TRY_IT) == "done"
+
+
+def test_the_guide_keeps_its_progress_in_application_support():
+    from sayso.app import guide as g, settings
+
+    c, *_ = make()
+    assert isinstance(c.guide.store, g.FileStore)
+    assert c.guide.store.path == settings.guide_state_path()
+    assert settings.guide_state_path().name == "guide-state.json"
+    assert settings.guide_state_path().parent == settings.app_support_dir()

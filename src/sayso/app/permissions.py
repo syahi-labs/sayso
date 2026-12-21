@@ -1,9 +1,10 @@
-"""The three macOS permissions and the Start at login switch, behind small interfaces.
+"""The three macOS permissions, the Globe key setting and the Open at Login switch, behind small
+interfaces.
 
 `MacPermissions` and `MacLoginItem` are the only code that imports PyObjC frameworks, and they do it
 inside the methods, so importing this module is free on any machine. Reading a status never opens a
 system prompt. Only `request_*` and `prompt_accessibility` can, and only the guide's buttons call
-those."""
+those. The Globe key setting is only ever read: Sayso never changes a system setting itself."""
 from __future__ import annotations
 
 import subprocess
@@ -17,13 +18,36 @@ PANE_MICROPHONE = "Privacy_Microphone"
 PANE_ACCESSIBILITY = "Privacy_Accessibility"
 PANE_INPUT_MONITORING = "Privacy_ListenEvent"
 PANE_LOGIN_ITEMS = "LoginItems"
+PANE_KEYBOARD = "Keyboard"
 
 SETTINGS_URL = "x-apple.systempreferences:com.apple.preference.security?{pane}"
 LOGIN_ITEMS_URL = "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+# System Settings > Keyboard, where "Press Globe key to" (or "Press fn key to") lives.
+KEYBOARD_URL = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
+
+# The macOS preference behind "Press Globe key to": com.apple.HIToolbox AppleFnUsageType.
+# 0 Do Nothing, 1 Change Input Source, 2 Show Emoji & Symbols, 3 Start Dictation; unset means the
+# macOS default, which is not Do Nothing.
+GLOBE_DOMAIN, GLOBE_KEY = "com.apple.HIToolbox", "AppleFnUsageType"
+GLOBE_DO_NOTHING = 0
 
 
 def pane_url(pane: str) -> str:
-    return LOGIN_ITEMS_URL if pane == PANE_LOGIN_ITEMS else SETTINGS_URL.format(pane=pane)
+    if pane == PANE_LOGIN_ITEMS:
+        return LOGIN_ITEMS_URL
+    if pane == PANE_KEYBOARD:
+        return KEYBOARD_URL
+    return SETTINGS_URL.format(pane=pane)
+
+
+def parse_globe_usage(value: object) -> int | None:
+    """AppleFnUsageType as read from the preference: None when it was never set. Anything that is
+    not a whole number raises ValueError, which the guide shows as "could not read"."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"unexpected {GLOBE_KEY}: {value!r}")
+    return int(str(value).strip())
 
 
 class Permissions(Protocol):
@@ -35,6 +59,10 @@ class Permissions(Protocol):
     def prompt_accessibility(self) -> bool: ...
     def input_monitoring_granted(self) -> bool: ...
     def request_input_monitoring(self) -> bool: ...
+    def globe_key_usage(self) -> int | None:
+        """What macOS does when Fn (Globe) is pressed: AppleFnUsageType, None when never set.
+        Raises when the setting cannot be read. Only reads; never changes it."""
+        ...
     def open_pane(self, pane: str) -> None: ...
 
 
@@ -75,6 +103,14 @@ class MacPermissions:
 
         return bool(CGRequestListenEventAccess())
 
+    def globe_key_usage(self) -> int | None:
+        from CoreFoundation import CFPreferencesAppSynchronize, CFPreferencesCopyAppValue
+
+        # Synchronize first, so a change just made in System Settings is seen by the next poll
+        # rather than this process's cached copy.
+        CFPreferencesAppSynchronize(GLOBE_DOMAIN)
+        return parse_globe_usage(CFPreferencesCopyAppValue(GLOBE_KEY, GLOBE_DOMAIN))
+
     def open_pane(self, pane: str) -> None:
         self._opener(["open", pane_url(pane)])
 
@@ -82,9 +118,11 @@ class MacPermissions:
         """The names of PyObjC symbols this class needs that are missing. Touches nothing."""
         import ApplicationServices
         import AVFoundation
+        import CoreFoundation
         import Quartz
 
         need = {AVFoundation: ("AVCaptureDevice", "AVMediaTypeAudio"),
+                CoreFoundation: ("CFPreferencesAppSynchronize", "CFPreferencesCopyAppValue"),
                 ApplicationServices: ("AXIsProcessTrusted", "AXIsProcessTrustedWithOptions",
                                       "kAXTrustedCheckOptionPrompt"),
                 Quartz: ("CGPreflightListenEventAccess", "CGRequestListenEventAccess")}
