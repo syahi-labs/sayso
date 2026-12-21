@@ -2,6 +2,7 @@
 No AppKit, no window, no microphone: the AppKit side is built offscreen by `selftest --ui`."""
 import itertools
 import math
+import time
 
 import numpy as np
 import pytest
@@ -736,6 +737,7 @@ class SessionSpy:
 
     def start_recording(self, quiet_if=None, defer_cue=False, **kw):
         self.calls.append("start")
+        self.abort_if = kw.get("abort_if")
         self.state = "RECORDING"
 
     def start_cue(self, quiet_if=None):
@@ -926,6 +928,138 @@ def test_the_hotkey_loop_hangs_the_remote_on_the_session_while_it_listens(monkey
     hotkey.run_hotkey_loop("<ctrl>+<space>", "toggle", session)
     assert isinstance(seen["remote"], hotkey.HotkeyRemote) and seen["remote"].mode == "toggle"
     assert session.hotkey_remote is None
+
+
+@pytest.mark.parametrize("mode", ["auto", "toggle", "hold"])
+def test_a_bar_start_carries_an_esc_check_taken_at_the_click(mode):
+    """As a key press snapshots its Esc check at the press: an Esc before the click does not
+    count, the cancel button (or Esc) after it does."""
+    if mode == "auto":
+        remote, session, binding = auto_remote()
+        cancels = binding._cancels
+    else:
+        session = SessionSpy()
+        cancels = hotkey.CancelWatch()
+        remote = hotkey.HotkeyRemote(mode, session, Inline(session), cancels=cancels)
+    cancels.request()            # an Esc from an earlier dictation
+    remote.start_hands_free()
+    abort = session.abort_if
+    assert callable(abort) and abort() is False
+    remote.cancel()
+    assert abort() is True
+
+
+class SlowFirstBlock(SessionSpy):
+    """A session whose microphone takes its time to deliver the first block (a Bluetooth
+    headset waking up): start_recording waits up to 3 s, unless its Esc check says stop. Where
+    the real Session would play the start cue and record, this one notes it."""
+
+    def __init__(self):
+        super().__init__()
+        self.gave_up_after = None
+
+    def start_recording(self, quiet_if=None, defer_cue=False, abort_if=None, **kw):
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 3.0:
+            if abort_if is not None and abort_if():
+                self.gave_up_after = time.monotonic() - t0
+                return              # still IDLE: no cue, no recording, no error record
+            time.sleep(0.005)
+        self.calls.append("start")
+        self.state = "RECORDING"
+
+    def cancel(self):
+        if self.state == "RECORDING":   # the real cancel is a no-op unless recording
+            super().cancel()
+
+
+def wait_for(cond, timeout=2.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.005)
+    return False
+
+
+@pytest.mark.parametrize("mode", ["auto", "toggle", "hold"])
+def test_the_cancel_button_ends_a_slow_first_block_at_once_in_every_mode(mode):
+    """The real dispatcher thread: the bar's start waits for the microphone on the worker, and
+    the cancel queued behind it would arrive only after up to 3 s. The Esc check carried by the
+    start lets the cancel button end that wait at once, exactly as Esc does."""
+    from sayso.dispatch import SessionDispatcher
+
+    session = SlowFirstBlock()
+    dispatcher = SessionDispatcher(session)
+    binding = None
+    try:
+        if mode == "auto":
+            binding = hotkey.auto_binding("<ctrl>+<space>", session, dispatcher, Config(),
+                                          clock=lambda: 100.0, listener_factory=Listener,
+                                          tick_seconds=None)
+            remote = hotkey.HotkeyRemote("auto", session, dispatcher, binding)
+        else:
+            remote = hotkey.HotkeyRemote(mode, session, dispatcher,
+                                         cancels=hotkey.CancelWatch())
+        remote.start_hands_free()
+        time.sleep(0.05)              # the worker is now waiting for the first block
+        clicked = time.monotonic()
+        remote.cancel()
+        assert wait_for(lambda: session.gave_up_after is not None, timeout=1.0)
+        assert time.monotonic() - clicked < 1.0
+        assert "start" not in session.calls and session.state == "IDLE"
+        if binding is not None:
+            assert wait_for(lambda: binding.machine.state == "IDLE")
+    finally:
+        if binding is not None:
+            binding.close()
+        dispatcher.close()
+
+
+def test_the_cancel_button_ends_a_push_to_talk_tail_as_esc_does():
+    """Auto mode, a held dictation just released: the stop sleeps out the post-release buffer
+    on the worker. The cancel button bumps the same Esc counter the buffer watches."""
+    from test_hotkey import BufferingSessionSpy, FakeClock, auto_cfg, chord_down, chord_up
+
+    from sayso.dispatch import SessionDispatcher
+
+    session = BufferingSessionSpy()
+    dispatcher = SessionDispatcher(session)
+    clock = FakeClock()
+    binding = hotkey.auto_binding("<ctrl>+<space>", session, dispatcher,
+                                  auto_cfg(post_release_ms=3000), clock=clock,
+                                  listener_factory=Listener, tick_seconds=None)
+    remote = hotkey.HotkeyRemote("auto", session, dispatcher, binding)
+    try:
+        chord_down(binding, clock, 0)
+        chord_up(binding, clock, 400)          # past the threshold: push to talk
+        assert wait_for(lambda: session.calls == ["start"])
+        clock.at_ms(460)
+        binding.tick()                         # the grace is over: the buffered stop begins
+        assert wait_for(lambda: "stop-begin" in session.calls)
+        abort = session.aborters[-1]
+        assert abort() is False
+        remote.cancel()
+        assert abort() is True                 # the buffer gives up now, not after 3 s
+    finally:
+        binding.close()
+        dispatcher.close()
+
+
+def test_build_listener_hands_the_bar_the_toggle_esc_counter():
+    listener = hotkey.build_listener("<ctrl>+<space>", "toggle", Inline(SessionSpy()))
+    assert isinstance(listener.cancels, hotkey.CancelWatch)
+
+
+def test_the_bar_matches_copied_by_the_status_module_s_own_code():
+    from sayso import status
+
+    assert bm.CODE_COPIED_NO_FIELD is status.COPIED_NO_FIELD
+    state = AppState("Fn")
+    state.ready()
+    state.observe_record({"status": "ok", "refined": "Kal ki meeting", "injected": True,
+                          "code": status.COPIED_NO_FIELD})
+    assert state.outcome().code == status.COPIED_NO_FIELD
 
 
 def test_the_hotkey_loop_gives_the_hold_remote_the_listeners_esc_counter(monkeypatch):

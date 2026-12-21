@@ -62,6 +62,7 @@ A small dark bar sits at the bottom of the screen the pointer is on, just above 
 - Hands-free mode: the same, with × to cancel and Done to finish.
 - Transcribing…, then Pasted with the number of words, and it shrinks back.
 - No speech detected, when it heard only silence, or Nothing pasted, when it heard only filler words or was too unsure of what it heard to paste it.
+- Copied. Press Command-V to paste, when no text field had the focus. The dictation stays on the clipboard.
 - A problem, such as No microphone found, with one Fix… button.
 
 Click the resting bar to start hands-free mode. Esc or × cancels, Done or the shortcut finishes. Drag the bar to the left or right of the bottom edge, or back to the centre, and Sayso remembers where. The bar never takes the keyboard focus from the app you are typing in, and it stays out of apps in full screen. With Reduce Motion on (System Settings > Accessibility > Display), the bars stand still. VoiceOver reads out each change (Listening…, Transcribing…, Pasted, a problem), and the bar's buttons are in its Actions.

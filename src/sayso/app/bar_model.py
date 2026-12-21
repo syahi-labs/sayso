@@ -30,6 +30,7 @@ from typing import Callable
 from ..session import IDLE as SESSION_IDLE
 from ..session import PROCESSING as SESSION_PROCESSING
 from ..session import RECORDING as SESSION_RECORDING
+from ..status import COPIED_NO_FIELD
 from .state import LINE_LISTENING, LINE_TRANSCRIBING, NO_OUTCOME, READY, Outcome
 
 # ---- states, settings and words -------------------------------------------------------------
@@ -52,7 +53,7 @@ EDGES = (EDGE_CENTRE, EDGE_LEFT, EDGE_RIGHT)
 
 # The status code (a record's `code`) for a dictation left on the clipboard because no text field
 # had the focus. Matched as a code, never as the words shown for it.
-CODE_COPIED_NO_FIELD = "copied_no_field"
+CODE_COPIED_NO_FIELD = COPIED_NO_FIELD
 
 LABEL_PASTED = "Pasted"
 LABEL_NO_SPEECH = "No speech detected"
