@@ -22,7 +22,7 @@ STEPS = (MICROPHONE, ACCESSIBILITY, INPUT_MONITORING, MODEL, TRY_IT)
 TODO, DONE, SKIPPED = "todo", "done", "skipped"
 
 # The line under the guide's heading.
-INTRO = f"A few quick steps, then you can dictate in any app. Sayso runs on your Mac. {PRIVACY_LINE}"
+INTRO = f"A few quick steps, then you can dictate in any app. Sayso runs on this Mac. {PRIVACY_LINE}"
 UNSIGNED_NOTE = ("This build is not signed, so after you install an update macOS may ask for these "
                  "permissions again.")
 UNSIGNED_LINK = "https://github.com/syahi-labs/sayso#permissions-after-an-update"

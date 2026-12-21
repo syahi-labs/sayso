@@ -316,7 +316,7 @@ def build_session(cfg: Config, injector=None, sounds=None, on_record=None) -> Se
     if hasattr(transcriber, "on_wait"):   # a remote transcriber: say so while it waits
         transcriber.on_wait = print_wait_line
     return Session(cfg, recorder, transcriber, make_refiner(cfg), injector, history,
-                   sounds or Sounds(), on_record=on_record,
+                   sounds or Sounds(enabled=cfg.audio.sound_effects), on_record=on_record,
                    names=load_name_corrector(cfg.stt.vocabulary_path))
 
 
@@ -375,7 +375,7 @@ def cmd_run(args) -> int:
     free = free_ram_gb()
     if free < cfg.safety.min_free_ram_gb:
         print(f"refusing to start: {free:.1f} GB free RAM, need {cfg.safety.min_free_ram_gb:.1f} GB. "
-              f"Close VoxCPM2 or other renders first.", file=sys.stderr)
+              f"Close other apps that use a lot of memory first.", file=sys.stderr)
         return 2
     # Checked before the warm-up: a typo must not cost a model load, and refine.mode used to
     # surface only as one raised ValueError per dictation.

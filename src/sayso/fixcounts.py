@@ -304,13 +304,6 @@ def for_config(cfg: Config) -> FixCounts:
         return counts
 
 
-def week_line(counts: dict[str, int]) -> str:
-    """The menu line, for example "Said again within 30 s: 3 of 41 this week". It states what
-    was seen, not a guess at why."""
-    return (f"Said again within {REDICTATE_WINDOW_S:.0f} s: {counts['fixed']} of "
-            f"{counts['pasted']} this week")
-
-
 def _rate(pair: dict[str, int]) -> str:
     if not pair["pasted"]:
         return f"{pair['fixed']} of {pair['pasted']}"

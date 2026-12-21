@@ -72,14 +72,20 @@ class FakeShell:
     def show_mic_result(self, text):
         self.events.append(("mic", text))
 
-    def show_about(self, title, body):
-        self.events.append(("about", title, body))
+    def show_about(self, version, credits):
+        self.events.append(("about", version, credits))
 
-    def alert(self, title, text):
+    alert_answer = False   # what a person picks when an alert offers an action
+
+    def alert(self, title, text, button=""):
         self.events.append(("alert", title, text))
+        return bool(button) and self.alert_answer
 
     def open_folder(self, path: Path):
         self.events.append(("folder", path))
+
+    def copy_text(self, text):
+        self.events.append(("copy", text))
 
     def quit(self):
         self.events.append("quit")

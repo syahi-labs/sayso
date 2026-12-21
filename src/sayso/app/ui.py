@@ -16,16 +16,20 @@ from pathlib import Path
 from typing import Callable
 
 import objc
-from AppKit import (NSAlert, NSApplication, NSApplicationActivationPolicyAccessory, NSBackingStoreBuffered,
-                    NSBezierPath, NSBitmapImageRep, NSButton, NSColor, NSFont, NSGraphicsContext, NSImage,
-                    NSMakeRect, NSMenu, NSMenuItem, NSProgressIndicator, NSScrollView, NSStackView,
-                    NSStatusBar, NSTextField, NSTextView, NSTimer, NSVariableStatusItemLength, NSWindow,
-                    NSWindowStyleMaskClosable, NSWindowStyleMaskTitled, NSWorkspace)
-from Foundation import NSObject, NSRunLoop, NSRunLoopCommonModes, NSURL
+from AppKit import (NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion,
+                    NSAboutPanelOptionCredits, NSAboutPanelOptionVersion, NSAlert,
+                    NSAlertFirstButtonReturn, NSApplication,
+                    NSApplicationActivationPolicyAccessory, NSBackingStoreBuffered, NSBezierPath,
+                    NSBitmapImageRep, NSButton, NSColor, NSFont, NSGraphicsContext, NSImage, NSMakeRect,
+                    NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSProgressIndicator,
+                    NSScrollView, NSStackView, NSStatusBar, NSTextField, NSTextView, NSTimer,
+                    NSVariableStatusItemLength, NSWindow, NSWindowStyleMaskClosable,
+                    NSWindowStyleMaskTitled, NSWorkspace)
+from Foundation import NSAttributedString, NSObject, NSRunLoop, NSRunLoopCommonModes, NSURL
 from PyObjCTools import AppHelper
 
 from . import guide as guide_mod, icons, menu_model as mm, report
-from .controller import AppController
+from .controller import MIC_IN_USE, AppController
 from .state import ICON_STATES
 
 ICON_SIZE = 18
@@ -223,13 +227,13 @@ class GuideWindow:
         _bring_front(self.window)
 
 
-# ---- the Check setup window -----------------------------------------------------------------
+# ---- the Check Setup window -----------------------------------------------------------------
 
 class ReportWindow:
     def __init__(self, controller: AppController) -> None:
         self.controller = controller
         self._keep: list = []
-        self.window = _window("Check setup", height=420)
+        self.window = _window("Check Setup", height=420)
         self.text = NSTextView.alloc().initWithFrame_(NSMakeRect(0, 0, WINDOW_WIDTH - 40, 260))
         self.text.setEditable_(False)
         self.text.setFont_(NSFont.systemFontOfSize_(13))
@@ -238,40 +242,40 @@ class ReportWindow:
         scroll.setDocumentView_(self.text)
         scroll.widthAnchor().constraintEqualToConstant_(WINDOW_WIDTH - 40).setActive_(True)
         scroll.heightAnchor().constraintEqualToConstant_(260).setActive_(True)
-        self.mic = _label("The microphone is only opened when you press the button.", secondary=True)
+        self.mic = _label("Sayso opens the microphone only when you click Test Microphone.",
+                          secondary=True)
         buttons = []
         self.mic_button = None
-        for title, fn in (("Test microphone", controller.test_microphone),
-                          ("Check again", controller.check_setup),
-                          ("Setup guide", lambda: controller.handle(mm.ACT_GUIDE))):
+        for title, fn in (("Test Microphone", controller.test_microphone),
+                          ("Check Again", controller.check_setup),
+                          ("Setup Guide…", lambda: controller.handle(mm.ACT_GUIDE))):
             target = _Action.alloc().initWithFn_(lambda _s, fn=fn: fn())
             self._keep.append(target)
             buttons.append(NSButton.buttonWithTitle_target_action_(title, target, "fire:"))
-            if title == "Test microphone":
+            if title == "Test Microphone":
                 self.mic_button = buttons[-1]
-        stack = _stack([_label("Check setup", bold=True, size=18), scroll, self.mic,
-                        _stack(buttons, vertical=False, spacing=8)], spacing=12)
+        # No heading: the title bar already says Check Setup.
+        stack = _stack([scroll, self.mic, _stack(buttons, vertical=False, spacing=8)], spacing=12)
         stack.setEdgeInsets_((20, 20, 20, 20))
         self.window.setContentView_(stack)
         _fit(self.window, stack)
 
     def set_lines(self, lines: list[report.ReportLine] | None) -> None:
         if lines is None:
-            self.text.setString_("Checking...")
+            self.text.setString_("Checking…")
             return
         marks = {report.OK: "OK", report.ATTENTION: "Needs attention", report.NOTE: "Note"}
         self.text.setString_("\n\n".join(f"{marks[l.status]}: {l.label}\n{l.text}" for l in lines))
 
     def set_mic(self, text: str | None) -> None:
-        self.mic.setStringValue_("Listening for half a second..." if text is None else text)
+        self.mic.setStringValue_("Listening…" if text is None else text)
 
     def show(self) -> None:
         # While Sayso is listening it holds the microphone, so the test is off and says why.
         listening = self.controller.state.snapshot().phase == "ready"
         self.mic_button.setEnabled_(not listening)
         if listening:
-            self.set_mic("Sayso is already listening, so the microphone is in use. To test it, "
-                         "hold the dictation key and say something.")
+            self.set_mic(MIC_IN_USE)
         _bring_front(self.window)
 
 
@@ -304,7 +308,10 @@ def build_menu(items: list[mm.MenuItem], delegate: "_Delegate", menu: "NSMenu | 
         if item.kind == mm.KIND_SEPARATOR:
             menu.addItem_(NSMenuItem.separatorItem())
             continue
-        entry = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(item.title, None, "")
+        # A key equivalent is used with Command (NSMenuItem's default modifier): "q" is Command-Q.
+        entry = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(item.title, None, item.key)
+        if item.tip:
+            entry.setToolTip_(item.tip)
         if item.kind == mm.KIND_HEADER:
             entry.setEnabled_(False)
         else:
@@ -385,19 +392,39 @@ class AppKitShell:
         if self._report is not None:
             self._report.set_mic(text)
 
-    def show_about(self, title: str, body: str) -> None:
-        self.alert(title, body)
+    def show_about(self, version: str, credits: str) -> None:
+        """The standard About panel: the app icon, name and version, and the credits text. The
+        name is given because a run from source would otherwise say "Python"."""
+        app = NSApplication.sharedApplication()
+        app.activateIgnoringOtherApps_(True)
+        app.orderFrontStandardAboutPanelWithOptions_({
+            NSAboutPanelOptionApplicationName: "Sayso",
+            NSAboutPanelOptionApplicationVersion: version,
+            # Empty, or AppKit adds the bundle's build number (or Python's) in brackets.
+            NSAboutPanelOptionVersion: "",
+            NSAboutPanelOptionCredits: NSAttributedString.alloc().initWithString_(credits),
+        })
 
-    def alert(self, title: str, text: str) -> None:
+    def alert(self, title: str, text: str, button: str = "") -> bool:
         NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
         box = NSAlert.alloc().init()
         box.setMessageText_(title)
         box.setInformativeText_(text)
-        box.addButtonWithTitle_("OK")
-        box.runModal()
+        if not button:
+            box.addButtonWithTitle_("OK")   # informational only
+            box.runModal()
+            return False
+        box.addButtonWithTitle_(button)     # the first button is the default
+        box.addButtonWithTitle_("Cancel")
+        return box.runModal() == NSAlertFirstButtonReturn
 
     def open_folder(self, path: Path) -> None:
         NSWorkspace.sharedWorkspace().openURL_(NSURL.fileURLWithPath_(str(path)))
+
+    def copy_text(self, text: str) -> None:
+        board = NSPasteboard.generalPasteboard()
+        board.clearContents()
+        board.setString_forType_(text, NSPasteboardTypeString)
 
     def quit(self) -> None:
         NSApplication.sharedApplication().terminate_(None)
@@ -433,9 +460,10 @@ class _QuietShell:
     def refresh_guide(self): ...
     def show_report(self, lines): ...
     def show_mic_result(self, text): ...
-    def show_about(self, title, body): ...
-    def alert(self, title, text): ...
+    def show_about(self, version, credits): ...
+    def alert(self, title, text, button=""): return False
     def open_folder(self, path): ...
+    def copy_text(self, text): ...
     def quit(self): ...
 
 

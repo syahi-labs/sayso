@@ -1,7 +1,8 @@
 """The icon and the status line: what the user sees, from the engine's and the session's state."""
 import pytest
 
-from sayso.app.state import (ICON_ERROR, ICON_IDLE, ICON_LISTENING, ICON_WORKING, AppState)
+from sayso.app.state import (ICON_ERROR, ICON_IDLE, ICON_LISTENING, ICON_SETUP, ICON_WORKING,
+                             AppState)
 from sayso.session import IDLE, PROCESSING, RECORDING
 
 
@@ -19,8 +20,8 @@ def test_ready_says_which_key_to_hold():
 
 
 @pytest.mark.parametrize("session_state, icon, line", [
-    (RECORDING, ICON_LISTENING, "Listening..."),
-    (PROCESSING, ICON_WORKING, "Writing what you said..."),
+    (RECORDING, ICON_LISTENING, "Listening…"),
+    (PROCESSING, ICON_WORKING, "Transcribing…"),
     (IDLE, ICON_IDLE, "Ready. Hold Fn to talk."),
 ])
 def test_the_session_state_drives_the_icon(session_state, icon, line):
@@ -34,13 +35,16 @@ def test_starting_shows_the_working_icon():
     st = AppState()
     st.starting()
     assert st.snapshot().icon == ICON_WORKING
-    assert st.snapshot().status_line == "Getting ready..."
+    assert st.snapshot().status_line == "Starting…"
 
 
-def test_needs_setup_is_idle_with_a_clear_line():
+def test_needs_setup_has_its_own_icon_and_says_what_to_do():
     st = AppState()
     st.needs_setup()
-    assert st.snapshot().icon == ICON_IDLE and st.snapshot().status_line == "Setup needed"
+    assert st.snapshot().icon == ICON_SETUP
+    assert st.snapshot().status_line == "Finish setting up Sayso"
+    st.fail("boom")
+    assert st.snapshot().icon == ICON_ERROR      # an error still wins
 
 
 def test_a_startup_failure_is_an_error_and_stops_the_engine():
@@ -92,3 +96,34 @@ def test_an_error_beats_every_other_icon():
     st.observe_session(PROCESSING)
     st.fail("boom")
     assert st.snapshot().icon == ICON_ERROR
+
+
+def test_no_speech_detected_is_a_status_not_an_error_and_the_next_press_clears_it():
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "empty"})
+    snap = st.snapshot()
+    assert snap.error is None and snap.icon == ICON_IDLE
+    assert snap.status_line == "No speech detected. Nothing was pasted."
+    st.observe_session(RECORDING)
+    st.observe_session(IDLE)
+    assert st.snapshot().status_line == "Ready. Hold Fn to talk."
+
+
+def test_a_good_dictation_clears_no_speech_and_is_remembered_in_memory():
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "empty"})
+    st.observe_record({"status": "ok", "refined": "Kal ki meeting 4 baje."})
+    snap = st.snapshot()
+    assert not snap.no_speech and snap.last_text == "Kal ki meeting 4 baje."
+    st.observe_record({"status": "ok", "refined": "   "})     # nothing pasted: keep the last
+    st.observe_record({"status": "error", "error": "boom"})
+    assert st.snapshot().last_text == "Kal ki meeting 4 baje."
+
+
+def test_no_string_on_the_status_line_uses_three_full_stops():
+    st = AppState("Fn")
+    for step in (st.needs_setup, st.starting, st.ready, st.stopped):
+        step()
+        assert "..." not in st.snapshot().status_line

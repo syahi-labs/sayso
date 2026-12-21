@@ -11,7 +11,7 @@ import pytest
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from fakes import FakeRefiner, FakeTranscriber, build, with_ollama_refiner
 from sayso import cli, fixcounts
-from sayso.app import controller as ctl, menu_model as mm
+from sayso.app import controller as ctl
 from sayso.app.state import AppState
 from sayso.config import Config
 from sayso.styles import StyleResolver
@@ -308,17 +308,14 @@ def test_the_counter_reads_no_text_fields_from_the_record(tmp_path):
 
 # ---- where it shows ---------------------------------------------------------------------------
 
-def test_the_menu_shows_the_week_line_and_a_reset(tmp_path):
-    state = AppState("Fn")
-    state.ready()
-    items = mm.build_menu(state.snapshot(), Config(), smart_present=False, login_status=mm.LOGIN_OFF,
-                          setup_complete=True, fix_line="Said again within 30 s: 3 of 41 this week")
-    line = next(i for i in items if i.title == "Said again within 30 s: 3 of 41 this week")
-    assert line.kind == mm.KIND_HEADER and not line.action
-    assert any(i.action == mm.ACT_RESET_FIX_COUNTS for i in items)
-    plain = mm.build_menu(state.snapshot(), Config(), smart_present=False,
-                          login_status=mm.LOGIN_OFF, setup_complete=True)
-    assert not any(i.action == mm.ACT_RESET_FIX_COUNTS for i in plain)
+def test_the_menu_no_longer_shows_the_counts(tmp_path):
+    """An internal quality number, not a task for the person: it lives in `sayso stats`."""
+    cfg = cfg_at(tmp_path)
+    fixcounts.for_config(cfg).observe(pasted())
+    titles = [i.title for i in controller(cfg).menu()]
+    assert "Quit Sayso" in titles
+    assert not any(t.startswith("Said again") for t in titles)
+    assert not any(t.startswith("Reset") for t in titles)
 
 
 def controller(cfg):
@@ -330,17 +327,6 @@ def controller(cfg):
                              run_async=run_now, guide_seen=lambda: True,
                              mark_guide_seen=lambda: None,
                              model_source=lambda c: FakeSource(present=True))
-
-
-def test_the_controller_menu_reads_the_counts_and_reset_clears_them(tmp_path):
-    cfg = cfg_at(tmp_path)
-    counts = fixcounts.for_config(cfg)
-    counts.observe(pasted())
-    c = controller(cfg)
-    assert "Said again within 30 s: 0 of 1 this week" in [i.title for i in c.menu()]
-    c.handle(mm.ACT_RESET_FIX_COUNTS)
-    assert "Said again within 30 s: 0 of 0 this week" in [i.title for i in c.menu()]
-    assert counts.load() == fixcounts.empty()
 
 
 def test_with_history_off_the_menu_has_no_fix_line(tmp_path):
@@ -399,8 +385,7 @@ def test_sayso_run_wires_the_counter_in_front_of_the_terminal_line(tmp_path, mon
     assert fixcounts.for_config(cfg_at(tmp_path)).this_week()["pasted"] == 1
 
 
-def test_the_week_line_reads_well():
-    assert fixcounts.week_line({"pasted": 41, "fixed": 3}) == "Said again within 30 s: 3 of 41 this week"
+def test_the_week_key_and_the_window():
     assert fixcounts.week_key(DAY) == "2026-W52"
     assert fixcounts.REDICTATE_WINDOW_S == 30.0
 
@@ -535,21 +520,6 @@ def test_a_reset_waits_for_the_lock_and_says_so_when_it_cannot_have_it(tmp_path,
     assert c.load() == fixcounts.empty()
 
 
-def test_the_menu_still_opens_when_the_counts_cannot_be_read(tmp_path):
-    def broken(cfg):
-        raise RecursionError("deep")
-
-    from test_app_controller import FakeEngine, granted
-
-    state = AppState()
-    c = ctl.AppController(FakeShell(), state=state, engine=FakeEngine(state),
-                          permissions=granted(), login=FakeLogin(), load_cfg=lambda: cfg_at(tmp_path),
-                          run_async=run_now, guide_seen=lambda: True, mark_guide_seen=lambda: None,
-                          model_source=lambda c: FakeSource(present=True), fix_counts=broken)
-    titles = [i.title for i in c.menu()]
-    assert "Quit Sayso" in titles and not any(t.startswith("Said again") for t in titles)
-
-
 def test_history_on_then_off_writes_nothing_more(tmp_path):
     counts = fixcounts.for_config(cfg_at(tmp_path))
     counts.chain(None, enabled=True)(pasted())
@@ -598,56 +568,3 @@ def test_opening_the_menu_does_not_change_whether_the_engine_counts(tmp_path):
     controller(cfg_at(tmp_path)).menu()                  # and one with history on
     run_engine(cfg_at(tmp_path, enabled=False))
     assert fixcounts.for_config(cfg_at(tmp_path)).this_week()["pasted"] == 1
-
-
-def test_a_busy_reset_runs_off_the_main_thread_and_says_what_happened(tmp_path, monkeypatch):
-    import fcntl
-
-    from test_app_controller import FakeEngine, granted
-
-    cfg = cfg_at(tmp_path)
-    counts = fixcounts.for_config(cfg)
-    counts.observe(pasted())
-    monkeypatch.setattr(fixcounts, "RESET_LOCK_WAIT_S", 0.1)
-    queued = []
-    shell, state = FakeShell(), AppState()
-    c = ctl.AppController(shell, state=state, engine=FakeEngine(state), permissions=granted(),
-                          login=FakeLogin(), load_cfg=lambda: cfg, run_async=queued.append,
-                          guide_seen=lambda: True, mark_guide_seen=lambda: None,
-                          model_source=lambda c: FakeSource(present=True))
-    fd = os.open(tmp_path / "fix-counts.json.lock", os.O_RDWR)
-    fcntl.flock(fd, fcntl.LOCK_EX)   # another Sayso process is writing
-    try:
-        c.handle(mm.ACT_RESET_FIX_COUNTS)
-        assert len(queued) == 1 and counts.this_week()["pasted"] == 1   # handed to a worker
-        queued.pop()()
-    finally:
-        os.close(fd)
-    alerts = [e for e in shell.events if e[0] == "alert"]
-    assert alerts == [("alert", "Sayso", ctl.RESET_BUSY)]
-    assert counts.this_week()["pasted"] == 1   # nothing was zeroed
-    # with the lock free, the same click resets and says nothing
-    c.handle(mm.ACT_RESET_FIX_COUNTS)
-    queued.pop()()
-    assert counts.load() == fixcounts.empty()
-    assert [e for e in shell.events if e[0] == "alert"] == alerts
-
-
-def test_a_disk_error_on_reset_is_not_called_a_busy_lock(tmp_path):
-    from test_app_controller import FakeEngine, granted
-
-    cfg = cfg_at(tmp_path)
-    fixcounts.for_config(cfg).observe(pasted())
-    shell, state = FakeShell(), AppState()
-    c = ctl.AppController(shell, state=state, engine=FakeEngine(state), permissions=granted(),
-                          login=FakeLogin(), load_cfg=lambda: cfg, run_async=run_now,
-                          guide_seen=lambda: True, mark_guide_seen=lambda: None,
-                          model_source=lambda c: FakeSource(present=True))
-    os.chmod(tmp_path, 0o500)   # the temp file for the new counts cannot be made
-    try:
-        c.handle(mm.ACT_RESET_FIX_COUNTS)
-    finally:
-        os.chmod(tmp_path, 0o700)
-    alerts = [e for e in shell.events if e[0] == "alert"]
-    assert len(alerts) == 1 and alerts[0][2] != ctl.RESET_BUSY
-    assert alerts[0][2].startswith("Could not reset the counts: ")

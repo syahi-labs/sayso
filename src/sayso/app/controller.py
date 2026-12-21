@@ -10,19 +10,29 @@ import threading
 from pathlib import Path
 from typing import Callable, Protocol
 
-from .. import config as config_module, fixcounts
+from .. import config as config_module
 from ..config import Config
 from . import errors, menu_model as mm, report, settings
 from .download import ModelDownload, source_for
 from .engine import Engine, prepare_config
 from .guide import Guide
-from .permissions import LoginItem, MacLoginItem, MacPermissions, Permissions
+from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissions, Permissions
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
+from ..session import PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_NOT_PASTED, PASTED
 from .state import NEEDS_SETUP, AppState
 
-
-RESET_BUSY = ("Could not reset the counts. Another Sayso process is writing them. Try again in a "
-              "moment.")
+LOGIN_APPROVAL = ("To finish, turn on Sayso in System Settings > General > Login Items & "
+                  "Extensions.")
+OPEN_SYSTEM_SETTINGS = "Open System Settings"
+STILL_STOPPING = "Sayso is still stopping. Wait a moment, then choose Try Again."
+MIC_IN_USE = "Sayso is using the microphone. To test it, hold your shortcut and say something."
+NOTHING_TO_PASTE = "There is no dictation to paste yet."
+NOTHING_TO_COPY = "There is no dictation to copy yet."
+PASTE_FAILED = ("Sayso could not paste. Click where the text should go, then choose Paste Last "
+                "Transcript again.")
+PASTE_BUSY_TEXT = ("A dictation is in progress, so Sayso did not paste. When it finishes, choose "
+                   "Paste Last Transcript again.")
+PASTE_STOPPING = "Sayso is stopping, so it did not paste."
 
 
 class Shell(Protocol):
@@ -32,14 +42,22 @@ class Shell(Protocol):
     def show_guide(self) -> None: ...
     def refresh_guide(self) -> None: ...
     def show_report(self, lines: list[report.ReportLine] | None) -> None:
-        """Show the Check setup window. None means "still checking"."""
+        """Show the Check Setup window. None means "still checking"."""
         ...
     def show_mic_result(self, text: str | None) -> None:
-        """Text under the Test microphone button; None means the test is running."""
+        """Text under the Test Microphone button; None means the test is running."""
         ...
-    def show_about(self, title: str, body: str) -> None: ...
-    def alert(self, title: str, text: str) -> None: ...
+    def show_about(self, version: str, credits: str) -> None:
+        """The standard About panel, with this version and credits text."""
+        ...
+    def alert(self, title: str, text: str, button: str = "") -> bool:
+        """An alert. With `button`, it offers that action and Cancel, and returns True when the
+        action was chosen; without it, a plain OK and False."""
+        ...
     def open_folder(self, path: Path) -> None: ...
+    def copy_text(self, text: str) -> None:
+        """Put `text` on the clipboard."""
+        ...
     def quit(self) -> None: ...
 
 
@@ -51,8 +69,7 @@ class AppController:
                  guide_seen: Callable[[], bool] = settings.guide_seen,
                  mark_guide_seen: Callable[[], None] = settings.mark_guide_seen,
                  check_runner=report.run_setup_checks, mic_tester=report.test_microphone,
-                 model_source: Callable[[Config], object] = source_for,
-                 fix_counts: Callable[[Config], fixcounts.FixCounts] = fixcounts.for_config) -> None:
+                 model_source: Callable[[Config], object] = source_for) -> None:
         self.shell = shell
         self.state = state or AppState()
         self._load_cfg = load_cfg
@@ -64,11 +81,19 @@ class AppController:
         self._guide_seen, self._mark_guide_seen = guide_seen, mark_guide_seen
         self._check_runner, self._mic_tester = check_runner, mic_tester
         self._model_source = model_source
-        self._fix_counts = fix_counts
+        # (history file key, its last transcript, this run's last text when it was read),
+        # filled on a worker; see _has_last_text.
+        self._history_cache: tuple | None = None
+        self._history_cache_pending = False
         self.cfg = self._read_cfg()
         # After the settings are read: the Smart hook finds its folder from them.
         self.smart = smart or self._default_smart()
         self.guide = self._make_guide()
+        try:   # so the first menu open already knows whether there is a transcript
+            if self.cfg.history.enabled:
+                self._refresh_history_cache(self._history_key())
+        except Exception:  # noqa: BLE001 - the menu checks again when it opens
+            pass
 
     # ---- set-up ------------------------------------------------------------------------------
 
@@ -130,36 +155,143 @@ class AppController:
         return mm.build_menu(self.state.snapshot(), self.cfg, smart_present=self.smart.present(),
                              login_status=self.login.status(),
                              setup_complete=self.guide.setup_complete(),
-                             smart_view=self.smart.view(), fix_line=self._fix_line())
+                             smart_view=self.smart.view(), last=self._last_state())
 
-    def _fix_line(self) -> str | None:
-        """Read on each menu open: a small file, and the engine may have counted since. Any
-        problem reading it hides the line; the menu must always open."""
-        if not self.cfg.history.enabled:
-            return None
+    # ---- the last transcript -----------------------------------------------------------------
+    #
+    # One rule with history on or off: the newest good dictation whose text is not blank. With
+    # history on it comes from the history file (so it survives a restart, and `sayso wipe`
+    # clears it); with history off, from this run's memory only. The file is never read on the
+    # main thread: the menu uses a cached answer, refreshed on a worker when the file changes,
+    # and Copy and Paste read it again on a worker before they act.
+
+    def _history_key(self) -> tuple[int, int] | None:
+        """The history file's size and mtime, or None when there is none (a stat, no read)."""
         try:
-            return fixcounts.week_line(self._fix_counts(self.cfg).this_week())
-        except Exception:  # noqa: BLE001
+            st = self.cfg.history.path.stat()
+        except FileNotFoundError:
             return None
+        return (st.st_size, st.st_mtime_ns)
 
-    def _reset_fix_counts(self) -> None:
-        """On a worker: the reset may wait up to fixcounts.RESET_LOCK_WAIT_S for another Sayso
-        process, and the menu bar must not freeze meanwhile."""
-        counts = self._fix_counts(self.cfg)
+    def _read_history_text(self) -> str:
+        from ..history import History
+
+        rec = History(self.cfg.history.path, True).last_ok(with_text=True)
+        return rec["refined"] if rec else ""
+
+    def _refresh_history_cache(self, key: tuple[int, int] | None) -> None:
+        cache = self._history_cache
+        if (cache is not None and cache[0] == key) or self._history_cache_pending:
+            return
+        self._history_cache_pending = True
+
+        def work() -> None:
+            # Memory first: a dictation recorded after this point is newer than the read.
+            seen = self.state.snapshot().last_text
+            try:
+                text = self._read_history_text() if key is not None else ""
+            except Exception:  # noqa: BLE001 - an unreadable file means nothing to offer
+                text = ""
+            self._history_cache = (key, text, seen)
+            self._history_cache_pending = False
+
+        try:
+            self._run_async(work)
+        except Exception:  # noqa: BLE001 - no worker now; the next menu open tries again
+            self._history_cache_pending = False
+            raise
+
+    def _has_last_text(self) -> bool:
+        """Whether Copy and Paste would find a transcript: the same rule as the click path.
+        With history on that is the file's answer. This run's newest text counts only when it
+        arrived after the cached read: the session writes a record to the file before the
+        state sees it, so the file already holds that text and the next read will find it."""
+        snap_text = self.state.snapshot().last_text
+        if not self.cfg.history.enabled:
+            return bool(snap_text.strip())
+        key = self._history_key()
+        if key is None:   # no history file, or wiped: nothing, whatever memory holds
+            self._history_cache = (None, "", snap_text)
+            return False
+        self._refresh_history_cache(key)   # on a worker; it lands for a later menu open
+        cache = self._history_cache
+        if cache is None or (snap_text.strip() and snap_text != cache[2]):
+            return bool(snap_text.strip())
+        return bool(cache[1])
+
+    def _last_state(self) -> mm.LastTranscript:
+        """Runs on every menu open, so never reads the history file here. Any problem greys
+        the items out; the menu must always open."""
+        try:
+            if not self._has_last_text():
+                return mm.LastTranscript()
+            session = getattr(self.engine, "session", None)
+            if session is None or self.state.snapshot().phase != "ready":
+                paste = mm.PASTE_NOT_RUNNING_TIP
+            elif self.engine.session_state() != "IDLE":
+                paste = mm.PASTE_BUSY_TIP
+            else:
+                paste = ""
+        except Exception:  # noqa: BLE001
+            return mm.LastTranscript()
+        return mm.LastTranscript(copy_why_not="", paste_why_not=paste)
+
+    def last_transcript(self) -> str:
+        """The text of the last good dictation, or "". Reads the history file when history is
+        on, so call it on a worker."""
+        if self.cfg.history.enabled:
+            text = self._read_history_text()
+        else:
+            text = self.state.snapshot().last_text
+        return text if isinstance(text, str) and text.strip() else ""
+
+    def _copy_last(self) -> None:
+        def work() -> None:
+            try:
+                text = self.last_transcript()
+            except Exception:  # noqa: BLE001 - an unreadable file means nothing to copy
+                text = ""
+            if text:
+                self.shell.on_main(lambda: self.shell.copy_text(text))   # NSPasteboard: main
+            else:
+                self.shell.on_main(lambda: self.shell.alert("Sayso", NOTHING_TO_COPY))
+
+        self._run_async(work)
+
+    def _paste_last(self) -> None:
+        """Paste into the app in front through the session's own paste path (its paste lock,
+        never after it closes, never during a dictation). On a worker: the paste waits for the
+        target app to read the clipboard, and the menu bar must not freeze."""
+        session = getattr(self.engine, "session", None)
+        paste_text = getattr(session, "paste_text", None)
+        if paste_text is None:
+            return   # the item was greyed out; the engine stopped since
 
         def work() -> None:
             try:
-                counts.reset()
-            except TimeoutError:   # another Sayso process held the lock
-                self.shell.on_main(lambda: self.shell.alert("Sayso", RESET_BUSY))
-            except OSError as exc:   # a disk problem: say what it was
-                text = f"Could not reset the counts: {exc.strerror or exc}"
-                self.shell.on_main(lambda: self.shell.alert("Sayso", text))
-            except Exception as exc:  # noqa: BLE001 - a worker must end in a message
-                help_text = errors.friendly_error(exc).help
-                self.shell.on_main(lambda: self.shell.alert("Sayso", help_text))
+                text = self.last_transcript()
+                outcome = paste_text(text) if text else PASTE_BLANK
+            except Exception:  # noqa: BLE001 - a worker must end in a message
+                outcome = PASTE_NOT_PASTED
+            message = {PASTED: None, PASTE_BLANK: NOTHING_TO_PASTE, PASTE_BUSY: PASTE_BUSY_TEXT,
+                       PASTE_CLOSING: PASTE_STOPPING}.get(outcome, PASTE_FAILED)
+            if message:
+                self.shell.on_main(lambda: self.shell.alert("Sayso", message))
 
         self._run_async(work)
+
+    # ---- sound effects -----------------------------------------------------------------------
+
+    def _toggle_sounds(self) -> None:
+        on = not self.cfg.audio.sound_effects
+        settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "audio", "sound_effects", on)
+        # Not re-read from disk, for the same reason as a tier switch.
+        self.cfg = dataclasses.replace(self.cfg, audio=dataclasses.replace(
+            self.cfg.audio, sound_effects=on))
+        set_enabled = getattr(getattr(getattr(self.engine, "session", None), "sounds", None),
+                              "set_enabled", None)
+        if set_enabled is not None:
+            set_enabled(on)   # the running session follows at once; the next start reads cfg
 
     def handle(self, action: str) -> None:
         try:
@@ -172,8 +304,12 @@ class AppController:
             self._choose_tier(action[len(mm.ACT_TIER):])
         elif action == mm.ACT_SMART_CANCEL:
             self.smart.cancel()
-        elif action == mm.ACT_RESET_FIX_COUNTS:
-            self._reset_fix_counts()
+        elif action == mm.ACT_COPY_LAST:
+            self._copy_last()
+        elif action == mm.ACT_PASTE_LAST:
+            self._paste_last()
+        elif action == mm.ACT_SOUNDS:
+            self._toggle_sounds()
         elif action == mm.ACT_LOGIN:
             self._toggle_login()
         elif action == mm.ACT_CHECK_SETUP:
@@ -183,7 +319,7 @@ class AppController:
             folder.mkdir(parents=True, exist_ok=True)
             self.shell.open_folder(folder)
         elif action == mm.ACT_ABOUT:
-            self.shell.show_about(*mm.about_text())
+            self.shell.show_about(mm.about_version(), mm.about_credits())
         elif action == mm.ACT_GUIDE or action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_GUIDE:
             self.shell.show_guide()
         elif action == mm.ACT_RETRY or action == mm.ACT_FIX_PREFIX + errors.ACTION_RETRY:
@@ -204,8 +340,7 @@ class AppController:
         self.state.clear_error()
         if self.guide.setup_complete():
             if not self.engine.start():
-                self.shell.alert("Sayso", "Sayso is still shutting down its last run. Wait a moment, "
-                                          "then choose Try again.")
+                self.shell.alert("Sayso", STILL_STOPPING)
         else:
             self.state.needs_setup()
             self.shell.show_guide()
@@ -229,7 +364,7 @@ class AppController:
             # back (from any thread) when Smart may be switched on.
             self.smart.select(lambda: self.shell.on_main(self._smart_ready),
                               lambda text: self.shell.on_main(
-                                  lambda: self.shell.alert("Smart clean-up", text)))
+                                  lambda: self.shell.alert("Smart Clean-up", text)))
             return
         self._apply_tier(tier)
 
@@ -239,8 +374,8 @@ class AppController:
             return
         if tier != TIER_SMART:
             self.smart.unwant()   # a Smart download still running must not flip back at its end
-        # Already on a backend of this tier (Power on an OpenAI-compatible server): nothing to
-        # write, and the person's server stays as it is.
+        # Already on a backend of this tier (Custom Server on an OpenAI-compatible server):
+        # nothing to write, and the person's server stays as it is.
         if settings.tier_of(self.cfg.refine.backend) != tier:
             settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "backend",
                                       backend)
@@ -251,17 +386,17 @@ class AppController:
             self.engine.apply_refine_backend(self.cfg)
         if tier == "power":
             if self.cfg.refine.backend == "openai":
-                what = ("Power clean-up uses your OpenAI-compatible server "
-                        f"({self.cfg.refine.model}). If it is not reachable, Sayso cleans up "
-                        "with Basic instead.")
+                what = (f"Sayso uses your server ({self.cfg.refine.model}) for clean-up. If "
+                        "Sayso cannot reach it, it uses Basic instead.")
             else:
-                what = ("Power clean-up uses Ollama on this Mac. If Ollama is not running, "
-                        "Sayso cleans up with Basic instead.")
-            self.shell.alert("Power clean-up", what)
+                what = ("Sayso uses Ollama on this Mac for clean-up. If Ollama is not running, "
+                        "Sayso uses Basic instead.")
+            self.shell.alert("Custom Server", what)
 
     def _smart_ready(self) -> None:
         """The Smart model is on disk and llama.cpp runs: switch to it, on the main thread, if
-        the user still wants it (`claim()`; a Basic or Power pick handled before this wins)."""
+        the user still wants it (`claim()`; a Basic or Custom Server pick handled before this
+        wins)."""
         if not self.smart.claim():
             return
         try:
@@ -273,19 +408,18 @@ class AppController:
             else:
                 self._apply_tier(TIER_SMART)
         except Exception as exc:  # noqa: BLE001 - called from a callback, not from handle()
-            self.shell.alert("Smart clean-up", errors.friendly_error(exc).help)
+            self.shell.alert("Smart Clean-up", errors.friendly_error(exc).help)
 
-    # ---- start at login ----------------------------------------------------------------------
+    # ---- open at login -----------------------------------------------------------------------
 
     def _toggle_login(self) -> None:
         turn_on = self.login.status() != mm.LOGIN_ON
         result = self.login.set_enabled(turn_on)
         if not result.ok:
-            self.shell.alert("Start at login", result.message)
+            self.shell.alert("Open at Login", result.message)
         elif self.login.status() == mm.LOGIN_NEEDS_APPROVAL:
-            self.shell.alert("Start at login",
-                             "Approve Sayso under System Settings > General > Login Items to "
-                             "finish.")
+            if self.shell.alert("Open at Login", LOGIN_APPROVAL, button=OPEN_SYSTEM_SETTINGS):
+                self.permissions.open_pane(PANE_LOGIN_ITEMS)
 
     # ---- check setup -------------------------------------------------------------------------
 
@@ -297,19 +431,17 @@ class AppController:
             try:
                 lines = self._check_runner(cfg, last)
             except Exception as exc:  # noqa: BLE001
-                lines = [report.ReportLine("Check setup", report.ATTENTION,
+                lines = [report.ReportLine("Check Setup", report.ATTENTION,
                                            errors.friendly_error(exc).help)]
             self.shell.on_main(lambda: self.shell.show_report(lines))
 
         self._run_async(work)
 
     def test_microphone(self) -> None:
-        """Only reached from the Test microphone button."""
+        """Only reached from the Test Microphone button."""
         if self.state.snapshot().phase == "ready":
             # The session already holds the microphone open; a second stream would compete.
-            self.shell.show_mic_result(
-                "Sayso is already listening, so the microphone is in use. To test it, hold the "
-                "dictation key and say something.")
+            self.shell.show_mic_result(MIC_IN_USE)
             return
         self.shell.show_mic_result(None)
 

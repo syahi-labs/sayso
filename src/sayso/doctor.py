@@ -400,7 +400,7 @@ def run_checks(cfg: Config, probes: dict | None = None) -> list[Check]:
 
     free = p["free_ram_gb"]()
     out.append(Check("ram", free >= cfg.safety.min_free_ram_gb, f"{free:.1f} GB free",
-                     "" if free >= cfg.safety.min_free_ram_gb else "close VoxCPM2 or other renders"))
+                     "" if free >= cfg.safety.min_free_ram_gb else "close other apps that use a lot of memory"))
 
     if cfg.refine.backend == "openai":
         out.extend(_openai_checks(cfg, p))

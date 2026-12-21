@@ -27,11 +27,55 @@ def test_the_menu_has_every_entry_the_brief_asks_for():
     st.ready()
     t = titles(menu(st))
     assert t[0] == "Ready. Hold Fn to talk."
-    for needed in ("Clean-up", "Basic", "Power", "Start at login", "Check setup...",
-                   "Open settings folder", "Quit Sayso", f"About Sayso {__version__}"):
+    for needed in ("Paste Last Transcript", "Copy Last Transcript", "Clean-up", "Basic",
+                   "Custom Server…", "Speech runs on this Mac", "Open at Login", "Sound Effects",
+                   "Check Setup…", "Setup Guide…", "Open Settings Folder", "About Sayso",
+                   "Quit Sayso"):
         assert needed in t
     assert any(x.startswith("Smart") for x in t)
-    assert any(x.startswith("Speech model:") for x in t)
+
+
+def test_the_menu_follows_the_wording_standard():
+    st = AppState("Fn")
+    st.fail("boom")
+    for item in menu(st):
+        assert "..." not in item.title                       # the one-character ellipsis only
+        assert "Power" not in item.title and "whisper" not in item.title.lower()
+        assert "Said again" not in item.title and "Reset" not in item.title
+    assert __version__ not in titles(menu(st))[-2]          # no version in About Sayso
+
+
+def test_quit_and_settings_have_their_mac_keys():
+    by = {i.action: i for i in menu()}
+    assert by[mm.ACT_QUIT].key == "q" and by[mm.ACT_QUIT].title == "Quit Sayso"
+    assert by[mm.ACT_OPEN_SETTINGS].key == ","
+    assert by[mm.ACT_ABOUT].title == "About Sayso" and by[mm.ACT_ABOUT].key == ""
+    assert all(i.key == "" for i in menu() if i.action not in (mm.ACT_QUIT, mm.ACT_OPEN_SETTINGS))
+
+
+def test_the_fix_counts_are_not_in_the_menu():
+    assert not any(i.action.startswith("reset") for i in menu())
+    assert not hasattr(mm, "ACT_RESET_FIX_COUNTS")
+
+
+def test_sound_effects_is_a_checkmark_that_follows_the_config():
+    on = next(i for i in menu() if i.action == mm.ACT_SOUNDS)
+    assert on.title == "Sound Effects" and on.checked
+    cfg = Config()
+    quiet = dataclasses.replace(cfg, audio=dataclasses.replace(cfg.audio, sound_effects=False))
+    assert not next(i for i in menu(cfg=quiet) if i.action == mm.ACT_SOUNDS).checked
+
+
+def test_the_last_transcript_items_are_off_with_a_reason_until_there_is_one():
+    by = {i.action: i for i in menu()}
+    for action in (mm.ACT_COPY_LAST, mm.ACT_PASTE_LAST):
+        assert not by[action].enabled and by[action].tip == mm.NO_TRANSCRIPT_TIP
+    items = mm.build_menu(AppState("Fn").snapshot(), Config(), smart_present=False,
+                          login_status=mm.LOGIN_OFF, setup_complete=True,
+                          last=mm.LastTranscript(copy_why_not="", paste_why_not=mm.PASTE_BUSY_TIP))
+    by = {i.action: i for i in items}
+    assert by[mm.ACT_COPY_LAST].enabled and by[mm.ACT_COPY_LAST].tip == ""
+    assert not by[mm.ACT_PASTE_LAST].enabled and by[mm.ACT_PASTE_LAST].tip == mm.PASTE_BUSY_TIP
 
 
 def test_the_status_line_is_a_header_you_cannot_click():
@@ -52,41 +96,54 @@ def test_off_checks_no_tier():
 
 def test_smart_says_download_when_absent_and_plain_when_present():
     smart = lambda items: next(i for i in items if i.action == "tier:smart")
-    assert smart(menu(smart=False)).title == "Smart: Download (about 400 MB)"
+    assert smart(menu(smart=False)).title == "Smart (397 MB Download)…"
     assert smart(menu(smart=True)).title == "Smart"
 
 
-def test_the_speech_model_line_follows_the_backend():
+def test_a_smart_download_shows_its_progress_in_a_few_words():
+    from sayso.app.download import DownloadView
+    view = DownloadView("downloading", 0.53, "Downloading... 212 MB of 397 MB (53%)", True, False)
+    items = mm.build_menu(AppState("Fn").snapshot(), Config(), smart_present=False,
+                          login_status=mm.LOGIN_OFF, setup_complete=True, smart_view=view)
+    assert "Downloading Smart… 53%" in titles(items) and "Cancel Smart Download" in titles(items)
+    view = DownloadView("verifying", 1.0, "", False, False)
+    items = mm.build_menu(AppState("Fn").snapshot(), Config(), smart_present=False,
+                          login_status=mm.LOGIN_OFF, setup_complete=True, smart_view=view)
+    assert "Verifying Smart Download…" in titles(items)
+
+
+def test_the_speech_line_follows_the_backend_in_plain_words():
     cfg = Config()
-    assert mm.speech_model_line(cfg) == "Speech model: Whisper medium, on this Mac"
+    assert mm.speech_line(cfg) == "Speech runs on this Mac"
     stt = lambda **kw: dataclasses.replace(cfg, stt=dataclasses.replace(cfg.stt, **kw))
-    assert "whisper.cpp large-v3-turbo-q5_0" in mm.speech_model_line(stt(backend="whispercpp"))
-    assert mm.speech_model_line(stt(backend="remote")) == "Speech model: on your own server"
+    assert mm.speech_line(stt(backend="whispercpp")) == "Speech runs on this Mac"
+    assert mm.speech_line(stt(backend="remote")) == "Speech runs on your server"
 
 
 def test_it_is_a_read_only_line():
-    line = next(i for i in menu() if i.title.startswith("Speech model"))
+    line = next(i for i in menu() if i.title.startswith("Speech runs"))
     assert line.kind == mm.KIND_HEADER and not line.action
 
 
-def test_start_at_login_follows_the_state():
+def test_open_at_login_follows_the_state():
     on = next(i for i in menu(login=mm.LOGIN_ON) if i.action == mm.ACT_LOGIN)
     assert on.checked and on.enabled
     off = next(i for i in menu(login=mm.LOGIN_OFF) if i.action == mm.ACT_LOGIN)
     assert not off.checked
     approve = next(i for i in menu(login=mm.LOGIN_NEEDS_APPROVAL) if i.action == mm.ACT_LOGIN)
-    assert "approve" in approve.title
+    assert approve.title == "Open at Login (Needs Approval)"
     gone = next(i for i in menu(login=mm.LOGIN_UNAVAILABLE) if i.action == mm.ACT_LOGIN)
-    assert not gone.enabled
+    assert not gone.enabled and gone.title == "Open at Login (Not Available)"
 
 
 def test_an_error_replaces_the_status_and_offers_its_fix():
     st = AppState("Fn")
     st.fail(make_error(MODEL_MISSING), engine_stopped=True)
     items = menu(st)
-    assert items[0].title == "The speech model is not downloaded yet"
+    assert items[0].title == "Speech model not downloaded"
+    assert items[1].title == "Open Setup Guide"
     assert items[1].action == mm.ACT_FIX_PREFIX + ACTION_OPEN_GUIDE
-    assert any(i.action == mm.ACT_RETRY for i in items)
+    assert any(i.action == mm.ACT_RETRY and i.title == "Try Again" for i in items)
 
 
 def test_a_retry_fix_is_not_listed_twice():
@@ -101,16 +158,17 @@ def test_setup_needed_points_at_the_guide():
     st = AppState("Fn")
     st.needs_setup()
     items = menu(st, complete=False)
-    assert items[0].title == "Setup needed"
-    assert items[1].action == mm.ACT_GUIDE
+    assert items[0].title == "Finish setting up Sayso"
+    assert items[1].action == mm.ACT_GUIDE and items[1].title == "Finish Setup…"
 
 
-def test_the_about_text_has_the_version_licence_and_the_privacy_line():
-    title, body = mm.about_text()
-    assert __version__ in title
+def test_the_about_credits_have_the_licence_and_the_privacy_line():
+    body = mm.about_credits()
+    assert mm.about_version() == __version__ and __version__ not in body
     assert "Apache License 2.0" in body
-    assert ("Runs on your Mac. Your audio and text stay here unless you choose a speech or clean-up "
-            "server on another machine.") in body
+    assert "Speak English, Hindi or both, and Sayso types it in any app." in body
+    assert ("Runs on this Mac. Your audio and text stay on this Mac unless you choose a server on "
+            "another computer.") in body
     assert "API key" not in body
 
 
@@ -126,12 +184,31 @@ def test_the_default_auto_backend_names_what_will_really_run(monkeypatch):
     cfg = Config()
     assert cfg.stt.backend == "auto"
     monkeypatch.setattr(factories, "resolve_backend", lambda c: ("whispercpp", ""))
-    assert mm.speech_model_line(cfg) == "Speech model: whisper.cpp large-v3-turbo-q5_0"
+    assert mm.speech_line(cfg) == "Speech runs on this Mac"
     monkeypatch.setattr(factories, "resolve_backend", lambda c: ("whisper", "Intel"))
-    assert mm.speech_model_line(cfg) == "Speech model: Whisper medium, on this Mac"
+    assert mm.speech_line(cfg) == "Speech runs on this Mac"
+    monkeypatch.setattr(factories, "resolve_backend", lambda c: ("remote", ""))
+    assert mm.speech_line(cfg) == "Speech runs on your server"
 
 
-def test_an_openai_backend_ticks_power_and_nothing_else():
+def test_an_openai_backend_ticks_custom_server_and_nothing_else():
     ticked = {i.action: i.checked for i in menu(cfg=cfg_with(backend="openai"))
               if i.action.startswith("tier:")}
     assert ticked == {"tier:basic": False, "tier:smart": False, "tier:power": True}
+
+
+def test_not_running_with_nothing_wrong_offers_try_again_and_ready_does_not():
+    """The alert for a start refused while the last run stops says "choose Try Again", so the
+    item must be there."""
+    st = AppState("Fn")
+    assert st.snapshot().phase == "stopped"
+    items = menu(st)
+    assert items[0].title == "Not running" and items[1].action == mm.ACT_RETRY
+    assert items[1].title == "Try Again"
+    st.ready()
+    assert mm.ACT_RETRY not in [i.action for i in menu(st)]
+
+
+def test_the_tooltips_say_why_in_plain_words():
+    assert mm.PASTE_NOT_RUNNING_TIP == "Sayso is not running."
+    assert mm.PASTE_BUSY_TIP == "A dictation is in progress."

@@ -74,6 +74,9 @@ class AudioCfg:
     # chord, or mode hold), because a release lands a little before the last word is finished.
     # 0 (the default) keeps the old behaviour. Esc inside the buffer still cancels.
     post_release_ms: int = 0
+    # The soft start and stop cues, and the warning and error cues. Played at the Mac's alert
+    # volume. false turns every cue off; the menu bar app's Sound Effects item writes this.
+    sound_effects: bool = True
 
 
 @dataclass(frozen=True)

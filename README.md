@@ -41,15 +41,18 @@ Sayso has no Dock icon. It lives in the menu bar as a small microphone.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/icons-dark.png">
-  <img alt="The four menu bar icons, left to right: outline, solid with sound arcs, outline with three dots, outline with a line through it" src="docs/images/icons-light.png" width="313">
+  <img alt="The five menu bar icons, left to right: outline, solid with sound arcs, outline with three dots, outline with a dot at its top right, outline with a line through it" src="docs/images/icons-light.png" width="390">
 </picture>
 
 - Outline: ready. Hold the key to talk.
 - Solid with sound arcs: listening.
-- Three dots: writing what you said.
+- Three dots: transcribing.
+- A dot at the top right: setup is not finished. Open the menu and choose Finish Setup.
 - A line through it: something needs you. Open the menu and it says what.
 
-The menu also lets you pick the clean-up tier, see which speech model is in use, turn Start at login on or off, run Check setup, reopen the Setup guide, open the settings folder, see the version under About and quit.
+A soft sound plays when recording starts and another when it stops. A dictation that heard no speech makes no sound, and the menu says "No speech detected". The sounds play at your Mac's alert volume; turn them off with Sound Effects in the menu. If "Play user interface sound effects" is off in System Settings > Sound, Sayso's sounds are off too.
+
+The menu also pastes or copies your last dictation again (Paste Last Transcript, Copy Last Transcript), lets you pick the clean-up tier, says where speech runs, and has Open at Login, Sound Effects, Check Setup, the Setup Guide, the settings folder (Command-Comma), About Sayso and Quit Sayso (Command-Q).
 
 ## Clean-up: three tiers
 
@@ -57,13 +60,13 @@ After speech becomes text, Sayso tidies it. You pick how much in the menu, under
 
 - **Basic** (the default). Built in, no download. It removes filler sounds like "um" and "uh", fixes spacing and punctuation, and capitalises the start of a sentence. It never adds, drops or reorders a word.
 - **Smart** (optional). Our own small model, about 400 MB, that runs on your Mac. The first time you choose Smart, Sayso downloads it once from `models.syahi.sh` and checks it against a pinned SHA256 before using it. The menu shows the progress and has a Cancel row. After that it works offline. It also removes fillers that Basic cannot tell from real words, and fixes question marks. It needs an Apple Silicon Mac. If it ever changes your words, Sayso pastes the Basic clean-up of what you said instead.
-- **Power** (optional). Sends the text to a language model server you run or choose yourself: [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or any OpenAI-compatible server. Choosing Power in the menu uses Ollama (on this Mac by default), or keeps the OpenAI-compatible server you already set. For LM Studio or another server, set `refine.backend = "openai"` and `refine.base_url` in the settings file. That address may use plain `http` only on this Mac (`localhost` or a loopback address). Any other OpenAI-compatible server must use `https`, and it receives the text you dictate. An Ollama host on another machine (`refine.host`) receives the text too. You choose the model in the settings file. Same word checks as Smart.
+- **Custom Server** (optional). Sends the text to a language model server you run or choose yourself: [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or any OpenAI-compatible server. Choosing Custom Server in the menu uses Ollama (on this Mac by default), or keeps the OpenAI-compatible server you already set. For LM Studio or another server, set `refine.backend = "openai"` and `refine.base_url` in the settings file. That address may use plain `http` only on this Mac (`localhost` or a loopback address). Any other OpenAI-compatible server must use `https`, and it receives the text you dictate. An Ollama host on another machine (`refine.host`) receives the text too. You choose the model in the settings file. Same word checks as Smart.
 
 More in [Clean-up](#clean-up).
 
 ### A different style for each app
 
-You can tell Sayso to clean up differently in different apps, for example more formally in your mail app. Each style is one of `clean`, `hindi`, `english` or `formal`, set per app in `~/.config/sayso/config.toml`. Run `sayso styles` to see your table and the app in front now; it records nothing. Styles change the text only with the Power tier (or a remote server that cleans up text). Sayso looks at which app is in front once, when you start speaking, only to pick the style, and it never stores or sends which app it was. The setup is under [Per-app styles](#per-app-styles).
+You can tell Sayso to clean up differently in different apps, for example more formally in your mail app. Each style is one of `clean`, `hindi`, `english` or `formal`, set per app in `~/.config/sayso/config.toml`. Run `sayso styles` to see your table and the app in front now; it records nothing. Styles change the text only with the Custom Server tier (or a remote server that cleans up text). Sayso looks at which app is in front once, when you start speaking, only to pick the style, and it never stores or sends which app it was. The setup is under [Per-app styles](#per-app-styles).
 
 ## Privacy
 
@@ -97,16 +100,16 @@ The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-
 
 ## The menu bar app
 
-You can also start it from a terminal with `uv run sayso app`. The menu shows the clean-up tier (Basic, Smart or Power), which speech model is in use, how many of this week's dictations you said again within 30 seconds (with a reset), Start at login, Check setup (it does not touch the microphone unless you press Test microphone), the Setup guide, the settings folder, About and Quit. When something goes wrong the menu says so in plain words and offers the fix.
+You can also start it from a terminal with `uv run sayso app`. The menu has Paste Last Transcript and Copy Last Transcript (from your history, or with history off, the last dictation since Sayso started), the clean-up tier (Basic, Smart or Custom Server), where speech runs, Open at Login, Sound Effects (it writes `audio.sound_effects` in the settings file), Check Setup (it does not touch the microphone unless you click Test Microphone), the Setup Guide, Open Settings Folder (Command-Comma), About Sayso and Quit Sayso (Command-Q). When something goes wrong the menu says so in plain words and offers the fix. How often you said a dictation again is in `sayso stats`, not the menu.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-problems-dark.png">
-  <img alt="The Check setup window listing what needs attention: microphone, Accessibility and Secure Keyboard Entry" src="docs/images/report-problems-light.png" width="480">
+  <img alt="The Check Setup window listing what needs attention: microphone, Accessibility and Secure Keyboard Entry" src="docs/images/report-problems-light.png" width="480">
 </picture>
 
 ### Permissions after an update
 
-Sayso is not signed with a paid Apple developer certificate yet. macOS ties each permission to the app's signature, and an unsigned app gets a new signature with every build, so after you install an update macOS may treat it as a different app and forget what you allowed. If dictation stops after an update, open System Settings > Privacy & Security. For Microphone, turn Sayso off and on again in the list, or run `tccutil reset Microphone sh.syahi.sayso` in Terminal. For Accessibility and Input Monitoring, remove Sayso with the minus button and add it again with the plus button. Then choose Setup guide from the menu to check each step. The first time you open an unsigned build, see [docs/install.md](docs/install.md) for the "Open Anyway" step.
+Sayso is not signed with a paid Apple developer certificate yet. macOS ties each permission to the app's signature, and an unsigned app gets a new signature with every build, so after you install an update macOS may treat it as a different app and forget what you allowed. If dictation stops after an update, open System Settings > Privacy & Security. For Microphone, turn Sayso off and on again in the list, or run `tccutil reset Microphone sh.syahi.sayso` in Terminal. For Accessibility and Input Monitoring, remove Sayso with the minus button and add it again with the plus button. Then choose Setup Guide from the menu to check each step. The first time you open an unsigned build, see [docs/install.md](docs/install.md) for the "Open Anyway" step.
 
 ## Command line
 
@@ -149,8 +152,8 @@ After speech becomes text, Sayso cleans it up. There are three tiers, picked wit
   4. Adds a closing mark when there is none: `।` if the last word is Devanagari, otherwise `.` (the same rule the final tidy-up applies). An existing `?`, `!` or `...` is kept, and text that ends in a code call like `run(x)` is left alone.
 
   Words that are only sometimes fillers (like, you know, matlab, toh, basically, so, na) are left alone, because telling the two uses apart needs a model. Basic cannot add, drop or reorder a word: it checks its own output against the input, and if the words differ in any way it pastes the input unchanged.
-- **Smart.** `refine.backend = "smart"`, or choose Smart in the menu. Our own small model (Qwen3-0.6B, about 400 MB), run on this Mac with llama.cpp and the GPU, so it works offline. Choosing Smart for the first time downloads the model once (the menu shows the progress and has a Cancel row); after that nothing is downloaded. It removes filler words that Basic cannot tell from real ones, fixes punctuation and question marks, and goes through the same word checks as Power: if it drops, adds or reorders a word, flips the script, or runs over `refine.timeout_s`, Sayso pastes the Basic clean-up of your words instead. It needs an Apple Silicon Mac and does `mode = clean` only. From source: `uv sync --extra smart`.
-- **Power.** A language model cleans the text. Two ways to run it, both with the same prompt and the same word checks. When a check rejects a model reply, or the model times out or errors, Sayso pastes the Basic clean-up of your words instead of the bare text. Set `refine.fallback = "raw"` to paste the bare text instead.
+- **Smart.** `refine.backend = "smart"`, or choose Smart in the menu. Our own small model (Qwen3-0.6B, about 400 MB), run on this Mac with llama.cpp and the GPU, so it works offline. Choosing Smart for the first time downloads the model once (the menu shows the progress and has a Cancel row); after that nothing is downloaded. It removes filler words that Basic cannot tell from real ones, fixes punctuation and question marks, and goes through the same word checks as Custom Server: if it drops, adds or reorders a word, flips the script, or runs over `refine.timeout_s`, Sayso pastes the Basic clean-up of your words instead. It needs an Apple Silicon Mac and does `mode = clean` only. From source: `uv sync --extra smart`.
+- **Custom Server.** A language model cleans the text. Two ways to run it, both with the same prompt and the same word checks. When a check rejects a model reply, or the model times out or errors, Sayso pastes the Basic clean-up of your words instead of the bare text. Set `refine.fallback = "raw"` to paste the bare text instead.
   - **Ollama.** `refine.backend = "ollama"`. If you run [Ollama](https://ollama.com), pick a model with `refine.model`.
   - **Any OpenAI-compatible server.** `refine.backend = "openai"`. Works with [LM Studio](https://lmstudio.ai) (start its local server, default `http://localhost:1234/v1`), a llama.cpp server, vLLM, or a hosted API: anything that answers `POST {base_url}/chat/completions`. Set `refine.base_url` and `refine.model` to the model id the server lists; Sayso refuses to start while `refine.model` is still the Ollama default tag. There is no default address. A server on this Mac may use `http://`; any other host must use `https://`, and Sayso refuses to start with `http://` to a host that is not on this Mac. **This sends the text you dictate to that server.** If it needs a key, put it in the `SAYSO_REFINE_API_KEY` environment variable (or name another variable in `refine.api_key_env`; set it to `""` to never use a key). The key is never read from the config file, never printed, and never written to history. A local server needs no key. Proxy settings are ignored. A request that has not finished within `refine.timeout_s` is dropped and the plain text is pasted. `sayso doctor` lists the server's models to check it is up, without sending any dictation text.
 - **Off.** `refine.backend = "none"` pastes what the speech model wrote, plus spacing fixes and the repetition trim.
@@ -163,7 +166,7 @@ The settings for Basic, in `~/.config/sayso/config.toml`:
     basic_fillers_extra = ["arre", "ehh"]    # more filler tokens to remove
     basic_keep = ["ah"]                      # tokens to never remove, built in or extra
 
-An LM Studio setup, for the Power tier:
+An LM Studio setup, for the Custom Server tier:
 
     [refine]
     backend = "openai"
@@ -173,7 +176,7 @@ An LM Studio setup, for the Power tier:
 
 Basic treats every mode as `clean`. The `hindi`, `english` and `formal` modes need a model, so under Basic they get the same four steps and no translation.
 
-Known limits of Basic: a brand typed in lower case (git, iphone) gets a capital at the start of a sentence, a lone "i" in code or a list is written "I", and a full stop after an abbreviation such as `a.m.` or `prof.` is read as part of it. When the Power tier yields to other GPU work, Basic cleans the text too (unless `refine.fallback = "raw"`).
+Known limits of Basic: a brand typed in lower case (git, iphone) gets a capital at the start of a sentence, a lone "i" in code or a list is written "I", and a full stop after an abbreviation such as `a.m.` or `prof.` is read as part of it. When the Custom Server tier yields to other GPU work, Basic cleans the text too (unless `refine.fallback = "raw"`).
 
 ## Per-app styles
 
@@ -186,7 +189,7 @@ Pick a clean-up mode for each app. When a dictation starts, Sayso notes which ap
     "com.apple.mail" = "formal"
     "com.tinyspeck.slackmacgap" = "clean"
 
-Keys are macOS bundle ids. Values are `clean`, `hindi`, `english` or `formal`. Apps not in the table use `refine.mode`. A bad key or value is a config error. The app is read when recording starts, so switching windows before the text lands changes nothing. `sayso styles` lists the table and the app in front now, without recording; `sayso styles --wait 5` waits 5 seconds first so you can switch to the app you want to check. Quote each key, since an unquoted `com.apple.mail = ...` is read as nested tables. `sayso once` always uses `refine.mode`, because no app is involved. Basic treats every mode as `clean`, and Smart does `clean` only (in another mode it steps aside and the fallback cleans the text), so styles change the text only with the Power tier (`refine.backend = "ollama"` or `"openai"`) or a remote server that cleans up the text. `history.jsonl` records the mode that was used, never the app.
+Keys are macOS bundle ids. Values are `clean`, `hindi`, `english` or `formal`. Apps not in the table use `refine.mode`. A bad key or value is a config error. The app is read when recording starts, so switching windows before the text lands changes nothing. `sayso styles` lists the table and the app in front now, without recording; `sayso styles --wait 5` waits 5 seconds first so you can switch to the app you want to check. Quote each key, since an unquoted `com.apple.mail = ...` is read as nested tables. `sayso once` always uses `refine.mode`, because no app is involved. Basic treats every mode as `clean`, and Smart does `clean` only (in another mode it steps aside and the fallback cleans the text), so styles change the text only with the Custom Server tier (`refine.backend = "ollama"` or `"openai"`) or a remote server that cleans up the text. `history.jsonl` records the mode that was used, never the app.
 
 ## Custom vocabulary
 

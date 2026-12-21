@@ -156,7 +156,7 @@ def test_short_audio_is_empty_no_paste():
     s.toggle(); s.toggle()
     assert p["injector"].texts == []
     assert p["history"].records[0]["status"] == "empty"
-    assert p["sounds"].events[-1] == "error"
+    assert "error" not in p["sounds"].events          # no speech heard is not a failure
 
 
 def test_empty_transcript_is_empty():
@@ -164,6 +164,7 @@ def test_empty_transcript_is_empty():
     s.toggle(); s.toggle()
     assert p["injector"].texts == [] and p["history"].records[0]["status"] == "empty"
     assert "fallback_reason" not in p["history"].records[0]
+    assert "error" not in p["sounds"].events
 
 
 def test_prompt_echo_reason_is_recorded():

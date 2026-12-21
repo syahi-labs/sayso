@@ -37,13 +37,14 @@ def fake_model(present=True):
     return lambda cfg: FakeSource(present=present)
 
 
-def make(perms=None, *, cfg=None, login=None, seen=False, source_present=True, load_cfg=None, **kw):
+def make(perms=None, *, cfg=None, login=None, seen=False, source_present=True, load_cfg=None,
+         run_async=run_now, **kw):
     shell, state = FakeShell(), AppState()
     engine = FakeEngine(state)
     marks = []
     c = ctl.AppController(shell, state=state, engine=engine, permissions=perms or FakePermissions(),
                           login=login or FakeLogin(), load_cfg=load_cfg or (lambda: cfg or Config()),
-                          run_async=run_now, guide_seen=lambda: seen,
+                          run_async=run_async, guide_seen=lambda: seen,
                           mark_guide_seen=lambda: marks.append(1),
                           model_source=fake_model(source_present), **kw)
     return c, shell, engine, state, marks
@@ -66,7 +67,7 @@ def test_a_second_launch_with_setup_missing_stays_quiet_in_the_menu():
     c, shell, engine, state, marks = make(seen=True)
     c.launch()
     assert shell.events == [] and marks == [] and engine.starts == 0
-    assert c.menu()[0].title == "Setup needed"
+    assert c.menu()[0].title == "Finish setting up Sayso"
 
 
 def test_launch_with_everything_granted_starts_listening_and_shows_nothing():
@@ -135,7 +136,7 @@ def test_choosing_smart_goes_to_the_stub_and_changes_nothing():
     c, shell, engine, *_ = make(granted(), smart=StubSmartHook())
     c.handle("tier:smart")
     assert not config.DEFAULT_CONFIG_PATH.exists() and engine.applied == []
-    assert shell.events == [("alert", "Smart clean-up", "Smart clean-up is not available in this version yet.")]
+    assert shell.events == [("alert", "Smart Clean-up", "Smart clean-up is not available in this version yet.")]
 
 
 def test_smart_uses_a_supplied_hook():
@@ -161,10 +162,10 @@ def test_smart_uses_a_supplied_hook():
     c, shell, *_ = make(granted(), smart=Hook())
     assert any(i.title == "Smart" for i in c.menu())
     c.handle("tier:smart")
-    assert shell.events[-1] == ("alert", "Smart clean-up", "hooked")
+    assert shell.events[-1] == ("alert", "Smart Clean-up", "hooked")
 
 
-def test_start_at_login_toggles_and_explains_a_failure():
+def test_open_at_login_toggles_and_explains_a_failure():
     login = FakeLogin()
     c, shell, *_ = make(granted(), login=login)
     c.handle("login")
@@ -174,18 +175,23 @@ def test_start_at_login_toggles_and_explains_a_failure():
     bad = FakeLogin(result=LoginResult(False, "not signed, add it by hand"))
     c2, shell2, *_ = make(granted(), login=bad)
     c2.handle("login")
-    assert shell2.events == [("alert", "Start at login", "not signed, add it by hand")]
+    assert shell2.events == [("alert", "Open at Login", "not signed, add it by hand")]
 
 
-def test_start_at_login_that_needs_approval_says_where():
+def test_open_at_login_that_needs_approval_says_where():
     class Pending(FakeLogin):
         def set_enabled(self, enabled):
             self._status = mm.LOGIN_NEEDS_APPROVAL
             return LoginResult(True)
 
-    c, shell, *_ = make(granted(), login=Pending())
+    perms = granted()
+    c, shell, *_ = make(perms, login=Pending())
     c.handle("login")
-    assert "Login Items" in shell.events[-1][2]
+    assert "System Settings > General > Login Items & Extensions" in shell.events[-1][2]
+    assert perms.calls == []                         # Cancel: nothing opens
+    shell.alert_answer = True
+    c.handle("login")
+    assert perms.calls == ["open:LoginItems"]        # Open System Settings
 
 
 def test_open_settings_folder_creates_it_and_opens_it(tmp_path):
@@ -198,7 +204,8 @@ def test_open_settings_folder_creates_it_and_opens_it(tmp_path):
 def test_about_and_quit():
     c, shell, engine, *_ = make(granted())
     c.handle("about")
-    assert shell.events[-1][0] == "about" and "Runs on your Mac" in shell.events[-1][2]
+    kind, version, credits = shell.events[-1]
+    assert kind == "about" and version == mm.about_version() and "Runs on this Mac" in credits
     c.handle("quit")
     assert engine.stopped == 1 and shell.events[-1] == "quit"
 
@@ -257,7 +264,7 @@ def test_a_click_that_raises_becomes_a_plain_alert():
     assert shell.events[-1][0] == "alert" and "kaboom" not in shell.events[-1][2]
 
 
-# ---- Check setup ------------------------------------------------------------------------------
+# ---- Check Setup ------------------------------------------------------------------------------
 
 def test_check_setup_shows_checking_then_the_lines_and_never_opens_the_mic():
     mic = []
@@ -326,7 +333,7 @@ def test_try_again_while_the_old_run_is_still_closing_says_so():
     c, shell, engine, state, _ = make(granted())
     engine.start = lambda: False
     c.handle("retry")
-    assert shell.events[-1][0] == "alert" and "shutting down" in shell.events[-1][2]
+    assert shell.events[-1] == ("alert", "Sayso", ctl.STILL_STOPPING)
 
 
 def test_a_tier_switch_does_not_reread_a_file_that_has_a_typo_elsewhere():
@@ -341,7 +348,7 @@ def test_test_microphone_while_listening_does_not_open_a_second_stream():
     c, shell, engine, state, _ = make(granted(), mic_tester=lambda: mic.append(1) or "x")
     state.ready()
     c.test_microphone()
-    assert mic == [] and "already listening" in shell.events[-1][1]
+    assert mic == [] and shell.events[-1] == ("mic", ctl.MIC_IN_USE)
 
 
 def openai_cfg():
@@ -350,17 +357,18 @@ def openai_cfg():
         base.refine, backend="openai", model="my-model", base_url="http://localhost:1234/v1"))
 
 
-def test_choosing_power_on_an_openai_server_changes_nothing_and_names_the_server():
+def test_choosing_custom_server_on_an_openai_server_changes_nothing_and_names_it():
     c, shell, engine, *_ = make(granted(), cfg=openai_cfg())
     c.handle("tier:power")
     assert not config.DEFAULT_CONFIG_PATH.exists()      # config.toml untouched, not even created
     assert engine.applied == [] and c.cfg.refine.backend == "openai"
     kind, title, text = shell.events[-1]
-    assert kind == "alert" and "OpenAI-compatible server (my-model)" in text and "Ollama" not in text
+    assert kind == "alert" and title == "Custom Server"
+    assert "your server (my-model)" in text and "Ollama" not in text
     assert "key" not in text.lower() and "localhost" not in text
 
 
-def test_choosing_power_on_an_existing_config_file_leaves_the_file_byte_for_byte():
+def test_choosing_custom_server_on_an_existing_config_file_leaves_the_file_byte_for_byte():
     path = config.DEFAULT_CONFIG_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('# mine\n[refine]\nbackend = "openai"  # my server\n', encoding="utf-8")
@@ -375,3 +383,254 @@ def test_choosing_basic_from_an_openai_server_still_works():
     c.handle("tier:basic")
     assert engine.applied == ["basic"]
     assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.backend == "basic"
+
+
+# ---- sound effects ------------------------------------------------------------------------------
+
+class SessionWithSounds:
+    """The parts of a Session the controller uses: its sounds and its paste path."""
+
+    def __init__(self):
+        from sayso.sounds import Sounds
+        self.sounds = Sounds(player=lambda path: None)
+        self.injector = RecordingInjector()
+        self.paste_answer = "pasted"
+
+    def paste_text(self, text):
+        if self.paste_answer == "pasted":
+            self.injector.inject(text)
+        return self.paste_answer
+
+
+class RecordingInjector:
+    def __init__(self):
+        self.pasted = []
+
+    def inject(self, text):
+        self.pasted.append(text)
+
+
+def test_sound_effects_writes_the_config_and_flips_the_running_session():
+    c, shell, engine, *_ = make(granted(), load_cfg=lambda: config.load_config(config.DEFAULT_CONFIG_PATH))
+    engine.session = SessionWithSounds()
+    assert next(i for i in c.menu() if i.action == mm.ACT_SOUNDS).checked
+    c.handle(mm.ACT_SOUNDS)
+    assert config.load_config(config.DEFAULT_CONFIG_PATH).audio.sound_effects is False
+    assert "sound_effects = false" in config.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8")
+    assert not engine.session.sounds.enabled and not c.cfg.audio.sound_effects
+    assert not next(i for i in c.menu() if i.action == mm.ACT_SOUNDS).checked
+    c.handle(mm.ACT_SOUNDS)
+    assert config.load_config(config.DEFAULT_CONFIG_PATH).audio.sound_effects is True
+    assert engine.session.sounds.enabled and shell.events == []
+
+
+def test_sound_effects_with_no_engine_running_only_writes_the_config():
+    c, shell, engine, *_ = make(FakePermissions())
+    c.handle(mm.ACT_SOUNDS)
+    assert config.load_config(config.DEFAULT_CONFIG_PATH).audio.sound_effects is False
+
+
+# ---- the last transcript ------------------------------------------------------------------------
+
+def history_cfg(tmp_path, enabled=True):
+    base = Config()
+    return dataclasses.replace(base, history=dataclasses.replace(
+        base.history, enabled=enabled, path=tmp_path / "history.jsonl"))
+
+
+def write_history(path, *records):
+    import json
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records),
+                    encoding="utf-8")
+
+
+def last_items(c):
+    return {i.action: i for i in c.menu() if i.action in (mm.ACT_COPY_LAST, mm.ACT_PASTE_LAST)}
+
+
+def test_copy_last_transcript_copies_the_last_good_dictation_from_history(tmp_path):
+    cfg = history_cfg(tmp_path)
+    c, shell, engine, state, _ = make(granted(), cfg=cfg)
+    assert not last_items(c)[mm.ACT_COPY_LAST].enabled       # no history file yet
+    write_history(cfg.history.path, {"status": "ok", "refined": "Meera ko call karo."},
+                  {"status": "empty"}, {"status": "error", "error": "boom"})
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled
+    c.handle(mm.ACT_COPY_LAST)
+    assert shell.events[-1] == ("copy", "Meera ko call karo.")
+
+
+def test_an_all_filler_dictation_does_not_hide_the_one_before_it(tmp_path):
+    """The same rule with history on and off: the newest dictation whose text is not blank."""
+    filler = {"status": "ok", "refined": "", "inject_skipped": "nothing_to_paste"}
+    good = {"status": "ok", "refined": "Meera ko call karo."}
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, good, filler)
+    c, shell, *_ = make(granted(), cfg=cfg)
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled
+    c.handle(mm.ACT_COPY_LAST)
+    assert shell.events[-1] == ("copy", "Meera ko call karo.")
+
+    c2, shell2, engine2, state2, _ = make(granted(), cfg=history_cfg(tmp_path / "off", False))
+    state2.observe_record(good)
+    state2.observe_record(filler)
+    c2.handle(mm.ACT_COPY_LAST)
+    assert shell2.events[-1] == ("copy", "Meera ko call karo.")
+
+
+def test_a_history_with_no_usable_text_leaves_both_items_off(tmp_path):
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "empty"}, {"status": "error", "error": "boom"},
+                  {"status": "ok", "refined": "  "})
+    c, *_ = make(granted(), cfg=cfg)
+    c.launch()
+    items = last_items(c)
+    assert not items[mm.ACT_COPY_LAST].enabled and not items[mm.ACT_PASTE_LAST].enabled
+    assert items[mm.ACT_COPY_LAST].tip == mm.NO_TRANSCRIPT_TIP
+
+
+def test_the_menu_never_reads_the_history_file_itself(tmp_path, monkeypatch):
+    """The read runs through run_async (a worker in the app), and only when the file changed."""
+    from sayso import history as history_mod
+
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})
+    jobs, reads = [], []
+    real = history_mod.History.last_ok
+    monkeypatch.setattr(history_mod.History, "last_ok",
+                        lambda self, **kw: reads.append(1) or real(self, **kw))
+    c, *_ = make(granted(), cfg=cfg, run_async=jobs.append)
+    assert not last_items(c)[mm.ACT_COPY_LAST].enabled       # not read yet
+    assert reads == [] and len(jobs) == 1
+    jobs.pop()()                                             # the worker reads it
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled
+    last_items(c)
+    assert reads == [1] and jobs == []                       # unchanged file: no new read
+    c.handle(mm.ACT_COPY_LAST)
+    assert reads == [1] and len(jobs) == 1                   # Copy reads on a worker too
+
+
+def test_the_menu_still_opens_when_the_last_transcript_check_fails(tmp_path, monkeypatch):
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})
+    c, *_ = make(granted(), cfg=cfg)
+
+    def boom(self, *a, **kw):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(type(cfg.history.path), "stat", boom)
+    items = last_items(c)
+    assert set(items) == {mm.ACT_COPY_LAST, mm.ACT_PASTE_LAST}
+    assert not any(i.enabled for i in items.values())
+
+
+def test_with_history_off_the_last_transcript_comes_from_memory_for_this_run(tmp_path):
+    cfg = history_cfg(tmp_path, enabled=False)
+    c, shell, engine, state, _ = make(granted(), cfg=cfg)
+    assert not last_items(c)[mm.ACT_COPY_LAST].enabled
+    state.observe_record({"status": "ok", "refined": "Kavya Labs ka report bhej do."})
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled
+    c.handle(mm.ACT_COPY_LAST)
+    assert shell.events[-1] == ("copy", "Kavya Labs ka report bhej do.")
+    assert not cfg.history.path.exists()                     # nothing written to disk
+
+
+def test_a_wiped_history_turns_the_items_off(tmp_path):
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})
+    c, shell, engine, state, _ = make(granted(), cfg=cfg)
+    state.observe_record({"status": "ok", "refined": "Kal tak bhej dena."})
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled
+    cfg.history.path.unlink()                                # `sayso wipe`
+    assert not last_items(c)[mm.ACT_COPY_LAST].enabled
+
+
+def test_paste_last_transcript_goes_through_the_sessions_paste_path(tmp_path):
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})
+    c, shell, engine, state, _ = make(granted(), cfg=cfg)
+    assert last_items(c)[mm.ACT_PASTE_LAST].tip == mm.PASTE_NOT_RUNNING_TIP
+    c.launch()
+    engine.session = SessionWithSounds()
+    assert last_items(c)[mm.ACT_PASTE_LAST].enabled
+    c.handle(mm.ACT_PASTE_LAST)
+    assert engine.session.injector.pasted == ["Kal tak bhej dena."]
+    assert shell.events == []
+
+
+def test_paste_last_transcript_is_off_while_a_dictation_is_running(tmp_path):
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})
+    c, shell, engine, state, _ = make(granted(), cfg=cfg)
+    c.launch()
+    engine.session = SessionWithSounds()
+    engine.session_state_value = "RECORDING"
+    item = last_items(c)[mm.ACT_PASTE_LAST]
+    assert not item.enabled and item.tip == mm.PASTE_BUSY_TIP
+
+
+def test_a_refused_or_failed_paste_says_why_in_plain_words(tmp_path):
+    from sayso import session as session_mod
+
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})
+    c, shell, engine, state, _ = make(granted(), cfg=cfg)
+    c.launch()
+    engine.session = SessionWithSounds()
+    for answer, text in ((session_mod.PASTE_BUSY, ctl.PASTE_BUSY_TEXT),
+                         (session_mod.PASTE_CLOSING, ctl.PASTE_STOPPING),
+                         (session_mod.PASTE_NOT_PASTED, ctl.PASTE_FAILED)):
+        engine.session.paste_answer = answer
+        c.handle(mm.ACT_PASTE_LAST)
+        assert shell.events[-1] == ("alert", "Sayso", text)
+    assert len({ctl.PASTE_BUSY_TEXT, ctl.PASTE_STOPPING, ctl.PASTE_FAILED}) == 3
+    engine.session.paste_text = lambda text: (_ for _ in ()).throw(RuntimeError("secret"))
+    c.handle(mm.ACT_PASTE_LAST)
+    assert shell.events[-1] == ("alert", "Sayso", ctl.PASTE_FAILED)
+    assert engine.session.injector.pasted == []
+
+
+def test_the_items_follow_the_same_rule_as_the_click(tmp_path):
+    """History on: memory alone does not keep the items on once the file has nothing usable,
+    even before the worker's re-read lands."""
+    cfg = history_cfg(tmp_path)
+    good = {"status": "ok", "refined": "Kal tak bhej dena."}
+    write_history(cfg.history.path, good)
+    jobs = []
+    c, shell, engine, state, _ = make(granted(), cfg=cfg, run_async=jobs.append)
+    jobs.pop()()
+    state.observe_record(good)
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled
+    cfg.history.path.unlink()                                # `sayso wipe`
+    assert not last_items(c)[mm.ACT_COPY_LAST].enabled
+    write_history(cfg.history.path, {"status": "ok", "refined": "", "inject_skipped": "x"})
+    assert not last_items(c)[mm.ACT_COPY_LAST].enabled       # re-read not landed yet
+    while jobs:
+        jobs.pop()()
+    assert not last_items(c)[mm.ACT_COPY_LAST].enabled       # and after it
+    c.handle(mm.ACT_COPY_LAST)
+    jobs.pop()()
+    assert shell.events[-1] == ("alert", "Sayso", ctl.NOTHING_TO_COPY)   # the click agrees
+
+    state.observe_record({"status": "ok", "refined": "Meera ko call karo."})
+    write_history(cfg.history.path, {"status": "ok", "refined": "Meera ko call karo."})
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled           # a new dictation, before the re-read
+    while jobs:
+        jobs.pop()()
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled           # and after it
+    c.handle(mm.ACT_COPY_LAST)
+    jobs.pop()()
+    assert shell.events[-1] == ("copy", "Meera ko call karo.")
+
+
+def test_paste_with_no_session_does_nothing(tmp_path):
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})
+    c, shell, engine, *_ = make(granted(), cfg=cfg)
+    c.handle(mm.ACT_PASTE_LAST)
+    assert shell.events == []
+
+
+def test_copy_with_nothing_to_copy_says_so(tmp_path):
+    c, shell, *_ = make(granted(), cfg=history_cfg(tmp_path))
+    c.handle(mm.ACT_COPY_LAST)
+    assert shell.events[-1] == ("alert", "Sayso", ctl.NOTHING_TO_COPY)

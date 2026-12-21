@@ -150,9 +150,9 @@ def test_while_downloading_the_smart_row_shows_progress_and_a_cancel_row_appears
     view = dl.DownloadView(dl.DOWNLOADING, 0.4, "Downloading... 160 MB of 397 MB (40%)", True, False)
     items = menu(view)
     smart = next(i for i in items if i.action == "tier:smart")
-    assert smart.title == "Smart: Downloading... 160 MB of 397 MB (40%)" and smart.enabled is False
+    assert smart.title == "Downloading Smart… 40%" and smart.enabled is False
     cancel = next(i for i in items if i.action == mm.ACT_SMART_CANCEL)
-    assert cancel.title == "Cancel the Smart download"
+    assert cancel.title == "Cancel Smart Download"
 
 
 def test_with_no_download_there_is_no_cancel_row():

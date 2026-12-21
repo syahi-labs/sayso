@@ -15,7 +15,7 @@ This page describes what Syahi Sayso stores, where it stores it, and what can le
 
 `~/.local/share/sayso/history.jsonl` (or the path in `history.path`) holds one JSON line per dictation. Each line has the time, the raw transcript, the text that was pasted, the language and mode, timings, a status, and the path to the recording if one was saved. The file is plain text and has mode 0600, so only your user can read it. Nothing in the code sends it anywhere.
 
-Turn it off with `history.enabled = false`, or run with `--no-history`.
+Turn it off with `history.enabled = false`, or run with `--no-history`. With history off, the menu bar app still keeps the text of your last dictation in memory, only so Copy Last Transcript and Paste Last Transcript work. It is never written to disk and is gone when Sayso quits.
 
 ### Recordings
 
@@ -25,9 +25,9 @@ To save no audio at all, set `keep_audio_days = 0` under `[history]`.
 
 ### Fix counts
 
-`~/.local/share/sayso/fix-counts.json` sits beside the history file, with mode 0600, and a small `fix-counts.json.lock` beside it stops two Sayso processes from writing at once. The file holds numbers only: per week, how many dictations were pasted and how many of them you said again, split by clean-up tier (for example `smart`) and speech engine (for example `whispercpp`). A dictation counts as said again when you start another one within 30 seconds of its paste. Sayso tells this from timings alone and never reads your text to decide. The file holds no transcript, no pasted text, no app name and no audio, and nothing sends it anywhere. The menu bar app shows this week's line, and `sayso stats` prints the detail. It keeps the last 26 weeks and a running total.
+`~/.local/share/sayso/fix-counts.json` sits beside the history file, with mode 0600, and a small `fix-counts.json.lock` beside it stops two Sayso processes from writing at once. The file holds numbers only: per week, how many dictations were pasted and how many of them you said again, split by clean-up tier (for example `smart`) and speech engine (for example `whispercpp`). A dictation counts as said again when you start another one within 30 seconds of its paste. Sayso tells this from timings alone and never reads your text to decide. The file holds no transcript, no pasted text, no app name and no audio, and nothing sends it anywhere. `sayso stats` prints them; the menu bar app does not show them. It keeps the last 26 weeks and a running total.
 
-With `history.enabled = false` or `--no-history`, nothing is counted. Zero the counts with `sayso stats --reset` or Reset these counts in the menu.
+With `history.enabled = false` or `--no-history`, nothing is counted. Zero the counts with `sayso stats --reset`.
 
 ### Vocabulary
 

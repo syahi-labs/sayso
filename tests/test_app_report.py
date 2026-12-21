@@ -1,7 +1,8 @@
-"""Check setup in plain words, and the Test microphone answers. No microphone is opened here."""
+"""Check Setup in plain words, and the Test Microphone answers. No microphone is opened here."""
 import pytest
 
 from sayso import doctor
+from sayso.keylayout import fallback_resolution
 from sayso.app import report
 from sayso.config import Config
 import dataclasses
@@ -53,8 +54,9 @@ def test_the_report_says_microphone_and_permissions_in_app_words():
     checks = doctor.run_checks(cfg, {**probes, "mic_rms": report._skip_mic})
     lines = {l.label: l for l in report.format_report(checks, cfg)}
     assert lines["Microphone"].status == report.ATTENTION and "System Settings > Sound" in lines["Microphone"].text
-    assert lines["Accessibility (typing for you)"].status == report.ATTENTION
-    assert lines["Input Monitoring (the dictation key)"].status == report.ATTENTION
+    assert lines["Accessibility"].status == report.ATTENTION
+    assert lines["Input Monitoring"].status == report.ATTENTION
+    assert lines["Accessibility"].text == "Not allowed yet. Choose Setup Guide and allow Sayso."
     assert "Secure Keyboard Entry" in lines["Secure Keyboard Entry"].label
     for line in lines.values():
         assert "your terminal app" not in line.text.lower()
@@ -66,27 +68,30 @@ def test_a_healthy_setup_reads_ok_and_does_not_need_attention():
     checks = doctor.run_checks(cfg, {**probes, "mic_rms": report._skip_mic})
     lines = report.format_report(checks, cfg)
     by = {l.label: l for l in lines}
-    assert by["Microphone"].status == report.OK and "Built-in Microphone" in by["Microphone"].text
-    assert by["Accessibility (typing for you)"].text == "Allowed."
-    assert by["Memory"].text == "8.0 GB free"
+    assert by["Microphone"].status == report.OK
+    assert by["Microphone"].text == "Found: Built-in Microphone"
+    assert by["Accessibility"].text == "Allowed."
+    assert by["Memory"].text == "Enough free memory"
+    assert by["Speech"].text == "Runs on this Mac" and by["Speech model"].text == "Ready"
+    assert by["Privacy"].text.startswith("Everything stays on this Mac. Recordings: ")
     assert not report.needs_attention(lines)
 
 
-def test_ollama_is_only_mentioned_for_the_power_tier():
+def test_ollama_is_only_mentioned_for_the_custom_server_tier():
     cfg, probes = checks_for()
     checks = doctor.run_checks(cfg, {**probes, "mic_rms": report._skip_mic})
     assert not any("Ollama" in l.label for l in report.format_report(checks, cfg))
     power = dataclasses.replace(cfg, refine=dataclasses.replace(cfg.refine, backend="ollama"))
     checks = doctor.run_checks(power, {**probes, "mic_rms": report._skip_mic})
     labels = [l.label for l in report.format_report(checks, power)]
-    assert "Ollama (for Power clean-up)" in labels
+    assert "Custom server (Ollama)" in labels
 
 
 def test_a_missing_speech_model_points_at_the_guide():
     cfg, probes = checks_for(whisper_cached=lambda size: False)
     checks = doctor.run_checks(cfg, {**probes, "mic_rms": report._skip_mic})
     line = next(l for l in report.format_report(checks, cfg) if l.label == "Speech model")
-    assert line.status == report.ATTENTION and "setup guide" in line.text
+    assert line.status == report.ATTENTION and line.text == report.NOT_DOWNLOADED
 
 
 def test_the_last_problem_is_added_at_the_end():
@@ -97,9 +102,9 @@ def test_the_last_problem_is_added_at_the_end():
 
 
 def test_mic_test_messages():
-    assert "works" in report.mic_test_message(0.02)
-    assert "silence" in report.mic_test_message(0.0)
-    assert "5 seconds" in report.mic_test_message(doctor.MIC_PROBE_TIMEOUT)
+    assert report.mic_test_message(0.02) == "The microphone works."
+    assert report.mic_test_message(0.0).startswith("No audio from the microphone.")
+    assert "did not respond" in report.mic_test_message(doctor.MIC_PROBE_TIMEOUT)
     err = report.mic_test_message(RuntimeError("PortAudio 1234 boom"))
     assert "Microphone" in err and "1234" not in err
 
@@ -118,5 +123,75 @@ def test_smart_lines_show_only_when_smart_is_chosen():
     checks = [doctor.Check("smart_model", False, "x"), doctor.Check("smart_runtime", True, "llama ok")]
     assert report.format_report(checks, Config()) == []
     lines = report.format_report(checks, smart_cfg)
-    assert [l.label for l in lines] == ["Smart clean-up model", "Smart clean-up engine"]
-    assert "Choose Smart" in lines[0].text
+    assert [l.label for l in lines] == ["Smart clean-up model", "Smart clean-up"]
+    assert "Choose Smart" in lines[0].text and lines[1].text == "Ready"
+
+
+JARGON = ("whisper", "pywhispercpp", "llama", "metal", "gguf", "hugging face", "sha256", "keycode",
+          "large-v3", "faster-whisper", "/health", "ollama pull", "refine.", "stt.", "uv sync")
+
+
+def test_no_line_names_a_model_library_key_code_or_setting():
+    cfg, probes = checks_for(
+        backend_choice=lambda c: ("whispercpp", ""),
+        whispercpp_runtime=lambda: {"installed": True, "version": "1.3.0", "metal_built": True},
+        whispercpp_model=lambda name, d: True,
+        whispercpp_last_load=lambda d: {"gpu": False},
+        paste_keycode=lambda: fallback_resolution("U.S."),
+        globe_key_usage=lambda: 2)
+    checks = doctor.run_checks(cfg, {**probes, "mic_rms": report._skip_mic})
+    lines = report.format_report(checks, cfg)
+    for line in lines:
+        low = (line.label + " " + line.text).lower()
+        assert not any(word in low for word in JARGON), line
+    by = {l.label: l for l in lines}
+    assert by["Speed (graphics chip)"].text == ("Not using the graphics chip, so dictation may be "
+                                                "slower.")
+    assert by["Keyboard layout"].text.startswith("U.S.")
+    assert by["Globe key"].text.startswith("Your Globe key is set to Show Emoji & Symbols")
+    assert by["Speech engine"].text == "Installed"
+
+
+def test_problems_come_first_then_notes_then_what_is_fine():
+    cfg, probes = checks_for(input_devices=lambda: [], globe_key_usage=lambda: 1)
+    checks = doctor.run_checks(cfg, {**probes, "mic_rms": report._skip_mic})
+    order = [l.status for l in report.format_report(checks, cfg)]
+    assert order == sorted(order, key=lambda s: {report.ATTENTION: 0, report.NOTE: 1, report.OK: 2}[s])
+    assert order[0] == report.ATTENTION and order[-1] == report.OK
+
+
+def test_an_openai_clean_up_server_is_described_without_its_address():
+    cfg = dataclasses.replace(Config(), refine=dataclasses.replace(
+        Config().refine, backend="openai", model="my-model", base_url="http://localhost:1234/v1"))
+    down = [doctor.Check("refiner_server", False, "unreachable: ConnectionRefusedError", "start it"),
+            doctor.Check("refiner_model", False, "skipped", "")]
+    by = {l.label: l for l in report.format_report(down, cfg)}
+    assert by["Clean-up server"].text == "Sayso cannot reach your server. Check that it is running."
+    assert by["Clean-up server"].status == report.ATTENTION
+    assert by["Clean-up model"].status == report.NOTE and by["Clean-up model"].text == report.NOT_CHECKED
+    up = [doctor.Check("refiner_server", True, "3 models at http://localhost:1234/v1"),
+          doctor.Check("refiner_model", False, "my-model", "set refine.model to one of the ids")]
+    by = {l.label: l for l in report.format_report(up, cfg)}
+    assert by["Clean-up server"].text == "Running" and "localhost" not in by["Clean-up server"].text
+    assert by["Clean-up model"].text == "Your server does not have the model in your settings."
+
+
+def test_privacy_names_a_server_when_dictation_leaves_this_mac():
+    cfg = dataclasses.replace(Config(), refine=dataclasses.replace(
+        Config().refine, backend="ollama", host="http://studio.example.com:11434"))
+    assert report.privacy_text(cfg).startswith("Dictations are sent to studio.example.com.")
+    assert report.privacy_text(Config()).startswith("Everything stays on this Mac.")
+
+
+def test_a_missing_custom_speech_model_says_the_standard_one_is_used():
+    cfg = dataclasses.replace(Config(), stt=dataclasses.replace(Config().stt, whisper_weights="/x"))
+    lines = report.format_report([doctor.Check("whisper_cache", False, "no model.bin at /x", "fix")], cfg)
+    assert lines[0].label == "Custom speech model"
+    assert lines[0].text == "Your custom speech model was not found, so Sayso uses the standard one."
+
+
+def test_one_verb_for_the_missing_microphone_everywhere():
+    from sayso.app import errors as errors_mod
+
+    assert report._BAD["microphone"][1].startswith("No microphone found. Connect one,")
+    assert errors_mod._MESSAGES[errors_mod.MIC_MISSING][1].startswith("Connect a microphone")

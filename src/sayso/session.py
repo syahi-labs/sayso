@@ -23,6 +23,9 @@ from .textnorm import normalize
 from .textstats import implausible_rate
 
 IDLE, RECORDING, PROCESSING = "IDLE", "RECORDING", "PROCESSING"
+# What Session.paste_text did.
+PASTED, PASTE_BLANK, PASTE_CLOSING, PASTE_BUSY, PASTE_NOT_PASTED = (
+    "pasted", "blank", "closing", "busy", "not_pasted")
 
 __all__ = ["IDLE", "MIC_STALL_HINT", "PROCESSING", "RECORDING", "Session"]
 
@@ -157,6 +160,20 @@ class Session:
             self.recorder.close()
         except Exception:  # noqa: BLE001 - shutdown must not raise; the force-exit is the guarantee
             pass
+
+    def paste_text(self, text: str) -> str:
+        """Paste `text` again (the menu's Paste Last Transcript), by the same rules as a
+        dictation's own paste: under `_inject_lock`, never after close(), and only while no
+        dictation is under way. Returns PASTED, or why not: PASTE_BLANK, PASTE_CLOSING,
+        PASTE_BUSY, or PASTE_NOT_PASTED when the injector says it did not paste."""
+        if not text.strip():
+            return PASTE_BLANK
+        with self._inject_lock:
+            if self._closing:
+                return PASTE_CLOSING
+            if self.state != IDLE:
+                return PASTE_BUSY
+            return PASTE_NOT_PASTED if self.injector.inject(text) is False else PASTED
 
     def wait_idle(self, timeout: float | None = None) -> bool:
         """Block until PROCESSING has cleared, or `timeout` seconds pass; True either way
@@ -623,6 +640,6 @@ class Session:
         rec["latency_ms"]["total"] = int((self.clock() - t0) * 1000)
         if status == "ok":
             self.sounds.done()
-        else:
+        elif status != "empty":   # no speech heard is not a failure: the status line says so
             self.sounds.error()
         return self._record(rec)

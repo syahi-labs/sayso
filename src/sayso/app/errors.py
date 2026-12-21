@@ -1,14 +1,14 @@
 """Plain-English errors for the menu. A person sees a sentence and what to do, never a traceback.
 
 `friendly_error` takes an exception or the error text of a history record and picks one of a few
-kinds. The technical text is kept apart (`detail`) for the Check setup window; it never goes in the
+kinds. The technical text is kept apart (`detail`) for the Check Setup window; it never goes in the
 menu."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 # Kinds. The menu offers a fix button for the kinds that have an action.
-MIC_MISSING = "mic_missing"            # no microphone is plugged in or selected
+MIC_MISSING = "mic_missing"            # no microphone is connected or selected
 MIC_PERMISSION = "mic_permission"      # a microphone exists but gives us nothing
 HOTKEY_PERMISSION = "hotkey_permission"  # Accessibility or Input Monitoring is missing
 MODEL_MISSING = "model_missing"
@@ -31,41 +31,41 @@ class ConfigError(RuntimeError):
 class FriendlyError:
     kind: str
     title: str          # one line, shown in the menu
-    help: str           # what to do, a sentence or two, shown in Check setup
+    help: str           # what to do, a sentence or two, shown in Check Setup
     action: str         # one of the ACTION_ constants
     action_label: str
-    detail: str = ""    # exception class and message, for Check setup only
+    detail: str = ""    # exception class and message, for Check Setup only
 
 
 _MESSAGES = {
     MIC_MISSING: ("No microphone found",
-                  "Plug in a microphone, or choose one in System Settings > Sound > Input. "
-                  "Then press Try again.",
-                  ACTION_RETRY, "Try again"),
-    MIC_PERMISSION: ("Sayso cannot hear the microphone",
-                     "Allow Sayso under System Settings > Privacy & Security > Microphone. "
-                     "If it is already allowed, check that the microphone is not muted.",
-                     ACTION_OPEN_GUIDE, "Open the setup guide"),
-    HOTKEY_PERMISSION: ("Sayso cannot see the dictation key",
-                        "Allow Sayso under Privacy & Security > Accessibility and "
-                        "Input Monitoring, then press Try again. If it stays off after you turn "
-                        "it on, quit and reopen Sayso. If Secure Keyboard Entry is on in another "
-                        "app, turn it off.",
-                        ACTION_OPEN_GUIDE, "Open the setup guide"),
-    MODEL_MISSING: ("The speech model is not downloaded yet",
-                    "Sayso needs its speech model before it can type what you say. "
-                    "The setup guide can download it.",
-                    ACTION_OPEN_GUIDE, "Open the setup guide"),
+                  "Connect a microphone, or choose one in System Settings > Sound > Input. "
+                  "Then choose Try Again.",
+                  ACTION_RETRY, "Try Again"),
+    MIC_PERMISSION: ("No audio from the microphone",
+                     "Turn on Sayso in System Settings > Privacy & Security > Microphone. "
+                     "If it is already on, check that the microphone is not muted.",
+                     ACTION_OPEN_GUIDE, "Open Setup Guide"),
+    HOTKEY_PERMISSION: ("Sayso cannot detect your shortcut",
+                        "Turn on Sayso in System Settings > Privacy & Security > Accessibility "
+                        "and Input Monitoring, then choose Try Again. If it still does not work, "
+                        "quit and reopen Sayso. If another app has Secure Keyboard Entry on, turn "
+                        "it off.",
+                        ACTION_OPEN_GUIDE, "Open Setup Guide"),
+    MODEL_MISSING: ("Speech model not downloaded",
+                    "Sayso needs the speech model before it can type what you say. "
+                    "Choose Open Setup Guide to download it.",
+                    ACTION_OPEN_GUIDE, "Open Setup Guide"),
     OUT_OF_MEMORY: ("Your Mac is low on memory",
-                    "Close a few apps and press Try again. Sayso needs a few GB "
-                    "free to listen.",
-                    ACTION_RETRY, "Try again"),
+                    "Close a few apps, then choose Try Again. Sayso needs a few GB of free "
+                    "memory.",
+                    ACTION_RETRY, "Try Again"),
     BAD_CONFIG: ("Your settings file has a mistake",
-                 "Open the settings folder, fix or delete config.toml, then press Try again.",
-                 ACTION_OPEN_SETTINGS_FOLDER, "Open the settings folder"),
+                 "Open the settings folder, fix or delete config.toml, then choose Try Again.",
+                 ACTION_OPEN_SETTINGS_FOLDER, "Open Settings Folder"),
     OTHER: ("Something went wrong",
-            "Choose Check setup to see what Sayso found, then press Try again.",
-            ACTION_CHECK_SETUP, "Check setup"),
+            "Choose Check Setup to see what Sayso found, then choose Try Again.",
+            ACTION_CHECK_SETUP, "Check Setup…"),
 }
 
 

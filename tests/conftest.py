@@ -139,6 +139,31 @@ def no_real_globe_key_probe(monkeypatch):
     monkeypatch.setitem(doctor.DEFAULT_PROBES, "globe_key_usage", fake_globe_key_usage)
 
 
+class SilentPlayer:
+    """Stands in for System Sound Services: records what would have played, plays nothing."""
+
+    def __init__(self):
+        self.loaded, self.played = [], []
+
+    def load(self, path):
+        self.loaded.append(path)
+        return True
+
+    def __call__(self, path):
+        self.played.append(path)
+
+
+@pytest.fixture(autouse=True)
+def no_real_sounds(monkeypatch):
+    """A Sounds built without a player (`cli.build_session` with no sounds) would load the
+    system sounds through AudioToolbox and play them. Nothing in the suite may make a sound or
+    talk to CoreAudio, so the default player is a silent recorder. The tests about the real
+    player pass their own fake libraries."""
+    from sayso import sounds
+
+    monkeypatch.setattr(sounds, "default_player", SilentPlayer)
+
+
 @pytest.fixture
 def tone_audio():
     """1.0 s of a 440 Hz tone at 16 kHz, float32 mono. Stands in for speech."""
