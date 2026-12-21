@@ -43,6 +43,7 @@ import re
 import subprocess
 import sys
 import urllib.parse
+import xml.parsers.expat
 import zipfile
 from pathlib import Path
 from typing import Callable, Iterator, Mapping
@@ -194,12 +195,17 @@ def icon_problems(app: Path, repo: Path = REPO) -> list[str]:
         found.append(f"app icon differs from the repository: Contents/Resources/{ICON_NAME}")
     plist = app / "Contents" / "Info.plist"
     try:
-        icon_file = plistlib.loads(plist.read_bytes()).get("CFBundleIconFile")
-    except (OSError, plistlib.InvalidFileException, ValueError) as exc:
+        info = plistlib.loads(plist.read_bytes())
+    except (OSError, ValueError, xml.parsers.expat.ExpatError) as exc:
+        # plistlib.InvalidFileException is a ValueError; truncated XML raises ExpatError
         found.append(f"cannot read Contents/Info.plist: {exc}")
-    else:
-        if icon_file not in (ICON_NAME, ICON_NAME.removesuffix(".icns")):
-            found.append(f"Info.plist CFBundleIconFile is {icon_file!r}, not {ICON_NAME!r}")
+        return found
+    if not isinstance(info, dict):
+        found.append(f"Contents/Info.plist is a {type(info).__name__}, not a dictionary")
+        return found
+    icon_file = info.get("CFBundleIconFile")
+    if icon_file not in (ICON_NAME, ICON_NAME.removesuffix(".icns")):
+        found.append(f"Info.plist CFBundleIconFile is {icon_file!r}, not {ICON_NAME!r}")
     return found
 
 

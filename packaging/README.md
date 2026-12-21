@@ -44,7 +44,14 @@ uv run python packaging/make_icon.py                       # writes Sayso.icns a
 uv run python packaging/make_icon.py --iconset /tmp/icons  # also keeps every size as a PNG to look at
 ```
 
-`tests/test_packaging.py` checks that the icns has all ten slots at the right sizes, and on a Mac that every slot matches what the script draws now (within a small tolerance, so another macOS version's anti-aliasing does not fail it). `sayso.spec` passes the icon to PyInstaller, which copies it to `Contents/Resources/Sayso.icns` and names it in `CFBundleIconFile`; `check_bundle.py` fails if the built app does not carry that exact file. `build_dmg.sh` also makes it the DMG's volume icon (`.VolumeIcon.icns` plus the volume's custom-icon flag, set on a briefly mounted writable copy of the image before it is compressed).
+`tests/test_packaging.py` checks that the icns has all ten slots at the right sizes, and on a Mac that every slot matches what the script draws now:
+
+- The images are compared as averages over 8 x 8 pixel blocks, and no block may differ by 16 levels (of 255) or more. Single pixels are not compared, because anti-aliasing may differ between macOS versions. As a stand-in for another version, the tests draw each slot 4x finer and shrink it back; its worst block is 9 levels (at 128 px). A shape changed by one art unit is far over the limit at 1024 px: 243 for the cursor moved, 179 for a bar lengthened, 54 for the header line widened from 3.2 to 3.6 units. The smaller slots are coarser, but every slot comes from the same code, so a changed design always fails at 1024.
+- At 16 and 32 px the hand-laid line, bars and cursor have no anti-aliasing, so they are checked pixel for pixel against the `SMALL` table in the script: one pixel added to a bar or the cursor fails. They are left out of the block comparison, which then covers only the tile and the bubble.
+
+When the check fails, the message says to run `make_icon.py` and commit both files.
+
+`sayso.spec` passes the icon to PyInstaller, which copies it to `Contents/Resources/Sayso.icns` and names it in `CFBundleIconFile`; `check_bundle.py` fails if the built app does not carry that exact file, or if `Info.plist` is missing, unreadable or does not name it. `build_dmg.sh` also makes it the DMG's volume icon, with `make_dmg` from `packaging/dmg.sh`: `.VolumeIcon.icns` plus the volume's custom-icon flag, set on a briefly mounted writable copy of the image before it is compressed. Whatever fails, `make_dmg` detaches that copy (retrying, then forcing it) and removes its temp folders and any half-written DMG. Two slow, Mac-only tests run it on a stand-in folder, one checking the icon and flag on the result and one checking that a failed step leaves nothing behind: `HOME=$(mktemp -d) uv run pytest -q -m slow -k dmg tests/test_packaging.py`.
 
 ## Why there is an `av` stand-in
 

@@ -7,8 +7,7 @@ an ink-blue tile. Nothing is traced or copied from third-party artwork or from A
     uv run python packaging/make_icon.py                     # rewrite Sayso.icns and the README PNG
     uv run python packaging/make_icon.py --iconset /tmp/x    # also keep every size as a PNG
 
-The source art is a 100 x 100 drawing (the SVG in the design notes, written out below as numbers
-and one path). It is placed on Apple's macOS icon grid: on a 1024 px canvas the tile is the
+The source art is a 100 x 100 drawing, written out below as numbers and one path. It is placed on Apple's macOS icon grid: on a 1024 px canvas the tile is the
 824 px rounded square at a 100 px margin, corner radius 185.4 px, with a soft drop shadow under it.
 The art's own tile (x 6 to 94, radius 20) maps onto that square, so every other shape keeps its
 place on the tile.
@@ -51,16 +50,8 @@ INK = "#232C86"
 SAFFRON = "#F59E0B"
 HEADER = ((25.0, 39.5), (58.0, 39.5), 3.2)      # the shirorekha: from, to, stroke width
 BARS = ((29.0, 47.5), (36.0, 56.5), (43.0, 51.5), (50.0, 45.5))  # x, where the round end starts
-BAR_WIDTH = 4.0
-
-
-def bar_path(x: float, end: float) -> str:
-    """One hanging bar: flat on top at the header line's centre, so it hangs from the line and
-    nothing pokes above it, and a round bottom (a semicircle below `end`, as a round cap would be)."""
-    r = BAR_WIDTH / 2
-    top = HEADER[0][1]
-    return f"M{x - r} {top}V{end}a{r} {r} 0 0 0 {2 * r} 0V{top}z"
-CURSOR = ((63.5, 32.0), (63.5, 58.0), 3.6)
+BAR_WIDTH = 4.0                                 # flat on top, round at the bottom: see bar_path
+CURSOR = ((63.5, 32.0), (63.5, 58.0), 3.6)      # from, to, stroke width
 
 # ---- Apple's macOS icon grid, on a 1024 px canvas ----------------------------------------------
 
@@ -88,6 +79,15 @@ SMALL = {
     ],
 }
 
+
+def bar_path(x: float, end: float) -> str:
+    """One hanging bar: flat on top at the header line's centre, so it hangs from the line and
+    nothing pokes above it, and a round bottom (a semicircle below `end`, as a round cap would be)."""
+    r = BAR_WIDTH / 2
+    top = HEADER[0][1]
+    return f"M{x - r} {top}V{end}a{r} {r} 0 0 0 {2 * r} 0V{top}z"
+
+
 def _slot(points: int, scale: int) -> tuple[str, int]:
     # Built from parts: a whole retina file name ending in "@2x.png" reads as an email address
     # to check_private.py.
@@ -106,7 +106,48 @@ def _rgb(hex_colour: str) -> tuple[float, float, float]:
     return tuple(int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
 
 
-_TOKEN = re.compile(r"[MmLlHhVvCcAaZz]|-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+_NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+_SEPARATOR = re.compile(r"[\s,]*")
+SUPPORTED_COMMANDS = frozenset("MmLlHhVvCcAaZz")
+
+
+class _Scanner:
+    """Reads an SVG path string one command letter, number or arc flag at a time."""
+
+    def __init__(self, d: str) -> None:
+        self.d, self.i = d, 0
+
+    def _skip(self) -> None:
+        self.i = _SEPARATOR.match(self.d, self.i).end()
+
+    def done(self) -> bool:
+        self._skip()
+        return self.i >= len(self.d)
+
+    def command(self) -> str | None:
+        """The next command letter, or None if a number comes next."""
+        self._skip()
+        if self.i < len(self.d) and self.d[self.i].isalpha():
+            self.i += 1
+            return self.d[self.i - 1]
+        return None
+
+    def number(self) -> float:
+        self._skip()
+        m = _NUMBER.match(self.d, self.i)
+        if not m:
+            raise ValueError(f"path: expected a number at position {self.i} of {self.d!r}")
+        self.i = m.end()
+        return float(m.group())
+
+    def flag(self) -> int:
+        """An arc flag: one 0 or 1, which SVG lets stand with no separator ("a5 5 0 0110 0")."""
+        self._skip()
+        c = self.d[self.i:self.i + 1]
+        if c not in ("0", "1"):
+            raise ValueError(f"path: expected an arc flag (0 or 1) at position {self.i} of {self.d!r}")
+        self.i += 1
+        return int(c)
 
 
 def _arc_to_cubics(x1, y1, rx, ry, phi, large, sweep, x2, y2):
@@ -163,61 +204,65 @@ def _arc_to_cubics(x1, y1, rx, ry, phi, large, sweep, x2, y2):
 
 def parse_path(d: str) -> list[tuple]:
     """The SVG path `d` as ("M", p), ("L", p), ("C", c1, c2, p) and ("Z",) in absolute units.
-    Covers the commands the art uses: M L H V C A Z, absolute and relative."""
-    tokens = _TOKEN.findall(d)
+    Reads the commands M L H V C A Z, absolute and relative, with SVG's compact number and flag
+    forms. Any other command (S Q T and their relative forms), a path that does not start with M,
+    or a command short of numbers raises ValueError: nothing is skipped silently."""
+    scan = _Scanner(d)
     out: list[tuple] = []
-    i, cmd = 0, None
+    cmd: str | None = None
     x = y = sx = sy = 0.0
 
-    def num():
-        nonlocal i
-        value = float(tokens[i])
-        i += 1
-        return value
-
-    while i < len(tokens):
-        if tokens[i].isalpha():
-            cmd = tokens[i]
-            i += 1
+    while not scan.done():
+        letter = scan.command()
+        if letter is not None:
+            if letter not in SUPPORTED_COMMANDS:
+                raise ValueError(f"path: unsupported command {letter!r} (supported: M L H V C A Z)")
+            if not out and letter not in "Mm":
+                raise ValueError(f"path: must start with M, not {letter!r}")
+            cmd = letter
             if cmd in "Zz":
                 out.append(("Z",))
                 x, y = sx, sy
                 continue
+        elif cmd is None:
+            raise ValueError("path: must start with M, not a number")
+        elif cmd in "Zz":
+            raise ValueError(f"path: a number follows Z at position {scan.i} of {d!r}")
         rel = cmd.islower()
         op = cmd.upper()
         if op == "M":
-            nx, ny = num(), num()
+            nx, ny = scan.number(), scan.number()
             x, y = (x + nx, y + ny) if rel else (nx, ny)
             sx, sy = x, y
             out.append(("M", (x, y)))
             cmd = "l" if rel else "L"  # later pairs are line-tos
         elif op == "L":
-            nx, ny = num(), num()
+            nx, ny = scan.number(), scan.number()
             x, y = (x + nx, y + ny) if rel else (nx, ny)
             out.append(("L", (x, y)))
         elif op == "H":
-            nx = num()
+            nx = scan.number()
             x = x + nx if rel else nx
             out.append(("L", (x, y)))
         elif op == "V":
-            ny = num()
+            ny = scan.number()
             y = y + ny if rel else ny
             out.append(("L", (x, y)))
         elif op == "C":
-            pts = [(num(), num()) for _ in range(3)]
+            pts = [(scan.number(), scan.number()) for _ in range(3)]
             if rel:
                 pts = [(x + px, y + py) for px, py in pts]
             out.append(("C", *pts))
             x, y = pts[2]
-        elif op == "A":
-            rx, ry, phi, large, sweep, nx, ny = (num() for _ in range(7))
+        else:  # "A"
+            rx, ry, phi = scan.number(), scan.number(), scan.number()
+            large, sweep = scan.flag(), scan.flag()
+            nx, ny = scan.number(), scan.number()
             if rel:
                 nx, ny = x + nx, y + ny
-            for c1, c2, p in _arc_to_cubics(x, y, rx, ry, phi, int(large), int(sweep), nx, ny):
+            for c1, c2, p in _arc_to_cubics(x, y, rx, ry, phi, large, sweep, nx, ny):
                 out.append(("C", c1, c2, p))
             x, y = nx, ny
-        else:
-            raise ValueError(f"unsupported path command {cmd!r}")
     return out
 
 
@@ -290,15 +335,20 @@ def _canvas(u: float) -> float:
     return BODY_ORIGIN + (u - 6.0) * ART_SCALE
 
 
-def render(size: int):
-    """The icon as a `size` x `size` CGImage."""
+def render(size: int, supersample: int = 1):
+    """The icon for the `size` px slot, as a CGImage `size * supersample` px square.
+
+    `supersample` above 1 draws the same design (the `size` slot's layout, hand-laid pixels
+    included) on a finer grid. The tests shrink that back to `size` to stand in for another
+    macOS version's anti-aliasing; the icns itself is always drawn with 1."""
     Q = _quartz()
     small = SMALL.get(size)
-    ctx, space = _new_context(Q, size)
-    px = size / CANVAS
+    n = size * supersample
+    ctx, space = _new_context(Q, n)
+    px = n / CANVAS
     Q.CGContextSaveGState(ctx)
     # The 1024 canvas, origin top left, y down (as in the SVG).
-    Q.CGContextTranslateCTM(ctx, 0, size)
+    Q.CGContextTranslateCTM(ctx, 0, n)
     Q.CGContextScaleCTM(ctx, px, -px)
 
     # The tile: a solid fill that casts the drop shadow, then the radial gradient clipped to it.
@@ -353,12 +403,13 @@ def render(size: int):
             Q.CGContextFillPath(ctx)
         start, end, width = CURSOR
         _stroke(Q, ctx, start, end, width, SAFFRON)
-        Q.CGContextRestoreGState(ctx)
-    else:
+    # Back to the untransformed bitmap (origin bottom left, one unit per pixel): this pairs with
+    # the first SaveGState above.
+    Q.CGContextRestoreGState(ctx)
+    if small is not None:
         # Whole pixels, origin top left, no anti-aliasing.
-        Q.CGContextRestoreGState(ctx)
-        Q.CGContextTranslateCTM(ctx, 0, size)
-        Q.CGContextScaleCTM(ctx, 1, -1)
+        Q.CGContextTranslateCTM(ctx, 0, n)
+        Q.CGContextScaleCTM(ctx, supersample, -supersample)
         Q.CGContextSetShouldAntialias(ctx, False)
         for colour, (x, y, w, h) in small:
             Q.CGContextSetFillColorWithColor(ctx, _colour(Q, colour))

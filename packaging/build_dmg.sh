@@ -14,32 +14,8 @@ APP="$DIST/Sayso.app"
 DMG="$DIST/Sayso.dmg"
 OFFLINE_APP="$DIST/offline/Sayso.app"
 OFFLINE_DMG="$DIST/Sayso-offline.dmg"
-ICON="$ROOT/packaging/Sayso.icns"
-# The Finder flag "has a custom icon" (kHasCustomIcon, 0x0400) in a 32-byte FinderInfo record.
-CUSTOM_ICON_FINDER_INFO="0000000000000000040000000000000000000000000000000000000000000000"
-
-make_dmg() {  # make_dmg <app> <dmg>
-  # The volume shows Sayso's icon: the icon goes in as .VolumeIcon.icns, and the volume's own
-  # custom-icon flag is set. hdiutil does not copy that flag from the source folder, so the image
-  # is made writable, mounted (hidden from Finder) to set it, then compressed.
-  local stage scratch mnt
-  stage="$(mktemp -d)"
-  scratch="$(mktemp -d)"
-  mnt="$scratch/mnt"
-  cp -R "$1" "$stage/Sayso.app"
-  ln -s /Applications "$stage/Applications"
-  cp "$ICON" "$stage/.VolumeIcon.icns"
-  hdiutil create -volname "Sayso" -srcfolder "$stage" -ov -format UDRW "$scratch/rw.dmg"
-  mkdir "$mnt"
-  hdiutil attach -nobrowse -noverify -noautoopen -mountpoint "$mnt" "$scratch/rw.dmg"
-  if ! xattr -wx com.apple.FinderInfo "$CUSTOM_ICON_FINDER_INFO" "$mnt"; then
-    hdiutil detach "$mnt"
-    exit 1
-  fi
-  hdiutil detach "$mnt"
-  hdiutil convert "$scratch/rw.dmg" -format UDZO -ov -o "$2"
-  rm -rf "$stage" "$scratch"
-}
+# make_dmg <app> <dmg>: the disk image, with Sayso's icon as its volume icon.
+source "$ROOT/packaging/dmg.sh"
 
 sign() {  # sign <app>
   # --deep is deprecated by Apple for signing but is the simplest way to sign every nested

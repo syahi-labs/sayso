@@ -667,11 +667,83 @@ def test_the_readme_png_is_the_1024_slot():
 
 
 def test_the_spec_and_the_dmg_use_the_icon():
+    import subprocess
+
     spec = (PACKAGING / "sayso.spec").read_text(encoding="utf-8")
     assert 'icon=str(HERE / "Sayso.icns")' in spec and "icon=None" not in spec
     build = (PACKAGING / "build_dmg.sh").read_text(encoding="utf-8")
-    assert 'ICON="$ROOT/packaging/Sayso.icns"' in build
-    assert '"$stage/.VolumeIcon.icns"' in build and "com.apple.FinderInfo" in build
+    assert 'source "$ROOT/packaging/dmg.sh"' in build
+    dmg = (PACKAGING / "dmg.sh").read_text(encoding="utf-8")
+    assert '"$stage/.VolumeIcon.icns"' in dmg and "com.apple.FinderInfo" in dmg
+    assert "trap cleanup EXIT" in dmg and "hdiutil detach -force" in dmg
+    for script in ("dmg.sh", "build_dmg.sh"):
+        subprocess.run(["bash", "-n", str(PACKAGING / script)], check=True)
+
+
+def _run_make_dmg(tmp_path: Path, path_dir: Path | None = None):
+    """make_dmg on a stand-in app folder, with its temp folders in tmp_path/tmp."""
+    import subprocess
+
+    app = tmp_path / "Stand-in.app" / "Contents"
+    app.mkdir(parents=True)
+    (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleName": "Stand-in"}))
+    temp = tmp_path / "tmp"
+    temp.mkdir()
+    env = {**os.environ, "TMPDIR": str(temp)}
+    if path_dir is not None:
+        env["PATH"] = f"{path_dir}:{env['PATH']}"
+    out = tmp_path / "out.dmg"
+    script = f'set -euo pipefail; source "{PACKAGING / "dmg.sh"}"; make_dmg "{app.parent}" "{out}"'
+    done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True,
+                          timeout=120, check=False)
+    return done, out, temp
+
+
+def _mounted(path: Path) -> bool:
+    import subprocess
+
+    info = subprocess.run(["hdiutil", "info"], capture_output=True, text=True, check=True).stdout
+    return str(path) in info
+
+
+dmg_test = pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("hdiutil"),
+                              reason="makes and mounts a disk image (macOS)")
+
+
+@pytest.mark.slow
+@dmg_test
+def test_the_dmg_has_the_volume_icon(tmp_path):
+    import subprocess
+
+    done, out, temp = _run_make_dmg(tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert out.is_file() and list(temp.iterdir()) == []
+    mnt = tmp_path / "mnt"
+    mnt.mkdir()
+    subprocess.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen",
+                    "-mountpoint", str(mnt), str(out)], check=True)
+    try:
+        assert (mnt / ".VolumeIcon.icns").read_bytes() == ICNS.read_bytes()
+        assert (mnt / "Applications").is_symlink() and (mnt / "Sayso.app").is_dir()
+        info = subprocess.run(["xattr", "-px", "com.apple.FinderInfo", str(mnt)],
+                              capture_output=True, text=True, check=True).stdout
+        assert bytes.fromhex(info)[8] == 0x04  # kHasCustomIcon
+    finally:
+        subprocess.run(["hdiutil", "detach", "-quiet", str(mnt)], check=True)
+
+
+@pytest.mark.slow
+@dmg_test
+def test_a_failed_dmg_step_leaves_nothing_behind(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "xattr").write_text("#!/bin/sh\necho 'xattr: refused' >&2\nexit 1\n")
+    (bin_dir / "xattr").chmod(0o755)
+    done, out, temp = _run_make_dmg(tmp_path, bin_dir)
+    assert done.returncode != 0 and "xattr: refused" in done.stderr
+    assert not out.exists()
+    assert list(temp.iterdir()) == []  # both temp folders, the writable image with them
+    assert not _mounted(temp)
 
 
 def test_a_bundle_without_the_icon_fails(check, tmp_path):
@@ -690,12 +762,18 @@ def test_a_changed_icon_fails(check, tmp_path):
     ({"CFBundleIconFile": "icon-windowed.icns"}, "CFBundleIconFile is 'icon-windowed.icns'"),
     ({}, "CFBundleIconFile is None"),
     (None, "cannot read Contents/Info.plist"),
+    (b'<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIconFile</key>',
+     "cannot read Contents/Info.plist"),
+    (b"not a plist at all", "cannot read Contents/Info.plist"),
+    (["Sayso.icns"], "Contents/Info.plist is a list, not a dictionary"),
 ])
 def test_an_info_plist_that_does_not_name_the_icon_fails(check, tmp_path, plist, message):
     app = _make_app(tmp_path)
     info = app / "Contents" / "Info.plist"
     if plist is None:
         info.unlink()
+    elif isinstance(plist, bytes):
+        info.write_bytes(plist)
     else:
         info.write_bytes(plistlib.dumps(plist))
     found = check.problems(app)
@@ -712,6 +790,27 @@ def test_the_bubble_path_parses_to_the_drawn_outline(icon):
     ends = [seg[-1] for seg in segments if seg[0] == "C"]
     for point in [(84.0, 38.0), (71.0, 69.0), (16.0, 56.0), (29.0, 25.0)]:
         assert any(abs(x - point[0]) < 1e-9 and abs(y - point[1]) < 1e-9 for x, y in ends), point
+
+
+def test_compact_arc_flags_parse_like_spaced_ones(icon):
+    assert icon.parse_path("M0 0a5 5 0 0110 0") == icon.parse_path("M0 0 a 5,5 0 0 1 10,0")
+    assert icon.parse_path("M0 0a5 5 0 0110 0")[-1][-1] == pytest.approx((10, 0))
+
+
+@pytest.mark.parametrize("path,message", [
+    ("M0 0S1 1 2 2", "unsupported command 'S'"),
+    ("M0 0q1 1 2 2", "unsupported command 'q'"),
+    ("M0 0T2 2", "unsupported command 'T'"),
+    ("L1 1", "must start with M, not 'L'"),
+    ("10 10", "must start with M, not a number"),
+    ("M0 0L1", "expected a number"),
+    ("M0 0a5 5 0 2 1 10 0", "expected an arc flag"),
+    ("M0 0L1 1z 3", "a number follows Z"),
+    ("M0 0L1 #", "expected a number"),
+])
+def test_a_path_the_parser_cannot_read_raises(icon, path, message):
+    with pytest.raises(ValueError, match=message):
+        icon.parse_path(path)
 
 
 def test_an_arc_is_a_quarter_circle_of_curves(icon):
@@ -756,31 +855,149 @@ def test_the_small_sizes_stay_inside_the_bubble(icon, size):
         assert to_px(top) < y and y + h < to_px(69)  # 69: the bottom of the bubble's body
 
 
-def _differences(a: bytes, b: bytes) -> tuple[float, int]:
-    """(mean difference per channel, number of pixels with any channel off by more than 24)."""
+# How the committed icns is compared with what make_icon.py draws now. Anti-aliasing may differ
+# between macOS versions, so single pixels are not compared: the images are averaged over 8 x 8
+# pixel blocks and no block may differ by BLOCK_LIMIT levels or more. Measured on this design with
+# a 4x supersampled drawing shrunk back as the stand-in for another rasteriser: its worst block is
+# 9.0 levels (at 128 px; 4.4 at 1024). Moving the cursor or lengthening a bar by one art unit
+# gives 242.9 and 179.3 at 1024, and widening the header line from 3.2 to 3.6 units 53.5, so a
+# changed design fails at 1024 even where a smaller slot is too coarse to show it. The hand-laid
+# 16 and 32 px line, bars and cursor are drawn without anti-aliasing, so those pixels are checked
+# exactly, against the script's own SMALL table, and masked out of the block comparison.
+BLOCK = 8
+BLOCK_LIMIT = 16.0
+REGENERATE = ("run `uv run python packaging/make_icon.py` and commit packaging/Sayso.icns and "
+              "docs/images/icon-1024.png")
+
+
+def _rgba(icon, image):
     import numpy as np
-    assert len(a) == len(b)
-    diff = np.abs(np.frombuffer(a, np.uint8).astype(int) - np.frombuffer(b, np.uint8).astype(int))
-    return float(diff.mean()), int((diff.reshape(-1, 4).max(axis=1) > 24).sum())
+    quartz = pytest.importorskip("Quartz")
+    size = quartz.CGImageGetWidth(image)
+    return np.frombuffer(icon.pixels(image), np.uint8).reshape(size, size, 4).astype(float)
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="drawing needs CoreGraphics")
-def test_the_committed_icon_is_what_the_script_draws(icon):
-    """A change to make_icon.py must come with a regenerated Sayso.icns (and README PNG). Every
-    image in the icns, read the way macOS reads it, is compared with a fresh drawing. A few
-    levels of difference on edges are allowed, as anti-aliasing may differ a little between
-    macOS versions; a moved or resized shape is not (at 1024 px, one art unit is 9 px)."""
+def _drawn(icon, size: int, supersample: int = 1):
+    """What the script draws for a slot; with `supersample`, drawn finer and box-filtered back."""
+    a = _rgba(icon, icon.render(size, supersample))
+    if supersample == 1:
+        return a
+    return a.reshape(size, supersample, size, supersample, 4).mean(axis=(1, 3))
+
+
+def _glyph_problems(icon, image, size: int, mask) -> list[str]:
+    """Every hand-laid pixel has its exact colour, and no other pixel near them is ink or saffron."""
+    import numpy as np
+    rects = icon.SMALL[size]
+    want = np.zeros((size, size, 4))
+    for colour, (x, y, w, h) in rects:
+        mask[y:y + h, x:x + w] = True
+        want[y:y + h, x:x + w] = [round(c * 255) for c in icon._rgb(colour)] + [255]
+    x0 = max(0, min(x for _, (x, _, _, _) in rects) - 1)
+    y0 = max(0, min(y for _, (_, y, _, _) in rects) - 1)
+    x1 = min(size, max(x + w for _, (x, _, w, _) in rects) + 1)
+    y1 = min(size, max(y + h for _, (_, y, _, h) in rects) + 1)
+    found = []
+    for row in range(y0, y1):
+        for col in range(x0, x1):
+            pixel = image[row, col]
+            glyph_colour = any(np.array_equal(pixel, [round(c * 255) for c in icon._rgb(colour)] + [255])
+                               for colour in (icon.INK, icon.SAFFRON))
+            if mask[row, col] and not np.array_equal(pixel, want[row, col]):
+                found.append(f"{size} px: hand-laid pixel ({col}, {row}) is {pixel.tolist()}")
+            elif not mask[row, col] and glyph_colour:
+                found.append(f"{size} px: pixel ({col}, {row}) is ink or saffron but not in SMALL")
+    return found
+
+
+def _icon_problems(icon, committed, drawn, size: int) -> list[str]:
+    """Why the committed image of a slot does not match the drawing, or [] if it does."""
+    import numpy as np
+    mask = np.zeros((size, size), bool)
+    found = _glyph_problems(icon, committed, size, mask) if size in icon.SMALL else []
+    a, b = committed.copy(), drawn.copy()
+    a[mask] = b[mask] = 0
+    k = size // BLOCK
+
+    def blocks(img):
+        return img.reshape(k, BLOCK, k, BLOCK, 4).mean(axis=(1, 3))
+
+    worst = float(np.abs(blocks(a) - blocks(b)).max())
+    if worst >= BLOCK_LIMIT:
+        found.append(f"{size} px: an 8 x 8 block differs by {worst:.1f} levels")
+    return found
+
+
+def _committed_images(icon):
     quartz = pytest.importorskip("Quartz")
     source = quartz.CGImageSourceCreateWithData(ICNS.read_bytes(), None)
     images = [quartz.CGImageSourceCreateImageAtIndex(source, i, None)
               for i in range(quartz.CGImageSourceGetCount(source))]
-    sizes = sorted(quartz.CGImageGetWidth(image) for image in images)
-    assert sizes == sorted(size for _, size in icon.ICONSET)
-    for image in images:
-        size = quartz.CGImageGetWidth(image)
-        assert quartz.CGImageGetHeight(image) == size
-        mean, changed = _differences(icon.pixels(image), icon.pixels(icon.render(size)))
-        assert mean < 0.5 and changed <= max(1, size * size // 20000), (size, mean, changed)
+    return {quartz.CGImageGetWidth(image): _rgba(icon, image) for image in images}, images
+
+
+mac_only = pytest.mark.skipif(sys.platform != "darwin", reason="drawing needs CoreGraphics")
+
+
+@mac_only
+def test_the_committed_icon_is_what_the_script_draws(icon):
+    """A change to make_icon.py must come with a regenerated Sayso.icns (and README PNG). Every
+    image in the icns, read the way macOS reads it, is compared with a fresh drawing."""
+    quartz = pytest.importorskip("Quartz")
+    committed, images = _committed_images(icon)
+    assert sorted(quartz.CGImageGetWidth(i) for i in images) == sorted(n for _, n in icon.ICONSET)
+    assert all(quartz.CGImageGetHeight(i) == quartz.CGImageGetWidth(i) for i in images)
+    for size, image in committed.items():
+        problems = _icon_problems(icon, image, _drawn(icon, size), size)
+        assert not problems, f"{problems}: the icon no longer matches make_icon.py; {REGENERATE}"
+
+
+@mac_only
+@pytest.mark.parametrize("size", [16, 32, 64, 128, 256, 512, 1024])
+def test_other_anti_aliasing_still_matches(icon, size):
+    """The stand-in for another macOS version: the same design drawn 4x finer and shrunk back."""
+    committed, _ = _committed_images(icon)
+    assert _icon_problems(icon, committed[size], _drawn(icon, size, supersample=4), size) == []
+
+
+def _grow(rects, index, pixels=1):
+    colour, (x, y, w, h) = rects[index]
+    return [*rects[:index], (colour, (x, y, w, h + pixels)), *rects[index + 1:]]
+
+
+@mac_only
+@pytest.mark.parametrize("change,size", [
+    ("cursor one art unit right", 1024),
+    ("first bar one art unit longer", 1024),
+    ("header line 3.6 units wide", 1024),
+    ("16 px long bar one pixel longer", 16),
+    ("16 px cursor one pixel longer", 16),
+    ("16 px first bar one pixel longer", 16),
+    ("32 px long bar one pixel longer", 32),
+    ("32 px cursor one pixel longer", 32),
+])
+def test_a_changed_design_does_not_match(icon, monkeypatch, change, size):
+    edits = {
+        "cursor one art unit right": lambda: monkeypatch.setattr(
+            icon, "CURSOR", ((64.5, 32.0), (64.5, 58.0), 3.6)),
+        "first bar one art unit longer": lambda: monkeypatch.setattr(
+            icon, "BARS", ((29.0, 48.5), *icon.BARS[1:])),
+        "header line 3.6 units wide": lambda: monkeypatch.setattr(
+            icon, "HEADER", (*icon.HEADER[:2], 3.6)),
+        "16 px long bar one pixel longer": lambda: monkeypatch.setitem(
+            icon.SMALL, 16, _grow(icon.SMALL[16], 2)),
+        "16 px cursor one pixel longer": lambda: monkeypatch.setitem(
+            icon.SMALL, 16, _grow(icon.SMALL[16], 4)),
+        "16 px first bar one pixel longer": lambda: monkeypatch.setitem(
+            icon.SMALL, 16, _grow(icon.SMALL[16], 1)),
+        "32 px long bar one pixel longer": lambda: monkeypatch.setitem(
+            icon.SMALL, 32, _grow(icon.SMALL[32], 2)),
+        "32 px cursor one pixel longer": lambda: monkeypatch.setitem(
+            icon.SMALL, 32, _grow(icon.SMALL[32], 5)),
+    }
+    committed, _ = _committed_images(icon)
+    edits[change]()
+    assert _icon_problems(icon, committed[size], _drawn(icon, size), size), change
 
 
 # ---- onnxruntime telemetry ------------------------------------------------------------------------
