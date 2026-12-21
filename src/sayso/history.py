@@ -358,35 +358,8 @@ class History:
                     kept.append(line)
             if dropped == 0:
                 return 0
-            tmp_path: str | None = None
-            fd: int | None = None
             try:
-                fd, tmp_path = tempfile.mkstemp(prefix=self.path.name + ".prune-tmp", dir=self.path.parent)
-                try:
-                    os.fchmod(fd, 0o600)
-                    _write_all(fd, b"\n".join(kept))
-                    _fsync(fd)
-                    os.close(fd)
-                    fd = None
-                    os.replace(tmp_path, self.path)
-                    dir_fd = os.open(self.path.parent, os.O_RDONLY)
-                    try:
-                        _fsync(dir_fd)
-                    finally:
-                        os.close(dir_fd)
-                except Exception:
-                    if fd is not None:
-                        try:
-                            os.close(fd)
-                        except OSError:
-                            pass
-                        fd = None
-                    if tmp_path:
-                        try:
-                            os.unlink(tmp_path)
-                        except OSError:
-                            pass
-                    raise
+                self._replace(b"\n".join(kept))
             except OSError:
                 return 0
             return dropped
@@ -559,7 +532,9 @@ class History:
             pass
 
     def _replace(self, data: bytes) -> None:
-        """Replace the history file with `data`: a 0600 temp file beside it, flushed, renamed."""
+        """Replace the history file with `data`: a 0600 temp file beside it, flushed, renamed,
+        then the folder flushed so the rename itself survives a crash. Shared by pruning and the
+        window's Delete. Raises OSError with the history unchanged if the temp file fails."""
         fd, tmp_path = tempfile.mkstemp(prefix=self.path.name + ".prune-tmp", dir=self.path.parent)
         try:
             os.fchmod(fd, 0o600)
@@ -579,6 +554,14 @@ class History:
             except OSError:
                 pass
             raise
+        try:   # best effort: the new file is already in place
+            dir_fd = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                _fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
 
     def last_ok(self, with_text: bool = False) -> dict | None:
         """The newest ok record. `with_text` skips one whose pasted text is blank (a dictation

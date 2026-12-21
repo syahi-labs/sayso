@@ -24,12 +24,18 @@ POSITIVE_INT_KEYS = (("refine", "num_ctx"),)
 # today) or Roman script ("kal milte hain").
 HINDI_SCRIPT_DEVANAGARI, HINDI_SCRIPT_ROMAN = "devanagari", "roman"
 HINDI_SCRIPTS = (HINDI_SCRIPT_DEVANAGARI, HINDI_SCRIPT_ROMAN)
+# How much clean-up edits, as the Sayso window offers it. Off runs no clean-up at all, whatever
+# refine.backend says; light and polished run the tier refine.backend names (Basic is light, Smart
+# or a custom server is polished), and choosing a tier sets the matching one.
+CLEANUP_OFF, CLEANUP_LIGHT, CLEANUP_POLISHED = "off", "light", "polished"
+CLEANUP_STRENGTHS = (CLEANUP_OFF, CLEANUP_LIGHT, CLEANUP_POLISHED)
 # (section, key) -> the only values it accepts
 CHOICE_KEYS = {("refine", "fallback"): ("basic", "raw"),
                ("refine", "hindi_script"): HINDI_SCRIPTS,
                ("stt", "whispercpp_model"): MODEL_NAMES,
                ("recording_bar", "show"): ("always", "while_dictating", "off"),
-               ("recording_bar", "position"): ("centre", "left", "right")}
+               ("recording_bar", "position"): ("centre", "left", "right"),
+               ("refine", "strength"): CLEANUP_STRENGTHS}
 
 SEED_CONFIG = """# sayso starter config, privacy retention defaults.
 # 0 for either value below keeps everything forever.
@@ -41,13 +47,6 @@ history_days = 90
 """
 
 HINGLISH_PROMPT = "हाँ, तो आज का plan यह है: पहले meeting, फिर client call. Let's get started. Okay, done. ठीक है।"
-
-# How much clean-up edits, as the Sayso window offers it: off, light or polished. For now each is
-# carried out by a clean-up tier (refine.backend none, basic, and smart or a custom server); the
-# window writes both keys. This one records the choice itself, for when it becomes its own step.
-CLEANUP_OFF, CLEANUP_LIGHT, CLEANUP_POLISHED = "off", "light", "polished"
-CLEANUP_STRENGTHS = (CLEANUP_OFF, CLEANUP_LIGHT, CLEANUP_POLISHED)
-CHOICE_KEYS[("refine", "strength")] = CLEANUP_STRENGTHS
 
 
 @dataclass(frozen=True)
@@ -219,8 +218,8 @@ class RefineCfg:
     # "com.apple.mail" = "formal". The mode comes from the app in front when recording starts;
     # any other app uses `mode` above. See styles.py.
     apps: tuple[tuple[str, str], ...] = ()
-    # off | light | polished: the clean-up strength chosen in the Sayso window (see
-    # CLEANUP_STRENGTHS). What actually runs is still refine.backend, which the window sets too.
+    # off | light | polished (see CLEANUP_STRENGTHS). Off runs no clean-up; the others run
+    # `backend` above.
     strength: str = CLEANUP_LIGHT
     timeout_s: float = 10.0
     host: str = "http://127.0.0.1:11434"

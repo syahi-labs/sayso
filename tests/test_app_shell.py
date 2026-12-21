@@ -137,6 +137,34 @@ def test_only_the_shell_and_the_bar_import_appkit_and_the_logic_never_imports_th
             assert "from .bar import" not in text and "from . import bar\n" not in text, path.name
 
 
+# In the Sayso window's package: the window and its History list. The rest (Home, the pages, the
+# Dictionary and History files) is logic, tested without AppKit.
+HOME_APPKIT_MODULES = {"window.py", "history_list.py"}
+
+
+def test_only_the_window_and_its_list_import_appkit_in_the_home_package():
+    appkit = {"AppKit", "Foundation", "objc", "PyObjCTools"}
+    found = set()
+    for path in (APP_DIR / "home").glob("*.py"):
+        mods = imported_modules(path)
+        if path.name in HOME_APPKIT_MODULES:
+            assert appkit & mods, path.name
+            found.add(path.name)
+        else:
+            assert not (appkit & mods), f"home/{path.name} imports AppKit"
+            text = path.read_text(encoding="utf-8")
+            assert "from .window" not in text and "from .history_list" not in text, path.name
+    assert found == HOME_APPKIT_MODULES
+
+
+def test_importing_the_home_logic_does_not_import_a_pyobjc_framework():
+    code = ("import sys; import sayso.app.home.home, sayso.app.home.model, "
+            "sayso.app.home.dictionary, sayso.app.home.history_view, sayso.app.home.text; "
+            "bad = [m for m in ('AppKit', 'objc', 'Foundation') if m in sys.modules]; print(bad)")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "[]"
+
+
 def test_importing_the_logic_does_not_import_a_pyobjc_framework():
     code = ("import sys; import sayso.app.controller, sayso.app.guide, sayso.app.menu_model, "
             "sayso.app.permissions, sayso.app.download, sayso.app.engine, sayso.app.report, "

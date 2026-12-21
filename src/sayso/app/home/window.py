@@ -11,20 +11,26 @@ from typing import Callable
 
 import objc
 from AppKit import (NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAttributedString,
-                    NSBackingStoreBuffered, NSBox, NSButton, NSColor, NSFont, NSFontAttributeName,
-                    NSForegroundColorAttributeName, NSMakeRect, NSMutableParagraphStyle,
-                    NSParagraphStyleAttributeName, NSPopUpButton, NSScrollView, NSSearchField,
-                    NSSegmentedControl, NSStackView, NSSwitch, NSTextField, NSTextTab, NSView,
-                    NSVisualEffectView, NSWindow, NSWindowStyleMaskClosable,
-                    NSWindowStyleMaskMiniaturizable, NSWindowStyleMaskResizable,
-                    NSWindowStyleMaskTitled)
+                    NSBackingStoreBuffered, NSBox, NSButton, NSColor, NSFileManager, NSFont,
+                    NSFontAttributeName, NSForegroundColorAttributeName, NSMakeRect,
+                    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSPopUpButton,
+                    NSScrollView, NSSearchField, NSSegmentedControl, NSStackView, NSSwitch,
+                    NSTextField, NSTextTab, NSView, NSVisualEffectView, NSWindow,
+                    NSWindowStyleMaskClosable, NSWindowStyleMaskMiniaturizable,
+                    NSWindowStyleMaskResizable, NSWindowStyleMaskTitled, NSWorkspace)
 from Foundation import NSObject
 
-from . import dictionary, model as m, text as t
+from . import model as m, text as t
+from .history_list import HistoryList, items_of
 from .home import Home
 
 WIDTH, HEIGHT = 1040, 700
-MIN_WIDTH, MIN_HEIGHT = 760, 500
+# Wide enough for the longest setting row (two pop-ups under its words) and a Dictionary row,
+# with the text wrapping, never cut.
+MIN_WIDTH, MIN_HEIGHT = 900, 520
+TOP_INSET = 28             # the sidebar and the page start at the same height
+WORD_MIN_WIDTH = 160
+ORIGIN_WIDTH = 170
 SIDEBAR_WIDTH = 232
 PAGE_INSET = 36
 AUTOSAVE_NAME = "Sayso Home"
@@ -71,8 +77,14 @@ def _font(size: float, weight: float = 0.0):
 
 
 def _label(text: str, size: float = 13.0, weight: float = 0.0, *, secondary: bool = False,
-           wrap: bool = False, selectable: bool = False, color=None):
+           wrap: bool = False, selectable: bool = False, color=None, truncate: bool = False):
+    """A label. `wrap` wraps to the width it is given; `truncate` keeps one line and ends a text
+    that does not fit with "…", with the whole text as its tooltip."""
     label = _HomeWrapLabel.wrappingLabelWithString_(text) if wrap else NSTextField.labelWithString_(text)
+    if truncate:
+        label.setLineBreakMode_(4)                       # by truncating the tail
+        label.setContentCompressionResistancePriority_forOrientation_(250, 0)
+        label.setToolTip_(text)
     label.setFont_(_font(size, weight))
     if color is not None:
         label.setTextColor_(color)
@@ -142,6 +154,33 @@ def _card(content, *, fill=None, border=None, radius: float = 12.0, pad=(18.0, 1
     return box
 
 
+class _HomeWindowDelegate(NSObject):
+    def windowWillClose_(self, note):
+        owner = getattr(self, "owner", None)
+        if owner is not None:
+            owner.closed()
+
+
+class AppNames:
+    """The name of an app from its bundle id, as Finder shows it; the id when it is not here."""
+
+    def __init__(self) -> None:
+        self._names: dict[str, str] = {}
+
+    def __call__(self, bundle: str) -> str:
+        if bundle not in self._names:
+            name = bundle
+            try:
+                url = NSWorkspace.sharedWorkspace().URLForApplicationWithBundleIdentifier_(bundle)
+                if url is not None:
+                    shown = str(NSFileManager.defaultManager().displayNameAtPath_(url.path()))
+                    name = shown[:-4] if shown.endswith(".app") else shown
+            except Exception:  # noqa: BLE001 - the id is a fine fallback
+                pass
+            self._names[bundle] = name or bundle
+        return self._names[bundle]
+
+
 def _red(title: str):
     return NSAttributedString.alloc().initWithString_attributes_(
         title, {NSForegroundColorAttributeName: NSColor.systemRedColor()})
@@ -156,11 +195,14 @@ class HomeWindow:
         self.home = home or Home(controller)
         self.home.on_change = self.reload
         self.home.hide_app = lambda: NSApplication.sharedApplication().hide_(None)
+        self.home.app_name = AppNames()
         self._keep: list = []
         self._page_keep: list = []
         self.tab = t.TAB_HISTORY
         self._drawn = None
         self._head = None
+        self._stats_labels: tuple = ()
+        self._stats_values: list = []
         self.window = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, WIDTH, HEIGHT),
             NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
@@ -171,6 +213,9 @@ class HomeWindow:
         self.window.center()
         if autosave:   # macOS keeps the size and place in Sayso's preferences for next time
             self.window.setFrameAutosaveName_(AUTOSAVE_NAME)
+        self._delegate = _HomeWindowDelegate.alloc().init()
+        self._delegate.owner = self
+        self.window.setDelegate_(self._delegate)
         self._build()
         self.reload()
 
@@ -188,6 +233,17 @@ class HomeWindow:
         if label:
             button.setAccessibilityLabel_(label)
         return button
+
+    def _act(self, action: str, value=None) -> None:
+        self.home.act(action, value)
+
+    def _set(self, action: str, value=None) -> None:
+        """From a pop-up, switch or segmented control: the control has already moved, so the page
+        is redrawn whatever happens, and it shows the value that really applies (a refused or
+        failed change puts it back)."""
+        self._drawn = None
+        if not self.home.act(action, value):
+            self.reload()
 
     # ---- frame ------------------------------------------------------------------------------------
 
@@ -207,7 +263,8 @@ class HomeWindow:
 
         self.name = _label("Sayso", 15, WEIGHT_BOLD)
         self.status = _label("", 12, secondary=True, wrap=True)
-        head = _stack([self.name, self.status], spacing=2)
+        head = _stack([self.name], spacing=2)
+        _fill(head, self.status)
         self.tabs: dict[str, NSButton] = {}
         tab_views = []
         for number, tab in enumerate(t.TABS, start=1):
@@ -230,21 +287,20 @@ class HomeWindow:
                              border=NSColor.separatorColor(), radius=10, pad=(12, 12))
         spacer = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, 10, 10))
         spacer.setContentHuggingPriority_forOrientation_(1, 1)
-        column = _stack([head, _stack(tab_views, spacing=4), spacer], spacing=18)
+        column = _stack(spacing=18)
+        _fill(column, head)
+        column.addArrangedSubview_(_stack(tab_views, spacing=4))
+        column.addArrangedSubview_(spacer)
         _fill(column, privacy_card)
         side.addSubview_(column)
-        _pin(column, side, 40, 14, 18, 14)
+        _pin(column, side, TOP_INSET, 14, 18, 14)
 
+        # Every page but History scrolls as one page.
         scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(SIDEBAR_WIDTH, 0, WIDTH - SIDEBAR_WIDTH, HEIGHT))
         scroll.setHasVerticalScroller_(True)
         scroll.setDrawsBackground_(True)
         scroll.setBackgroundColor_(NSColor.textBackgroundColor())
-        scroll.setTranslatesAutoresizingMaskIntoConstraints_(False)
-        root.addSubview_(scroll)
-        scroll.topAnchor().constraintEqualToAnchor_(root.topAnchor()).setActive_(True)
-        scroll.bottomAnchor().constraintEqualToAnchor_(root.bottomAnchor()).setActive_(True)
-        scroll.trailingAnchor().constraintEqualToAnchor_(root.trailingAnchor()).setActive_(True)
-        scroll.leadingAnchor().constraintEqualToAnchor_(side.trailingAnchor()).setActive_(True)
+        self._beside(root, side, scroll)
         doc = _HomeFlipped.alloc().initWithFrame_(NSMakeRect(0, 0, WIDTH - SIDEBAR_WIDTH, HEIGHT))
         doc.setTranslatesAutoresizingMaskIntoConstraints_(False)
         scroll.setDocumentView_(doc)
@@ -253,20 +309,11 @@ class HomeWindow:
         doc.leadingAnchor().constraintEqualToAnchor_(clip.leadingAnchor()).setActive_(True)
         doc.trailingAnchor().constraintEqualToAnchor_(clip.trailingAnchor()).setActive_(True)
         self.scroll, self.doc = scroll, doc
-
-        # The page: a header that lives as long as the tab (so the search and add fields keep the
-        # focus while the list under them changes), a notice line, and a body that is redrawn.
         self.page = _stack(spacing=18)
         doc.addSubview_(self.page)
-        _pin(self.page, doc, 28, PAGE_INSET, 28, PAGE_INSET)
+        _pin(self.page, doc, TOP_INSET, PAGE_INSET, 28, PAGE_INSET)
         self.notice = _label("", 13, secondary=True, wrap=True)
 
-        self.search = NSSearchField.alloc().initWithFrame_(NSMakeRect(0, 0, 260, 28))
-        self.search.setPlaceholderString_(t.SEARCH_PLACEHOLDER)
-        self.search.setTarget_(self._target(
-            lambda s: self.home.act(m.A_SEARCH, str(s.stringValue())[:200]), page=False))
-        self.search.setAction_("fire:")
-        _width(self.search, 260)
         self.add_field = NSTextField.alloc().initWithFrame_(NSMakeRect(0, 0, 300, 28))
         self.add_field.setPlaceholderString_(t.ADD_PLACEHOLDER)
         self.add_field.setAccessibilityLabel_(t.ADD_PLACEHOLDER)
@@ -277,11 +324,67 @@ class HomeWindow:
         self.add_button.setBezelColor_(NSColor.controlAccentColor())
         self.add_button.setAccessibilityLabel_(t.ADD)
 
+        self._build_history(root, side)
+
+    @staticmethod
+    def _beside(root, side, view) -> None:
+        view.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        root.addSubview_(view)
+        view.topAnchor().constraintEqualToAnchor_(root.topAnchor()).setActive_(True)
+        view.bottomAnchor().constraintEqualToAnchor_(root.bottomAnchor()).setActive_(True)
+        view.trailingAnchor().constraintEqualToAnchor_(root.trailingAnchor()).setActive_(True)
+        view.leadingAnchor().constraintEqualToAnchor_(side.trailingAnchor()).setActive_(True)
+
+    def _build_history(self, root, side) -> None:
+        """History: a fixed header (title, search, the three numbers, a notice) over a list whose
+        rows are reused (history_list), so a change redraws only the rows that changed."""
+        pane = _HomeFlipped.alloc().initWithFrame_(NSMakeRect(0, 0, WIDTH - SIDEBAR_WIDTH, HEIGHT))
+        pane.setWantsLayer_(True)
+        pane.layer().setBackgroundColor_(NSColor.textBackgroundColor().CGColor())
+        self._beside(root, side, pane)
+        self.history_pane = pane
+
+        self.search = NSSearchField.alloc().initWithFrame_(NSMakeRect(0, 0, 260, 28))
+        self.search.setPlaceholderString_(t.SEARCH_PLACEHOLDER)
+        self.search.setTarget_(self._target(
+            lambda s: self._act(m.A_SEARCH, str(s.stringValue())[:200]), page=False))
+        self.search.setAction_("fire:")
+        _width(self.search, 240)
+        title = _label(t.HISTORY_TITLE, 26, WEIGHT_BOLD)
+        self.history_subtitle = _label(t.HISTORY_SUBTITLE, 14, secondary=True, wrap=True)
+        words = _stack([title], spacing=4)
+        _fill(words, self.history_subtitle)
+        top = _stack([words, self.search], vertical=False, spacing=16, align=4)  # bottoms line up
+        words.setContentHuggingPriority_forOrientation_(1, 0)
+        self.stats_row = _stack(vertical=False, spacing=14)
+        self.stats_row.setDistribution_(1)   # fill equally
+        self.history_notice = _label("", 13, secondary=True, wrap=True)
+        self.history_empty = _label("", 14, secondary=True, wrap=True)
+        self.history_off_how = _label(t.HISTORY_OFF_HOW, 13, secondary=True, wrap=True)
+        header = _stack(spacing=14)
+        for view in (top, self.stats_row, self.history_notice, self.history_empty,
+                     self.history_off_how):
+            _fill(header, view)
+        header.setDetachesHiddenViews_(True)
+        pane.addSubview_(header)
+        header.topAnchor().constraintEqualToAnchor_constant_(pane.topAnchor(), TOP_INSET).setActive_(True)
+        header.leadingAnchor().constraintEqualToAnchor_constant_(pane.leadingAnchor(), PAGE_INSET).setActive_(True)
+        header.trailingAnchor().constraintEqualToAnchor_constant_(pane.trailingAnchor(), -PAGE_INSET).setActive_(True)
+        self.history_list = HistoryList(self._act)
+        listing = self.history_list.view
+        pane.addSubview_(listing)
+        listing.topAnchor().constraintEqualToAnchor_constant_(header.bottomAnchor(), 10).setActive_(True)
+        listing.leadingAnchor().constraintEqualToAnchor_constant_(pane.leadingAnchor(), PAGE_INSET - 14).setActive_(True)
+        listing.trailingAnchor().constraintEqualToAnchor_constant_(pane.trailingAnchor(), -(PAGE_INSET - 14)).setActive_(True)
+        listing.bottomAnchor().constraintEqualToAnchor_(pane.bottomAnchor()).setActive_(True)
+
     # ---- drawing ----------------------------------------------------------------------------------
 
     def show_tab(self, tab: str) -> None:
         if tab not in t.TABS:
             return
+        if tab != self.tab:
+            self.home.clear_notices()   # a notice belongs to the page it was shown on
         self.tab = tab
         self._drawn = None
         self.reload()
@@ -297,10 +400,19 @@ class HomeWindow:
             button.setAttributedTitle_(self._tab_title(tab))
             button.setState_(1 if tab.id == self.tab else 0)
             button.setAccessibilityLabel_(tab.title + (f", {tab.count}" if tab.count else ""))
-        head = (self.tab, self.home.cfg.history.enabled)
+        history = self.tab == t.TAB_HISTORY
+        self.history_pane.setHidden_(not history)
+        self.scroll.setHidden_(history)
+        if history:
+            self._history(self.home.history_page())
+            return
+        if self.home.word_added:
+            self.home.word_added = False
+            self.add_field.setStringValue_("")   # cleared only once the word went in
+        head = (self.tab, self._broken())
         if head != self._head:
-            # The header lives as long as the page, so the search and add fields keep the focus
-            # while the list under them is redrawn.
+            # The header lives as long as the page, so the add field keeps the focus while the
+            # list under it is redrawn.
             self._head, self._drawn = head, None
             self._clear(self.page)
             self._draw_head()
@@ -316,8 +428,14 @@ class HomeWindow:
         if notice:
             self.notice.setStringValue_(notice)
             _fill(self.body, self.notice)
-        {t.TAB_HISTORY: self._history, t.TAB_DICTIONARY: self._dictionary,
-         t.TAB_STYLES: self._styles, t.TAB_SETTINGS: self._settings}[self.tab](page)
+        if self._broken():
+            self._broken_page()
+            return
+        {t.TAB_DICTIONARY: self._dictionary, t.TAB_STYLES: self._styles,
+         t.TAB_SETTINGS: self._settings}[self.tab](page)
+
+    def _broken(self) -> bool:
+        return self.tab in (t.TAB_STYLES, t.TAB_SETTINGS) and self.home.config_broken()
 
     @staticmethod
     def _clear(stack) -> None:
@@ -326,10 +444,7 @@ class HomeWindow:
             view.removeFromSuperview()
 
     def _draw_head(self) -> None:
-        if self.tab == t.TAB_HISTORY:
-            enabled = self.home.cfg.history.enabled
-            self._header(t.HISTORY_TITLE, t.HISTORY_SUBTITLE, self.search if enabled else None)
-        elif self.tab == t.TAB_DICTIONARY:
+        if self.tab == t.TAB_DICTIONARY:
             self._header(t.DICTIONARY_TITLE, t.DICTIONARY_SUBTITLE)
             add = _stack([self.add_field, self.add_button], vertical=False, spacing=10)
             self.add_field.setContentHuggingPriority_forOrientation_(1, 0)
@@ -344,105 +459,70 @@ class HomeWindow:
         style.setTabStops_([NSTextTab.alloc().initWithTextAlignment_location_options_(
             1, SIDEBAR_WIDTH - 60, {})])   # right-aligned count
         selected = tab.id == self.tab
-        text = NSAttributedString.alloc().initWithString_attributes_(
+        return NSAttributedString.alloc().initWithString_attributes_(
             f"{tab.title}\t{tab.count}" if tab.count else tab.title,
             {NSParagraphStyleAttributeName: style,
+             NSForegroundColorAttributeName: NSColor.labelColor(),
              NSFontAttributeName: _font(14, WEIGHT_SEMIBOLD if selected else WEIGHT_MEDIUM)})
-        return text
 
     def _page_data(self):
         notice = self.home.notices.get(self.tab, "")
-        if self.tab == t.TAB_HISTORY:
-            return (self.tab, notice, self.home.history_page())
+        if self._broken():
+            return (self.tab, notice, "broken")
         if self.tab == t.TAB_DICTIONARY:
             words = self.home.words()
             return (self.tab, notice, tuple(words) if words is not None else None)
         if self.tab == t.TAB_STYLES:
             return (self.tab, notice, self.home.styles_page())
-        return (self.tab, notice, self.home.settings_rows(), self.home.cfg.history.enabled)
+        return (self.tab, notice, self.home.settings_rows())
 
-    def _header(self, title: str, subtitle: str = "", right=None) -> None:
-        words = [_label(title, 26, WEIGHT_BOLD)]
+    def _header(self, title: str, subtitle: str = "") -> None:
+        words = _stack([_label(title, 26, WEIGHT_BOLD)], spacing=4)
         if subtitle:
-            words.append(_label(subtitle, 14, secondary=True, wrap=True))
-        left = _stack(words, spacing=4)
-        if right is None:
-            _fill(self.page, left)
-        else:
-            row = _stack([left, right], vertical=False, spacing=16, align=4)   # bottoms line up
-            left.setContentHuggingPriority_forOrientation_(1, 0)
-            _fill(self.page, row)
+            _fill(words, _label(subtitle, 14, secondary=True, wrap=True))
+        _fill(self.page, words)
+
+    def _broken_page(self) -> None:
+        _fill(self.body, _label(t.CONFIG_BROKEN, 14, wrap=True))
+        self.body.addArrangedSubview_(
+            self._button(t.OPEN_SETTINGS_FOLDER, lambda: self._act(m.A_FOLDER)))
 
     # ---- History ----------------------------------------------------------------------------------
 
-    def _history(self, data) -> None:
-        page = data[2]
-        if page.stats:
-            cards = []
-            for label, value in page.stats:
-                inner = _stack([_label(label, 12, WEIGHT_MEDIUM, secondary=True),
-                                _label(value, 26, WEIGHT_BOLD)], spacing=4)
-                card = _card(inner)
+    def _history(self, page) -> None:
+        self.history_subtitle.setHidden_(not page.enabled)
+        self.search.setHidden_(not page.enabled)
+        labels = tuple(label for label, _value in page.stats)
+        if labels != self._stats_labels:
+            self._clear(self.stats_row)
+            self._stats_values = []
+            for label in labels:
+                value = _label("", 26, WEIGHT_BOLD)
+                card = _card(_stack([_label(label, 12, WEIGHT_MEDIUM, secondary=True), value],
+                                    spacing=4))
                 card.setAccessibilityElement_(True)
-                card.setAccessibilityLabel_(f"{label}: {value}")
-                cards.append(card)
-            row = _stack(cards, vertical=False, spacing=14)
-            row.setDistribution_(1)   # fill equally
-            _fill(self.body, row)
-        if page.empty:
-            _fill(self.body, _label(page.empty, 14, secondary=True, wrap=True))
-            if not page.enabled:
-                _fill(self.body, _label(t.HISTORY_OFF_HOW, 13, secondary=True, wrap=True))
-        for group in page.groups:
-            column = _stack([_label(group.title.upper(), 12, WEIGHT_SEMIBOLD, secondary=True)],
-                            spacing=2)
-            for row in group.rows:
-                _fill(column, self._history_row(row))
-            _fill(self.body, column)
-        if page.more:
-            _fill(self.body, _label(page.more, 12, secondary=True, wrap=True))
-
-    def _history_row(self, row) -> NSView:
-        meta = _label(f"{row.time} · {row.words}", 12, secondary=True)
-        body = _label(row.text, 14, wrap=True, selectable=True)
-        content = _stack([meta], spacing=6)
-        _fill(content, body)
-        if row.original_open:
-            original = _stack([_label(t.ORIGINAL.upper(), 11, WEIGHT_SEMIBOLD, secondary=True)],
-                              spacing=4)
-            _fill(original, _label(row.original, 13, wrap=True, selectable=True))
-            _fill(content, _card(original, fill=NSColor.textBackgroundColor(),
-                                 border=NSColor.separatorColor(), radius=8, pad=(12, 10)))
-        when = f"{row.time}"
-        buttons = [self._button(t.COPY, lambda: self.home.act(m.A_COPY, row.id),
-                                label=f"{t.COPY}, {when}"),
-                   self._button(t.PASTE, lambda: self.home.act(m.A_PASTE, row.id),
-                                label=f"{t.PASTE}, {when}")]
-        if row.original:
-            title = t.HIDE_ORIGINAL if row.original_open else t.SHOW_ORIGINAL
-            buttons.append(self._button(title, lambda: self.home.act(m.A_ORIGINAL, row.id),
-                                        label=f"{title}, {when}"))
-        buttons.append(self._button(t.DELETE, lambda: self.home.act(m.A_DELETE, row.id),
-                                    label=f"{t.DELETE}, {when}"))
-        actions = _stack(buttons, vertical=False, spacing=6, align=3)   # tops line up
-        line = _stack([content, _spacer(), actions], vertical=False, spacing=16, align=3)
-        content.setContentHuggingPriority_forOrientation_(1, 0)
-        actions.setContentHuggingPriority_forOrientation_(750, 0)
-        actions.setContentCompressionResistancePriority_forOrientation_(750, 0)
-        fill = NSColor.windowBackgroundColor() if row.original_open else NSColor.clearColor()
-        return _card(line, fill=fill, radius=10, pad=(14, 12))
+                self.stats_row.addArrangedSubview_(card)
+                self._stats_values.append((card, label, value))
+            self._stats_labels = labels
+        for (card, label, value), (_label_text, number) in zip(self._stats_values, page.stats):
+            if value.stringValue() != number:
+                value.setStringValue_(number)
+                card.setAccessibilityLabel_(f"{label}: {number}")
+        self.stats_row.setHidden_(not page.stats)
+        notice = self.home.notices.get(t.TAB_HISTORY, "")
+        self.history_notice.setStringValue_(notice)
+        self.history_notice.setHidden_(not notice)
+        self.history_empty.setStringValue_(page.empty)
+        self.history_empty.setHidden_(not page.empty)
+        self.history_off_how.setHidden_(page.enabled)
+        self.history_list.show(items_of(page))
 
     # ---- Dictionary -------------------------------------------------------------------------------
 
     def _add(self) -> None:
-        raw = str(self.add_field.stringValue())[:200]
-        try:
-            dictionary.clean_word(raw)
-        except dictionary.DictionaryError:
-            self.home.act(m.A_ADD, raw)   # shows why, and keeps what was typed
-            return
-        self.add_field.setStringValue_("")
-        self.home.act(m.A_ADD, raw)
+        # The field is cleared once the word is in (Home.word_added); on a refusal it keeps what
+        # was typed, so it can be fixed.
+        self._act(m.A_ADD, str(self.add_field.stringValue())[:200])
 
     def _dictionary(self, data) -> None:
         words = data[2]
@@ -461,20 +541,25 @@ class HomeWindow:
                 _fill(column, self._word_row(word))
             _fill(self.body, _card(column, fill=NSColor.textBackgroundColor(),
                                    border=NSColor.separatorColor(), pad=(0, 0)))
-        remove_all = self._button(t.REMOVE_ALL, lambda: self.home.act(m.A_REMOVE_ALL), red=True)
+        remove_all = self._button(t.REMOVE_ALL, lambda: self._act(m.A_REMOVE_ALL), red=True)
         remove_all.setEnabled_(bool(words))
         self.body.addArrangedSubview_(remove_all)
 
     def _word_row(self, word) -> NSView:
-        name = _label(word.word, 15, WEIGHT_SEMIBOLD, selectable=True)
-        _width(name, 200)
-        heard = _label(word.heard, 13, secondary=True, wrap=True)
-        origin = _label(word.origin, 12, secondary=True)
-        _width(origin, 170)
-        remove = self._button(t.REMOVE, lambda: self.home.act(m.A_REMOVE, word.word),
+        """The word (cut with "…" when long, whole in its tooltip) with how it was heard under it,
+        where it came from in a column of its own, and Remove."""
+        name = _label(word.word, 15, WEIGHT_SEMIBOLD, selectable=True, truncate=True)
+        left = _stack([name], spacing=2)
+        if word.heard:
+            _fill(left, _label(word.heard, 13, secondary=True, wrap=True))
+        left.widthAnchor().constraintGreaterThanOrEqualToConstant_(WORD_MIN_WIDTH).setActive_(True)
+        left.setHuggingPriority_forOrientation_(1, 0)   # the word column takes the spare room
+        origin = _label(word.origin, 12, secondary=True, truncate=True)
+        _width(origin, ORIGIN_WIDTH)
+        remove = self._button(t.REMOVE, lambda: self._act(m.A_REMOVE, word.word),
                               label=f"{t.REMOVE} {word.word}")
-        row = _stack([name, heard, origin, remove], vertical=False, spacing=16)
-        heard.setContentHuggingPriority_forOrientation_(1, 0)
+        remove.setContentCompressionResistancePriority_forOrientation_(750, 0)
+        row = _stack([left, origin, remove], vertical=False, spacing=16)
         box = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, 100, 40))
         box.addSubview_(row)
         _pin(row, box, 12, 18, 12, 18)
@@ -491,12 +576,13 @@ class HomeWindow:
                                            t.SCRIPT_DEVANAGARI_NOTE)):
                 chosen = page.script == script
                 radio = NSButton.radioButtonWithTitle_target_action_(
-                    example, self._target(lambda _s, script=script: self.home.act(m.A_SCRIPT, script)),
+                    example, self._target(lambda _s, script=script: self._set(m.A_SCRIPT, script)),
                     "fire:")
                 radio.setFont_(_font(17, WEIGHT_MEDIUM))
                 radio.setState_(1 if chosen else 0)
                 radio.setAccessibilityLabel_(f"{example}, {note}")
-                inner = _stack([radio, _label(note, 12, secondary=True)], spacing=4)
+                inner = _stack([radio], spacing=4)
+                _fill(inner, _label(note, 12, secondary=True, wrap=True))
                 border = NSColor.controlAccentColor() if chosen else NSColor.separatorColor()
                 card = _card(inner, fill=NSColor.textBackgroundColor(), border=border)
                 if chosen:
@@ -522,11 +608,12 @@ class HomeWindow:
         if page.apps:
             column = _stack(spacing=10)
             for style in page.apps:
-                row = _stack([_label(style.app, 14, WEIGHT_SEMIBOLD, selectable=True),
-                              _label(style.style, 12, WEIGHT_SEMIBOLD,
-                                     color=NSColor.controlAccentColor())],
-                             vertical=False, spacing=14)
-                _fill(column, row)
+                name = _label(style.app, 14, WEIGHT_SEMIBOLD, truncate=True)
+                name.setToolTip_(style.bundle or style.app)
+                name.setContentHuggingPriority_forOrientation_(1, 0)
+                tag = _label(style.style, 12, WEIGHT_SEMIBOLD, color=NSColor.controlAccentColor())
+                tag.setContentCompressionResistancePriority_forOrientation_(750, 0)
+                _fill(column, _stack([name, tag], vertical=False, spacing=14))
             _fill(by_app, _card(column, fill=NSColor.textBackgroundColor(),
                                 border=NSColor.separatorColor(), pad=(18, 12)))
         if page.apps_note:
@@ -536,7 +623,7 @@ class HomeWindow:
     def _pick_strength(self, control, page) -> None:
         index = control.selectedSegment()
         if 0 <= index < len(page.strengths):
-            self.home.act(m.A_STRENGTH, page.strengths[index].id)
+            self._set(m.A_STRENGTH, page.strengths[index].id)
 
     # ---- Settings ---------------------------------------------------------------------------------
 
@@ -544,35 +631,58 @@ class HomeWindow:
         rows = data[2]
         for row in rows:
             _fill(self.body, self._setting_row(row))
-        delete_all = self._button(t.DELETE_ALL, lambda: self.home.act(m.A_DELETE_ALL), red=True)
-        folder = self._button(t.OPEN_SETTINGS_FOLDER, lambda: self.home.act(m.A_FOLDER))
+        delete_all = self._button(t.DELETE_ALL, lambda: self._act(m.A_DELETE_ALL), red=True)
+        folder = self._button(t.OPEN_SETTINGS_FOLDER, lambda: self._act(m.A_FOLDER))
         self.body.addArrangedSubview_(_stack([delete_all, folder], vertical=False, spacing=10))
 
     def _setting_row(self, row: m.SettingRow) -> NSView:
+        """The words on the left and the controls on the right, by explicit constraints: the
+        controls keep their size and the words wrap in what is left. A row with two pop-ups puts
+        them under its words, where each has room for its longest choice."""
         words = _stack([_label(row.title, 14, WEIGHT_SEMIBOLD)], spacing=3)
         _fill(words, _label(row.desc, 13, secondary=True, wrap=True))
         if row.note:
             _fill(words, _label(row.note, 12, WEIGHT_MEDIUM, wrap=True,
                                 color=NSColor.systemOrangeColor()))
-        controls = []
-        for popup in row.popups:
-            controls.append(self._popup(popup))
+        controls = [self._popup(popup) for popup in row.popups]
         if row.value:
             controls.append(_label(row.value, 13, WEIGHT_MEDIUM))
         for button in row.buttons:
-            controls.append(self._button(button.title, lambda a=button.action: self.home.act(a),
+            controls.append(self._button(button.title, lambda a=button.action: self._act(a),
                                          red=button.destructive))
         if row.switch is not None:
             controls.append(self._switch(row.switch, labelled=bool(row.popups)))
         right = _stack(controls, vertical=False, spacing=10)
-        right.setContentHuggingPriority_forOrientation_(750, 0)
-        right.setContentCompressionResistancePriority_forOrientation_(750, 0)
-        line = _stack([words, _spacer(), right], vertical=False, spacing=20)
-        words.setContentHuggingPriority_forOrientation_(1, 0)
-        wide = words.widthAnchor().constraintGreaterThanOrEqualToAnchor_multiplier_(line.widthAnchor(), 0.5)
-        wide.setPriority_(490)   # below the window size (500): it never makes the window wider
-        wide.setActive_(True)
-        return _card(line, pad=(20, 16))
+        right.setHuggingPriority_forOrientation_(750, 0)     # a stack's own hugging, not content's
+        words.setHuggingPriority_forOrientation_(1, 0)       # the words take what is left
+        for view in [right, *controls]:
+            view.setContentHuggingPriority_forOrientation_(750, 0)
+            view.setContentCompressionResistancePriority_forOrientation_(760, 0)
+        box = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, 400, 60))
+        box.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        box.addSubview_(words)
+        box.addSubview_(right)
+        a = lambda c: c.setActive_(True)   # noqa: E731
+        a(words.topAnchor().constraintEqualToAnchor_(box.topAnchor()))
+        a(words.leadingAnchor().constraintEqualToAnchor_(box.leadingAnchor()))
+        if len(row.popups) >= 2:
+            a(words.trailingAnchor().constraintEqualToAnchor_(box.trailingAnchor()))
+            a(right.topAnchor().constraintEqualToAnchor_constant_(words.bottomAnchor(), 12))
+            a(right.leadingAnchor().constraintEqualToAnchor_(box.leadingAnchor()))
+            a(right.trailingAnchor().constraintLessThanOrEqualToAnchor_(box.trailingAnchor()))
+            a(right.bottomAnchor().constraintEqualToAnchor_(box.bottomAnchor()))
+        else:
+            a(right.trailingAnchor().constraintEqualToAnchor_(box.trailingAnchor()))
+            a(right.topAnchor().constraintEqualToAnchor_(box.topAnchor()))
+            a(words.trailingAnchor().constraintEqualToAnchor_constant_(right.leadingAnchor(), -20))
+            a(words.bottomAnchor().constraintLessThanOrEqualToAnchor_(box.bottomAnchor()))
+            a(right.bottomAnchor().constraintLessThanOrEqualToAnchor_(box.bottomAnchor()))
+            # The box is as tall as the taller of the two.
+            for view in (words, right):
+                tight = view.bottomAnchor().constraintEqualToAnchor_(box.bottomAnchor())
+                tight.setPriority_(250)
+                tight.setActive_(True)
+        return _card(box, pad=(20, 16))
 
     def _popup(self, popup: m.Popup):
         button = NSPopUpButton.alloc().initWithFrame_pullsDown_(NSMakeRect(0, 0, 200, 28), False)
@@ -585,6 +695,7 @@ class HomeWindow:
             if choice.id == popup.selected:
                 button.selectItem_(item)
         button.setAccessibilityLabel_(popup.label)
+        button.setToolTip_(popup.label)
         button.setTarget_(self._target(lambda s, action=popup.action: self._pick(s, action)))
         button.setAction_("fire:")
         return button
@@ -600,9 +711,9 @@ class HomeWindow:
                 self._drawn = None
                 self.reload()   # back to what is set
                 return
-            self.home.act(m.A_SERVER, url)
+            self._set(m.A_SERVER, url)
             return
-        self.home.act(action, choice)
+        self._set(action, choice)
 
     def _ask_server(self) -> str | None:
         field = NSTextField.alloc().initWithFrame_(NSMakeRect(0, 0, 320, 24))
@@ -626,7 +737,7 @@ class HomeWindow:
         control.setState_(1 if switch.on else 0)
         control.setEnabled_(switch.enabled)
         control.setAccessibilityLabel_(switch.title)
-        control.setTarget_(self._target(lambda s, action=switch.action: self.home.act(
+        control.setTarget_(self._target(lambda s, action=switch.action: self._set(
             action, bool(s.state()))))
         control.setAction_("fire:")
         if not labelled:
@@ -647,3 +758,9 @@ class HomeWindow:
         self.reload()
         NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
         self.window.makeKeyAndOrderFront_(None)
+
+    def closed(self) -> None:
+        """The window closed: let go of the dictations it read."""
+        self.home.forget()
+        self.history_list.clear()
+        self._drawn = None

@@ -68,6 +68,13 @@ class Shell(Protocol):
     def quit(self) -> None: ...
 
 
+def paste_message(outcome: str) -> str | None:
+    """What to tell the person after `Session.paste_text`; None when the text was pasted."""
+    return {PASTED: None, PASTE_BLANK: NOTHING_TO_PASTE, PASTE_BUSY: PASTE_BUSY_TEXT,
+            PASTE_CLOSING: PASTE_STOPPING,
+            PASTE_COPIED: PASTE_COPIED_TEXT}.get(outcome, PASTE_FAILED)
+
+
 class AppController:
     def __init__(self, shell: Shell, *, state: AppState | None = None, engine: Engine | None = None,
                  permissions: Permissions | None = None, login: LoginItem | None = None,
@@ -297,9 +304,7 @@ class AppController:
                 outcome = paste_text(text) if text else PASTE_BLANK
             except Exception:  # noqa: BLE001 - a worker must end in a message
                 outcome = PASTE_NOT_PASTED
-            message = {PASTED: None, PASTE_BLANK: NOTHING_TO_PASTE, PASTE_BUSY: PASTE_BUSY_TEXT,
-                       PASTE_CLOSING: PASTE_STOPPING,
-                       PASTE_COPIED: PASTE_COPIED_TEXT}.get(outcome, PASTE_FAILED)
+            message = paste_message(outcome)
             if message:
                 self.shell.on_main(lambda: self.shell.alert("Sayso", message))
 
@@ -441,7 +446,10 @@ class AppController:
             # into an error while dictation is running.
             self.cfg = dataclasses.replace(self.cfg, refine=dataclasses.replace(
                 self.cfg.refine, backend=backend))
+            self.cleanup_on(tier, apply=False)
             self.engine.apply_refine_backend(self.cfg)
+        else:
+            self.cleanup_on(tier)
         if tier == "power":
             if self.cfg.refine.backend == "openai":
                 what = (f"Sayso uses your server ({self.cfg.refine.model}) for clean-up. If "
@@ -450,6 +458,21 @@ class AppController:
                 what = ("Sayso uses Ollama on this Mac for clean-up. If Ollama is not running, "
                         "Sayso uses Basic instead.")
             self.shell.alert("Custom Server", what)
+
+    def cleanup_on(self, tier: str, *, apply: bool = True) -> None:
+        """Choosing a tier turns clean-up back on when the Sayso window turned it off
+        (refine.strength = "off"), writing the strength that tier gives: Basic is light, Smart
+        and Custom Server are polished. Clean-up that is on is left as it is, and the file is
+        not touched. With `apply`, a change reaches the running session."""
+        if self.cfg.refine.strength != config_module.CLEANUP_OFF:
+            return
+        wanted = (config_module.CLEANUP_LIGHT if tier == settings.TIER_BASIC
+                  else config_module.CLEANUP_POLISHED)
+        settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "strength", wanted)
+        self.cfg = dataclasses.replace(self.cfg, refine=dataclasses.replace(
+            self.cfg.refine, strength=wanted))
+        if apply:
+            self.engine.apply_refine_backend(self.cfg)
 
     def _smart_ready(self) -> None:
         """The Smart model is on disk and llama.cpp runs: switch to it, on the main thread, if
@@ -462,6 +485,7 @@ class AppController:
                 # The config already says smart (set by hand, or the model was removed and
                 # fetched again): nothing to write, but the refiner is rebuilt so a remembered
                 # "no model" failure does not linger.
+                self.cleanup_on(TIER_SMART, apply=False)
                 self.engine.apply_refine_backend(self.cfg)
             else:
                 self._apply_tier(TIER_SMART)

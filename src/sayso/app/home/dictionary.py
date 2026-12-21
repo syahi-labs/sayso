@@ -36,7 +36,14 @@ _EXTRA_CHARS = set(" '.-&+")
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 # One change at a time, from any thread: a read-change-write must not interleave with another.
-_lock = threading.Lock()
+# One change at a time, and the running session is given the words under the same lock, so two
+# quick adds can never leave it one change behind (see `locked`). Reentrant for that reason.
+_lock = threading.RLock()
+
+
+def locked():
+    """Hold the Dictionary lock: for a change plus `apply_to_session` as one step."""
+    return _lock
 
 
 class DictionaryError(Exception):
@@ -142,17 +149,33 @@ def clean_word(raw: str) -> str:
 
 
 def _write(path: Path, lines: list[str]) -> None:
-    """Replace the file atomically, keeping its permissions."""
-    path = Path(path)
+    """Replace the file atomically, keeping its permissions. A vocabulary.txt that is a symbolic
+    link (kept in a dotfiles folder, say) stays one: the file it points to is replaced."""
+    path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         mode = path.stat().st_mode & 0o777
     except FileNotFoundError:
         mode = 0o644
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    tmp = path.with_name(path.name + ".sayso-tmp")
+    data = ("\n".join(lines) + "\n").encode("utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    try:
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _mark_line(source: str, today: date) -> str:

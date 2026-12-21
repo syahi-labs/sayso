@@ -17,6 +17,8 @@ PRIVACY_LOCAL = ("Runs on this Mac. No account needed. Your audio and text stay 
                  "unless you choose a server on another computer.")
 PRIVACY_SERVER = ("No account needed. Your audio or text goes to {hosts}, the server you chose. "
                   "Everything else stays on this Mac.")
+PRIVACY_SERVERS = ("No account needed. Your audio or text goes to {hosts}, the servers you "
+                   "chose. Everything else stays on this Mac.")
 
 # History.
 HISTORY_TITLE = "History"
@@ -70,7 +72,7 @@ WORDS_REMOVED = "Removed {count}."
 WORD_EXISTS = "{word} is already in your Dictionary."
 WORD_EMPTY = "Type a word or name first."
 WORD_TOO_LONG = "Keep it to one word or a short name."
-WORD_BAD_CHARACTERS = "Use letters and numbers only."
+WORD_BAD_CHARACTERS = "Use letters, numbers, spaces and ' . - & + only."
 WORD_NOT_FOUND = "{word} is not in your Dictionary any more."
 DICTIONARY_WRITE_FAILED = "Sayso could not change your Dictionary. Try again in a moment."
 DICTIONARY_RELOAD_FAILED = ("Your Dictionary is saved. Quit and reopen Sayso to use the "
@@ -86,13 +88,16 @@ SCRIPT_APPLIES = "Applies to new dictations."
 CLEANUP = "Clean-up"
 STRENGTH_TITLES = {"off": "Off", "light": "Light", "polished": "Polished"}
 STRENGTH_NOTES = {
-    "off": "Your exact words, with punctuation added.",
+    "off": "Your words as the speech model wrote them, with no clean-up.",
     "light": "Removes umm and repeats, fixes punctuation and numbers. Never changes your words.",
     # What Polished does until the grammar step ships: the on-device model, held to the same
     # word checks.
     "polished": ("Also removes harder filler words and fixes question marks, on this Mac. Never "
                  "changes your words."),
 }
+# Polished on a Custom Server: the text goes to that server, so not "on this Mac".
+STRENGTH_POLISHED_SERVER = ("Also removes harder filler words and fixes question marks, using "
+                            "your server. Never changes your words.")
 STRENGTH_DOWNLOADING = "Polished needs a one-time download. {progress}"
 BY_APP = "By app"
 BY_APP_NONE = "Sayso uses the same style in every app."
@@ -103,6 +108,8 @@ APP_STYLE_TITLES = {"clean": "Default", "formal": "Formal", "hindi": "Hindi", "e
 SETTINGS_TITLE = "Settings"
 RESTART_NOTE = "Quit and reopen Sayso to use this."
 SHORTCUT = "Shortcut"
+SHORTCUT_KEY_LABEL = "Shortcut key"
+SHORTCUT_MODE_LABEL = "How the shortcut works"
 SHORTCUT_AUTO = "Hold {keys} to talk. Tap it for hands-free mode. Press Esc to cancel."
 SHORTCUT_HOLD = "Hold {keys} to talk. Press Esc to cancel."
 SHORTCUT_TOGGLE = "Press {keys} to start and again to finish. Press Esc to cancel."
@@ -128,11 +135,12 @@ SMART_DOWNLOAD = "Download…"
 SMART_DOWNLOADED = "Downloaded"
 SMART_CANCEL = "Cancel"
 SMART_PROGRESS = "Downloading… {percent}%"
-SMART_VERIFYING = "Checking the download…"
+SMART_VERIFYING = "Verifying download…"
+SMART_SERVER = "Not needed while your server does the clean-up."
 BAR_AND_SOUNDS = "Recording bar and sound effects"
-BAR_AND_SOUNDS_DESC = "Show the recording bar while you talk. Play soft start and stop sounds."
-SOUNDS_ONLY = "Sound effects"
-SOUNDS_ONLY_DESC = "Play soft start and stop sounds."
+BAR_AND_SOUNDS_DESC = ("When the recording bar shows at the bottom of the screen, and soft "
+                       "start and stop sounds.")
+BAR_LABEL = "Recording bar"
 SOUND_EFFECTS_SWITCH = "Sound effects"
 LOGIN = "Open at Login"
 LOGIN_DESC = "Start Sayso when you log in to this Mac."
@@ -149,3 +157,5 @@ RETENTION_TITLES = {"off": "Off", "7": "7 days", "30": "30 days", "90": "90 days
                     "forever": "Forever"}
 RETENTION_OTHER = "{days} days"
 OPEN_SETTINGS_FOLDER = "Open Settings Folder"
+CONFIG_BROKEN = ("Your settings file has a mistake, so these settings cannot be changed here. "
+                 "Open the settings folder to fix it.")

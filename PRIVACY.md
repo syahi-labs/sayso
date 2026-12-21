@@ -27,7 +27,7 @@ To save no audio at all, set `keep_audio_days = 0` under `[history]`.
 
 `~/.local/share/sayso/fix-counts.json` sits beside the history file, with mode 0600, and a small `fix-counts.json.lock` beside it stops two Sayso processes from writing at once. The file holds numbers only: per week, how many dictations were pasted and how many of them you said again, split by clean-up tier (for example `smart`) and speech engine (for example `whispercpp`). A dictation counts as said again when you start another one within 30 seconds of its paste. Sayso tells this from timings alone and never reads your text to decide. The file holds no transcript, no pasted text, no app name and no audio, and nothing sends it anywhere. `sayso stats` prints them; the menu bar app does not show them. It keeps the last 26 weeks and a running total.
 
-With `history.enabled = false` or `--no-history`, nothing is counted. Zero the counts with `sayso stats --reset`.
+With `history.enabled = false` or `--no-history`, nothing is counted. Turning history off in the Sayso window stops the counting at once, not at the next start. Zero the counts with `sayso stats --reset`.
 
 ### Vocabulary
 
@@ -35,7 +35,7 @@ With `history.enabled = false` or `--no-history`, nothing is counted. Zero the c
 
 ### The Sayso window
 
-The window shows your history and Dictionary from the files above; it reads them on your Mac and keeps nothing of its own. Its numbers (words this week, time saved, dictations) are counted from `history.jsonl` each time and never stored. macOS keeps the window's size and place in Sayso's own preferences (`~/Library/Preferences/sh.syahi.sayso.plist`, under the name "Sayso Home"): numbers only, no text. The settings it changes are written to `~/.config/sayso/config.toml`, as the menu does.
+The window shows your history and Dictionary from the files above; it reads them on your Mac and keeps nothing of its own. Its numbers (words this week, time saved, dictations) are counted from `history.jsonl` each time and never stored. macOS keeps the window's size and place in Sayso's own preferences (`~/Library/Preferences/sh.syahi.sayso.plist`, under the name "Sayso Home"): numbers only, no text. The settings it changes are written to `~/.config/sayso/config.toml`, as the menu does. Choosing History Off there writes `history.enabled = false` and stops the running Sayso at once: from the next dictation nothing is saved to `history.jsonl` and nothing is counted in `fix-counts.json`, with no restart. Choosing a number of days turns both back on. The line at the bottom of its sidebar names every server your audio or text goes to, including one the running Sayso still uses after you chose On This Mac, until Sayso is reopened. Closing the window lets go of the dictations it read.
 
 ### Setup guide
 

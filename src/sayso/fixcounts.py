@@ -277,11 +277,12 @@ class FixCounts:
             raise
 
     def chain(self, on_record: Callable[[dict], None] | None,
-              enabled: bool = True) -> Callable[[dict], None]:
+              enabled: bool | Callable[[], bool] = True) -> Callable[[dict], None]:
         """An on_record that counts first (only when `enabled`, which callers take from
-        cfg.history.enabled for this session), then hands the record on."""
+        cfg.history.enabled for this session, or a callable asked at each record so history
+        turned off while running stops the counting too), then hands the record on."""
         def record(rec: dict) -> None:
-            if enabled:
+            if enabled() if callable(enabled) else enabled:
                 self.observe(rec)
             if on_record is not None:
                 on_record(rec)

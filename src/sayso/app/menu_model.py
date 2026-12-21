@@ -8,8 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .. import __version__
-from ..config import Config
-from .bar_model import SHOW_CHOICES, SHOW_TITLES
+from ..config import CLEANUP_OFF, Config
 from .settings import TIERS, tier_of, tier_title
 from .state import Snapshot
 
@@ -28,7 +27,7 @@ ABOUT_PITCH = "Speak English, Hindi or both, and Sayso types it in any app."
 ACT_TIER = "tier:"            # + tier name
 ACT_LOGIN = "login"
 ACT_SOUNDS = "sounds"
-ACT_BAR = "bar:"              # + a recording_bar.show value
+ACT_BAR = "bar:"              # + a recording_bar.show value (the Sayso window's Settings page)
 ACT_CHECK_SETUP = "check_setup"
 ACT_OPEN_SETTINGS = "open_settings"
 ACT_HOME = "home"             # the Sayso window
@@ -123,7 +122,8 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
     items.append(separator())
 
     items.append(MenuItem(KIND_HEADER, "Clean-up"))
-    current = tier_of(cfg.refine.backend)
+    # Clean-up turned off in the Sayso window: no tier runs, so none is ticked.
+    current = tier_of(cfg.refine.backend) if cfg.refine.strength != CLEANUP_OFF else None
     for tier in TIERS:
         if tier == "smart" and smart_view is not None:
             # Downloading: the row shows the progress and cannot be clicked until it ends.
@@ -142,12 +142,6 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
                           enabled=login_status != LOGIN_UNAVAILABLE))
     items.append(MenuItem(title="Sound Effects", action=ACT_SOUNDS,
                           checked=cfg.audio.sound_effects))
-    items.append(separator())
-    # Until the settings window ships, the recording bar's one setting lives here.
-    items.append(MenuItem(KIND_HEADER, "Recording bar"))
-    for show in SHOW_CHOICES:
-        items.append(MenuItem(title=SHOW_TITLES[show], action=ACT_BAR + show,
-                              checked=cfg.recording_bar.show == show, indent=1))
     items.append(separator())
     items.append(MenuItem(title="Check Setup…", action=ACT_CHECK_SETUP))
     items.append(MenuItem(title="Setup Guide…", action=ACT_GUIDE))

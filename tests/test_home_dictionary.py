@@ -158,3 +158,72 @@ def test_the_reload_matches_what_a_fresh_start_would_build(vocab):
     dic.apply_to_session(session, cfg)
     assert session.transcriber.initial_prompt == effective_prompt(cfg)[0]
     assert parse_vocabulary(vocab).entries   # the file itself is unchanged and still parses
+
+
+def test_a_vocabulary_file_that_is_a_link_stays_a_link(tmp_path):
+    real = tmp_path / "dotfiles" / "sayso-vocabulary.txt"
+    real.parent.mkdir()
+    real.write_text("Meera Iyer\n", encoding="utf-8")
+    link = tmp_path / "vocabulary.txt"
+    link.symlink_to(real)
+    dic.add_word(link, "Kavya Labs", today=DAY)
+    assert link.is_symlink() and link.resolve() == real.resolve()
+    assert "Kavya Labs" in real.read_text(encoding="utf-8")
+    dic.remove_word(link, "Meera Iyer")
+    assert link.is_symlink() and "Meera Iyer" not in real.read_text(encoding="utf-8")
+    assert not list(real.parent.glob("*.sayso-tmp")) and not list(tmp_path.glob("*.sayso-tmp"))
+
+
+def test_two_quick_adds_leave_the_session_with_both_words(vocab):
+    """Two adds on two workers: each change and its hand-over to the session happen under one
+    lock, so the later hand-over always carries both words."""
+    import threading
+
+    from sayso.app.home import home as home_module
+
+    class Transcriber:
+        initial_prompt = ""
+
+    class Session:
+        transcriber, names = Transcriber(), None
+
+    cfg = config.Config()
+    import dataclasses
+    cfg = dataclasses.replace(cfg, stt=dataclasses.replace(cfg.stt, vocabulary_path=vocab))
+    session = Session()
+    started = threading.Event()
+
+    def slow_apply(s, c):
+        # Read the file, then take a while to hand it over: without the lock the second add
+        # writes and hands over in that gap, and this older read then lands last.
+        text = c.stt.vocabulary_path.read_text(encoding="utf-8")
+        if not started.is_set():   # only the first hand-over is slow
+            started.set()
+            threading.Event().wait(0.2)
+        s.transcriber.initial_prompt = text
+
+    class App:
+        def __init__(self):
+            self.cfg, self.engine = cfg, type("E", (), {"session": session})()
+            self.shell = type("S", (), {"on_main": staticmethod(lambda fn: fn())})()
+            self.threads = []
+
+        def _run_async(self, fn):
+            thread = threading.Thread(target=fn)
+            self.threads.append(thread)
+            thread.start()
+
+    app = App()
+    home = home_module.Home(app)
+    orig = dic.apply_to_session
+    dic.apply_to_session = slow_apply
+    try:
+        home._change_words(lambda: dic.add_word(vocab, "Meera Iyer"))
+        started.wait(1)
+        home._change_words(lambda: dic.add_word(vocab, "Kavya Labs"))
+        for thread in app.threads:
+            thread.join(5)
+    finally:
+        dic.apply_to_session = orig
+    assert "Meera Iyer" in session.transcriber.initial_prompt
+    assert "Kavya Labs" in session.transcriber.initial_prompt

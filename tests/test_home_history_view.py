@@ -92,6 +92,15 @@ def test_search_matches_text_and_original_ignoring_case_and_unicode_form():
     assert hv.matches(hindi, unicodedata.normalize("NFD", "नमस्ते"))
 
 
+def test_search_finds_a_nukta_letter_typed_either_way():
+    one = "\u095b"            # ज़ as one code point
+    two = "\u091c\u093c"      # ज then the nukta sign
+    assert one != two
+    assert hv.matches(d(f"{one}rur aana", NOW), two)
+    assert hv.matches(d(f"{two}rur aana", NOW), one)
+    assert not hv.matches(d("\u091crur aana", NOW), one)   # ज without the nukta is another letter
+
+
 def test_the_page_groups_by_day_and_hides_an_original_equal_to_the_text():
     items = [d("Aaj ka kaam.", NOW, original="umm aaj ka kaam"),
              d("Same.", NOW - timedelta(hours=1), original="Same."),

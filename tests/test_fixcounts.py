@@ -568,3 +568,24 @@ def test_opening_the_menu_does_not_change_whether_the_engine_counts(tmp_path):
     controller(cfg_at(tmp_path)).menu()                  # and one with history on
     run_engine(cfg_at(tmp_path, enabled=False))
     assert fixcounts.for_config(cfg_at(tmp_path)).this_week()["pasted"] == 1
+
+
+def test_history_turned_off_while_the_engine_runs_stops_counting_at_once(tmp_path):
+    """The Sayso window turns history off on the running session; counting follows it live."""
+    from test_app_engine import FakeSession
+
+    from sayso.app import engine as eng
+
+    def loop(chord, mode, session):
+        session.history.enabled = True
+        session.on_record(pasted())
+        session.history.enabled = False     # History Off in the window
+        session.on_record(pasted())
+        session.history.enabled = True      # and a number of days again
+        session.on_record(pasted())
+
+    engine = eng.Engine(AppState(), load_cfg=lambda: cfg_at(tmp_path),
+                        build_session=lambda c, on_record=None: FakeSession(c, on_record),
+                        run_hotkey_loop=loop, free_ram_gb=lambda: 8.0, run_async=run_now)
+    engine.start()
+    assert fixcounts.for_config(cfg_at(tmp_path)).this_week()["pasted"] == 2

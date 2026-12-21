@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from typing import Callable
+
 from ...config import CLEANUP_LIGHT, CLEANUP_OFF, CLEANUP_POLISHED, CLEANUP_STRENGTHS, Config
+from ..bar_model import SHOW_CHOICES, SHOW_TITLES
 from . import text as t
+
 
 # Actions. The window sends one of these with at most one value; `home.Home.act` checks both.
 A_COPY, A_PASTE, A_DELETE = "history.copy", "history.paste", "history.delete"
@@ -71,8 +75,9 @@ class SettingRow:
 
 @dataclass(frozen=True)
 class AppStyle:
-    app: str
+    app: str          # the app's name, or its bundle id when it is not on this Mac
     style: str
+    bundle: str = ""  # shown as the tooltip
 
 
 @dataclass(frozen=True)
@@ -102,36 +107,45 @@ class Sidebar:
 
 # ---- shared reads -------------------------------------------------------------------------------
 
-def strength_of(backend: str) -> str:
-    """What the clean-up does now, read from the tier that runs it."""
-    if backend == "none":
+def strength_of(cfg: Config) -> str:
+    """What the clean-up does now: off when refine.strength says so or no tier runs, else read
+    from the tier that runs it."""
+    backend = cfg.refine.backend
+    if cfg.refine.strength == CLEANUP_OFF or backend == "none":
         return CLEANUP_OFF
     if backend in ("smart", "ollama", "openai"):
         return CLEANUP_POLISHED
     return CLEANUP_LIGHT
 
 
-def privacy_line(cfg: Config) -> str:
+def on_custom_server(cfg: Config) -> bool:
+    return cfg.refine.backend in ("ollama", "openai")
+
+
+def privacy_line(saved: Config, running: Config | None = None) -> str:
+    """Every machine dictation can go to, now or after a restart: the running session's and the
+    saved settings'. Choosing On This Mac does not stop audio going to a server until the session
+    that sends it has stopped, so the line never gets ahead of what runs."""
     from ...doctor import remote_hosts
 
-    hosts = remote_hosts(cfg)
+    hosts = list(remote_hosts(saved))
+    for host in remote_hosts(running) if running is not None else ():
+        if host not in hosts:
+            hosts.append(host)
     if not hosts:
         return t.PRIVACY_LOCAL
-    return t.PRIVACY_SERVER.format(hosts=" and ".join(hosts))
+    template = t.PRIVACY_SERVER if len(hosts) == 1 else t.PRIVACY_SERVERS
+    return template.format(hosts=" and ".join(hosts))
 
 
 def script_supported(cfg: Config) -> bool:
-    """Whether this build can write how Hindi words are written (refine.hindi_script)."""
-    return hasattr(cfg.refine, "hindi_script")
+    """Whether Styles offers "Hindi words in" (refine.hindi_script). It follows the setup guide's
+    Hindi words step (guide.HINDI_SCRIPT_STEP): both stay hidden until the dictation output
+    follows the setting, so neither offers a choice that changes nothing, and the change that
+    turns the step on turns this row on with it."""
+    from .. import guide
 
-
-def bar_choices() -> tuple[tuple[str, ...], dict[str, str]] | None:
-    """The recording bar's settings, when this build has a recording bar."""
-    try:
-        from ..bar_model import SHOW_CHOICES, SHOW_TITLES
-    except ImportError:
-        return None
-    return tuple(SHOW_CHOICES), dict(SHOW_TITLES)
+    return bool(guide.HINDI_SCRIPT_STEP) and hasattr(cfg.refine, "hindi_script")
 
 
 def key_id(chord: str) -> str | None:
@@ -153,12 +167,17 @@ def retention_id(cfg: Config) -> str:
 
 # ---- pages --------------------------------------------------------------------------------------
 
-def styles_page(cfg: Config, *, smart_progress: str = "") -> StylesPage:
-    strength = strength_of(cfg.refine.backend)
+def styles_page(cfg: Config, *, smart_progress: str = "",
+                app_name: Callable[[str], str] = lambda bundle: bundle) -> StylesPage:
+    """`app_name` turns a bundle id into the app's name (the window asks macOS)."""
+    strength = strength_of(cfg)
     note = t.STRENGTH_NOTES[strength]
+    if strength == CLEANUP_POLISHED and on_custom_server(cfg):
+        note = t.STRENGTH_POLISHED_SERVER
     if smart_progress and strength != CLEANUP_POLISHED:
         note = t.STRENGTH_DOWNLOADING.format(progress=smart_progress)
-    apps = tuple(AppStyle(bundle, t.APP_STYLE_TITLES.get(mode, mode)) for bundle, mode in cfg.refine.apps)
+    apps = tuple(AppStyle(app_name(bundle), t.APP_STYLE_TITLES.get(mode, mode), bundle)
+                 for bundle, mode in cfg.refine.apps)
     if not apps:
         apps_note = t.BY_APP_NONE
     elif cfg.refine.backend in ("ollama", "openai"):
@@ -180,12 +199,24 @@ def _shortcut_desc(cfg: Config) -> str:
 
 
 def _restart_note(saved: Config, running: Config | None, fields) -> str:
-    """The restart note when a setting read only at start differs from what is running."""
+    """The restart note when a setting read only at start differs from what the running session
+    was started with (`Engine.cfg`; a clean-up change does not touch those parts)."""
     if running is None:
         return ""
     for section, key in fields:
         if getattr(getattr(saved, section), key) != getattr(getattr(running, section), key):
             return t.RESTART_NOTE
+    return ""
+
+
+def _speech_note(saved: Config, running: Config | None) -> str:
+    """The server address matters only while one side uses a server."""
+    if running is None:
+        return ""
+    if saved.stt.backend != running.stt.backend:
+        return t.RESTART_NOTE
+    if saved.stt.backend == "remote" and saved.stt.remote_url != running.stt.remote_url:
+        return t.RESTART_NOTE
     return ""
 
 
@@ -209,8 +240,8 @@ def settings_rows(cfg: Config, *, running: Config | None, login_status: str,
     rows.append(SettingRow(
         "shortcut", t.SHORTCUT, _shortcut_desc(cfg),
         note=_restart_note(cfg, running, (("hotkey", "chord"), ("hotkey", "mode"))),
-        popups=(Popup(A_KEY, t.SHORTCUT, tuple(keys), kid),
-                Popup(A_MODE, t.SHORTCUT, tuple(modes), cfg.hotkey.mode))))
+        popups=(Popup(A_KEY, t.SHORTCUT_KEY_LABEL, tuple(keys), kid),
+                Popup(A_MODE, t.SHORTCUT_MODE_LABEL, tuple(modes), cfg.hotkey.mode))))
 
     # Speech: on this Mac, or a server the person runs. Read when Sayso starts.
     on_server = cfg.stt.backend == "remote"
@@ -222,15 +253,18 @@ def settings_rows(cfg: Config, *, running: Config | None, login_status: str,
         desc = t.SPEECH_LOCAL_DESC
     rows.append(SettingRow(
         "speech", t.SPEECH, desc,
-        note=_restart_note(cfg, running, (("stt", "backend"), ("stt", "remote_url"))),
+        note=_speech_note(cfg, running),
         popups=(Popup(A_SPEECH, t.SPEECH, (
             Choice(SPEECH_LOCAL, t.SPEECH_LOCAL),
             Choice(SPEECH_SERVER, t.SPEECH_SERVER if on_server else t.SPEECH_SERVER_ASK)),
             SPEECH_SERVER if on_server else SPEECH_LOCAL),)))
 
-    # Smart clean-up: the one download.
+    # Smart clean-up: the one download. Not offered while a Custom Server does the clean-up:
+    # Download… there would change nothing.
     smart_desc = t.SMART_DESC.format(size=smart_size)
-    if smart_view is not None:
+    if on_custom_server(cfg) and smart_view is None:
+        rows.append(SettingRow("smart", t.SMART, smart_desc, value=t.SMART_SERVER))
+    elif smart_view is not None:
         progress = (t.SMART_VERIFYING if smart_view.state == "verifying"
                     else t.SMART_PROGRESS.format(percent=round(smart_view.fraction * 100)))
         rows.append(SettingRow("smart", t.SMART, smart_desc, value=progress,
@@ -241,19 +275,13 @@ def settings_rows(cfg: Config, *, running: Config | None, login_status: str,
         rows.append(SettingRow("smart", t.SMART, smart_desc,
                                buttons=(Button(A_SMART, t.SMART_DOWNLOAD),)))
 
-    # The recording bar (when this build has one) and the sound effects.
-    sounds = Switch(A_SOUNDS, t.SOUND_EFFECTS_SWITCH, cfg.audio.sound_effects)
-    bar = bar_choices()
-    bar_cfg = getattr(cfg, "recording_bar", None)
-    if bar is not None and bar_cfg is not None:
-        choices, titles = bar
-        rows.append(SettingRow("bar_sounds", t.BAR_AND_SOUNDS, t.BAR_AND_SOUNDS_DESC,
-                               popups=(Popup(A_BAR, t.BAR_AND_SOUNDS,
-                                             tuple(Choice(c, titles[c]) for c in choices),
-                                             bar_cfg.show),),
-                               switch=sounds))
-    else:
-        rows.append(SettingRow("bar_sounds", t.SOUNDS_ONLY, t.SOUNDS_ONLY_DESC, switch=sounds))
+    # The recording bar (recording_bar.show) and the sound effects (audio.sound_effects).
+    rows.append(SettingRow("bar_sounds", t.BAR_AND_SOUNDS, t.BAR_AND_SOUNDS_DESC,
+                           popups=(Popup(A_BAR, t.BAR_LABEL,
+                                         tuple(Choice(c, SHOW_TITLES[c]) for c in SHOW_CHOICES),
+                                         cfg.recording_bar.show),),
+                           switch=Switch(A_SOUNDS, t.SOUND_EFFECTS_SWITCH,
+                                         cfg.audio.sound_effects)))
 
     # Open at Login.
     note = {LOGIN_NEEDS_APPROVAL: t.LOGIN_NEEDS_APPROVAL,
@@ -262,14 +290,13 @@ def settings_rows(cfg: Config, *, running: Config | None, login_status: str,
                            switch=Switch(A_LOGIN, t.LOGIN, login_status == LOGIN_ON,
                                          enabled=login_status != LOGIN_UNAVAILABLE)))
 
-    # History: how long, or off. Off and on are read when Sayso starts; how long applies at once.
+    # History: how long, or off. Both apply at once to the running session.
     rid = retention_id(cfg)
     choices = [Choice(r, t.RETENTION_TITLES[r]) for r in RETENTION]
     if rid not in RETENTION:
         choices.insert(-1, Choice(rid, t.RETENTION_OTHER.format(days=rid), enabled=False))
     rows.append(SettingRow(
         "history", t.HISTORY_SETTING, _history_desc(cfg),
-        note=_restart_note(cfg, running, (("history", "enabled"),)),
         popups=(Popup(A_HISTORY, t.HISTORY_SETTING, tuple(choices), rid),)))
     return tuple(rows)
 
@@ -291,7 +318,7 @@ def _history_desc(cfg: Config) -> str:
 
 
 def sidebar(cfg: Config, *, status: str, history_count: int | None,
-            word_count: int | None) -> Sidebar:
+            word_count: int | None, running: Config | None = None) -> Sidebar:
     def count(n: int | None) -> str:
         return f"{n:,}" if n else ""
 
@@ -300,4 +327,4 @@ def sidebar(cfg: Config, *, status: str, history_count: int | None,
             Tab(t.TAB_DICTIONARY, t.TAB_TITLES[t.TAB_DICTIONARY], count(word_count)),
             Tab(t.TAB_STYLES, t.TAB_TITLES[t.TAB_STYLES], ""),
             Tab(t.TAB_SETTINGS, t.TAB_TITLES[t.TAB_SETTINGS], ""))
-    return Sidebar(status, tabs, privacy_line(cfg))
+    return Sidebar(status, tabs, privacy_line(cfg, running))

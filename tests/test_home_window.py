@@ -1,0 +1,188 @@
+"""The Sayso window drawn offscreen, never shown: at its smallest size no text is cut or pushed
+out of the window, and a History of hundreds of dictations updates fast. Needs AppKit and a
+window server (a logged-in Mac); skipped without them."""
+import json
+import time
+from datetime import timedelta
+
+import pytest
+
+AppKit = pytest.importorskip("AppKit")
+if AppKit.NSScreen.mainScreen() is None:
+    pytest.skip("no window server", allow_module_level=True)
+
+from test_home_actions import NOW, make, paths, write_history  # noqa: E402,F401  (fixture)
+
+from sayso.app.home import model as m, text as t  # noqa: E402
+from sayso.app.home import window as w  # noqa: E402
+
+LONG = ("Kavya Labs ka quarterly review Friday ko hai, Meera Iyer slides bhejegi aur hum budget, "
+        "hiring plan, Koramangala office ka lease aur naya onboarding flow sab ek saath dekhenge.")
+
+
+def build(home, app, width=w.MIN_WIDTH):
+    window = w.HomeWindow(app, home, autosave=False)
+    window.window.setContentSize_((width, w.MIN_HEIGHT))
+    return window
+
+
+def settle(window):
+    view = window.window.contentView()
+    for _ in range(4):
+        view.layoutSubtreeIfNeeded()
+
+
+def labels(view):
+    out = []
+    for sub in view.subviews():
+        if sub.isHiddenOrHasHiddenAncestor():
+            continue
+        if isinstance(sub, AppKit.NSTextField) and not sub.isEditable() and sub.stringValue():
+            out.append(sub)
+        out.extend(labels(sub))
+    return out
+
+
+def cut_labels(window):
+    """Every label whose text needs more height than it got, or that runs out of the window."""
+    root = window.window.contentView()
+    width = root.bounds().size.width
+    bad = []
+    for label in labels(root):
+        frame = label.frame()
+        in_window = label.convertRect_toView_(label.bounds(), root)
+        if in_window.origin.x + in_window.size.width > width + 0.5:
+            bad.append(("out of the window", str(label.stringValue())[:40]))
+        if label.cell().wraps():
+            need = label.cell().cellSizeForBounds_(
+                AppKit.NSMakeRect(0, 0, frame.size.width, 1.0e7)).height
+            if frame.size.height + 1 < need:
+                bad.append(("cut", str(label.stringValue())[:40], frame.size.height, need))
+        elif label.lineBreakMode() != 4:   # a one-line label must end in "…" when it is cut
+            if label.intrinsicContentSize().width > frame.size.width + 1:
+                bad.append(("cut without …", str(label.stringValue())[:40]))
+    return bad
+
+
+def long_everything(paths):
+    from sayso import config
+    from sayso.config import Config
+    import dataclasses
+
+    write_history(paths["history"], LONG, "Chhota sa note.", raw=LONG.lower() + " umm")
+    paths["vocab"].write_text(
+        "# sayso: added by you 2026-12-20\n"
+        "@Kavya Labs Koramangala Indiranagar Whitefield Research Studio = kavya labs, kavya lab\n"
+        "Meera Iyer\n", encoding="utf-8")
+    cfg = Config()
+    return dataclasses.replace(cfg, refine=dataclasses.replace(
+        cfg.refine, apps=(("com.kavyalabs.a-very-long-bundle-identifier-for-a-notes-app", "formal"),)),
+        stt=dataclasses.replace(cfg.stt, backend="remote",
+                                remote_url="https://speech.kavyalabs.example")), config
+
+
+@pytest.mark.parametrize("tab", t.TABS)
+def test_nothing_is_cut_at_the_smallest_size(paths, tab):
+    cfg, _ = long_everything(paths)
+    home, app, _, _ = make(paths, cfg=cfg)
+    home.refresh()
+    home.open_ids.add(home._dictations[0].id)
+    window = build(home, app)
+    window.show_tab(tab)
+    settle(window)
+    assert window.window.contentView().bounds().size.width == w.MIN_WIDTH   # it did not grow
+    assert cut_labels(window) == []
+
+
+def test_a_long_word_ends_in_an_ellipsis_with_the_whole_word_in_its_tooltip(paths):
+    cfg, _ = long_everything(paths)
+    home, app, _, _ = make(paths, cfg=cfg)
+    home.refresh()
+    window = build(home, app)
+    window.show_tab(t.TAB_DICTIONARY)
+    settle(window)
+    word = "Kavya Labs Koramangala Indiranagar Whitefield Research Studio"
+    (label,) = [x for x in labels(window.window.contentView()) if x.stringValue() == word]
+    assert label.lineBreakMode() == 4 and label.toolTip() == word
+    assert label.frame().size.width >= w.WORD_MIN_WIDTH - 1
+
+
+def test_a_widget_shows_the_applied_value_after_a_refused_change(paths):
+    home, app, _, _ = make(paths)
+    window = build(home, app)
+    window.show_tab(t.TAB_SETTINGS)
+    settle(window)
+    app.login.status = lambda: "unavailable"   # a switch that cannot change
+    window._set(m.A_LOGIN, True)
+    assert window._drawn is not None   # redrawn from what applies, not left where it was dragged
+
+
+def history_lines(path, count):
+    with open(path, "w", encoding="utf-8") as f:
+        for i in range(count):
+            rec = {"ts": (NOW - timedelta(minutes=7 * i)).isoformat(), "status": "ok",
+                   "refined": f"Dictation {i}: {LONG}", "raw": f"umm dictation {i} {LONG}",
+                   "audio_s": 6.0}
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def timed(window, fn):
+    start = time.perf_counter()
+    fn()
+    settle(window)
+    return time.perf_counter() - start
+
+
+def test_history_updates_in_well_under_100_ms_with_hundreds_of_rows(paths):
+    history_lines(paths["history"], 250)
+    home, app, _, _ = make(paths)
+    home.refresh()
+    window = build(home, app, width=1040)
+    window.show_tab(t.TAB_HISTORY)
+    settle(window)
+    ids = [d.id for d in home._dictations]
+    assert len(window.history_list.items) > 200
+
+    def new_dictation():
+        with open(paths["history"], "a", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": NOW.isoformat(), "status": "ok", "refined": "Naya.",
+                                "raw": "naya", "audio_s": 1.0}) + "\n")
+        home.refresh()
+
+    steps = {
+        "copy": lambda: home.act(m.A_COPY, ids[3]),
+        "show original": lambda: home.act(m.A_ORIGINAL, ids[3]),
+        "hide original": lambda: home.act(m.A_ORIGINAL, ids[3]),
+        "delete": lambda: home.act(m.A_DELETE, ids[5]),
+        "search": lambda: home.act(m.A_SEARCH, "Dictation 12"),
+        "clear search": lambda: home.act(m.A_SEARCH, ""),
+        "new dictation": new_dictation,
+        "resize": lambda: window.window.setContentSize_((w.MIN_WIDTH, w.MIN_HEIGHT)),
+    }
+    slow = {name: round(took * 1000) for name, fn in steps.items()
+            if (took := timed(window, fn)) >= 0.1}
+    assert slow == {}
+    assert len(home._dictations) == 250   # one deleted, one new
+
+
+def test_closing_the_window_empties_the_list(paths):
+    history_lines(paths["history"], 5)
+    home, app, _, _ = make(paths)
+    home.refresh()
+    window = build(home, app)
+    window.show_tab(t.TAB_HISTORY)
+    assert window.history_list.items
+    window.closed()
+    assert window.history_list.items == [] and home._dictations is None
+
+
+def test_a_broken_settings_file_shows_the_notice_and_the_folder_button_only(paths):
+    from sayso.app import errors
+
+    home, app, _, _ = make(paths)
+    app.state.fail(errors.ConfigError("hotkey.mode is 'x'"))
+    window = build(home, app)
+    window.show_tab(t.TAB_SETTINGS)
+    settle(window)
+    shown = [str(x.stringValue()) for x in labels(window.window.contentView())]
+    assert t.CONFIG_BROKEN in shown and t.SHORTCUT not in shown
