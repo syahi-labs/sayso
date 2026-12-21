@@ -5,10 +5,12 @@ import sys
 from sayso.config import Config, load_config
 
 
-def test_factories_import_without_cli_or_hotkey():
-    for name in list(sys.modules):
-        if name in ("sayso.cli", "sayso.hotkey"):
-            del sys.modules[name]
+def test_factories_import_without_cli_or_hotkey(monkeypatch):
+    # Through monkeypatch, so both modules are back in sys.modules after the test. A plain del
+    # let a later test import a second sayso.cli, one the conftest's force-exit stub does not
+    # cover, and its real os._exit then ended the whole run with code 0 partway through.
+    for name in ("sayso.cli", "sayso.hotkey"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
     import sayso.factories  # noqa: F401
     assert "sayso.cli" not in sys.modules
     assert "sayso.hotkey" not in sys.modules
