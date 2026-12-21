@@ -70,6 +70,8 @@ HIDE_FOR_AN_HOUR = "Hide for 1 Hour"
 HOVER_META = "Click for hands-free mode"
 # Spoken by VoiceOver for states that show no words of their own.
 SPOKEN_HANDS_FREE = "Hands-free mode"
+# VoiceOver action names are verbs, as every button title is.
+ACTION_START_HANDS_FREE_TITLE = "Start Hands-free Mode"
 SPOKEN_RESTING = "Recording bar"
 
 # What a button does.
@@ -328,9 +330,10 @@ class BarModel:
         return SLOW_TICK_S
 
 
-# States a VoiceOver user is told about as they happen, without moving to the bar.
-ANNOUNCED = (LISTENING, HANDS_FREE, TRANSCRIBING, PASTED, NO_SPEECH, NOTHING_PASTED, COPIED,
-             ATTENTION)
+# States a VoiceOver user is told about as they happen, without moving to the bar. Only once the
+# microphone has closed: spoken while it listens, VoiceOver would be recorded (on the built-in
+# speakers) and could end up in the pasted text. The start cue marks the start.
+ANNOUNCED = (TRANSCRIBING, PASTED, NO_SPEECH, NOTHING_PASTED, COPIED, ATTENTION)
 
 
 def announcement(previous: BarView, view: BarView) -> str:
@@ -377,7 +380,7 @@ def accessible_actions(view: BarView) -> list[tuple[str, str]]:
     """The bar's buttons as VoiceOver actions: (name, what `click` returns), in screen order."""
     actions = []
     if view.state == RESTING:
-        actions.append((SPOKEN_HANDS_FREE, CLICK_START))
+        actions.append((ACTION_START_HANDS_FREE_TITLE, CLICK_START))
     if view.cancel or view.state in (LISTENING, HANDS_FREE):
         # The cancel button shows on hover; for VoiceOver it is always there while recording.
         actions.append((ACTION_CANCEL_TITLE, CLICK_CANCEL))

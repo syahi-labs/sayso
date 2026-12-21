@@ -89,6 +89,20 @@ class Snapshot:
         return LINE_STOPPED
 
 
+@dataclass(frozen=True)
+class Outcome:
+    """One dictation's result, as the recording bar shows it. `seq` goes up by one per record, so
+    the same text dictated twice is still two outcomes."""
+    seq: int = 0
+    status: str = ""        # ok, empty, low_confidence, cancelled, error
+    injected: bool = False  # Cmd+V went out
+    code: str = ""          # a status code (copied_no_field), or ""
+    words: int = 0          # how many words were pasted; the text itself is not kept here
+
+
+NO_OUTCOME = Outcome()
+
+
 class AppState:
     def __init__(self, hotkey_words: str = "",
                  clock: Callable[[], float] = time.monotonic) -> None:
@@ -100,6 +114,7 @@ class AppState:
         self._last_problem = ""
         self._no_speech = False
         self._last_text = ""
+        self._outcome = NO_OUTCOME
         self._notice = ""
         self._clock = clock
         self._transient = ""
@@ -210,25 +225,11 @@ class AppState:
         words = len(text.split()) if status == "ok" and isinstance(text, str) else 0
         code = rec.get("code")
         with self._lock:
-            seq = getattr(self, "_outcome", NO_OUTCOME).seq + 1
+            seq = self._outcome.seq + 1
             self._outcome = Outcome(seq, str(status or ""), rec.get("injected") is True,
                                     code if isinstance(code, str) else "", words)
 
-    def outcome(self) -> "Outcome":
+    def outcome(self) -> Outcome:
         """What came of the last dictation, with a number that goes up once per dictation."""
         with self._lock:
-            return getattr(self, "_outcome", NO_OUTCOME)
-
-
-@dataclass(frozen=True)
-class Outcome:
-    """One dictation's result, as the recording bar shows it. `seq` goes up by one per record, so
-    the same text dictated twice is still two outcomes."""
-    seq: int = 0
-    status: str = ""        # ok, empty, low_confidence, cancelled, error
-    injected: bool = False  # Cmd+V went out
-    code: str = ""          # a status code (copied_no_field), or ""
-    words: int = 0          # how many words were pasted; the text itself is not kept here
-
-
-NO_OUTCOME = Outcome()
+            return self._outcome

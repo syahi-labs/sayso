@@ -11,8 +11,8 @@ Rules it keeps, the same as `ui.py`:
   (`hotkey.HotkeyRemote`), so nothing here waits for the microphone.
 * It sits just below the Dock's window level, so a Dock that slides in over it (an auto-hidden
   Dock) stays on top and keeps its clicks.
-* VoiceOver hears each change of state (Listening…, Transcribing…, Pasted, a problem) without
-  moving to the bar, and the bar's buttons are its actions.
+* VoiceOver hears each change of state once the microphone has closed (Transcribing…, Pasted,
+  a problem) without moving to the bar, and the bar's buttons are its actions.
 * The panel never takes the keyboard focus and never activates Sayso: the text you are typing
   into keeps it. It joins every Space, stays out of full-screen apps, and can be left out of
   screen sharing.

@@ -797,8 +797,14 @@ class AutoBinding:
                 return  # the chord got there first, or a dictation is still being written
             if self.machine.state != IDLE:
                 return
-            self._drive(self.machine.press, t, None, abort)
-            self._drive(self.machine.release, t)  # inside the threshold: a tap, so LOCKED
+            # Hands-free from the click: the start below can wait seconds for a waking
+            # microphone, and the machine only reaches LOCKED with the release after it.
+            self._bar_starting = True
+            try:
+                self._drive(self.machine.press, t, None, abort)
+                self._drive(self.machine.release, t)  # inside the threshold: a tap, so LOCKED
+            finally:
+                self._bar_starting = False
 
         self.dispatcher.submit(job)
 
@@ -818,11 +824,15 @@ class AutoBinding:
         self._cancels.request()
         self.dispatcher.submit(self._cancel)
 
+    # True while a click's start is still under way (see bar_start). Dispatcher thread writes it.
+    _bar_starting = False
+
     def bar_hands_free(self) -> bool:
-        """Whether the recording is in hands-free mode (a tap locked it). A plain read."""
+        """Whether the recording is in hands-free mode (a tap locked it, or a click is starting
+        it). Plain reads."""
         from .activation import LOCKED
 
-        return self.machine.state == LOCKED
+        return self._bar_starting or self.machine.state == LOCKED
 
 
 class HotkeyRemote:
@@ -876,12 +886,15 @@ class HotkeyRemote:
             if getattr(self.session, "state", None) in (RECORDING, PROCESSING):
                 return
             self._count_start()
+            # Hands-free from the click, not from the first block: the start below can wait
+            # seconds for a waking microphone, with the session already RECORDING.
+            self._bar_start = self._starts
             if abort is None:
                 self.session.start_recording()
             else:
                 self.session.start_recording(abort_if=abort)
-            if getattr(self.session, "state", None) == RECORDING:
-                self._bar_start = self._starts
+            if getattr(self.session, "state", None) != RECORDING:
+                self._bar_start = -1
 
         self.dispatcher.submit(job)
 

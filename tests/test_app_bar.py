@@ -198,11 +198,14 @@ def test_pasted_comes_from_this_dictations_record_never_from_an_earlier_text():
     assert dictate(m, outcome=out(words=5), start=40).state == bm.PASTED
 
 
-def test_voiceover_hears_each_change_of_state_once():
+def test_voiceover_hears_each_change_of_state_once_and_never_while_the_mic_is_open():
     m = bm.BarModel()
     rest = m.update(inp(), 0)
     listening = m.update(inp(R), 1)
-    assert bm.announcement(rest, listening) == "Listening…"
+    # Spoken now, VoiceOver would go into the recording and could be pasted.
+    assert bm.announcement(rest, listening) == ""
+    hands_free = m.update(inp(R, hands_free=True), 1.5)
+    assert bm.announcement(listening, hands_free) == ""
     assert bm.announcement(listening, m.update(inp(R), 2)) == ""   # the timer ticking: quiet
     transcribing = m.update(inp(P), 3)
     assert bm.announcement(listening, transcribing) == "Transcribing…"
@@ -218,7 +221,8 @@ def test_voiceover_hears_each_change_of_state_once():
 
 def test_the_buttons_are_voiceover_actions():
     views = {v.state: v for v in bm.sample_views()}
-    assert bm.accessible_actions(views[bm.RESTING]) == [("Hands-free mode", bm.CLICK_START)]
+    # Action names are verbs, as button titles are.
+    assert bm.accessible_actions(views[bm.RESTING]) == [("Start Hands-free Mode", bm.CLICK_START)]
     assert bm.accessible_actions(views[bm.HANDS_FREE]) == [("Cancel", bm.CLICK_CANCEL),
                                                            ("Done", bm.CLICK_FINISH)]
     # The cancel button only shows on hover; VoiceOver has it whenever something is recording.
@@ -951,26 +955,39 @@ def test_a_bar_start_carries_an_esc_check_taken_at_the_click(mode):
 
 class SlowFirstBlock(SessionSpy):
     """A session whose microphone takes its time to deliver the first block (a Bluetooth
-    headset waking up): start_recording waits up to 3 s, unless its Esc check says stop. Where
-    the real Session would play the start cue and record, this one notes it."""
+    headset waking up), shaped like the real one: the session is RECORDING from the start of
+    the call, start_recording waits up to 3 s unless its Esc check says stop, and only then
+    plays the start cue. A give-up leaves the outcome to the queued cancel, which writes the
+    same "cancelled" record as Esc."""
 
     def __init__(self):
         super().__init__()
         self.gave_up_after = None
+        self.records = []
 
     def start_recording(self, quiet_if=None, defer_cue=False, abort_if=None, **kw):
+        self.state = "RECORDING"   # claimed before the slow part, as the real session does
         t0 = time.monotonic()
         while time.monotonic() - t0 < 3.0:
             if abort_if is not None and abort_if():
                 self.gave_up_after = time.monotonic() - t0
-                return              # still IDLE: no cue, no recording, no error record
+                return              # no cue: the queued cancel owns the outcome
             time.sleep(0.005)
-        self.calls.append("start")
-        self.state = "RECORDING"
+        self.calls.append("cue")
 
     def cancel(self):
         if self.state == "RECORDING":   # the real cancel is a no-op unless recording
             super().cancel()
+            self.records.append({"status": "cancelled"})
+
+
+def slow_remote(mode, session, dispatcher):
+    if mode == "auto":
+        binding = hotkey.auto_binding("<ctrl>+<space>", session, dispatcher, Config(),
+                                      clock=lambda: 100.0, listener_factory=Listener,
+                                      tick_seconds=None)
+        return hotkey.HotkeyRemote("auto", session, dispatcher, binding), binding
+    return hotkey.HotkeyRemote(mode, session, dispatcher, cancels=hotkey.CancelWatch()), None
 
 
 def wait_for(cond, timeout=2.0):
@@ -991,26 +1008,60 @@ def test_the_cancel_button_ends_a_slow_first_block_at_once_in_every_mode(mode):
 
     session = SlowFirstBlock()
     dispatcher = SessionDispatcher(session)
-    binding = None
+    remote, binding = slow_remote(mode, session, dispatcher)
     try:
-        if mode == "auto":
-            binding = hotkey.auto_binding("<ctrl>+<space>", session, dispatcher, Config(),
-                                          clock=lambda: 100.0, listener_factory=Listener,
-                                          tick_seconds=None)
-            remote = hotkey.HotkeyRemote("auto", session, dispatcher, binding)
-        else:
-            remote = hotkey.HotkeyRemote(mode, session, dispatcher,
-                                         cancels=hotkey.CancelWatch())
         remote.start_hands_free()
         time.sleep(0.05)              # the worker is now waiting for the first block
         clicked = time.monotonic()
         remote.cancel()
         assert wait_for(lambda: session.gave_up_after is not None, timeout=1.0)
         assert time.monotonic() - clicked < 1.0
-        assert "start" not in session.calls and session.state == "IDLE"
+        # No start cue; the same "cancelled" record an Esc writes; back to IDLE.
+        assert wait_for(lambda: session.records == [{"status": "cancelled"}])
+        assert "cue" not in session.calls and session.state == "IDLE"
         if binding is not None:
             assert wait_for(lambda: binding.machine.state == "IDLE")
     finally:
+        if binding is not None:
+            binding.close()
+        dispatcher.close()
+
+
+@pytest.mark.parametrize("mode", ["auto", "toggle", "hold"])
+def test_a_bar_started_recording_is_hands_free_from_the_click_not_the_first_block(mode):
+    """While a waking microphone takes up to 3 s, the bar already shows Done and the cancel
+    button: that wait is when the cancel button matters most."""
+    from sayso.dispatch import SessionDispatcher
+
+    session = SlowFirstBlock()
+    dispatcher = SessionDispatcher(session)
+    remote, binding = slow_remote(mode, session, dispatcher)
+    session.hotkey_remote = remote
+
+    class Engine:
+        def __init__(self):
+            self.session = session
+
+        def session_state(self):
+            return session.state
+
+    state = AppState("Fn")
+    state.ready()
+    c = FakeController(Engine(), state)
+    m = bm.BarModel()
+    try:
+        m.update(bm.read_input(c), 0)
+        remote.start_hands_free()
+        assert wait_for(lambda: session.state == "RECORDING")
+        time.sleep(0.05)              # inside the wait for the first block
+        assert session.gave_up_after is None and "cue" not in session.calls
+        got = bm.read_input(c)
+        assert got.session == R and got.hands_free
+        v = m.update(got, 1)
+        assert v.state == bm.HANDS_FREE and v.cancel and v.action == "Done"
+    finally:
+        remote.cancel()
+        assert wait_for(lambda: session.state == "IDLE")
         if binding is not None:
             binding.close()
         dispatcher.close()
