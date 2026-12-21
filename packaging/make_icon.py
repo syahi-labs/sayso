@@ -7,10 +7,10 @@ an ink-blue tile. Nothing is traced or copied from third-party artwork or from A
     uv run python packaging/make_icon.py                     # rewrite Sayso.icns and the README PNG
     uv run python packaging/make_icon.py --iconset /tmp/x    # also keep every size as a PNG
 
-The source art is a 100 x 100 drawing, written out below as numbers and one path. It is placed on Apple's macOS icon grid: on a 1024 px canvas the tile is the
-824 px rounded square at a 100 px margin, corner radius 185.4 px, with a soft drop shadow under it.
-The art's own tile (x 6 to 94, radius 20) maps onto that square, so every other shape keeps its
-place on the tile.
+The source art is a 100 x 100 drawing, written out below as numbers and one path. It is placed
+on Apple's macOS icon grid: on a 1024 px canvas the tile is the 824 px rounded square at a
+100 px margin, corner radius 185.4 px, with a soft drop shadow under it. The art's own tile
+(x 6 to 94, radius 20) maps onto that square, so every other shape keeps its place on the tile.
 
 At 32 px and below a pixel is a third of a stroke or more, so the full art turns to mud. Those
 sizes keep the vector tile and bubble but drop the bubble's shadow copy and the tile's drop

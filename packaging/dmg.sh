@@ -14,9 +14,11 @@ make_dmg() (  # a subshell, so its EXIT trap and variables stay its own
   set -euo pipefail
   app="$1"
   out="$2"
-  stage="$(mktemp -d "${TMPDIR:-/tmp}/sayso-dmg-stage.XXXXXX")"
-  scratch="$(mktemp -d "${TMPDIR:-/tmp}/sayso-dmg-scratch.XXXXXX")"
-  mnt="$scratch/mnt"
+  # Empty until made, and the trap set before the first mktemp, so a failure at any point
+  # (even creating the second folder) still removes what exists. rm -rf "" does nothing.
+  stage=""
+  scratch=""
+  mnt=""
   mounted=""
 
   detach() {
@@ -37,6 +39,9 @@ make_dmg() (  # a subshell, so its EXIT trap and variables stay its own
   }
   trap cleanup EXIT
 
+  stage="$(mktemp -d "${TMPDIR:-/tmp}/sayso-dmg-stage.XXXXXX")"
+  scratch="$(mktemp -d "${TMPDIR:-/tmp}/sayso-dmg-scratch.XXXXXX")"
+  mnt="$scratch/mnt"
   cp -R "$app" "$stage/Sayso.app"
   ln -s /Applications "$stage/Applications"
   cp "$DMG_ICON" "$stage/.VolumeIcon.icns"

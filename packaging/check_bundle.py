@@ -196,8 +196,9 @@ def icon_problems(app: Path, repo: Path = REPO) -> list[str]:
     plist = app / "Contents" / "Info.plist"
     try:
         info = plistlib.loads(plist.read_bytes())
-    except (OSError, ValueError, xml.parsers.expat.ExpatError) as exc:
-        # plistlib.InvalidFileException is a ValueError; truncated XML raises ExpatError
+    except (OSError, ValueError, AttributeError, xml.parsers.expat.ExpatError) as exc:
+        # plistlib.InvalidFileException is a ValueError; truncated XML raises ExpatError, and a
+        # malformed <date> makes plistlib itself raise AttributeError
         found.append(f"cannot read Contents/Info.plist: {exc}")
         return found
     if not isinstance(info, dict):

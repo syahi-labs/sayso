@@ -746,6 +746,26 @@ def test_a_failed_dmg_step_leaves_nothing_behind(tmp_path):
     assert not _mounted(temp)
 
 
+@pytest.mark.slow
+@dmg_test
+def test_a_failed_second_dmg_temp_folder_leaves_nothing_behind(tmp_path):
+    """The trap is set before the first mktemp, so the first folder goes even if the second fails."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    count = tmp_path / "mktemp-calls"
+    (bin_dir / "mktemp").write_text(
+        "#!/bin/sh\n"
+        f'echo x >> "{count}"\n'
+        f'if [ "$(wc -l < "{count}")" -ge 2 ]; then echo "mktemp: refused" >&2; exit 1; fi\n'
+        'exec /usr/bin/mktemp "$@"\n')
+    (bin_dir / "mktemp").chmod(0o755)
+    done, out, temp = _run_make_dmg(tmp_path, bin_dir)
+    assert done.returncode != 0 and "mktemp: refused" in done.stderr
+    assert count.read_text().count("x") == 2  # the first folder was made, the second refused
+    assert not out.exists()
+    assert list(temp.iterdir()) == []
+
+
 def test_a_bundle_without_the_icon_fails(check, tmp_path):
     app = _make_app(tmp_path)
     (app / "Contents" / "Resources" / "Sayso.icns").unlink()
@@ -766,6 +786,8 @@ def test_a_changed_icon_fails(check, tmp_path):
      "cannot read Contents/Info.plist"),
     (b"not a plist at all", "cannot read Contents/Info.plist"),
     (["Sayso.icns"], "Contents/Info.plist is a list, not a dictionary"),
+    ((b'<?xml version="1.0"?><plist version="1.0"><dict><key>Built</key><date>yesterday</date>'
+      b"</dict></plist>"), "cannot read Contents/Info.plist"),
 ])
 def test_an_info_plist_that_does_not_name_the_icon_fails(check, tmp_path, plist, message):
     app = _make_app(tmp_path)
@@ -860,10 +882,14 @@ def test_the_small_sizes_stay_inside_the_bubble(icon, size):
 # pixel blocks and no block may differ by BLOCK_LIMIT levels or more. Measured on this design with
 # a 4x supersampled drawing shrunk back as the stand-in for another rasteriser: its worst block is
 # 9.0 levels (at 128 px; 4.4 at 1024). Moving the cursor or lengthening a bar by one art unit
-# gives 242.9 and 179.3 at 1024, and widening the header line from 3.2 to 3.6 units 53.5, so a
-# changed design fails at 1024 even where a smaller slot is too coarse to show it. The hand-laid
-# 16 and 32 px line, bars and cursor are drawn without anti-aliasing, so those pixels are checked
-# exactly, against the script's own SMALL table, and masked out of the block comparison.
+# gives 242.9 and 179.3 at 1024, and widening the header line from 3.2 to 3.6 units 53.5. Every
+# shape is drawn by the same code at every size, so a moved, resized or reshaped part fails at
+# 1024 even where a smaller slot is too coarse to show it. The hand-laid 16 and 32 px line, bars
+# and cursor are drawn without anti-aliasing, so those pixels are checked exactly, against the
+# script's own SMALL table, and masked out of the block comparison. What this does not catch: a
+# colour change of under about 16 levels (a lighter bubble shadow, a slightly different gradient
+# stop), and leaving out or putting back the two shadows at 16 and 32 px, which is too faint for
+# the blocks. So regenerate the icon after any edit to make_icon.py, whatever the test says.
 BLOCK = 8
 BLOCK_LIMIT = 16.0
 REGENERATE = ("run `uv run python packaging/make_icon.py` and commit packaging/Sayso.icns and "
@@ -928,36 +954,95 @@ def _icon_problems(icon, committed, drawn, size: int) -> list[str]:
     return found
 
 
-def _committed_images(icon):
+# Each icns slot, by its chunk type: the iconset slot it comes from, as (points, scale).
+ICNS_SLOT_KEYS = {"ic04": (16, 1), "ic11": (16, 2), "ic05": (32, 1), "ic12": (32, 2),
+                  "ic07": (128, 1), "ic13": (128, 2), "ic08": (256, 1), "ic14": (256, 2),
+                  "ic09": (512, 1), "ic10": (512, 2)}
+
+
+def _slot_file(icon, kind: str) -> str:
+    """The iconset file name of a slot (built by the script: a literal retina name would trip
+    check_private.py's email pattern)."""
+    return icon._slot(*ICNS_SLOT_KEYS[kind])[0]
+
+
+def _icns_bytes(chunks: dict[str, bytes]) -> bytes:
+    body = b"".join(kind.encode("ascii") + struct.pack(">I", 8 + len(data)) + data
+                    for kind, data in chunks.items())
+    return b"icns" + struct.pack(">I", 8 + len(body)) + body
+
+
+def _committed_slots(icon, data: bytes | None = None) -> dict[str, object]:
+    """Every slot of the icns, by chunk type, as RGBA. Each chunk is read on its own, the way
+    macOS reads an icns (ImageIO), so the two slots of a size (16@2x and 32, 128@2x and 256,
+    256@2x and 512) are both compared, not one hiding the other."""
     quartz = pytest.importorskip("Quartz")
-    source = quartz.CGImageSourceCreateWithData(ICNS.read_bytes(), None)
-    images = [quartz.CGImageSourceCreateImageAtIndex(source, i, None)
-              for i in range(quartz.CGImageSourceGetCount(source))]
-    return {quartz.CGImageGetWidth(image): _rgba(icon, image) for image in images}, images
+    chunks = _icns_chunks(ICNS.read_bytes() if data is None else data)
+    slots = {}
+    for kind, size in ICNS_SLOTS.items():
+        source = quartz.CGImageSourceCreateWithData(_icns_bytes({kind: chunks[kind]}), None)
+        assert quartz.CGImageSourceGetCount(source) == 1, kind
+        image = quartz.CGImageSourceCreateImageAtIndex(source, 0, None)
+        assert quartz.CGImageGetWidth(image) == quartz.CGImageGetHeight(image) == size
+        slots[kind] = _rgba(icon, image)
+    return slots
+
+
+def _slot_problems(icon, slots) -> list[str]:
+    found = []
+    for kind, image in slots.items():
+        size = ICNS_SLOTS[kind]
+        found += [f"{_slot_file(icon, kind)} ({kind}): {p}"
+                  for p in _icon_problems(icon, image, _drawn(icon, size), size)]
+    return found
+
+
+def _committed_at(icon, size: int):
+    return next(image for kind, image in _committed_slots(icon).items() if ICNS_SLOTS[kind] == size)
 
 
 mac_only = pytest.mark.skipif(sys.platform != "darwin", reason="drawing needs CoreGraphics")
 
 
+def test_the_slot_table_is_the_iconset(icon):
+    assert sorted((_slot_file(icon, k), n) for k, n in ICNS_SLOTS.items()) == sorted(icon.ICONSET)
+
+
 @mac_only
 def test_the_committed_icon_is_what_the_script_draws(icon):
-    """A change to make_icon.py must come with a regenerated Sayso.icns (and README PNG). Every
-    image in the icns, read the way macOS reads it, is compared with a fresh drawing."""
+    """A change to make_icon.py must come with a regenerated Sayso.icns (and README PNG). All ten
+    slots of the icns, each read the way macOS reads it, are compared with a fresh drawing."""
+    slots = _committed_slots(icon)
+    assert len(slots) == 10
+    problems = _slot_problems(icon, slots)
+    assert not problems, f"{problems}: the icon no longer matches make_icon.py; {REGENERATE}"
+
+
+@mac_only
+@pytest.mark.parametrize("kind", sorted(ICNS_SLOTS))
+def test_a_wrong_image_in_any_one_slot_fails(icon, tmp_path, kind):
+    """One slot swapped for a wrong image (the right drawing, mirrored) is found, whichever slot."""
     quartz = pytest.importorskip("Quartz")
-    committed, images = _committed_images(icon)
-    assert sorted(quartz.CGImageGetWidth(i) for i in images) == sorted(n for _, n in icon.ICONSET)
-    assert all(quartz.CGImageGetHeight(i) == quartz.CGImageGetWidth(i) for i in images)
-    for size, image in committed.items():
-        problems = _icon_problems(icon, image, _drawn(icon, size), size)
-        assert not problems, f"{problems}: the icon no longer matches make_icon.py; {REGENERATE}"
+    size = ICNS_SLOTS[kind]
+    space = quartz.CGColorSpaceCreateWithName(quartz.kCGColorSpaceSRGB)
+    ctx = quartz.CGBitmapContextCreate(None, size, size, 8, 0, space,
+                                       quartz.kCGImageAlphaPremultipliedLast)
+    quartz.CGContextTranslateCTM(ctx, size, 0)
+    quartz.CGContextScaleCTM(ctx, -1, 1)
+    quartz.CGContextDrawImage(ctx, quartz.CGRectMake(0, 0, size, size), icon.render(size))
+    icon.write_png(quartz.CGBitmapContextCreateImage(ctx), tmp_path / "other.png")
+    chunks = _icns_chunks(ICNS.read_bytes())
+    chunks[kind] = (tmp_path / "other.png").read_bytes()
+    problems = _slot_problems(icon, _committed_slots(icon, _icns_bytes(chunks)))
+    assert problems and all(p.startswith(f"{_slot_file(icon, kind)} ({kind}):") for p in problems)
 
 
 @mac_only
 @pytest.mark.parametrize("size", [16, 32, 64, 128, 256, 512, 1024])
 def test_other_anti_aliasing_still_matches(icon, size):
     """The stand-in for another macOS version: the same design drawn 4x finer and shrunk back."""
-    committed, _ = _committed_images(icon)
-    assert _icon_problems(icon, committed[size], _drawn(icon, size, supersample=4), size) == []
+    assert _icon_problems(icon, _committed_at(icon, size), _drawn(icon, size, supersample=4),
+                          size) == []
 
 
 def _grow(rects, index, pixels=1):
@@ -995,9 +1080,9 @@ def test_a_changed_design_does_not_match(icon, monkeypatch, change, size):
         "32 px cursor one pixel longer": lambda: monkeypatch.setitem(
             icon.SMALL, 32, _grow(icon.SMALL[32], 5)),
     }
-    committed, _ = _committed_images(icon)
+    committed = _committed_at(icon, size)
     edits[change]()
-    assert _icon_problems(icon, committed[size], _drawn(icon, size), size), change
+    assert _icon_problems(icon, committed, _drawn(icon, size), size), change
 
 
 # ---- onnxruntime telemetry ------------------------------------------------------------------------
