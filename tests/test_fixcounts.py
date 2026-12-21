@@ -631,3 +631,23 @@ def test_a_busy_reset_runs_off_the_main_thread_and_says_what_happened(tmp_path, 
     queued.pop()()
     assert counts.load() == fixcounts.empty()
     assert [e for e in shell.events if e[0] == "alert"] == alerts
+
+
+def test_a_disk_error_on_reset_is_not_called_a_busy_lock(tmp_path):
+    from test_app_controller import FakeEngine, granted
+
+    cfg = cfg_at(tmp_path)
+    fixcounts.for_config(cfg).observe(pasted())
+    shell, state = FakeShell(), AppState()
+    c = ctl.AppController(shell, state=state, engine=FakeEngine(state), permissions=granted(),
+                          login=FakeLogin(), load_cfg=lambda: cfg, run_async=run_now,
+                          guide_seen=lambda: True, mark_guide_seen=lambda: None,
+                          model_source=lambda c: FakeSource(present=True))
+    os.chmod(tmp_path, 0o500)   # the temp file for the new counts cannot be made
+    try:
+        c.handle(mm.ACT_RESET_FIX_COUNTS)
+    finally:
+        os.chmod(tmp_path, 0o700)
+    alerts = [e for e in shell.events if e[0] == "alert"]
+    assert len(alerts) == 1 and alerts[0][2] != ctl.RESET_BUSY
+    assert alerts[0][2].startswith("Could not reset the counts: ")

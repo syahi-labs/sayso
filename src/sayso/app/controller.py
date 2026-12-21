@@ -150,8 +150,11 @@ class AppController:
         def work() -> None:
             try:
                 counts.reset()
-            except OSError:   # TimeoutError included: another process held the lock
+            except TimeoutError:   # another Sayso process held the lock
                 self.shell.on_main(lambda: self.shell.alert("Sayso", RESET_BUSY))
+            except OSError as exc:   # a disk problem: say what it was
+                text = f"Could not reset the counts: {exc.strerror or exc}"
+                self.shell.on_main(lambda: self.shell.alert("Sayso", text))
             except Exception as exc:  # noqa: BLE001 - a worker must end in a message
                 help_text = errors.friendly_error(exc).help
                 self.shell.on_main(lambda: self.shell.alert("Sayso", help_text))
