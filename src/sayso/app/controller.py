@@ -129,11 +129,14 @@ class AppController:
                              smart_view=self.smart.view(), fix_line=self._fix_line())
 
     def _fix_line(self) -> str | None:
-        """Read on each menu open: a small file, and the engine may have counted since."""
-        counts = self._fix_counts(self.cfg)
-        if not counts.enabled:
+        """Read on each menu open: a small file, and the engine may have counted since. Any
+        problem reading it hides the line; the menu must always open."""
+        if not self.cfg.history.enabled:
             return None
-        return fixcounts.week_line(counts.this_week())
+        try:
+            return fixcounts.week_line(self._fix_counts(self.cfg).this_week())
+        except Exception:  # noqa: BLE001
+            return None
 
     def handle(self, action: str) -> None:
         try:

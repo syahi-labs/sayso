@@ -2,19 +2,24 @@
 fixed. Counts only. The file never holds text, an app name or audio, and nothing reads it but
 this Mac (`sayso stats` and the menu bar app).
 
-"Fixed" is the one signal the app can see today without reading any text: the user started
-another dictation within 30 seconds of a paste, which usually means they said it again because
-the first try came out wrong. It is an upper bound: two quick dictations in a row that were both
-fine count too. Undo to raw and the fix strip will add their own signals when they exist.
+"Fixed" (the internal name; the user sees "said again within 30 s") is the one signal the app
+can see today without reading any text: the user started another dictation within 30 seconds of
+a paste, which usually means they said it again because the first try came out wrong. It is an
+upper bound: two quick dictations in a row that were both fine count too. Undo to raw and the
+fix strip will add their own signals when they exist.
 
 The file is `fix-counts.json` beside `history.jsonl`, mode 0600, written whole through a temp
-file and a rename. A file that cannot be read or does not look right is treated as empty and is
-replaced on the next write. Counting follows `history.enabled`: with history off nothing is
-written here either."""
+file, an fsync and a rename, under an exclusive flock on `fix-counts.json.lock` so two Sayso
+processes never lose each other's counts. A file that cannot be read or does not look right is
+treated as empty and is replaced on the next write. Counting follows `history.enabled`: with
+history off nothing is written here either."""
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -29,6 +34,19 @@ VERSION = 1
 REDICTATE_WINDOW_S = 30.0
 # Weekly buckets kept; older weeks drop out of the file (the all-time total keeps them).
 KEEP_WEEKS = 26
+# How long a count waits for another process holding the lock before it is skipped (a dictation
+# must never hang on it), and how long a reset waits before it gives up and says so.
+OBSERVE_LOCK_WAIT_S = 2.0
+RESET_LOCK_WAIT_S = 5.0
+LOCK_POLL_S = 0.05
+_WEEK = re.compile(r"[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])")
+
+
+def sleep_counting_clock() -> float:
+    """Seconds on a clock that keeps running while the Mac sleeps. time.monotonic() on macOS is
+    mach_absolute_time, which stops during sleep: a paste before the lid closes and a dictation
+    just after it opens would look 5 s apart and count as said again."""
+    return time.clock_gettime(time.CLOCK_MONOTONIC)
 
 # Every label that can reach the file. Anything else is written as "other", so a backend or
 # model name from a server can never land in it.
@@ -75,9 +93,8 @@ def _labelled(value: object, labels: tuple[str, ...]) -> dict[str, dict[str, int
 
 
 def _valid_week(key: object) -> bool:
-    if not isinstance(key, str) or len(key) != 8 or key[4:6] != "-W":
-        return False
-    return key[:4].isdigit() and key[6:].isdigit()
+    """ASCII digits, weeks 01 to 53, and a year other than 0000."""
+    return isinstance(key, str) and _WEEK.fullmatch(key) is not None and key[:4] != "0000"
 
 
 def empty() -> dict:
@@ -86,7 +103,10 @@ def empty() -> dict:
 
 def sanitize(data: object) -> dict:
     """Keep only what this module writes: known keys, known labels, non-negative integers."""
-    if not isinstance(data, dict) or data.get("version") != VERSION:
+    if not isinstance(data, dict):
+        return empty()
+    version = data.get("version")
+    if type(version) is not int or version != VERSION:   # not True, not 1.0
         return empty()
     out = empty()
     out["total"] = _pair(data.get("total"))
@@ -108,15 +128,16 @@ def path_for(cfg: Config) -> Path:
 
 class FixCounts:
     def __init__(self, path: Path, enabled: bool = True,
-                 clock: Callable[[], float] = time.monotonic,
+                 clock: Callable[[], float] = sleep_counting_clock,
                  today: Callable[[], date] = date.today) -> None:
         self.path = Path(path)
         self.enabled = enabled
         self._clock = clock
         self._today = today
         self._lock = threading.Lock()
-        # The last paste not yet counted as fixed: (monotonic time, week, tier, backend). In
-        # memory only, so a restart starts a fresh window.
+        self._lock_path = self.path.parent / (self.path.name + ".lock")
+        # The last paste not yet counted as fixed: (time on the sleep-counting clock, week, tier,
+        # backend). In memory only, so a restart starts a fresh window.
         self._last: tuple[float, str, str, str] | None = None
 
     # ---- reading -----------------------------------------------------------------------------
@@ -128,7 +149,7 @@ class FixCounts:
             return empty()
         try:
             return sanitize(json.loads(raw))
-        except ValueError:
+        except Exception:  # noqa: BLE001 - bad JSON, and RecursionError from a deeply nested file
             return empty()
 
     def current_week(self) -> str:
@@ -163,7 +184,9 @@ class FixCounts:
         week = week_key(self._today())
         tier = tier_label(rec.get("refine_backend"))
         backend = backend_label(rec.get("stt_backend"))
-        with self._lock:
+        with self._locked(OBSERVE_LOCK_WAIT_S) as held:
+            if not held:
+                return   # another process held the lock throughout: skip, never hang dictation
             fixed = None
             if self._last is not None and started - self._last[0] <= REDICTATE_WINDOW_S:
                 fixed = self._last
@@ -190,12 +213,48 @@ class FixCounts:
         entry["backends"].setdefault(backend, {"pasted": 0, "fixed": 0})[key] += 1
 
     def reset(self) -> None:
-        with self._lock:
+        """Zero the counts. Raises TimeoutError (an OSError) when another process kept the lock
+        for RESET_LOCK_WAIT_S, so the caller can say the reset did not happen."""
+        with self._locked(RESET_LOCK_WAIT_S) as held:
+            if not held:
+                raise TimeoutError(f"{self._lock_path} is held by another Sayso process")
             self._last = None
             self._write(empty())
 
+    @contextlib.contextmanager
+    def _locked(self, wait_s: float):
+        """The in-process lock, then an exclusive flock on the lock file, like history.py.
+        Yields False when either could not be had within wait_s seconds."""
+        deadline = time.monotonic() + wait_s
+        if not self._lock.acquire(timeout=wait_s):
+            yield False
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self._lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            yield False
+                            return
+                        time.sleep(LOCK_POLL_S)
+                yield True
+            finally:
+                os.close(fd)   # closing the descriptor releases the flock
+        finally:
+            self._lock.release()
+
     def _write(self, data: dict) -> None:
         weeks = data["weeks"]
+        current = self.current_week()
+        # A week later than this one can only come from a clock that was set ahead. It would
+        # sort last and never age out, so it is dropped here.
+        for key in [k for k in weeks if k > current]:
+            del weeks[key]
         for old in sorted(weeks)[:-KEEP_WEEKS]:
             del weeks[old]
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -205,6 +264,8 @@ class FixCounts:
                 os.fchmod(f.fileno(), 0o600)
                 json.dump(data, f, indent=1, sort_keys=True)
                 f.write("\n")
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp, self.path)
         except BaseException:
             try:
@@ -228,25 +289,27 @@ _shared_lock = threading.Lock()
 
 def for_config(cfg: Config) -> FixCounts:
     """One counter per file in this process, so a reset from the menu also forgets the paste
-    the running session would otherwise count as fixed after it."""
+    the running session would otherwise count as fixed after it. `enabled` is set once, when the
+    counter is made; later callers (the menu, on every open) do not change it."""
     path = path_for(cfg)
     with _shared_lock:
         counts = _shared.get(path)
         if counts is None:
-            counts = _shared[path] = FixCounts(path)
-        counts.enabled = cfg.history.enabled
+            counts = _shared[path] = FixCounts(path, enabled=cfg.history.enabled)
         return counts
 
 
 def week_line(counts: dict[str, int]) -> str:
-    """The menu line, for example "Fixed 3 of 41 this week"."""
-    return f"Fixed {counts['fixed']} of {counts['pasted']} this week"
+    """The menu line, for example "Said again within 30 s: 3 of 41 this week". It states what
+    was seen, not a guess at why."""
+    return (f"Said again within {REDICTATE_WINDOW_S:.0f} s: {counts['fixed']} of "
+            f"{counts['pasted']} this week")
 
 
 def _rate(pair: dict[str, int]) -> str:
     if not pair["pasted"]:
-        return f"fixed {pair['fixed']} of {pair['pasted']}"
-    return f"fixed {pair['fixed']} of {pair['pasted']} ({100 * pair['fixed'] / pair['pasted']:.0f}%)"
+        return f"{pair['fixed']} of {pair['pasted']}"
+    return f"{pair['fixed']} of {pair['pasted']} ({100 * pair['fixed'] / pair['pasted']:.0f}%)"
 
 
 def report(counts: FixCounts) -> list[str]:
@@ -254,14 +317,13 @@ def report(counts: FixCounts) -> list[str]:
     data = counts.load()
     key = counts.current_week()
     week = data["weeks"].get(key, {"pasted": 0, "fixed": 0, "tiers": {}, "backends": {}})
-    lines = [f"this week ({key}): {_rate(_pair(week))}",
+    lines = [f"said again within {REDICTATE_WINDOW_S:.0f} s of a paste, counts only, no text",
+             f"this week ({key}): {_rate(_pair(week))}",
              f"all time: {_rate(data['total'])}"]
     for title, group in (("by clean-up tier", "tiers"), ("by speech backend", "backends")):
         parts = [f"{label} {_rate(pair)}" for label, pair in sorted(week.get(group, {}).items())]
         if parts:
             lines.append(f"{title} this week: " + ", ".join(parts))
-    lines.append(f"fixed means: another dictation started within {REDICTATE_WINDOW_S:.0f} s "
-                 f"of a paste. Counts only, no text.")
     if not counts.enabled:
         lines.append("counting is off because history.enabled is false")
     lines.append(f"file: {counts.path}")

@@ -72,7 +72,8 @@ def login_title(status: str) -> str:
 def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status: str,
                setup_complete: bool, smart_view=None, fix_line: str | None = None) -> list[MenuItem]:
     """`smart_view` is the Smart model's `DownloadView` while it downloads, else None.
-    `fix_line` is the fix-rate line ("Fixed 3 of 41 this week"), None when counting is off."""
+    `fix_line` is the said-again line ("Said again within 30 s: 3 of 41 this week"), None when
+    counting is off."""
     items: list[MenuItem] = [MenuItem(KIND_HEADER, snap.status_line)]
     if snap.error is not None:
         items.append(MenuItem(title=snap.error.action_label,
@@ -102,7 +103,7 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
 
     if fix_line is not None:
         items.append(MenuItem(KIND_HEADER, fix_line))
-        items.append(MenuItem(title="Reset fix counts", action=ACT_RESET_FIX_COUNTS, indent=1))
+        items.append(MenuItem(title="Reset these counts", action=ACT_RESET_FIX_COUNTS, indent=1))
         items.append(separator())
 
     items.append(MenuItem(title=login_title(login_status), action=ACT_LOGIN,

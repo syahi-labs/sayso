@@ -6,6 +6,8 @@ import os
 import stat
 from datetime import date
 
+import pytest
+
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from fakes import FakeRefiner, FakeTranscriber, build, with_ollama_refiner
 from sayso import cli, fixcounts
@@ -156,7 +158,8 @@ def test_counts_survive_a_restart_and_the_file_is_private(tmp_path):
     again = counter(tmp_path, Clock(5000.0))
     assert again.this_week() == {"pasted": 2, "fixed": 1}
     assert stat.S_IMODE(os.stat(c.path).st_mode) == 0o600
-    assert [p.name for p in tmp_path.iterdir()] == ["fix-counts.json"]   # no temp file left
+    # no temp file left; the lock file stays, as history.jsonl.lock does
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["fix-counts.json", "fix-counts.json.lock"]
 
 
 def test_a_restart_starts_a_fresh_window(tmp_path):
@@ -185,7 +188,11 @@ def test_a_disk_problem_never_reaches_dictation(tmp_path):
 def test_a_damaged_file_reads_as_empty_and_is_replaced_on_the_next_paste(tmp_path):
     path = tmp_path / "fix-counts.json"
     for junk in (b"\x00\xff not json", b"[1, 2, 3]", b'{"version": 99, "total": {"pasted": 5}}',
-                 b'{"version": 1, "total": "lots", "weeks": []}', b""):
+                 b'{"version": 1, "total": "lots", "weeks": []}', b"",
+                 b'{"version": true, "total": {"pasted": 5}}',
+                 b'{"version": 1.0, "total": {"pasted": 5}}',
+                 b"[" * 100_000 + b"]" * 100_000,     # RecursionError in json.loads
+                 b'{"version": 1, "weeks": ' + b"[" * 100_000 + b"}"):
         path.write_bytes(junk)
         c = counter(tmp_path)
         assert c.load() == fixcounts.empty()
@@ -303,8 +310,8 @@ def test_the_menu_shows_the_week_line_and_a_reset(tmp_path):
     state = AppState("Fn")
     state.ready()
     items = mm.build_menu(state.snapshot(), Config(), smart_present=False, login_status=mm.LOGIN_OFF,
-                          setup_complete=True, fix_line="Fixed 3 of 41 this week")
-    line = next(i for i in items if i.title == "Fixed 3 of 41 this week")
+                          setup_complete=True, fix_line="Said again within 30 s: 3 of 41 this week")
+    line = next(i for i in items if i.title == "Said again within 30 s: 3 of 41 this week")
     assert line.kind == mm.KIND_HEADER and not line.action
     assert any(i.action == mm.ACT_RESET_FIX_COUNTS for i in items)
     plain = mm.build_menu(state.snapshot(), Config(), smart_present=False,
@@ -328,17 +335,17 @@ def test_the_controller_menu_reads_the_counts_and_reset_clears_them(tmp_path):
     counts = fixcounts.for_config(cfg)
     counts.observe(pasted())
     c = controller(cfg)
-    assert "Fixed 0 of 1 this week" in [i.title for i in c.menu()]
+    assert "Said again within 30 s: 0 of 1 this week" in [i.title for i in c.menu()]
     c.handle(mm.ACT_RESET_FIX_COUNTS)
-    assert "Fixed 0 of 0 this week" in [i.title for i in c.menu()]
+    assert "Said again within 30 s: 0 of 0 this week" in [i.title for i in c.menu()]
     assert counts.load() == fixcounts.empty()
 
 
 def test_with_history_off_the_menu_has_no_fix_line(tmp_path):
     c = controller(cfg_at(tmp_path, enabled=False))
     titles = [i.title for i in c.menu()]
-    assert not any(t.startswith("Fixed ") for t in titles)
-    assert "Reset fix counts" not in titles
+    assert not any(t.startswith("Said again") for t in titles)
+    assert "Reset these counts" not in titles
 
 
 def test_the_engine_counts_what_its_session_pastes(tmp_path):
@@ -366,11 +373,12 @@ def test_sayso_stats_prints_the_counts_and_resets_them(tmp_path, capsys):
     args = ["--set", f"history.path={history}"]
     assert cli.main(["stats", *args]) == 0
     out = capsys.readouterr().out
-    assert "fixed 0 of 1" in out and "smart" in out and "fix-counts.json" in out
+    assert "said again within 30 s" in out
+    assert "0 of 1" in out and "smart" in out and "fix-counts.json" in out
     assert cli.main(["stats", "--reset", *args]) == 0
     assert counts.load() == fixcounts.empty()
     assert cli.main(["stats", *args]) == 0
-    assert "fixed 0 of 0" in capsys.readouterr().out
+    assert "this week" in (out := capsys.readouterr().out) and ": 0 of 0" in out
 
 
 def test_sayso_run_wires_the_counter_in_front_of_the_terminal_line(tmp_path, monkeypatch):
@@ -390,6 +398,146 @@ def test_sayso_run_wires_the_counter_in_front_of_the_terminal_line(tmp_path, mon
 
 
 def test_the_week_line_reads_well():
-    assert fixcounts.week_line({"pasted": 41, "fixed": 3}) == "Fixed 3 of 41 this week"
+    assert fixcounts.week_line({"pasted": 41, "fixed": 3}) == "Said again within 30 s: 3 of 41 this week"
     assert fixcounts.week_key(DAY) == "2026-W52"
     assert fixcounts.REDICTATE_WINDOW_S == 30.0
+
+
+# ---- review round 1 ---------------------------------------------------------------------------
+
+def test_the_default_clock_keeps_counting_while_the_mac_sleeps(tmp_path, monkeypatch):
+    """time.monotonic() on macOS stops during sleep; CLOCK_MONOTONIC does not."""
+    c = fixcounts.FixCounts(tmp_path / "fix-counts.json")
+    assert c._clock is fixcounts.sleep_counting_clock
+    asked = []
+
+    def fake_clock_gettime(clock_id):
+        asked.append(clock_id)
+        return 42.0
+
+    monkeypatch.setattr(fixcounts.time, "clock_gettime", fake_clock_gettime)
+    assert fixcounts.sleep_counting_clock() == 42.0
+    assert asked == [fixcounts.time.CLOCK_MONOTONIC]
+
+
+def test_a_paste_before_sleep_and_a_dictation_after_wake_is_not_said_again(tmp_path):
+    clock = Clock()
+    c = counter(tmp_path, clock)
+    c.observe(pasted())
+    clock.t += 8 * 3600   # the lid was shut overnight; this clock kept running
+    c.observe(pasted())
+    assert c.this_week() == {"pasted": 2, "fixed": 0}
+
+
+def test_exactly_30_s_counts_and_just_over_does_not(tmp_path):
+    clock = Clock()
+    c = counter(tmp_path, clock)
+    c.observe(pasted(audio_s=0, total_ms=0))
+    clock.t += 30.0
+    c.observe(pasted(audio_s=0, total_ms=0))
+    assert c.this_week()["fixed"] == 1
+    clock.t += 30.01
+    c.observe(pasted(audio_s=0, total_ms=0))
+    assert c.this_week() == {"pasted": 3, "fixed": 1}
+
+
+def test_a_fix_across_a_week_boundary_goes_to_the_week_of_the_fixed_paste(tmp_path):
+    clock = Clock()
+    day = {"d": date(2026, 12, 27)}   # Sunday, 2026-W52
+    c = fixcounts.FixCounts(tmp_path / "fix-counts.json", clock=clock, today=lambda: day["d"])
+    c.observe(pasted(refine="smart"))
+    clock.t += 10
+    day["d"] = date(2026, 12, 28)     # Monday, 2026-W53
+    c.observe(pasted(refine="basic"))
+    weeks = c.load()["weeks"]
+    assert weeks["2026-W52"]["fixed"] == 1 and weeks["2026-W52"]["pasted"] == 1
+    assert weeks["2026-W52"]["tiers"]["smart"] == {"pasted": 1, "fixed": 1}
+    assert weeks["2026-W53"] == {"pasted": 1, "fixed": 0, "tiers": {"basic": {"pasted": 1, "fixed": 0}},
+                                 "backends": {"whispercpp": {"pasted": 1, "fixed": 0}}}
+    assert c.load()["total"] == {"pasted": 2, "fixed": 1}
+
+
+def test_week_keys_are_ascii_and_in_range():
+    good = ("2026-W01", "2026-W09", "2026-W10", "2026-W49", "2026-W53")
+    bad = ("2026-W00", "2026-W54", "2026-W99", "0000-W10", "２０２６-W10", "2026-W١٠",
+           "2026-W1", "2026-w10", "2026-W10 ", 202610, None)
+    assert all(fixcounts._valid_week(k) for k in good)
+    assert not any(fixcounts._valid_week(k) for k in bad)
+
+
+def test_a_week_dated_in_the_future_is_dropped_on_the_next_write(tmp_path):
+    c = counter(tmp_path)
+    data = fixcounts.empty()
+    data["weeks"]["2031-W10"] = {"pasted": 9, "fixed": 0, "tiers": {}, "backends": {}}
+    c.path.write_text(json.dumps(data), encoding="utf-8")
+    c.observe(pasted())
+    assert set(c.load()["weeks"]) == {"2026-W52"}
+
+
+def test_processes_writing_at_once_lose_no_counts(tmp_path):
+    """Four processes, 50 pastes each, all far apart in time: every one is counted."""
+    import subprocess
+    import sys
+    import textwrap
+
+    script = textwrap.dedent(f"""
+        import itertools, sys
+        from datetime import date
+        from sayso import fixcounts
+        ticks = itertools.count(0, 1000)
+        c = fixcounts.FixCounts(sys.argv[1], clock=lambda: float(next(ticks)),
+                                today=lambda: date(2026, 12, 21))
+        for _ in range(50):
+            c.observe({{"status": "ok", "injected": True, "audio_s": 1.0,
+                       "latency_ms": {{"total": 100}}, "refine_backend": "basic",
+                       "stt_backend": "whispercpp"}})
+    """)
+    path = tmp_path / "fix-counts.json"
+    procs = [subprocess.Popen([sys.executable, "-c", script, str(path)]) for _ in range(4)]
+    assert [p.wait(timeout=50) for p in procs] == [0, 0, 0, 0]
+    assert counter(tmp_path).load()["total"] == {"pasted": 200, "fixed": 0}
+
+
+def test_a_reset_waits_for_the_lock_and_says_so_when_it_cannot_have_it(tmp_path, monkeypatch):
+    import fcntl
+
+    c = counter(tmp_path)
+    c.observe(pasted())
+    monkeypatch.setattr(fixcounts, "RESET_LOCK_WAIT_S", 0.2)
+    fd = os.open(tmp_path / "fix-counts.json.lock", os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX)   # another process holds it
+    try:
+        other = counter(tmp_path)
+        with pytest.raises(TimeoutError):
+            other.reset()
+        assert other.this_week()["pasted"] == 1   # nothing was zeroed
+        monkeypatch.setattr(fixcounts, "OBSERVE_LOCK_WAIT_S", 0.2)
+        other.observe(pasted())   # skipped, not hung, not raised
+        assert other.this_week()["pasted"] == 1
+    finally:
+        os.close(fd)
+    c.reset()
+    assert c.load() == fixcounts.empty()
+
+
+def test_the_menu_still_opens_when_the_counts_cannot_be_read(tmp_path):
+    def broken(cfg):
+        raise RecursionError("deep")
+
+    from test_app_controller import FakeEngine, granted
+
+    state = AppState()
+    c = ctl.AppController(FakeShell(), state=state, engine=FakeEngine(state),
+                          permissions=granted(), login=FakeLogin(), load_cfg=lambda: cfg_at(tmp_path),
+                          run_async=run_now, guide_seen=lambda: True, mark_guide_seen=lambda: None,
+                          model_source=lambda c: FakeSource(present=True), fix_counts=broken)
+    titles = [i.title for i in c.menu()]
+    assert "Quit Sayso" in titles and not any(t.startswith("Said again") for t in titles)
+
+
+def test_opening_the_menu_does_not_change_whether_the_counter_counts(tmp_path):
+    on = cfg_at(tmp_path)
+    counts = fixcounts.for_config(on)
+    assert counts.enabled is True
+    assert fixcounts.for_config(cfg_at(tmp_path, enabled=False)) is counts
+    assert counts.enabled is True   # set once, when the counter was made

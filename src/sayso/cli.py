@@ -555,7 +555,8 @@ def cmd_last(args) -> int:
 
 
 def cmd_stats(args) -> int:
-    """Print the local fix-rate counts, or reset them. Counts only: the file holds no text."""
+    """Print how often a dictation was said again within 30 s of a paste, or reset the counts.
+    Counts only: the file holds no text."""
     cfg = _cfg_from_args(args)
     counts = fixcounts.for_config(cfg)
     if args.reset:
@@ -564,7 +565,7 @@ def cmd_stats(args) -> int:
         except OSError as e:
             print(f"could not reset {counts.path}: {e.strerror or e}", file=sys.stderr)
             return 1
-        print(f"fix counts reset in {counts.path}")
+        print(f"counts reset in {counts.path}")
         return 0
     for line in fixcounts.report(counts):
         print(line)
@@ -892,9 +893,10 @@ def build_parser() -> argparse.ArgumentParser:
     sty.add_argument("--wait", type=float, default=0.0, metavar="SECONDS",
                      help="wait this long before reading the front app, to switch to it first")
     sty.set_defaults(fn=cmd_styles)
-    sts = sub.add_parser("stats", help="how often you fixed what Sayso pasted (counts only)")
+    sts = sub.add_parser("stats", help="how often you said a dictation again within 30 s "
+                                       "(counts only, no text)")
     common(sts)
-    sts.add_argument("--reset", action="store_true", help="set the fix counts back to zero")
+    sts.add_argument("--reset", action="store_true", help="set these counts back to zero")
     sts.set_defaults(fn=cmd_stats)
     f = sub.add_parser("record-fixture", help="record a test clip into tests/fixtures")
     f.add_argument("name"); f.add_argument("--seconds", type=float, default=10.0)
