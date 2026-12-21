@@ -71,10 +71,19 @@ class SystemSoundPlayer:
             return True
 
     def __call__(self, path: str) -> None:
-        if path not in self._ids and not self.load(path):
-            return
-        # Asynchronous: returns at once, and is safe from any thread.
-        self._at.AudioServicesPlaySystemSound(self._ids[path])
+        # One lookup under the lock: close() may empty the table on another thread (at exit,
+        # while a pipeline thread still cues), and a cue must never raise into the session.
+        with self._lock:
+            sound_id = self._ids.get(path)
+        if sound_id is None:
+            if not self.load(path):
+                return
+            with self._lock:
+                sound_id = self._ids.get(path)
+            if sound_id is None:
+                return   # closed again in between: silence
+        # Asynchronous: returns at once, and is safe from any thread. A freed id plays nothing.
+        self._at.AudioServicesPlaySystemSound(sound_id)
 
     def close(self) -> None:
         """Free every registered sound. Safe to call twice; a later cue registers again."""

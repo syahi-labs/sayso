@@ -18,6 +18,7 @@ from .engine import Engine, prepare_config
 from .guide import Guide
 from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissions, Permissions
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
+from ..session import PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_NOT_PASTED, PASTED
 from .state import NEEDS_SETUP, AppState
 
 LOGIN_APPROVAL = ("To finish, turn on Sayso in System Settings > General > Login Items & "
@@ -29,6 +30,9 @@ NOTHING_TO_PASTE = "There is no dictation to paste yet."
 NOTHING_TO_COPY = "There is no dictation to copy yet."
 PASTE_FAILED = ("Sayso could not paste. Click where the text should go, then choose Paste Last "
                 "Transcript again.")
+PASTE_BUSY_TEXT = ("A dictation is in progress, so Sayso did not paste. When it finishes, choose "
+                   "Paste Last Transcript again.")
+PASTE_STOPPING = "Sayso is stopping, so it did not paste."
 
 
 class Shell(Protocol):
@@ -77,7 +81,8 @@ class AppController:
         self._guide_seen, self._mark_guide_seen = guide_seen, mark_guide_seen
         self._check_runner, self._mic_tester = check_runner, mic_tester
         self._model_source = model_source
-        # (history file key, its last transcript), filled on a worker; see _has_last_text.
+        # (history file key, its last transcript, this run's last text when it was read),
+        # filled on a worker; see _has_last_text.
         self._history_cache: tuple | None = None
         self._history_cache_pending = False
         self.cfg = self._read_cfg()
@@ -181,11 +186,13 @@ class AppController:
         self._history_cache_pending = True
 
         def work() -> None:
+            # Memory first: a dictation recorded after this point is newer than the read.
+            seen = self.state.snapshot().last_text
             try:
                 text = self._read_history_text() if key is not None else ""
             except Exception:  # noqa: BLE001 - an unreadable file means nothing to offer
                 text = ""
-            self._history_cache = (key, text)
+            self._history_cache = (key, text, seen)
             self._history_cache_pending = False
 
         try:
@@ -195,15 +202,22 @@ class AppController:
             raise
 
     def _has_last_text(self) -> bool:
+        """Whether Copy and Paste would find a transcript: the same rule as the click path.
+        With history on that is the file's answer. This run's newest text counts only when it
+        arrived after the cached read: the session writes a record to the file before the
+        state sees it, so the file already holds that text and the next read will find it."""
         snap_text = self.state.snapshot().last_text
         if not self.cfg.history.enabled:
             return bool(snap_text.strip())
         key = self._history_key()
-        if key is None:
-            return False   # no history file, or wiped
-        self._refresh_history_cache(key)
-        cached = self._history_cache[1] if self._history_cache else ""
-        return bool(snap_text.strip() or cached)
+        if key is None:   # no history file, or wiped: nothing, whatever memory holds
+            self._history_cache = (None, "", snap_text)
+            return False
+        self._refresh_history_cache(key)   # on a worker; it lands for a later menu open
+        cache = self._history_cache
+        if cache is None or (snap_text.strip() and snap_text != cache[2]):
+            return bool(snap_text.strip())
+        return bool(cache[1])
 
     def _last_state(self) -> mm.LastTranscript:
         """Runs on every menu open, so never reads the history file here. Any problem greys
@@ -256,14 +270,13 @@ class AppController:
         def work() -> None:
             try:
                 text = self.last_transcript()
-                if not text:
-                    self.shell.on_main(lambda: self.shell.alert("Sayso", NOTHING_TO_PASTE))
-                    return
-                pasted = paste_text(text)
+                outcome = paste_text(text) if text else PASTE_BLANK
             except Exception:  # noqa: BLE001 - a worker must end in a message
-                pasted = False
-            if not pasted:
-                self.shell.on_main(lambda: self.shell.alert("Sayso", PASTE_FAILED))
+                outcome = PASTE_NOT_PASTED
+            message = {PASTED: None, PASTE_BLANK: NOTHING_TO_PASTE, PASTE_BUSY: PASTE_BUSY_TEXT,
+                       PASTE_CLOSING: PASTE_STOPPING}.get(outcome, PASTE_FAILED)
+            if message:
+                self.shell.on_main(lambda: self.shell.alert("Sayso", message))
 
         self._run_async(work)
 

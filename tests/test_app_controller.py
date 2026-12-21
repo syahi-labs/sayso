@@ -394,10 +394,10 @@ class SessionWithSounds:
         from sayso.sounds import Sounds
         self.sounds = Sounds(player=lambda path: None)
         self.injector = RecordingInjector()
-        self.paste_answer = True
+        self.paste_answer = "pasted"
 
     def paste_text(self, text):
-        if self.paste_answer:
+        if self.paste_answer == "pasted":
             self.injector.inject(text)
         return self.paste_answer
 
@@ -568,18 +568,58 @@ def test_paste_last_transcript_is_off_while_a_dictation_is_running(tmp_path):
     assert not item.enabled and item.tip == mm.PASTE_BUSY_TIP
 
 
-def test_a_paste_the_session_refuses_or_that_fails_is_a_plain_alert(tmp_path):
+def test_a_refused_or_failed_paste_says_why_in_plain_words(tmp_path):
+    from sayso import session as session_mod
+
     cfg = history_cfg(tmp_path)
     write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})
     c, shell, engine, state, _ = make(granted(), cfg=cfg)
     c.launch()
     engine.session = SessionWithSounds()
-    engine.session.paste_answer = False                      # closing, or a dictation began
-    c.handle(mm.ACT_PASTE_LAST)
-    assert shell.events[-1] == ("alert", "Sayso", ctl.PASTE_FAILED)
+    for answer, text in ((session_mod.PASTE_BUSY, ctl.PASTE_BUSY_TEXT),
+                         (session_mod.PASTE_CLOSING, ctl.PASTE_STOPPING),
+                         (session_mod.PASTE_NOT_PASTED, ctl.PASTE_FAILED)):
+        engine.session.paste_answer = answer
+        c.handle(mm.ACT_PASTE_LAST)
+        assert shell.events[-1] == ("alert", "Sayso", text)
+    assert len({ctl.PASTE_BUSY_TEXT, ctl.PASTE_STOPPING, ctl.PASTE_FAILED}) == 3
     engine.session.paste_text = lambda text: (_ for _ in ()).throw(RuntimeError("secret"))
     c.handle(mm.ACT_PASTE_LAST)
     assert shell.events[-1] == ("alert", "Sayso", ctl.PASTE_FAILED)
+    assert engine.session.injector.pasted == []
+
+
+def test_the_items_follow_the_same_rule_as_the_click(tmp_path):
+    """History on: memory alone does not keep the items on once the file has nothing usable,
+    even before the worker's re-read lands."""
+    cfg = history_cfg(tmp_path)
+    good = {"status": "ok", "refined": "Kal tak bhej dena."}
+    write_history(cfg.history.path, good)
+    jobs = []
+    c, shell, engine, state, _ = make(granted(), cfg=cfg, run_async=jobs.append)
+    jobs.pop()()
+    state.observe_record(good)
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled
+    cfg.history.path.unlink()                                # `sayso wipe`
+    assert not last_items(c)[mm.ACT_COPY_LAST].enabled
+    write_history(cfg.history.path, {"status": "ok", "refined": "", "inject_skipped": "x"})
+    assert not last_items(c)[mm.ACT_COPY_LAST].enabled       # re-read not landed yet
+    while jobs:
+        jobs.pop()()
+    assert not last_items(c)[mm.ACT_COPY_LAST].enabled       # and after it
+    c.handle(mm.ACT_COPY_LAST)
+    jobs.pop()()
+    assert shell.events[-1] == ("alert", "Sayso", ctl.NOTHING_TO_COPY)   # the click agrees
+
+    state.observe_record({"status": "ok", "refined": "Meera ko call karo."})
+    write_history(cfg.history.path, {"status": "ok", "refined": "Meera ko call karo."})
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled           # a new dictation, before the re-read
+    while jobs:
+        jobs.pop()()
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled           # and after it
+    c.handle(mm.ACT_COPY_LAST)
+    jobs.pop()()
+    assert shell.events[-1] == ("copy", "Meera ko call karo.")
 
 
 def test_paste_with_no_session_does_nothing(tmp_path):

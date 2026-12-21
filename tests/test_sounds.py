@@ -282,3 +282,40 @@ def test_close_frees_every_sound_and_a_later_cue_registers_again():
     assert sorted(at.disposed) == [41, 42]
     p("/System/Library/Sounds/Tink.aiff")
     assert at.played == [43]
+
+
+def test_a_cue_racing_close_never_raises():
+    """close() runs at exit while a pipeline thread may still cue: silence, never a KeyError
+    into the session."""
+    at = FakeAT()
+    p = SystemSoundPlayer(lambda: (at, FakeCF()))
+    s = Sounds(player=p)
+    errors, stop = [], threading.Event()
+
+    def cue():
+        while not stop.is_set():
+            try:
+                s.start(); s.error()
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+    def close():
+        while not stop.is_set():
+            p.close()
+
+    threads = [threading.Thread(target=cue) for _ in range(4)] + \
+              [threading.Thread(target=close) for _ in range(2)]
+    import sys
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)   # switch threads as often as possible, to open the window
+    try:
+        for t in threads:
+            t.start()
+        threading.Event().wait(1.0)
+        stop.set()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(interval)
+    assert errors == []
