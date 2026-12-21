@@ -1,6 +1,8 @@
 # PyInstaller spec for Sayso.app. Build with packaging/build_dmg.sh (or see README.md).
 # One-folder, windowed, menu bar app (LSUIElement, no Dock icon). No PyAV: see stubs/av.
-# The menu bar icons are drawn in code, so the bundle carries no image assets of its own.
+# The menu bar icons are drawn in code at run time. The app icon (Finder, the About box, the DMG,
+# the Gatekeeper and Privacy panes) is packaging/Sayso.icns, drawn in code by make_icon.py and
+# committed; check_bundle.py fails if the app does not carry it.
 import sys
 import tomllib
 from pathlib import Path
@@ -117,7 +119,7 @@ coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="Sayso")
 app = BUNDLE(
     coll,
     name="Sayso.app",
-    icon=None,  # TODO: a Finder and DMG icon is a separate change
+    icon=str(HERE / "Sayso.icns"),  # Contents/Resources/Sayso.icns and CFBundleIconFile
     bundle_identifier=BUNDLE_ID,
     version=PLIST_VERSION,
     info_plist={
