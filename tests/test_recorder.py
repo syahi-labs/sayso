@@ -904,6 +904,79 @@ def test_the_still_closing_note_is_printed_once_per_stuck_call(capsys):
     gate.set()
 
 
+def open_wins_the_race(monkeypatch, gate):
+    """Force review C4's order: the press has decided to give up (its helper still looked
+    alive), and before it takes the lock the stuck start() returns and the helper finishes."""
+    real = Recorder._give_up_open
+
+    def late(self, take, attempt):
+        gate.set()
+        for t in threading.enumerate():
+            if t.name == "recorder-open":
+                t.join(2)
+        return real(self, take, attempt)
+
+    monkeypatch.setattr(Recorder, "_give_up_open", late)
+
+
+def test_a_start_that_returns_as_the_timeout_fires_is_kept_not_orphaned(monkeypatch):
+    """Review C4: the helper kept the stream, then the give-up let go of it, and a running
+    stream was left that even close() could not reach. Now the give-up sees it was kept and
+    the press goes on as a success."""
+    gate, streams = threading.Event(), []
+    r = Recorder(16000, 10, stream_factory=hung_first_start(streams, gate), open_timeout=0.1,
+                 device_probe=lambda: 41, refresh_devices=lambda: None)
+    open_wins_the_race(monkeypatch, gate)
+    r.start()                                        # no MicOpenTimeout: the open made it
+    stream = streams[0]
+    assert stream.started and r.is_open and r._stream is stream and r.is_recording
+    stream.feed(160)
+    assert r.stop().shape == (160,)
+    assert released(stream) and not stream.started
+
+
+def test_a_start_that_returns_as_esc_lands_is_kept_and_closed_by_close(monkeypatch):
+    gate, streams = threading.Event(), []
+    r = Recorder(16000, 10, stream_factory=hung_first_start(streams, gate), open_timeout=5.0,
+                 device_probe=lambda: 41, refresh_devices=lambda: None)
+    open_wins_the_race(monkeypatch, gate)
+    r.start(abort_if=lambda: True)                   # Esc at once; the open still won
+    stream = streams[0]
+    assert stream.started and r._stream is stream
+    r.close()                                        # what the queued cancel or a quit does
+    assert stream.closed and not stream.started and not r.is_open
+
+
+@pytest.mark.parametrize("abort", [None, "esc"])
+def test_a_give_up_that_wins_the_race_leaves_nothing_running(abort):
+    """The other order, for the timeout and for Esc: the press gives up first, and the stream
+    the late start() returns is closed by the helper, never kept."""
+    from sayso.recorder import MicOpenAborted, MicOpenTimeout
+
+    gate, streams = threading.Event(), []
+    r = Recorder(16000, 10, stream_factory=hung_first_start(streams, gate),
+                 open_timeout=0.1 if abort is None else 5.0,
+                 device_probe=lambda: 41, refresh_devices=lambda: None)
+    with pytest.raises(MicOpenTimeout if abort is None else MicOpenAborted):
+        r.start(abort_if=None if abort is None else (lambda: True))
+    gate.set()
+    assert released(streams[0]) and not streams[0].started
+    r.close()
+    assert all(s.closed and not s.started for s in streams) and not r.is_open
+
+
+def test_close_ends_every_stream_the_recorder_started_even_one_a_race_lost():
+    """The safety net behind C4: a started stream that somehow lost its owner is still in the
+    recorder's list of live streams, and close() ends it."""
+    streams = []
+    r = make_recorder(streams)
+    r.start()
+    with r._lock:                                    # ownership lost, as a race once did it
+        r._stream = r._token = None
+    r.close()
+    assert streams[0].closed and not streams[0].started
+
+
 def test_an_open_with_a_timeout_reports_its_own_failure():
     def factory(sample_rate, callback):
         raise OSError("no input device")

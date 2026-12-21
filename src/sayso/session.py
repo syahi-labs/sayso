@@ -39,6 +39,11 @@ MIN_MIC_OPEN_SECONDS = 0.5
 # The wait for a press's first block is sliced this finely when Esc can cut it short.
 FRAME_WAIT_SLICE_S = 0.025
 
+# The least a press waits for its first block once the device is running, even when opening it
+# used up nearly all of `stall_seconds`: a device that has just started delivers one buffer
+# (10 to 50 ms) later, and must not be called dead before it had the chance.
+FIRST_FRAME_FLOOR_S = 0.25
+
 # The post-release buffer is waited out in slices this long, so an Esc during the buffer is
 # acted on within 25 ms instead of at the end of it.
 POST_RELEASE_SLICE_S = 0.025
@@ -517,6 +522,8 @@ class Session:
                 # A cap, an Esc or a release landed while we were waiting. Whoever did that owns
                 # the outcome; a start cue now would announce a recording that is already over.
                 return
+        if abort_if is not None and abort_if():
+            return  # Esc landed as the first block did: its queued cancel owns the outcome
         if defer_cue or (quiet_if is not None and quiet_if()):
             return  # cue later, or never: a combo key landed and the discard is silent
         self._play_start_cue()
@@ -545,12 +552,14 @@ class Session:
         outcome.
 
         `pressed` is when the press began (time.monotonic): the wait gets whatever is left of
-        `stall_seconds` after the open, so the open and the first block share one budget."""
+        `stall_seconds` after the open, so the open and the first block share one budget, but
+        never less than FIRST_FRAME_FLOOR_S."""
         wait_ready = getattr(self.recorder, "wait_ready", None)
         grace = self.cfg.audio.stall_seconds
         if wait_ready is None:
             return True
-        deadline = (time.monotonic() if pressed is None else pressed) + grace
+        now = time.monotonic()
+        deadline = max((now if pressed is None else pressed) + grace, now + FIRST_FRAME_FLOOR_S)
         if abort_if is None:
             if wait_ready(max(0.0, deadline - time.monotonic())):
                 return True

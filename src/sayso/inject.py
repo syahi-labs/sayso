@@ -23,9 +23,10 @@ The clipboard belongs to the user, so a paste borrows it and gives it back:
 Two cases keep the dictation on the clipboard instead of putting the old one back:
 
 - Remote desktops and virtual machines (`REMOTE_APPS`, matched on the front app's bundle id at
-  paste time, as a prefix, so one entry covers a vendor's builds and versions). Their clients copy the Mac's clipboard to the remote side on their own schedule,
-  so a restore could reach the remote machine before it has read the dictation, and it would
-  paste the user's previous clipboard instead. No fixed delay is long enough for every network,
+  paste time, as a prefix, so one entry covers a vendor's builds and versions). Their clients
+  copy the Mac's clipboard to the remote side on their own schedule, so a restore could reach
+  the remote machine before it has read the dictation, and it would paste the user's previous
+  clipboard instead. No fixed delay is long enough for every network,
   so none is guessed at.
 - No text field has the keyboard focus, and Accessibility says so with certainty: the focused
   element is known and is clearly not a text input (a list, a button). Cmd+V is still sent, in
@@ -96,6 +97,7 @@ def is_remote_app(bundle_id: str | None) -> bool:
         return False
     bid = str(bundle_id).lower()
     return any(bid == p or bid.startswith(p + ".") for p in REMOTE_APPS)
+
 
 # A clipboard bigger than this (a large image, say) is not copied into memory; it is not put back
 # after the paste either. Reading every type of a big copy can also make the app that owns it

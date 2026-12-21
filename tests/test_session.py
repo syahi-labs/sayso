@@ -1646,10 +1646,10 @@ def test_the_open_and_the_first_block_share_one_budget():
 
     rec_ = SlowOpen(np.zeros(16000, dtype=np.float32), ready=False)
     s, p = build(recorder=rec_)
-    s.cfg = load_config(None, overrides={"audio.stall_seconds": 0.5})
+    s.cfg = load_config(None, overrides={"audio.stall_seconds": 1.0})
     s.start_recording()
     [waited] = rec_.ready_waits                        # the fake answers at once, so read it
-    assert 0.1 <= waited <= 0.21                       # 0.5 less the 0.3 the open took
+    assert 0.6 <= waited <= 0.71                       # 1.0 less the 0.3 the open took
     assert s.state == "IDLE" and p["history"].records[0]["status"] == "error"
 
 
@@ -1658,8 +1658,8 @@ def test_esc_while_the_microphone_is_still_opening_leaves_the_outcome_to_the_can
     the user had already pressed Esc."""
     from sayso.recorder import MicOpenAborted
 
-    rec_ = FakeRecorder(np.zeros(0, dtype=np.float32),
-                        start_exc=MicOpenAborted("the wait for the microphone to open was cancelled"))
+    aborted = MicOpenAborted("the wait for the microphone to open was cancelled")
+    rec_ = FakeRecorder(np.zeros(0, dtype=np.float32), start_exc=aborted)
     s, p = build(recorder=rec_)
     escape = lambda: True  # noqa: E731
     s.start_recording(abort_if=escape)
@@ -1674,3 +1674,31 @@ def test_toggle_passes_its_esc_check_to_the_start():
     escape = lambda: False  # noqa: E731
     s.toggle(abort_if=escape)
     assert s.state == "RECORDING" and p["recorder"].abort_ifs == [escape]
+
+
+def test_an_open_that_used_up_the_budget_still_gives_the_first_block_a_moment():
+    """Review N19: a headset that opened in stall_seconds - 0.05 was called dead before its
+    first block, which lands one buffer after the start."""
+    from sayso.session import FIRST_FRAME_FLOOR_S
+
+    class SlowOpen(FakeRecorder):
+        def start(self, abort_if=None):
+            time.sleep(0.45)
+            super().start(abort_if)
+
+    rec_ = SlowOpen(np.zeros(16000, dtype=np.float32), ready=False)
+    s, p = build(recorder=rec_)
+    s.cfg = load_config(None, overrides={"audio.stall_seconds": 0.5})
+    s.start_recording()
+    [waited] = rec_.ready_waits
+    assert waited == pytest.approx(FIRST_FRAME_FLOOR_S, abs=0.02)
+
+
+def test_an_esc_that_lands_with_the_first_block_skips_the_start_cue():
+    """The open won a race with an Esc (review C4): the stream is ours and running, and the
+    queued cancel ends it. No start cue for a recording the user already cancelled."""
+    s, p = build()
+    s.start_recording(abort_if=lambda: True)
+    assert s.state == "RECORDING" and "start" not in p["sounds"].events
+    s.cancel()
+    assert s.state == "IDLE" and p["history"].records[-1]["status"] == "cancelled"

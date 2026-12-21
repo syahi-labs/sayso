@@ -36,7 +36,9 @@ open runs on a helper thread and `start()` gives up after that long with `MicOpe
 hung open costs one press, not every press after it. Giving up also lets go of the stream for that
 press, so the next press opens a fresh one, and the helper closes whatever it was holding the
 moment its stuck call returns: a late open never leaves the microphone running between
-dictations. `start(abort_if=...)` polls the caller's Esc check during that wait and gives up the
+dictations. Giving up and the open finishing are decided under one lock, so an open that
+finishes in the instant the press gives up is kept as a success instead of being dropped by
+both sides; and `close()` ends every stream the recorder started that nobody else is closing. `start(abort_if=...)` polls the caller's Esc check during that wait and gives up the
 same way, with `MicOpenAborted`. A call that never returns at all keeps its stream; nothing can
 safely stop a stream from another thread while PortAudio is still inside it.
 
@@ -102,14 +104,23 @@ class MicOpenAborted(RuntimeError):
 
 
 class _OpenAttempt:
-    """One press's open, shared between the press and its helper thread. Written only under the
-    recorder's lock. `orphan` is the stream the press let go of when it gave up: nobody else will
-    close it, so the helper must once its stuck call returns."""
+    """One press's open, shared between the press and its helper thread.
 
-    __slots__ = ("given_up", "orphan")
+    Both sides decide who owns the stream under the recorder's lock, so whichever decides second
+    sees what the first one did, whatever the interleaving:
+
+    * `kept`: the helper's start() returned while the press still wanted it, and the stream is
+      the recorder's. A press that gives up after that finds it set and takes the open as having
+      succeeded after all, so a running stream is never left without an owner.
+    * `given_up`: the press stopped waiting first. A start() that returns after that never keeps
+      its stream; `orphan` is the stream the press let go of, which only the helper can close,
+      because it may still be inside start() on it."""
+
+    __slots__ = ("given_up", "kept", "orphan")
 
     def __init__(self) -> None:
         self.given_up = False
+        self.kept = False
         self.orphan: object | None = None
 
 
@@ -237,6 +248,10 @@ class Recorder:
         # carrying its token, so a block from a stream we have let go of (its stop() may outlive
         # us) is dropped before it can touch the lock or the buffers.
         self._token: object | None = None
+        # Every stream that has started and that nobody has taken charge of closing yet: the one
+        # recording, or one a race left without an owner. close() ends them all, so no stream the
+        # recorder ever started can outlive it. Changed only under the lock.
+        self._live: set[object] = set()
         # Closes (and timed-out opens) still running. `_releasers` may be waited on once;
         # `_abandoned` holds the ones a wait already gave up on, which are only ever polled.
         self._releasers: list[threading.Thread] = []
@@ -421,13 +436,19 @@ class Recorder:
             raise
         with self._lock:
             # Re-checked now that start() has returned, which can be long after the press gave
-            # up on it: a stream nobody is recording into must not keep the microphone open.
+            # up on it: a stream nobody is recording into must not keep the microphone open. The
+            # same lock as the press's give-up, so exactly one of the two decides.
             ours = self._stream is stream
-            wanted = ours and self._armed and self._take == take
-            if ours and not wanted:
+            given_up = attempt is not None and attempt.given_up
+            wanted = ours and not given_up and self._armed and self._take == take
+            if wanted:
+                self._live.add(stream)
+                if attempt is not None:
+                    attempt.kept = True
+            elif ours:
                 self._stream = None
                 self._token = None
-            # Let go of by the press that timed out: nobody else will close it.
+            # Let go of by the press that gave up: nobody else will close it.
             orphan = attempt is not None and attempt.orphan is stream
         if not wanted:
             if ours or orphan:
@@ -435,17 +456,24 @@ class Recorder:
             return  # otherwise stop() or close() took it, and closes it itself
         self.last_open_ms = round((self._clock() - t0) * 1000.0, 1)
 
-    def _give_up_open(self, take: int, attempt: _OpenAttempt) -> None:
-        """The press stops waiting for its open: disarm, and let go of the stream the helper may
-        already have made, so the next press opens a fresh one. The stream itself is not touched
-        here, because the helper may still be inside start() on it; the helper closes it."""
+    def _give_up_open(self, take: int, attempt: _OpenAttempt) -> bool:
+        """The press stops waiting for its open. Returns True when the open won the race: its
+        start() returned and kept the stream before the press got here, so the press goes on as
+        if it had not given up (and nothing is left without an owner).
+
+        Otherwise disarm, and let go of the stream the helper may already have made, so the next
+        press opens a fresh one. The stream itself is not touched here, because the helper may
+        still be inside start() on it; the helper closes it once that returns."""
         with self._lock:
+            if attempt.kept:
+                return True
             attempt.given_up = True
             if self._take == take:
                 attempt.orphan, self._stream = self._stream, None
                 self._token = None
                 self._armed = False
                 self._started_at = None
+        return False
 
     def _open_with_timeout(self, t0: float, take: int,
                            abort_if: Callable[[], bool] | None = None) -> None:
@@ -476,7 +504,11 @@ class Recorder:
                     aborted = True
                     break
         if thread.is_alive():
-            self._give_up_open(take, attempt)
+            if self._give_up_open(take, attempt):
+                # The open finished between the last look and the give-up. It is ours and
+                # running: a success. For an Esc, the caller's own wait sees the Esc next and
+                # leaves the stream to the queued cancel, as after any other open.
+                return
             # Counted with the closes in flight: no device refresh may run under it.
             self._abandoned.append(thread)
             self._stale = True
@@ -538,13 +570,21 @@ class Recorder:
 
         Both steps must be attempted: a stream that already finished still has to be closed, or
         sounddevice's atexit handler finds it open and blocks the interpreter inside
-        Pa_Terminate."""
+        Pa_Terminate.
+
+        Also ends any other stream the recorder started and nobody took charge of, so whatever
+        a race did, no stream the recorder ever started is still running after this."""
         self._finish(self._detach())
+        with self._lock:
+            leftover, self._live = list(self._live), set()
+        for stream in leftover:
+            self._finish(stream)
 
     def _detach(self):
         """Give up ownership of the stream under the lock, and hand it to the caller to end."""
         with self._lock:
             stream, self._stream = self._stream, None
+            self._live.discard(stream)  # the caller closes it now
             self._token = None  # from here on, blocks from that stream are strangers
             self._armed = False
             self._started_at = None
