@@ -3,9 +3,11 @@ choice, Try it and the saved progress. Permissions, the model, the Globe key set
 store are all fakes: nothing here prompts, downloads, reads the real Globe setting or writes
 outside a temp folder."""
 import json
+import re
 import sys
 import types
 import unicodedata
+from pathlib import Path
 
 import pytest
 
@@ -142,14 +144,37 @@ def test_the_microphone_button_asks_once_while_undetermined():
     assert perms.calls == ["request_mic"]
 
 
+def privacy_section(title):
+    """The text of one `### title` section of PRIVACY.md, up to the next heading."""
+    text = (Path(__file__).resolve().parents[1] / "PRIVACY.md").read_text(encoding="utf-8")
+    start = text.index(f"\n### {title}\n") + len(title) + 6
+    return text[start:re.search(r"\n#{2,3} ", text[start:]).start() + start]
+
+
+def mic_claim(text):
+    """What a piece of copy says about when the microphone is open: "dictating" or "running"."""
+    low = " ".join(text.lower().split())
+    dictating = "open only while you dictate" in low or "opens the microphone only while you dictate" in low
+    running = "stays open" in low
+    assert dictating != running, f"says both or neither: {text!r}"
+    return "dictating" if dictating else "running"
+
+
 def test_the_microphone_text_matches_the_privacy_page():
-    """The mic is open only while dictating; the step says so, and why it is needed."""
+    """The guide's Microphone step and install.md must say what PRIVACY.md says about when the
+    microphone is open, so the two cannot drift apart again."""
+    privacy = privacy_section("Microphone")
     guide, _, _ = make(FakePermissions(mic=MIC_UNDETERMINED))
     guide.go_to(g.MICROPHONE)
     message = guide.view().message
     assert message.startswith("So Sayso can hear you.")
-    assert "stays open" not in message
-    assert "only while you dictate" in message and "nothing is captured" in message
+    assert mic_claim(message) == mic_claim(privacy)
+    install = (Path(__file__).resolve().parents[1] / "docs" / "install.md").read_text(encoding="utf-8")
+    mic_step = next(line for line in install.splitlines() if line.startswith("2. **Microphone.**"))
+    assert mic_claim(mic_step) == mic_claim(privacy)
+    if mic_claim(privacy) == "dictating":
+        assert "captured" in privacy and "nothing is captured" in message.lower()
+        assert "indicator is off" in privacy and "indicator" in message
 
 
 def test_a_denied_microphone_opens_the_right_pane_instead_of_asking_again():
