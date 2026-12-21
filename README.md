@@ -52,7 +52,22 @@ Sayso has no Dock icon. It lives in the menu bar as a small microphone.
 
 A soft sound plays when recording starts and another when it stops. A dictation that heard no speech makes no sound, and the menu says "No speech detected". The sounds play at your Mac's alert volume; turn them off with Sound Effects in the menu. If "Play user interface sound effects" is off in System Settings > Sound, Sayso's sounds are off too.
 
-The menu also pastes or copies your last dictation again (Paste Last Transcript, Copy Last Transcript), lets you pick the clean-up tier, says where speech runs, and has Open at Login, Sound Effects, Check Setup, the Setup Guide, the settings folder (Command-Comma), About Sayso and Quit Sayso (Command-Q).
+The menu also pastes or copies your last dictation again (Paste Last Transcript, Copy Last Transcript), lets you pick the clean-up tier, says where speech runs, and has Open at Login, Sound Effects, the recording bar setting, Check Setup, the Setup Guide, the settings folder (Command-Comma), About Sayso and Quit Sayso (Command-Q).
+
+### The recording bar
+
+A small dark bar sits at the bottom of the screen the pointer is on, just above the Dock. At rest it is a thin sliver; point at it to see the shortcut. While you dictate it grows and shows:
+
+- Listening: bars that follow your voice, so a silent microphone shows at once, and a timer. Point at it for a cancel button (×).
+- Hands-free mode: the same, with × to cancel and Done to finish.
+- Transcribing…, then Pasted with the number of words, and it shrinks back.
+- No speech detected, when it heard only silence, or Nothing pasted, when it heard only filler words or was too unsure of what it heard to paste it.
+- Copied. Press Command-V to paste, when no text field had the focus. The dictation stays on the clipboard.
+- A problem, such as No microphone found, with one Fix… button.
+
+Click the resting bar to start hands-free mode. Esc or × cancels, Done or the shortcut finishes. Drag the bar to the left or right of the bottom edge, or back to the centre, and Sayso remembers where. The bar never takes the keyboard focus from the app you are typing in, and it stays out of apps in full screen. With Reduce Motion on (System Settings > Accessibility > Display), the bars stand still. VoiceOver reads out each change once the microphone has closed (Transcribing…, Pasted, a problem), never while it is listening, so it is not recorded; the bar's buttons are in its Actions.
+
+To hide it, right-click the resting bar and choose Hide for 1 Hour (it still appears while you dictate), or, under Recording bar in the menu, choose Only While Dictating or Off. Off removes it completely. The setting is `recording_bar.show` (`always`, `while_dictating` or `off`) in the settings file, where the bar's place is `recording_bar.position` (`centre`, `left` or `right`). Set `recording_bar.hide_from_screen_sharing = true` to leave it out of screen sharing and screen recordings. The bar reads the microphone level only to draw it: the level is worked out on this Mac and never saved.
 
 ## Clean-up: three tiers
 
@@ -100,7 +115,7 @@ The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-
 
 ## The menu bar app
 
-You can also start it from a terminal with `uv run sayso app`. The menu has Paste Last Transcript and Copy Last Transcript (from your history, or with history off, the last dictation since Sayso started), the clean-up tier (Basic, Smart or Custom Server), where speech runs, Open at Login, Sound Effects (it writes `audio.sound_effects` in the settings file), Check Setup (it does not touch the microphone unless you click Test Microphone), the Setup Guide, Open Settings Folder (Command-Comma), About Sayso and Quit Sayso (Command-Q). When something goes wrong the menu says so in plain words and offers the fix. How often you said a dictation again is in `sayso stats`, not the menu.
+You can also start it from a terminal with `uv run sayso app`. The menu has Paste Last Transcript and Copy Last Transcript (from your history, or with history off, the last dictation since Sayso started), the clean-up tier (Basic, Smart or Custom Server), where speech runs, Open at Login, Sound Effects (it writes `audio.sound_effects` in the settings file), Recording bar (Always, Only While Dictating or Off; it writes `recording_bar.show`), Check Setup (it does not touch the microphone unless you click Test Microphone), the Setup Guide, Open Settings Folder (Command-Comma), About Sayso and Quit Sayso (Command-Q). When something goes wrong the menu says so in plain words and offers the fix. How often you said a dictation again is in `sayso stats`, not the menu.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-problems-dark.png">

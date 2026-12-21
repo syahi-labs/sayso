@@ -196,6 +196,13 @@ def _note(message: str) -> None:
 
 
 class Recorder:
+    # Called on the audio thread with every block the stream delivers, for the recording bar's
+    # level meter (`app.bar_model.LevelMeter.feed`). It must be cheap and must never block, and it
+    # must not keep `indata`, which is only valid during the callback. Anything it raises is
+    # swallowed here: a callback that raises aborts the stream. None (the default, and whenever
+    # the bar is off) costs one attribute read.
+    level_tap: Callable | None = None
+
     def __init__(
         self,
         sample_rate: int,
@@ -297,6 +304,12 @@ class Recorder:
             if token is not self._token:
                 return  # a stream we no longer own: not audio for this dictation
             self._callback(indata, frames, time_info, status)
+            tap = self.level_tap
+            if tap is not None:
+                try:
+                    tap(indata)
+                except Exception:  # noqa: BLE001 - the recording matters more than its level
+                    pass
 
         callback.recorder = self  # type: ignore[attr-defined]
         return callback

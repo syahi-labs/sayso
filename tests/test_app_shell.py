@@ -120,21 +120,27 @@ def imported_modules(path: Path) -> set[str]:
     return out
 
 
-def test_only_ui_py_imports_appkit_and_it_is_never_imported_by_the_logic():
+# The AppKit side: the shell and the recording bar's panel. Everything else is logic.
+APPKIT_MODULES = {"ui.py", "bar.py"}
+
+
+def test_only_the_shell_and_the_bar_import_appkit_and_the_logic_never_imports_them():
     appkit = {"AppKit", "Foundation", "objc", "PyObjCTools"}
     for path in APP_DIR.glob("*.py"):
         mods = imported_modules(path)
-        if path.name == "ui.py":
+        if path.name in APPKIT_MODULES:
             assert appkit & mods
         else:
             assert not (appkit & mods), f"{path.name} imports AppKit"
             text = path.read_text(encoding="utf-8")
             assert "from .ui" not in text and "import ui" not in text, path.name
+            assert "from .bar import" not in text and "from . import bar\n" not in text, path.name
 
 
 def test_importing_the_logic_does_not_import_a_pyobjc_framework():
     code = ("import sys; import sayso.app.controller, sayso.app.guide, sayso.app.menu_model, "
-            "sayso.app.permissions, sayso.app.download, sayso.app.engine, sayso.app.report; "
+            "sayso.app.permissions, sayso.app.download, sayso.app.engine, sayso.app.report, "
+            "sayso.app.bar_model; "
             "bad = [m for m in ('AppKit', 'objc', 'AVFoundation', 'ServiceManagement') if m in sys.modules]; "
             "print(bad)")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
