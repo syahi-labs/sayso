@@ -136,9 +136,12 @@ app = BUNDLE(
         "NSSupportsAutomaticTermination": False,
         "NSSupportsSuddenTermination": False,
         "NSHumanReadableCopyright": "Copyright 2026 Syahi Technologies LLP. Apache License 2.0.",
+        # The macOS microphone prompt. Kept in step with PRIVACY.md's Microphone section by
+        # tests/test_app_guide.py. "By default", because a speech server the person names gets
+        # the audio instead.
         "NSMicrophoneUsageDescription": (
-            "Sayso keeps the microphone open while it runs, so dictation starts the moment "
-            "you press your key. Audio between dictations is thrown away, never stored or sent."
+            "Sayso uses the microphone only while you dictate. By default, your speech is turned "
+            "into text on this Mac."
         ),
     },
 )

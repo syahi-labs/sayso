@@ -2,6 +2,7 @@
 choice, Try it and the saved progress. Permissions, the model, the Globe key setting and the
 store are all fakes: nothing here prompts, downloads, reads the real Globe setting or writes
 outside a temp folder."""
+import ast
 import json
 import re
 import sys
@@ -151,18 +152,32 @@ def privacy_section(title):
     return text[start:re.search(r"\n#{2,3} ", text[start:]).start() + start]
 
 
+def mic_prompt():
+    """NSMicrophoneUsageDescription from the app's spec: the text of the macOS prompt that the
+    Allow Microphone button raises."""
+    spec = (Path(__file__).resolve().parents[1] / "packaging" / "sayso.spec").read_text(
+        encoding="utf-8")
+    tree = ast.parse(spec)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if isinstance(key, ast.Constant) and key.value == "NSMicrophoneUsageDescription":
+                    return ast.literal_eval(value)
+    raise AssertionError("no NSMicrophoneUsageDescription in the spec")
+
+
 def mic_claim(text):
     """What a piece of copy says about when the microphone is open: "dictating" or "running"."""
     low = " ".join(text.lower().split())
-    dictating = "open only while you dictate" in low or "opens the microphone only while you dictate" in low
-    running = "stays open" in low
+    dictating = "only while you dictate" in low
+    running = "stays open" in low or "keeps the microphone open" in low
     assert dictating != running, f"says both or neither: {text!r}"
     return "dictating" if dictating else "running"
 
 
 def test_the_microphone_text_matches_the_privacy_page():
-    """The guide's Microphone step and install.md must say what PRIVACY.md says about when the
-    microphone is open, so the two cannot drift apart again."""
+    """The guide's Microphone step, install.md and the macOS microphone prompt must say what
+    PRIVACY.md says about when the microphone is open, so they cannot drift apart again."""
     privacy = privacy_section("Microphone")
     guide, _, _ = make(FakePermissions(mic=MIC_UNDETERMINED))
     guide.go_to(g.MICROPHONE)
@@ -172,6 +187,7 @@ def test_the_microphone_text_matches_the_privacy_page():
     install = (Path(__file__).resolve().parents[1] / "docs" / "install.md").read_text(encoding="utf-8")
     mic_step = next(line for line in install.splitlines() if line.startswith("2. **Microphone.**"))
     assert mic_claim(mic_step) == mic_claim(privacy)
+    assert mic_claim(mic_prompt()) == mic_claim(privacy)
     if mic_claim(privacy) == "dictating":
         assert "captured" in privacy and "nothing is captured" in message.lower()
         assert "indicator is off" in privacy and "indicator" in message
