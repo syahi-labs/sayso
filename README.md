@@ -23,7 +23,7 @@ Open the dmg and drag Sayso to Applications. The app needs macOS 13 or later. Th
 
 Apple has not checked Sayso (it is not "notarised" yet), so macOS blocks it the first time. You allow it once in System Settings > Privacy & Security with the Open Anyway button. [docs/install.md](docs/install.md) shows each step.
 
-After that, a short guide opens. It asks for the three things macOS wants you to allow (Microphone, Accessibility, Input Monitoring), downloads the speech model if it is not already there, and lets you try a dictation.
+After that, a short guide opens. It asks for the three things macOS wants you to allow (Microphone, Accessibility, Input Monitoring), downloads the speech model if it is not already there, checks that macOS does not use the Fn (Globe) key for something else, and lets you try a dictation.
 
 ## Use it
 

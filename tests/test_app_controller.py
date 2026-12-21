@@ -71,9 +71,42 @@ def test_a_second_launch_with_setup_missing_stays_quiet_in_the_menu():
 
 
 def test_launch_with_everything_granted_starts_listening_and_shows_nothing():
-    c, shell, engine, state, _ = make(granted())
+    c, shell, engine, state, _ = make(granted(), seen=True)
     c.launch()
     assert engine.starts == 1 and shell.events == []
+
+
+def test_a_first_launch_with_everything_granted_still_shows_the_guide_once_and_listens():
+    """A reinstall where macOS kept the permissions: the guide still offers the Hindi words
+    choice and Try it, once, and the engine starts anyway."""
+    from sayso.app import guide as g
+
+    c, shell, engine, state, marks = make(granted(), guide_store=g.MemoryStore())
+    c.launch()
+    assert engine.starts == 1 and shell.events == ["guide"] and marks == [1]
+    assert c.guide.setup_complete() and not c.guide.finished()
+
+
+def test_a_first_launch_with_a_finished_guide_shows_nothing():
+    from sayso.app import guide as g
+
+    # The Globe key is not read at start-up, so a finished guide is one with it skipped.
+    store = g.MemoryStore({"welcomed": True, "tried": True, "skipped": ["globe_key"]})
+    c, shell, engine, state, marks = make(granted(), guide_store=store)
+    c.launch()
+    assert engine.starts == 1 and shell.events == [] and marks == []
+
+
+def test_app_start_and_try_again_read_no_globe_or_dictation_setting():
+    """Only the guide window, when it opens and while it is on screen, reads them."""
+    perms = granted()
+    c, shell, engine, state, _ = make(perms, seen=True)
+    c.launch()
+    c.tick()
+    c.menu()
+    c.handle("retry")
+    c.tick()
+    assert perms.globe_reads == 0 and perms.dictation_reads == 0
 
 
 def test_launch_makes_no_permission_request():
@@ -547,7 +580,7 @@ def test_a_wiped_history_turns_the_items_off(tmp_path):
 def test_paste_last_transcript_goes_through_the_sessions_paste_path(tmp_path):
     cfg = history_cfg(tmp_path)
     write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})
-    c, shell, engine, state, _ = make(granted(), cfg=cfg)
+    c, shell, engine, state, _ = make(granted(), cfg=cfg, seen=True)
     assert last_items(c)[mm.ACT_PASTE_LAST].tip == mm.PASTE_NOT_RUNNING_TIP
     c.launch()
     engine.session = SessionWithSounds()
@@ -639,3 +672,46 @@ def test_copy_with_nothing_to_copy_says_so(tmp_path):
     c, shell, *_ = make(granted(), cfg=history_cfg(tmp_path))
     c.handle(mm.ACT_COPY_LAST)
     assert shell.events[-1] == ("alert", "Sayso", ctl.NOTHING_TO_COPY)
+
+
+# ---- the setup guide's wiring ------------------------------------------------------------------
+
+def test_the_guides_hindi_words_choice_is_written_to_the_settings_file():
+    from sayso.app import guide as g
+
+    c, *_ = make(granted(), load_cfg=lambda: config.load_config(config.DEFAULT_CONFIG_PATH),
+                 guide_store=g.MemoryStore())
+    c.guide.script_step = True   # off as shipped; the wiring is ready for when it is on
+    c.guide.go_to(g.SCRIPT)
+    c.guide.choose_script("roman")
+    c.guide.primary()
+    assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.hindi_script == "roman"
+    assert c.cfg.refine.hindi_script == "roman"
+    assert c.guide.status(g.SCRIPT) == "done"
+
+
+def test_the_guide_gets_the_shortcut_mode_fn_and_the_dictation_count_from_the_app():
+    from sayso.app import guide as g
+
+    cfg = dataclasses.replace(Config(), hotkey=dataclasses.replace(
+        Config().hotkey, chord="<ctrl>+<shift>+<space>", mode="toggle"))
+    c, _, _, state, _ = make(granted(), cfg=cfg, guide_store=g.MemoryStore())
+    assert not c.guide.uses_fn and g.GLOBE_KEY not in c.guide.steps()
+    assert c.guide.hotkey_mode == "toggle"
+    c.launch()
+    c.guide.go_to(g.TRY_IT)
+    state.observe_record({"status": "ok", "refined": "Kavya Labs ko mail karo."})
+    c.guide.refresh()                      # the app's own timer does not count it
+    assert c.guide.status(g.TRY_IT) == "todo"
+    c.guide.poll()                         # the visible guide window's poll does
+    assert c.guide.status(g.TRY_IT) == "done"
+
+
+def test_the_guide_keeps_its_progress_in_application_support():
+    from sayso.app import guide as g, settings
+
+    c, *_ = make()
+    assert isinstance(c.guide.store, g.FileStore)
+    assert c.guide.store.path == settings.guide_state_path()
+    assert settings.guide_state_path().name == "guide-state.json"
+    assert settings.guide_state_path().parent == settings.app_support_dir()

@@ -63,7 +63,8 @@ _BAD = {
 }
 _LABELS = {
     "stt_backend": "Speech", "stt_fallback": "Speech fallback", "paste_keycode": "Keyboard layout",
-    "globe_key": "Globe key", "privacy": "Privacy", "whispercpp_metal": "Speed (graphics chip)",
+    "globe_key": "Globe key", "dictation_shortcut": "macOS Dictation", "privacy": "Privacy",
+    "whispercpp_metal": "Speed (graphics chip)",
 }
 # What a passing check says, when doctor's own detail is technical.
 _OK = {
@@ -84,7 +85,7 @@ _OK = {
     "globe_key": "Set to Do Nothing",
 }
 # Warnings that do not stop dictation.
-_NOTES = {"paste_keycode", "globe_key", "whispercpp_metal"}
+_NOTES = {"paste_keycode", "globe_key", "dictation_shortcut", "whispercpp_metal"}
 # Failures that need the person even when doctor has no fix line for them. Any other failure with
 # no fix line is a note.
 _ATTENTION = {"ram", "microphone", "accessibility", "input_monitoring", "secure_input", "ollama",
@@ -163,6 +164,13 @@ def _bad_text(c: Check, cfg: Config) -> str:
                 "not work.")
     if c.name == "globe_key":
         return _globe_text(c.detail)
+    if c.name == "dictation_shortcut":
+        if c.detail.startswith("check failed"):
+            return ('Sayso could not tell whether macOS Dictation is on. If it is, give it a '
+                    'shortcut other than "Press Globe key twice" in System Settings > Keyboard.')
+        return ('macOS Dictation is on. If its shortcut is "Press Globe key twice", two taps of '
+                'Fn start macOS Dictation as well. In System Settings > Keyboard, under '
+                'Dictation, choose another shortcut or turn Dictation off.')
     bad = _BAD.get(c.name, (None, ""))[1]
     return bad or (c.detail + (f" {c.fix}" if c.fix else ""))
 
@@ -173,7 +181,7 @@ def _layout_name(detail: str) -> str:
 
 
 def _globe_text(detail: str) -> str:
-    fix = "In System Settings > Keyboard, set Press Globe key to Do Nothing."
+    fix = 'In System Settings > Keyboard, set "Press Globe key to" to Do Nothing.'
     prefix = "Press Globe key to: "
     action = detail[len(prefix):].split(".", 1)[0] if detail.startswith(prefix) else ""
     if action in GLOBE_KEY_ACTIONS.values():

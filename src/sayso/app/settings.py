@@ -63,6 +63,11 @@ def guide_marker() -> Path:
     return app_support_dir() / "guide-seen"
 
 
+def guide_state_path() -> Path:
+    """Where the setup guide keeps what the person did (welcomed, chose a script, tried it)."""
+    return app_support_dir() / "guide-state.json"
+
+
 def guide_seen() -> bool:
     return guide_marker().exists()
 

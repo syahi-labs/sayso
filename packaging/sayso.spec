@@ -85,7 +85,7 @@ hiddenimports += ["pynput.keyboard._darwin", "pynput.mouse._darwin"]
 # function, so the import scan alone would not see them. `Sayso selftest --ui` proves they are in.
 hiddenimports += ["objc", "AppKit", "Foundation", "PyObjCTools.AppHelper", "AVFoundation",
                   "ServiceManagement", "ApplicationServices", "Quartz", "CoreAudio", "CoreMedia",
-                  "huggingface_hub.utils"]
+                  "CoreFoundation", "huggingface_hub.utils"]
 
 a = Analysis(
     [str(HERE / "entry.py")],
@@ -136,9 +136,12 @@ app = BUNDLE(
         "NSSupportsAutomaticTermination": False,
         "NSSupportsSuddenTermination": False,
         "NSHumanReadableCopyright": "Copyright 2026 Syahi Technologies LLP. Apache License 2.0.",
+        # The macOS microphone prompt. Kept in step with PRIVACY.md's Microphone section by
+        # tests/test_app_guide.py. "By default", because a speech server the person names gets
+        # the audio instead.
         "NSMicrophoneUsageDescription": (
-            "Sayso keeps the microphone open while it runs, so dictation starts the moment "
-            "you press your key. Audio between dictations is thrown away, never stored or sent."
+            "Sayso uses the microphone only while you dictate. By default, your speech is turned "
+            "into text on this Mac."
         ),
     },
 )

@@ -1,105 +1,319 @@
-"""The first-run guide: step logic, polling and actions, with fake permissions and a fake model."""
+"""The setup guide: one step at a time, its buttons, polling, the Globe key step, the Hindi words
+choice, Try it and the saved progress. Permissions, the model, the Globe key setting and the
+store are all fakes: nothing here prompts, downloads, reads the real Globe setting or writes
+outside a temp folder."""
+import ast
+import json
+import re
+import sys
+import types
+import unicodedata
+from pathlib import Path
+
+import pytest
+
 from app_fakes import FakePermissions, FakeSource, run_now
-from sayso.app import download as dl, guide as g
+from sayso import config, globe
+from sayso.app import download as dl, guide as g, menu_model as mm, permissions as pm
 from sayso.app.permissions import (MIC_DENIED, MIC_GRANTED, MIC_RESTRICTED, MIC_UNDETERMINED,
-                                   PANE_ACCESSIBILITY, PANE_INPUT_MONITORING, PANE_MICROPHONE)
+                                   PANE_ACCESSIBILITY, PANE_DICTATION, PANE_INPUT_MONITORING,
+                                   PANE_KEYBOARD, PANE_MICROPHONE)
+
+EM_DASH = "\N{EM DASH}"
 
 
-def make(perms=None, source="absent", running=False):
+def make(perms=None, source="absent", running=False, store=None, opened=True, **kw):
+    """A guide as the window shows it: built, then opened (`resume()`, which reads the Globe key
+    settings). The Hindi words step is on here so its code stays covered; the tests that pin the
+    shipped default pass `script_step=None`."""
     perms = perms or FakePermissions()
     if source is None:
         download = None
     else:
         download = dl.ModelDownload(FakeSource(present=(source == "present")), run_async=run_now,
                                     free_bytes=lambda _p: 10 ** 12)
-    return g.Guide(perms, download, hotkey_words="Fn", engine_running=lambda: running), perms, download
+    kw.setdefault("script_step", True)
+    guide = g.Guide(perms, download, hotkey_words="Fn", engine_running=lambda: running,
+                    store=store, **kw)
+    if opened:
+        guide.resume()
+    return guide, perms, download
 
 
 def statuses(guide):
     return {r.step: r.status for r in guide.rows()}
 
 
-def test_a_fresh_mac_starts_at_the_microphone_and_nothing_is_done():
-    guide, _, _ = make()
-    assert guide.current_step() == g.MICROPHONE
-    assert statuses(guide) == {g.MICROPHONE: "todo", g.ACCESSIBILITY: "todo",
-                               g.INPUT_MONITORING: "todo", g.MODEL: "todo", g.TRY_IT: "todo"}
+def every_view(guide):
+    """The view of every step, as the window would draw it."""
+    out = []
+    for step in guide.steps():
+        guide.go_to(step)
+        out.append(guide.view())
+    return out
+
+
+def view_text(view):
+    return " ".join([view.heading, view.message, view.detail, view.primary])
+
+
+# ---- the Hindi words step is off until the output follows it ---------------------------------
+
+def test_the_hindi_words_step_is_off_as_shipped():
+    """Until the dictation output follows refine.hindi_script, the guide never offers the choice.
+    The change that makes the output follow it turns HINDI_SCRIPT_STEP on, and this test with it."""
+    assert g.HINDI_SCRIPT_STEP is False
+    perms = FakePermissions()
+    perms.grant_all()
+    guide, _, _ = make(perms, source="present", script_step=None,
+                       store=g.MemoryStore({"welcomed": True, "tried": True}))
+    assert g.SCRIPT not in guide.steps() and g.SCRIPT not in [r.step for r in guide.rows()]
+    assert guide.status(g.SCRIPT) == "skipped"
+    assert guide.finished() and guide.step == g.FINISHED   # nothing left to ask
+    guide.go_to(g.SCRIPT)
+    assert guide.step == g.FINISHED                         # cannot be shown at all
+
+
+def test_with_the_hindi_words_step_off_globe_key_goes_straight_to_try_it():
+    perms = FakePermissions(globe=2)
+    perms.grant_all()
+    perms.globe = 2
+    guide, _, _ = make(perms, source="present", script_step=None,
+                       store=g.MemoryStore({"welcomed": True}))
+    assert guide.step == g.GLOBE_KEY
+    guide.skip()
+    assert guide.step == g.TRY_IT
+    assert guide.view().total == len(g.STEPS) - 1
+
+
+def test_the_hindi_words_step_and_its_setting_stay_ready_for_the_output_change():
+    assert ("refine", "hindi_script") in config.CHOICE_KEYS
+    guide, _, _ = make(script_step=True)
+    assert g.SCRIPT in guide.steps()
+
+
+# ---- reading the Globe key settings ------------------------------------------------------------
+
+def test_building_the_guide_reads_no_globe_or_dictation_setting():
+    """The app builds the guide at start-up and again on Try Again; neither reads them."""
+    perms = FakePermissions(globe=2, dictation=True)
+    guide, _, _ = make(perms, opened=False)
+    guide.refresh()
+    guide.rows()
+    assert perms.globe_reads == 0 and perms.dictation_reads == 0
+    guide.resume()                          # the window opens
+    assert perms.globe_reads == 1 and perms.dictation_reads == 1
+
+
+# ---- one step at a time ------------------------------------------------------------------------
+
+def test_a_fresh_mac_starts_at_welcome_with_every_step_open():
+    guide, _, _ = make(FakePermissions(globe=2))
+    assert guide.step == g.WELCOME and guide.current_step() == g.WELCOME
+    assert guide.steps() == list(g.STEPS)
+    assert set(statuses(guide).values()) == {"todo"}
     assert not guide.setup_complete()
 
 
-def test_opening_the_guide_prompts_for_nothing():
-    guide, perms, _ = make()
+def test_opening_the_guide_prompts_for_nothing_and_writes_nothing():
+    store = g.MemoryStore()
+    guide, perms, download = make(store=store)
     guide.refresh()
+    every_view(guide)
     guide.rows()
-    assert perms.calls == []
+    assert perms.calls == [] and store.data == {} and download.source.fetches == 0
 
+
+def test_the_welcome_step_makes_the_promise_with_a_hinglish_example_and_the_privacy_line():
+    guide, _, _ = make()
+    view = guide.view()
+    assert view.heading == "Welcome to Sayso" and view.primary == "Continue"
+    assert "Hindi, English or both" in view.message and g.EXAMPLE in view.message
+    assert view.detail == mm.PRIVACY_LINE
+    assert not view.can_back and not view.can_skip
+
+
+def test_continue_on_welcome_moves_to_the_microphone_and_is_remembered():
+    store = g.MemoryStore()
+    guide, _, _ = make(store=store)
+    guide.primary()
+    assert guide.step == g.MICROPHONE
+    assert store.data["welcomed"] is True
+    assert statuses(guide)[g.WELCOME] == "done"
+
+
+def test_each_step_has_exactly_one_default_button_label():
+    guide, _, _ = make()
+    for view in every_view(guide):
+        assert view.primary, view.step
+        assert view.primary in (g.CONTINUE, g.DONE_BUTTON, "Allow Microphone",
+                                "Allow Accessibility", "Allow Input Monitoring", "Download",
+                                g.OPEN_KEYBOARD_SETTINGS, g.OPEN_SYSTEM_SETTINGS, "Try Again")
+
+
+def test_continue_skips_steps_that_are_already_done():
+    perms = FakePermissions()
+    perms.grant_all()
+    guide, _, _ = make(perms, source="present")
+    assert guide.step == g.WELCOME
+    guide.primary()
+    assert guide.step == g.SCRIPT   # permissions, model and Globe key were all done already
+
+
+def test_back_goes_to_the_previous_step_even_when_it_is_done():
+    guide, _, _ = make()
+    guide.primary()
+    assert guide.can_back()
+    guide.back()
+    assert guide.step == g.WELCOME and not guide.can_back()
+    guide.back()
+    assert guide.step == g.WELCOME
+
+
+def test_required_steps_cannot_be_skipped():
+    guide, _, _ = make()
+    for step in (g.WELCOME, g.MICROPHONE, g.ACCESSIBILITY, g.INPUT_MONITORING, g.MODEL, g.SCRIPT):
+        guide.go_to(step)
+        assert not guide.view().can_skip, step
+        guide.skip()
+        assert guide.step == step
+
+
+def test_the_step_counter_counts_only_the_steps_that_apply():
+    guide, _, _ = make(source=None, uses_fn=False)
+    assert g.MODEL not in guide.steps() and g.GLOBE_KEY not in guide.steps()
+    guide.go_to(g.FINISHED)
+    view = guide.view()
+    assert view.number == view.total == len(g.STEPS) - 2
+    guide.go_to(g.MODEL)   # not on this Mac: ignored
+    assert guide.step == g.FINISHED
+
+
+# ---- permissions -------------------------------------------------------------------------------
 
 def test_the_microphone_button_asks_once_while_undetermined():
     guide, perms, _ = make(FakePermissions(mic=MIC_UNDETERMINED))
-    guide.act(g.MICROPHONE)
+    guide.go_to(g.MICROPHONE)
+    assert guide.view().primary == "Allow Microphone"
+    guide.primary()
     assert perms.calls == ["request_mic"]
+
+
+def privacy_section(title):
+    """The text of one `### title` section of PRIVACY.md, up to the next heading."""
+    text = (Path(__file__).resolve().parents[1] / "PRIVACY.md").read_text(encoding="utf-8")
+    start = text.index(f"\n### {title}\n") + len(title) + 6
+    return text[start:re.search(r"\n#{2,3} ", text[start:]).start() + start]
+
+
+def mic_prompt():
+    """NSMicrophoneUsageDescription from the app's spec: the text of the macOS prompt that the
+    Allow Microphone button raises."""
+    spec = (Path(__file__).resolve().parents[1] / "packaging" / "sayso.spec").read_text(
+        encoding="utf-8")
+    tree = ast.parse(spec)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if isinstance(key, ast.Constant) and key.value == "NSMicrophoneUsageDescription":
+                    return ast.literal_eval(value)
+    raise AssertionError("no NSMicrophoneUsageDescription in the spec")
+
+
+def mic_claim(text):
+    """What a piece of copy says about when the microphone is open: "dictating" or "running"."""
+    low = " ".join(text.lower().split())
+    dictating = "only while you dictate" in low
+    running = "stays open" in low or "keeps the microphone open" in low
+    assert dictating != running, f"says both or neither: {text!r}"
+    return "dictating" if dictating else "running"
+
+
+def test_the_microphone_text_matches_the_privacy_page():
+    """The guide's Microphone step, install.md and the macOS microphone prompt must say what
+    PRIVACY.md says about when the microphone is open, so they cannot drift apart again."""
+    privacy = privacy_section("Microphone")
+    guide, _, _ = make(FakePermissions(mic=MIC_UNDETERMINED))
+    guide.go_to(g.MICROPHONE)
+    message = guide.view().message
+    assert message.startswith("So Sayso can hear you.")
+    assert mic_claim(message) == mic_claim(privacy)
+    install = (Path(__file__).resolve().parents[1] / "docs" / "install.md").read_text(encoding="utf-8")
+    mic_step = next(line for line in install.splitlines() if line.startswith("2. **Microphone.**"))
+    assert mic_claim(mic_step) == mic_claim(privacy)
+    assert mic_claim(mic_prompt()) == mic_claim(privacy)
+    if mic_claim(privacy) == "dictating":
+        assert "captured" in privacy and "nothing is captured" in message.lower()
+        assert "indicator is off" in privacy and "indicator" in message
 
 
 def test_a_denied_microphone_opens_the_right_pane_instead_of_asking_again():
     guide, perms, _ = make(FakePermissions(mic=MIC_DENIED))
-    row = guide.rows()[0]
-    assert row.button == "Open System Settings"
-    guide.act(g.MICROPHONE)
+    guide.go_to(g.MICROPHONE)
+    assert guide.view().primary == "Open System Settings"
+    assert "Microphone access is off" in guide.view().message
+    guide.primary()
     assert perms.calls == [f"open:{PANE_MICROPHONE}"]
 
 
 def test_a_restricted_microphone_says_to_ask_whoever_manages_the_mac():
     guide, _, _ = make(FakePermissions(mic=MIC_RESTRICTED))
-    assert "manages this Mac" in guide.rows()[0].message
+    guide.go_to(g.MICROPHONE)
+    assert "manages this Mac" in guide.view().message
 
 
-def test_accessibility_prompts_first_then_opens_the_pane():
+def test_accessibility_says_it_is_to_paste_and_prompts_first_then_opens_the_pane():
     guide, perms, _ = make()
-    assert guide.rows()[1].button == "Allow Accessibility"
-    guide.act(g.ACCESSIBILITY)
+    guide.go_to(g.ACCESSIBILITY)
+    view = guide.view()
+    assert view.primary == "Allow Accessibility" and "paste your words" in view.message
+    assert view.detail == g.UNSIGNED_NOTE and view.link == (g.LEARN_MORE, g.UNSIGNED_LINK)
+    guide.primary()
     assert perms.calls == ["prompt_ax"]
-    assert guide.rows()[1].button == "Open System Settings"
-    guide.act(g.ACCESSIBILITY)
+    assert guide.view().primary == "Open System Settings"
+    guide.primary()
     assert perms.calls == ["prompt_ax", f"open:{PANE_ACCESSIBILITY}"]
 
 
 def test_input_monitoring_requests_first_then_opens_the_pane():
     guide, perms, _ = make()
-    guide.act(g.INPUT_MONITORING)
-    guide.act(g.INPUT_MONITORING)
+    guide.go_to(g.INPUT_MONITORING)
+    assert "shortcut" in guide.view().message
+    guide.primary()
+    guide.primary()
     assert perms.calls == ["request_im", f"open:{PANE_INPUT_MONITORING}"]
 
 
-def test_polling_notices_a_grant_made_in_system_settings():
+def test_polling_notices_a_grant_and_the_step_shows_a_check_and_continue():
     guide, perms, _ = make()
-    assert statuses(guide)[g.ACCESSIBILITY] == "todo"
+    guide.go_to(g.ACCESSIBILITY)
+    assert guide.view().status == "todo"
     perms.ax = True
     guide.refresh()
+    view = guide.view()
+    assert view.status == "done" and view.message == "Allowed." and view.primary == "Continue"
     assert statuses(guide)[g.ACCESSIBILITY] == "done"
-    assert guide.rows()[1].button == "" and guide.rows()[1].message == "Allowed."
+    guide.primary()
+    assert guide.step == g.INPUT_MONITORING and perms.calls == []
 
 
-def test_a_granted_step_does_nothing_when_pressed():
-    guide, perms, _ = make(FakePermissions(mic=MIC_GRANTED, ax=True, im=True))
+def test_a_granted_step_asks_for_nothing_when_its_button_is_pressed():
+    perms = FakePermissions(mic=MIC_GRANTED, ax=True, im=True)
+    guide, _, _ = make(perms)
     for step in (g.MICROPHONE, g.ACCESSIBILITY, g.INPUT_MONITORING):
-        guide.act(step)
+        guide.go_to(step)
+        guide.primary()
     assert perms.calls == []
 
 
-def test_the_current_step_moves_forward_as_steps_finish():
-    guide, perms, _ = make()
-    perms.mic = MIC_GRANTED
-    guide.refresh()
-    assert guide.current_step() == g.ACCESSIBILITY
-    perms.ax = perms.im = True
-    guide.refresh()
-    assert guide.current_step() == g.MODEL
-
+# ---- the speech model --------------------------------------------------------------------------
 
 def test_an_absent_model_waits_for_the_button_and_a_present_one_is_done():
     guide, _, download = make(source="absent")
-    row = guide.rows()[3]
-    assert row.button == "Download" and "Hugging Face" in row.message and "offline" in row.message
+    guide.go_to(g.MODEL)
+    view = guide.view()
+    assert view.primary == "Download" and "offline" in view.message
+    assert "Hugging Face" not in view.message and "Nothing you say is sent" in view.message
     assert download.source.fetches == 0
     guide2, _, _ = make(source="present")
     assert statuses(guide2)[g.MODEL] == "done"
@@ -107,22 +321,71 @@ def test_an_absent_model_waits_for_the_button_and_a_present_one_is_done():
 
 def test_the_model_button_downloads_and_the_step_finishes():
     guide, _, download = make()
-    guide.act(g.MODEL)
+    guide.go_to(g.MODEL)
+    guide.primary()
     assert download.source.fetches == 1
     assert statuses(guide)[g.MODEL] == "done"
 
 
-def test_a_bundled_model_skips_the_download_step_as_done():
+def test_while_downloading_continue_moves_on_and_cancel_is_offered():
+    download = dl.ModelDownload(FakeSource(), run_async=lambda fn: None,
+                                free_bytes=lambda _p: 10 ** 12)
+    guide = g.Guide(FakePermissions(), download, hotkey_words="Fn", script_step=True)
+    guide.resume()
+    guide.go_to(g.MODEL)
+    guide.primary()
+    view = guide.view()
+    assert view.primary == "Continue" and view.primary_enabled and view.can_cancel
+    assert view.progress.state == "downloading" and view.message == download.view().caption
+    assert view.message.endswith("%).") and view.detail == g.WHILE_DOWNLOADING
+    guide.primary()   # Continue: on to the next open step, no second download
+    assert guide.step == g.SCRIPT and download.source.fetches == 0
+    assert guide.status(g.MODEL) == "todo"
+    guide.go_to(g.MODEL)
+    guide.cancel_download()
+    assert download._cancel.is_set()
+
+
+def test_try_it_waits_for_the_download_so_continue_skips_past_it():
+    perms = FakePermissions()
+    perms.grant_all()
+    download = dl.ModelDownload(FakeSource(), run_async=lambda fn: None,
+                                free_bytes=lambda _p: 10 ** 12)
+    guide = g.Guide(perms, download, hotkey_words="Fn", script_step=True)
+    guide.resume()
+    guide.go_to(g.MODEL)
+    guide.primary()                        # start the download
+    guide.go_to(g.SCRIPT)
+    guide.primary()                        # Hindi words chosen; Try it needs the model
+    assert guide.step == g.WELCOME         # the first step still open
+
+
+def test_while_downloading_with_nothing_else_open_continue_is_off():
+    perms = FakePermissions()
+    perms.grant_all()
+    store = g.MemoryStore({"welcomed": True, "script_chosen": True, "skipped": ["try_it"]})
+    download = dl.ModelDownload(FakeSource(), run_async=lambda fn: None,
+                                free_bytes=lambda _p: 10 ** 12)
+    guide = g.Guide(perms, download, hotkey_words="Fn", store=store,
+                    script_step=True)
+    guide.resume()
+    assert guide.step == g.MODEL
+    guide.primary()
+    assert not guide.view().primary_enabled and guide.view().can_cancel
+
+
+def test_a_bundled_model_is_done_and_says_so():
     download = dl.ModelDownload(FakeSource(bundled=True), run_async=run_now, free_bytes=lambda _p: 1)
     guide = g.Guide(FakePermissions(), download, hotkey_words="Fn")
-    row = guide.rows()[3]
-    assert row.status == "done" and row.message == "Included with this app." and row.button == ""
+    guide.go_to(g.MODEL)
+    view = guide.view()
+    assert view.status == "done" and view.message == "Included with this app."
 
 
-def test_no_local_model_needed_is_skipped():
-    guide, _, _ = make(source=None)
-    assert statuses(guide)[g.MODEL] == "skipped"
-    guide.permissions.grant_all()
+def test_no_local_model_needed_leaves_the_step_out():
+    guide, perms, _ = make(source=None)
+    assert g.MODEL not in guide.steps()
+    perms.grant_all()
     guide.refresh()
     assert guide.setup_complete()
 
@@ -131,72 +394,578 @@ def test_a_failed_download_offers_try_again_with_the_reason():
     def boom(report, src):
         raise RuntimeError("x")
 
-    src = FakeSource(script=boom)
-    download = dl.ModelDownload(src, run_async=run_now, free_bytes=lambda _p: 10 ** 12)
+    download = dl.ModelDownload(FakeSource(script=boom), run_async=run_now,
+                                free_bytes=lambda _p: 10 ** 12)
     guide = g.Guide(FakePermissions(), download, hotkey_words="Fn")
-    guide.act(g.MODEL)
-    row = guide.rows()[3]
-    assert row.button == "Try again" and "Press Try again" in row.message
-    assert row.progress.can_retry
+    guide.go_to(g.MODEL)
+    guide.primary()
+    view = guide.view()
+    assert view.primary == "Try Again" and "Try again" in view.message
+    assert view.progress.can_retry
 
 
-def test_setup_is_complete_only_when_all_four_are_done():
+def test_setup_is_complete_only_when_the_four_required_steps_are_done():
     guide, perms, _ = make(source="present")
     assert not guide.setup_complete()
     perms.grant_all()
     guide.refresh()
     assert guide.setup_complete()
+    assert not guide.finished()   # welcome, Hindi words and Try it are still open
 
 
-def test_try_it_shows_the_hotkey_once_the_engine_is_listening():
-    guide, perms, _ = make(source="present")
+# ---- the Globe key -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("usage,effect", [(2, "opens emoji"), (1, "changes the input source"),
+                                          (3, "starts macOS Dictation"),
+                                          (None, "may open emoji or change the input source")])
+def test_the_globe_key_step_says_what_the_key_does_and_how_to_fix_it(usage, effect):
+    guide, _, _ = make(FakePermissions(globe=usage))
+    guide.go_to(g.GLOBE_KEY)
+    view = guide.view()
+    assert view.status == "todo" and view.primary == "Open Keyboard Settings"
+    assert view.message.startswith(f"Your Globe key {effect}.")
+    assert "Press Globe key to" in view.message and "Do Nothing" in view.message
+    assert "Press fn key to" in view.message and view.can_skip
+
+
+def test_the_globe_button_opens_keyboard_settings_and_changes_nothing_itself():
+    perms = FakePermissions(globe=2)
+    guide, _, _ = make(perms)
+    guide.go_to(g.GLOBE_KEY)
+    guide.primary()
+    guide.primary()
+    assert perms.calls == [f"open:{PANE_KEYBOARD}", f"open:{PANE_KEYBOARD}"]
+    assert perms.globe == 2
+
+
+def test_the_globe_step_ticks_itself_when_the_setting_becomes_do_nothing():
+    perms = FakePermissions(globe=2)
+    guide, _, _ = make(perms)
+    guide.go_to(g.GLOBE_KEY)
+    perms.globe = 0
+    guide.refresh()                        # the app's timer: never reads the Globe key
+    assert guide.view().status == "todo"
+    guide.poll()                           # the visible window's poll does
+    view = guide.view()
+    assert view.status == "done" and not view.can_skip
+    assert view.message == '"Press Globe key to" is set to Do Nothing.'
+
+
+def test_a_globe_setting_that_cannot_be_read_is_explained_and_can_be_skipped():
+    store = g.MemoryStore()
+    guide, _, _ = make(FakePermissions(globe=OSError("no")), store=store)
+    guide.go_to(g.GLOBE_KEY)
+    view = guide.view()
+    assert view.message == g.GLOBE_UNREADABLE and view.can_skip
+    guide.skip()
+    assert statuses(guide)[g.GLOBE_KEY] == "skipped" and guide.step == g.SCRIPT
+    assert store.data["skipped"] == [g.GLOBE_KEY]
+
+
+def test_no_globe_step_when_the_shortcut_does_not_use_fn():
+    perms = FakePermissions(globe=2)
+    guide, _, _ = make(perms, uses_fn=False)
+    assert g.GLOBE_KEY not in guide.steps()
+    assert guide.status(g.GLOBE_KEY) == "skipped"
+    guide.resume()
+    guide.poll()
+    every_view(guide)
+    assert perms.globe_reads == 0          # without Fn the setting is never even read
+
+
+def test_the_menu_and_the_app_timer_never_read_the_globe_key():
+    perms = FakePermissions(globe=2)
+    guide, _, _ = make(perms)
+    reads = perms.globe_reads
+    for _ in range(3):
+        guide.refresh()
+        guide.setup_complete()
+        guide.rows()
+    assert perms.globe_reads == reads
+
+
+def test_the_setting_names_are_quoted():
+    assert '"Press Globe key to"' in g.GLOBE_HOW and '"Press fn key to"' in g.GLOBE_HOW
+    assert '"Press Globe key to"' in g.GLOBE_UNREADABLE
+
+
+def test_macos_dictation_on_adds_a_line_and_a_button_to_its_settings():
+    perms = FakePermissions(globe=2, dictation=True)
+    guide, _, _ = make(perms)
+    guide.go_to(g.GLOBE_KEY)
+    view = guide.view()
+    assert view.detail == g.DICTATION_ON and '"Press Globe key twice"' in view.detail
+    assert view.secondary == "Open Dictation Settings"
+    assert view.primary == "Open Keyboard Settings"
+    guide.secondary()
+    assert perms.calls == [f"open:{PANE_DICTATION}"] and perms.dictation is True
+
+
+def test_macos_dictation_still_shows_when_the_globe_key_is_already_right():
+    guide, _, _ = make(FakePermissions(globe=0, dictation=True))
+    guide.go_to(g.GLOBE_KEY)
+    view = guide.view()
+    assert view.status == "done" and view.detail == g.DICTATION_ON
+    assert view.secondary == "Open Dictation Settings" and view.primary == "Continue"
+
+
+def test_macos_dictation_that_cannot_be_read_says_what_to_check():
+    guide, _, _ = make(FakePermissions(globe=2, dictation=OSError("no")))
+    guide.go_to(g.GLOBE_KEY)
+    view = guide.view()
+    assert view.detail == g.DICTATION_UNREADABLE and view.secondary == "Open Dictation Settings"
+
+
+def test_macos_dictation_off_shows_nothing_extra_and_the_button_does_nothing():
+    perms = FakePermissions(globe=2, dictation=False)
+    guide, _, _ = make(perms)
+    guide.go_to(g.GLOBE_KEY)
+    view = guide.view()
+    assert view.detail == "" and view.secondary == ""
+    guide.secondary()
+    assert perms.calls == []
+
+
+def test_the_dictation_pane_url_is_the_keyboard_dictation_section():
+    assert pm.pane_url(PANE_DICTATION) == (
+        "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?Dictation")
+
+
+def test_the_keyboard_pane_url_is_keyboard_settings():
+    assert pm.pane_url(PANE_KEYBOARD) == "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
+    assert pm.pane_url(PANE_MICROPHONE).endswith("?Privacy_Microphone")
+
+
+@pytest.mark.parametrize("raw,expected", [(None, None), (0, 0), (2, 2), ("3", 3), (" 1 ", 1)])
+def test_the_globe_setting_parser(raw, expected):
+    assert globe.parse_usage(raw) == expected
+
+
+@pytest.mark.parametrize("raw", [True, "emoji", 1.5j])
+def test_the_globe_setting_parser_refuses_what_is_not_a_number(raw):
+    with pytest.raises((ValueError, TypeError)):
+        globe.parse_usage(raw)
+
+
+@pytest.mark.parametrize("raw,expected", [(None, None), (True, True), (False, False), (1, True),
+                                          (0, False), ("1", True)])
+def test_the_dictation_flag_parser(raw, expected):
+    assert globe.parse_flag(raw) == expected
+
+
+def test_the_dictation_flag_parser_refuses_other_values():
+    with pytest.raises(ValueError):
+        globe.parse_flag(7)
+
+
+def fake_prefs(monkeypatch, values):
+    """CoreFoundation with a fixed {(domain, key): value} table: no test reads the real Mac."""
+    calls = []
+    fake = types.ModuleType("CoreFoundation")
+    fake.CFPreferencesAppSynchronize = lambda domain: calls.append(("sync", domain))
+    fake.CFPreferencesCopyAppValue = (lambda key, domain: calls.append(("read", key, domain))
+                                      or values.get((domain, key)))
+    monkeypatch.setitem(sys.modules, "CoreFoundation", fake)
+    return calls
+
+
+def test_the_dictation_reader_prefers_the_current_key_then_the_older_one(monkeypatch):
+    calls = fake_prefs(monkeypatch, {("com.apple.assistant.support", "Dictation Enabled"): True})
+    assert pm.MacPermissions(opener=lambda argv: None).dictation_enabled() is True
+    assert calls == [("sync", "com.apple.assistant.support"),
+                     ("read", "Dictation Enabled", "com.apple.assistant.support")]
+    fake_prefs(monkeypatch, {("com.apple.HIToolbox", "AppleDictationAutoEnable"): 1})
+    assert globe.read_dictation_enabled() is True
+    fake_prefs(monkeypatch, {})
+    assert globe.read_dictation_enabled() is False   # never set: off
+
+
+def test_the_mac_reader_synchronizes_then_reads_the_hitoolbox_value(monkeypatch):
+    calls = []
+    fake = types.ModuleType("CoreFoundation")
+    fake.CFPreferencesAppSynchronize = lambda domain: calls.append(("sync", domain))
+    fake.CFPreferencesCopyAppValue = lambda key, domain: calls.append(("read", key, domain)) or 2
+    monkeypatch.setitem(sys.modules, "CoreFoundation", fake)
+    assert pm.MacPermissions(opener=lambda argv: None).globe_key_usage() == 2
+    assert calls == [("sync", "com.apple.HIToolbox"),
+                     ("read", "AppleFnUsageType", "com.apple.HIToolbox")]
+
+
+def test_the_mac_reader_says_none_when_the_setting_was_never_made(monkeypatch):
+    fake = types.ModuleType("CoreFoundation")
+    fake.CFPreferencesAppSynchronize = lambda domain: True
+    fake.CFPreferencesCopyAppValue = lambda key, domain: None
+    monkeypatch.setitem(sys.modules, "CoreFoundation", fake)
+    assert pm.MacPermissions(opener=lambda argv: None).globe_key_usage() is None
+
+
+def test_the_keyboard_button_runs_open_with_the_keyboard_url():
+    argv = []
+    pm.MacPermissions(opener=argv.append).open_pane(PANE_KEYBOARD)
+    assert argv == [["open", pm.KEYBOARD_URL]]
+
+
+# ---- Hindi words -------------------------------------------------------------------------------
+
+def test_the_script_choice_defaults_to_devanagari_and_shows_both_examples():
+    guide, _, _ = make()
+    guide.go_to(g.SCRIPT)
+    view = guide.view()
+    assert view.script_choice == config.HINDI_SCRIPT_DEVANAGARI
+    assert g.SCRIPT_CHOICES == ("devanagari", "roman")
+    assert g.SCRIPT_EXAMPLES["roman"] == "kal milte hain"
+    deva = unicodedata.normalize("NFC", g.SCRIPT_EXAMPLES["devanagari"])
+    assert deva == unicodedata.normalize("NFC", "कल मिलते हैं")
+    assert all(ch == " " or "ऀ" <= ch <= "ॿ" for ch in deva)
+    assert g.SCRIPT_LABELS["roman"] == "Roman script, like you text"
+
+
+def test_choosing_roman_and_continuing_saves_it_once_and_moves_on():
+    saved, store = [], g.MemoryStore()
+    guide, _, _ = make(save_script=saved.append, store=store)
+    guide.go_to(g.SCRIPT)
+    guide.choose_script("roman")
+    guide.choose_script("klingon")   # not a choice: ignored
+    assert guide.view().script_choice == "roman"
+    guide.primary()
+    assert saved == ["roman"] and store.data["script_chosen"] is True
+    assert statuses(guide)[g.SCRIPT] == "done" and guide.step != g.SCRIPT
+
+
+def test_the_script_step_says_plainly_the_choice_is_for_new_dictations():
+    guide, _, _ = make()
+    guide.go_to(g.SCRIPT)
+    message = guide.view().message
+    assert "applies to new dictations" in message and "later" not in message
+
+
+def test_continuing_without_a_change_saves_the_default():
+    saved = []
+    guide, _, _ = make(save_script=saved.append)
+    guide.go_to(g.SCRIPT)
+    guide.primary()
+    assert saved == ["devanagari"]
+
+
+def test_a_failed_save_says_so_and_stays_on_the_step():
+    def broken(_script):
+        raise OSError("read-only")
+
+    store = g.MemoryStore()
+    guide, _, _ = make(save_script=broken, store=store)
+    guide.go_to(g.SCRIPT)
+    guide.primary()
+    assert guide.step == g.SCRIPT and guide.view().detail == g.SCRIPT_NOT_SAVED
+    assert statuses(guide)[g.SCRIPT] == "todo" and "script_chosen" not in store.data
+
+
+def test_the_guide_starts_from_the_script_already_in_the_settings():
+    guide, _, _ = make(script="roman")
+    guide.go_to(g.SCRIPT)
+    assert guide.view().script_choice == "roman"
+    guide2, _, _ = make(script="nonsense")
+    guide2.go_to(g.SCRIPT)
+    assert guide2.view().script_choice == "devanagari"
+
+
+# ---- Try it ------------------------------------------------------------------------------------
+
+def try_guide(running=True, mode="auto", words="Fn or right Option", saved=None):
+    """A guide on a Mac with everything granted. `count["n"]` is the app's dictation counter."""
+    perms = FakePermissions()
     perms.grant_all()
+    count = {"n": 0}
+    store = g.MemoryStore(saved)
+    download = dl.ModelDownload(FakeSource(present=True), run_async=run_now)
+    guide = g.Guide(perms, download, hotkey_words=words, hotkey_mode=mode,
+                    engine_running=lambda: running, dictation_count=lambda: count["n"],
+                    store=store, script_step=True)
+    guide.resume()                         # the window opens
+    return guide, count, store
+
+
+def test_try_it_waits_for_the_required_steps():
+    guide, _, _ = make()
+    guide.go_to(g.TRY_IT)
+    view = guide.view()
+    assert view.message == "Finish the steps before this one first."
+    assert not view.primary_enabled and view.can_skip
+
+
+def test_try_it_says_starting_until_the_engine_listens():
+    guide, _, _ = try_guide(running=False)
+    guide.go_to(g.TRY_IT)
+    view = guide.view()
+    assert view.message == "Starting…" and view.shows_try_box and not view.primary_enabled
+
+
+def test_try_it_names_the_shortcut_the_example_and_all_three_gestures():
+    guide, _, _ = try_guide()
+    guide.go_to(g.TRY_IT)
+    view = guide.view()
+    assert view.shows_try_box and not view.primary_enabled
+    assert view.message.startswith("Hold Fn or right Option and say something")
+    assert g.EXAMPLE in view.message and "box below" in view.message
+    assert "hands-free mode" in view.detail and "Esc" in view.detail
+
+
+def test_try_it_in_hold_mode_does_not_promise_hands_free():
+    guide, _, _ = try_guide(mode="hold")
+    guide.go_to(g.TRY_IT)
+    assert "hands-free" not in guide.view().detail and "Esc" in guide.view().detail
+
+
+def test_try_it_in_toggle_mode_says_press_and_press_again():
+    guide, _, _ = try_guide(mode="toggle", words="Control+Shift+Space")
+    guide.go_to(g.TRY_IT)
+    assert "press Control+Shift+Space again" in guide.view().message
+
+
+def test_try_it_is_done_only_after_a_dictation_made_on_the_step():
+    guide, count, store = try_guide()
+    count["n"] = 4                         # made before the step came on show: does not count
+    guide.go_to(g.TRY_IT)
+    guide.poll()
+    assert guide.view().status == "todo"
+    count["n"] += 1
+    guide.poll()
+    view = guide.view()
+    assert view.status == "done" and view.primary == "Continue" and view.primary_enabled
+    assert view.shows_try_box and store.data["tried"] is True
+
+
+def test_a_dictation_counts_only_through_the_visible_windows_poll():
+    guide, count, _ = try_guide()
+    guide.go_to(g.TRY_IT)
+    count["n"] += 1
+    guide.refresh()                        # the app's timer or the menu: not the window
+    guide.rows()
+    assert guide.status(g.TRY_IT) == "todo"
+
+
+def test_a_dictation_made_while_the_window_was_closed_does_not_count():
+    guide, count, _ = try_guide(saved={"welcomed": True, "script_chosen": True})
+    assert guide.step == g.TRY_IT
+    count["n"] += 1                        # the window is closed: nothing polls
+    guide.resume()                         # the window opens again on Try it
+    assert guide.step == g.TRY_IT
+    guide.poll()
+    assert guide.status(g.TRY_IT) == "todo"
+    count["n"] += 1
+    guide.poll()
+    assert guide.status(g.TRY_IT) == "done"
+
+
+def test_the_same_words_twice_still_count_as_a_new_try():
+    guide, count, _ = try_guide()
+    count["n"] = 1                         # "kal milte hain", before the step
+    guide.go_to(g.TRY_IT)
+    count["n"] = 2                         # "kal milte hain" again, on the step
+    guide.poll()
+    assert guide.status(g.TRY_IT) == "done"
+
+
+def test_coming_back_to_try_it_takes_a_new_starting_count():
+    guide, count, _ = try_guide()
+    guide.go_to(g.TRY_IT)
+    guide.back()
+    count["n"] += 1                        # made on another step
+    guide.go_to(g.TRY_IT)
+    guide.poll()
+    assert guide.status(g.TRY_IT) == "todo"
+
+
+def test_a_dictation_made_on_another_step_does_not_count():
+    guide, count, _ = try_guide()
+    guide.go_to(g.SCRIPT)
+    count["n"] += 1
+    guide.poll()
+    assert guide.status(g.TRY_IT) == "todo"
+
+
+def test_a_dictation_before_the_engine_listens_does_not_count():
+    guide, count, _ = try_guide(running=False)
+    guide.go_to(g.TRY_IT)
+    count["n"] += 1
+    guide.poll()
+    assert guide.status(g.TRY_IT) == "todo"
+
+
+def test_try_it_can_be_skipped_and_is_remembered():
+    guide, _, store = try_guide()
+    guide.go_to(g.TRY_IT)
+    guide.skip()
+    assert guide.status(g.TRY_IT) == "skipped" and store.data["skipped"] == [g.TRY_IT]
+
+
+# ---- the end, and coming back ------------------------------------------------------------------
+
+def test_the_last_step_says_where_sayso_lives_and_done_closes_the_window():
+    guide, count, _ = try_guide()
+    guide.primary()                       # welcome
+    assert guide.step == g.SCRIPT
+    guide.primary()                       # Hindi words, default kept
+    assert guide.step == g.TRY_IT
+    count["n"] += 1                       # "Meera Iyer ko call karo"
+    guide.poll()
+    assert guide.primary() is False       # Continue after the try
+    assert guide.step == g.FINISHED and guide.finished()
+    view = guide.view()
+    assert view.primary == "Done" and "menu bar" in view.message and "Setup Guide…" in view.detail
+    assert guide.primary() is True
+
+
+def test_a_step_undone_after_the_end_sends_continue_back_to_it():
+    guide, _, _ = try_guide()
+    guide.primary()
+    guide.primary()
+    guide.skip()
+    assert guide.step == g.FINISHED
+    guide.permissions.ax = False
     guide.refresh()
-    assert guide.rows()[4].message == "Getting ready..."
-    guide2 = g.Guide(perms, guide.download, hotkey_words="Fn or right Option", engine_running=lambda: True)
-    row = guide2.rows()[4]
-    assert "hold Fn or right Option" in row.message
-    assert guide2.current_step() == g.TRY_IT
+    assert not guide.finished() and guide.view().primary == "Continue"
+    assert guide.primary() is False and guide.step == g.ACCESSIBILITY
 
 
-def test_try_it_waits_for_the_earlier_steps():
-    guide, _, _ = make()
-    assert guide.rows()[4].message == "Finish the steps above first."
+def test_a_guide_closed_halfway_opens_again_where_it_stopped():
+    store = g.MemoryStore()
+    perms = FakePermissions()
+    first, _, _ = make(perms, source="present", store=store)
+    first.primary()                        # welcome, now at the microphone
+    perms.grant_all()
+    again, _, _ = make(perms, source="present", store=store)
+    assert again.step == g.SCRIPT          # welcome remembered; permissions and Globe key done
 
 
-def test_the_copy_has_no_dashes_and_mentions_the_unsigned_rule_once_with_a_link():
-    guide, _, _ = make()
-    text = " ".join(r.title + r.message + r.button for r in guide.rows())
-    assert "\N{EM DASH}" not in text and "\N{EM DASH}" not in g.UNSIGNED_NOTE
+def test_resume_jumps_to_the_first_open_step_when_the_window_opens_again():
+    guide, perms, _ = make(source="present")
+    guide.primary()
+    guide.go_to(g.WELCOME)
+    perms.mic = MIC_GRANTED
+    guide.resume()
+    assert guide.step == g.ACCESSIBILITY
+
+
+def test_a_finished_guide_opens_on_ready():
+    store = g.MemoryStore({"welcomed": True, "script_chosen": True, "tried": True})
+    perms = FakePermissions()
+    perms.grant_all()
+    guide, _, _ = make(perms, source="present", store=store)
+    assert guide.step == g.FINISHED and guide.finished()
+    assert all(r.status == "done" for r in guide.rows())
+
+
+def test_a_damaged_store_is_an_empty_one():
+    class Broken:
+        def load(self):
+            raise RuntimeError("bad")
+
+        def save(self, data):
+            raise RuntimeError("bad")
+
+    guide, _, _ = make(store=Broken())
+    assert guide.step == g.WELCOME
+    guide.primary()                        # a failed save does not stop the guide
+    assert guide.step == g.MICROPHONE
+    weird = g.MemoryStore({"welcomed": "yes", "skipped": ["microphone", "try_it", 3]})
+    guide2, _, _ = make(store=weird)
+    assert guide2.status(g.WELCOME) == "todo"
+    assert guide2.status(g.MICROPHONE) == "todo" and guide2.status(g.TRY_IT) == "skipped"
+
+
+@pytest.mark.parametrize("raw", [None, [], "welcomed", 3])
+def test_a_store_that_loads_something_other_than_a_dict_is_an_empty_one(raw):
+    class Odd:
+        def load(self):
+            return raw
+
+        def save(self, data):
+            pass
+
+    guide, _, _ = make(store=Odd())
+    assert guide.step == g.WELCOME and guide.status(g.WELCOME) == "todo"
+
+
+def test_a_failed_write_leaves_no_half_written_file(tmp_path, monkeypatch):
+    path = tmp_path / "Sayso" / "guide-state.json"
+    store = g.FileStore(path)
+    store.save({"welcomed": True})
+
+    def broken(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(g.os, "replace", broken)
+    store.save({"welcomed": False})        # ignored, and the old file stays
+    assert sorted(p.name for p in path.parent.iterdir()) == ["guide-state.json"]
+    assert json.loads(path.read_text(encoding="utf-8")) == {"welcomed": True}
+
+
+def test_the_file_store_round_trips_and_survives_a_damaged_file(tmp_path):
+    path = tmp_path / "Sayso" / "guide-state.json"
+    store = g.FileStore(path)
+    assert store.load() == {}
+    store.save({"welcomed": True, "skipped": ["globe_key"]})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"skipped": ["globe_key"],
+                                                            "welcomed": True}
+    assert g.FileStore(path).load()["welcomed"] is True
+    path.write_text("{not json", encoding="utf-8")
+    assert g.FileStore(path).load() == {}
+    path.write_text("[1, 2]", encoding="utf-8")
+    assert g.FileStore(path).load() == {}
+
+
+# ---- the words ---------------------------------------------------------------------------------
+
+def all_copy():
+    perms = FakePermissions(mic=MIC_DENIED, globe=2)
+    guide, _, _ = make(perms)
+    texts = [view_text(v) for v in every_view(guide)]
+    for mic in (MIC_UNDETERMINED, MIC_RESTRICTED):
+        perms.mic = mic
+        guide.refresh()
+        guide.go_to(g.MICROPHONE)
+        texts.append(view_text(guide.view()))
+    texts += list(g.TITLES.values()) + list(g.HEADINGS.values()) + list(g.SCRIPT_LABELS.values())
+    texts += [g.UNSIGNED_NOTE, g.GLOBE_UNREADABLE, g.SCRIPT_NOT_SAVED, g.INTRO, g.DICTATION_ON,
+              g.DICTATION_UNREADABLE, g.WHILE_DOWNLOADING, g.OPEN_DICTATION_SETTINGS]
+    texts += download_captions()
+    return " ".join(texts)
+
+
+def download_captions():
+    """Every failure caption the Speech model step can show, and the cancelled one."""
+    src = FakeSource()
+
+    class Refused(Exception):
+        status = 404
+
+    out = [dl.friendly_download_error(exc, src) for exc in (
+        RuntimeError("x"), OSError("no space left on device"), RuntimeError("not published yet"),
+        PermissionError("denied"), RuntimeError("sha256 mismatch"), Refused("gone"))]
+
+    def stop(report, _src):
+        raise dl.DownloadCancelled()
+
+    d = dl.ModelDownload(FakeSource(script=stop), run_async=run_now, free_bytes=lambda _p: 10 ** 12)
+    d.start()
+    out.append(d.view().caption)
+    return out
+
+
+def test_the_copy_has_no_em_dash_no_three_dots_and_no_engine_names():
+    text = all_copy()
+    assert EM_DASH not in text and "..." not in text
+    for word in ("whisper", "Hugging Face", "hotkey", "dictation key", "mic ", "Ctrl", "Cmd"):
+        assert word not in text, word
+
+
+def test_the_unsigned_note_has_its_link_and_the_readme_section():
     assert "not signed" in g.UNSIGNED_NOTE and "again" in g.UNSIGNED_NOTE
     assert g.UNSIGNED_LINK.endswith("#permissions-after-an-update")
 
 
-def test_the_intro_says_where_dictation_can_go_in_the_same_words_as_about():
-    from sayso.app import menu_model as mm
-    assert g.INTRO.endswith("Sayso runs on this Mac. Your audio and text stay on this Mac unless "
-                            "you choose a server on another computer.")
-    assert mm.PRIVACY_LINE in g.INTRO and mm.PRIVACY_LINE in mm.ABOUT_PRIVACY
+def test_the_privacy_line_is_the_same_as_about():
+    assert mm.PRIVACY_LINE in mm.ABOUT_PRIVACY
     assert "sends nothing anywhere" not in g.INTRO
-    assert "\N{EM DASH}" not in g.INTRO
-
-
-def test_open_pane_for_a_permission_step():
-    guide, perms, _ = make()
-    guide.open_pane_for(g.INPUT_MONITORING)
-    guide.open_pane_for(g.MODEL)   # no pane: nothing happens
-    assert perms.calls == [f"open:{PANE_INPUT_MONITORING}"]
-
-
-def test_cancel_reaches_the_download():
-    guide, _, download = make()
-    guide.cancel_download()
-    assert download._cancel.is_set()
-
-
-def test_the_microphone_text_matches_the_privacy_page():
-    """Review S9 / validator L5: the mic is open only while dictating now."""
-    guide, _, _ = make(FakePermissions(mic=MIC_UNDETERMINED))
-    message, _button = guide._message(g.MICROPHONE)
-    assert "stays open" not in message
-    assert "only while you dictate" in message and "nothing is captured" in message
+    guide, _, _ = make()
+    assert guide.view().detail == mm.PRIVACY_LINE

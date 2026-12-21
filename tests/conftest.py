@@ -141,16 +141,20 @@ def isolate_config_default(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse=True)
 def no_real_globe_key_probe(monkeypatch):
-    """`doctor` reads the Mac's Globe key setting through `defaults` whenever the chord uses
-    <fn>, which the default chord does. A test that leaves that probe out of its own probes
-    would run the real command and read the developer's own setting. The default probe answers
-    "Do Nothing" here instead; the Globe tests inject their own values."""
+    """`doctor` reads the Mac's Globe key and macOS Dictation settings whenever the chord uses
+    <fn>, which the default chord does. A test that leaves those probes out of its own probes
+    would read the developer's own settings. The default probes answer "Do Nothing" and
+    "Dictation off" here instead; the Globe tests inject their own values."""
     from sayso import doctor
 
     def fake_globe_key_usage():
         return 0
 
+    def fake_dictation_enabled():
+        return False
+
     monkeypatch.setitem(doctor.DEFAULT_PROBES, "globe_key_usage", fake_globe_key_usage)
+    monkeypatch.setitem(doctor.DEFAULT_PROBES, "dictation_enabled", fake_dictation_enabled)
 
 
 class SilentPlayer:

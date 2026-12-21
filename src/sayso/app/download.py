@@ -167,13 +167,13 @@ def friendly_download_error(exc: BaseException, source: ModelSource, disk_full: 
     if disk_full or "not enough disk space" in low or getattr(exc, "errno", None) == errno.ENOSPC \
             or "no space left" in low:
         return (f"There is not enough free space for the {_noun(source)} ({format_bytes(source.size_bytes)}). "
-                f"Free some space, then press Try again.")
+                f"Free up some space, then try again.")
     if "not published yet" in low:
         return f"The {_noun(source)} has not been published yet, so there is nothing to download."
     if isinstance(exc, PermissionError) or "permission" in low:
         return "Sayso cannot write to the folder where the model is kept. Check its permissions."
     if "sha256" in low or "larger than expected" in low or "wrong size" in low:
-        return "The download was damaged, so it was thrown away. Press Try again."
+        return "The download was damaged, so Sayso deleted it. Try again."
     status = getattr(exc, "status", None)
     if isinstance(status, int) and 400 <= status < 500:
         # The server is up and said no (404, 403 ...): not a dropped connection, and Try again
@@ -181,8 +181,8 @@ def friendly_download_error(exc: BaseException, source: ModelSource, disk_full: 
         return getattr(source, "unavailable",
                        f"The {_noun(source)} is not available from the server right now. Try "
                        f"again later.")
-    return ("The download did not finish, most likely because the internet connection dropped. "
-            "Press Try again and it will carry on from where it stopped.")
+    return ("The download stopped, most likely because the internet connection dropped. Try "
+            "again to continue where it stopped.")
 
 
 class ModelDownload:
@@ -229,16 +229,16 @@ class ModelDownload:
         if state == DOWNLOADING:
             frac = min(1.0, done / total) if total else 0.0
             return DownloadView(state, frac,
-                                f"Downloading... {format_bytes(done)} of {format_bytes(total)} "
-                                f"({round(frac * 100)}%)", True, False)
+                                f"Downloading… {format_bytes(done)} of {format_bytes(total)} "
+                                f"({round(frac * 100)}%).", True, False)
         if state == VERIFYING:
             # The bytes are all here; the bar stays full while the file is checked.
-            return DownloadView(state, 1.0, "Checking the download...", False, False)
+            return DownloadView(state, 1.0, "Verifying download…", False, False)
         if state == DONE:
             return DownloadView(state, 1.0, "Downloaded.", False, False)
         if state == CANCELLED:
-            return DownloadView(state, 0.0, "Cancelled. What was downloaded is kept, so Try again "
-                                            "carries on.", False, True)
+            return DownloadView(state, 0.0, "Download cancelled. Try again to continue where it "
+                                            "stopped.", False, True)
         return DownloadView(state, 0.0, error, False, True)
 
     def _set(self, **changes) -> None:
@@ -272,8 +272,8 @@ class ModelDownload:
         if free < need:
             self._set(state=FAILED, error=(
                 f"There is not enough free space for the {_noun(self.source)}. It needs about "
-                f"{format_bytes(need)} and {format_bytes(free)} is free. Free some space, then "
-                f"press Try again."))
+                f"{format_bytes(need)} and {format_bytes(free)} is free. Free up some space, "
+                f"then try again."))
             return False
         self._cancel.clear()
         self._set(state=DOWNLOADING, done=0, total=self.source.size_bytes, error="")

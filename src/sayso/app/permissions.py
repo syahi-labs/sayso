@@ -1,14 +1,17 @@
-"""The three macOS permissions and the Start at login switch, behind small interfaces.
+"""The three macOS permissions, the Globe key setting and the Open at Login switch, behind small
+interfaces.
 
 `MacPermissions` and `MacLoginItem` are the only code that imports PyObjC frameworks, and they do it
 inside the methods, so importing this module is free on any machine. Reading a status never opens a
 system prompt. Only `request_*` and `prompt_accessibility` can, and only the guide's buttons call
-those."""
+those. The Globe key setting is only ever read: Sayso never changes a system setting itself."""
 from __future__ import annotations
 
 import subprocess
 from dataclasses import dataclass
 from typing import Callable, Protocol
+
+from .. import globe
 
 # Status words for the microphone.
 MIC_GRANTED, MIC_DENIED, MIC_UNDETERMINED, MIC_RESTRICTED = "granted", "denied", "undetermined", "restricted"
@@ -17,13 +20,28 @@ PANE_MICROPHONE = "Privacy_Microphone"
 PANE_ACCESSIBILITY = "Privacy_Accessibility"
 PANE_INPUT_MONITORING = "Privacy_ListenEvent"
 PANE_LOGIN_ITEMS = "LoginItems"
+PANE_KEYBOARD = "Keyboard"
+PANE_DICTATION = "Dictation"
 
 SETTINGS_URL = "x-apple.systempreferences:com.apple.preference.security?{pane}"
 LOGIN_ITEMS_URL = "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+# System Settings > Keyboard, where "Press Globe key to" (or "Press fn key to") lives, and its
+# Dictation section, where macOS Dictation's own shortcut is chosen.
+KEYBOARD_URL = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
+DICTATION_URL = KEYBOARD_URL + "?Dictation"
+
+# The Globe key settings are read in sayso.globe, the one reader doctor shares.
+GLOBE_DO_NOTHING = globe.DO_NOTHING
 
 
 def pane_url(pane: str) -> str:
-    return LOGIN_ITEMS_URL if pane == PANE_LOGIN_ITEMS else SETTINGS_URL.format(pane=pane)
+    if pane == PANE_LOGIN_ITEMS:
+        return LOGIN_ITEMS_URL
+    if pane == PANE_KEYBOARD:
+        return KEYBOARD_URL
+    if pane == PANE_DICTATION:
+        return DICTATION_URL
+    return SETTINGS_URL.format(pane=pane)
 
 
 class Permissions(Protocol):
@@ -35,6 +53,13 @@ class Permissions(Protocol):
     def prompt_accessibility(self) -> bool: ...
     def input_monitoring_granted(self) -> bool: ...
     def request_input_monitoring(self) -> bool: ...
+    def globe_key_usage(self) -> int | None:
+        """What macOS does when Fn (Globe) is pressed: AppleFnUsageType, None when never set.
+        Raises when the setting cannot be read. Only reads; never changes it."""
+        ...
+    def dictation_enabled(self) -> bool:
+        """Whether macOS Dictation is on. Raises when it cannot be read. Only reads."""
+        ...
     def open_pane(self, pane: str) -> None: ...
 
 
@@ -75,6 +100,12 @@ class MacPermissions:
 
         return bool(CGRequestListenEventAccess())
 
+    def globe_key_usage(self) -> int | None:
+        return globe.read_usage()
+
+    def dictation_enabled(self) -> bool:
+        return globe.read_dictation_enabled()
+
     def open_pane(self, pane: str) -> None:
         self._opener(["open", pane_url(pane)])
 
@@ -82,9 +113,11 @@ class MacPermissions:
         """The names of PyObjC symbols this class needs that are missing. Touches nothing."""
         import ApplicationServices
         import AVFoundation
+        import CoreFoundation
         import Quartz
 
         need = {AVFoundation: ("AVCaptureDevice", "AVMediaTypeAudio"),
+                CoreFoundation: ("CFPreferencesAppSynchronize", "CFPreferencesCopyAppValue"),
                 ApplicationServices: ("AXIsProcessTrusted", "AXIsProcessTrustedWithOptions",
                                       "kAXTrustedCheckOptionPrompt"),
                 Quartz: ("CGPreflightListenEventAccess", "CGRequestListenEventAccess")}

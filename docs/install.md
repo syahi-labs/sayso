@@ -57,17 +57,20 @@ Notes:
 
 ## 5. The setup guide
 
-Sayso has no Dock icon. A small microphone appears in the menu bar, and a window called Set up Sayso opens the first time.
+Sayso has no Dock icon. A small microphone appears in the menu bar, and a window called Set Up Sayso opens the first time.
 
-Work down the list. Each step turns to Done by itself when macOS says yes.
+The guide shows one step at a time. The list on the left gets a green check for each step that is done. Each step has one blue button: press Return or click it. Back goes to the step before. You can close the window at any point; it opens again where you stopped.
 
-1. **Microphone.** Click Allow the microphone, then Allow in the macOS prompt. The microphone is open only while you dictate, so between dictations nothing is captured and the macOS microphone indicator is off.
-2. **Accessibility.** Sayso pastes your words by pressing Command and V for you, which macOS calls Accessibility. Click Allow Accessibility. In the list, turn Sayso on.
-3. **Input Monitoring.** Sayso needs to notice when you press the dictation key. It does not record or keep what you type. Turn Sayso on in the list. If it stays off after you turn it on, quit Sayso from the menu and open it again.
-4. **Speech model.** With `Sayso.dmg`, click Download. The window shows the progress and has a Cancel button, and Try again if it fails. With `Sayso-offline.dmg` this step says the model is included.
-5. **Try it.** Click in the box, hold the Globe (Fn) key, say something, and let go. Your words appear in the box.
+1. **Welcome.** What Sayso does, with an example. Click Continue.
+2. **Microphone.** So Sayso can hear you. Click Allow Microphone, then Allow in the macOS prompt. The microphone is open only while you dictate, so between dictations nothing is captured and the macOS microphone indicator is off.
+3. **Accessibility.** So Sayso can paste your words where your cursor is. Click Allow Accessibility. In the list, turn on Sayso.
+4. **Input Monitoring.** So Sayso can tell when you press your shortcut. Sayso never records or keeps what you type. Turn on Sayso in the list. If it still shows as off, quit and reopen Sayso.
+5. **Speech model.** With `Sayso.dmg`, click Download. The window shows the progress and has a Cancel button, and Try Again if it fails. While it downloads you can click Continue and answer the next steps; Try it waits for the download. With `Sayso-offline.dmg` this step is already done.
+6. **Globe key.** macOS can use the Fn (Globe) key for its own emoji picker, input source or Dictation. If yours does, click Open Keyboard Settings and set "Press Globe key to" (on some keyboards "Press fn key to") to "Do Nothing". If macOS Dictation is on, the step also says so and has an Open Dictation Settings button: give Dictation a shortcut other than "Press Globe key twice", or two taps of Fn start macOS Dictation as well. Sayso only reads these settings and never changes them for you. The step ticks itself when "Press Globe key to" is right. You can skip it, but then the Fn (Globe) key may open emoji when you start a dictation. This step is left out if your shortcut does not use Fn.
+7. **Try it.** Hold your shortcut, by default the Fn (Globe) key, say something, and let go. Your words appear in the box in the window. With the default settings, tap it once for hands-free mode and tap again to finish; Esc cancels. The step is done after a dictation lands while the window shows this step. You can skip it.
+8. **Ready.** Click Done.
 
-You can open the guide again at any time from the menu bar icon, under Setup Guide. Check Setup in the same menu lists what still needs attention. Until setup is finished, the menu bar microphone has a dot at its top right.
+You can open the guide again at any time from the menu bar icon, under Setup Guide, or with the Setup Guide button in Check Setup. Check Setup in the same menu lists what still needs attention. Until setup is finished, the menu bar microphone has a dot at its top right.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/report-problems-dark.png">
@@ -85,7 +88,7 @@ Sayso is not signed with a paid Apple certificate, so each new build looks like 
 | The app | `/Applications/Sayso.app` | larger than the dmg it came in, which is compressed (the offline app also holds the 574 MB speech model) |
 | Speech model, downloaded | `~/Library/Application Support/Sayso/models/ggml-large-v3-turbo-q5_0.bin` | 574 MB |
 | Smart clean-up model, only if you choose Smart (downloaded once from `models.syahi.sh`, checked against a pinned SHA256) | `~/Library/Application Support/Sayso/models/sayso-smart-v3-q4_k_m.gguf` | about 400 MB |
-| Setup guide marker | `~/Library/Application Support/Sayso/guide-seen` | tiny |
+| Setup guide marker and progress (which steps you finished or skipped, no text or audio) | `~/Library/Application Support/Sayso/guide-seen`, `guide-state.json` | tiny |
 | Settings and your vocabulary | `~/.config/sayso/` (`config.toml`, `vocabulary.txt`) | tiny |
 | History and recordings | `~/.local/share/sayso/` (`history.jsonl`, `recordings/`) | grows with use |
 
@@ -100,7 +103,7 @@ Sayso keeps recordings for 3 days and history for 90 days on a new settings file
 3. Optional: delete your history and recordings with Sayso itself. Open Terminal and run `/Applications/Sayso.app/Contents/MacOS/Sayso wipe`. It asks before it deletes. You can also delete the folder in step 5.
 4. Delete `/Applications/Sayso.app` (drag it to the Trash).
 5. Delete the folders you no longer want:
-   - `~/Library/Application Support/Sayso` (the models and the guide marker)
+   - `~/Library/Application Support/Sayso` (the models and the guide's files)
    - `~/.config/sayso` (your settings and vocabulary)
    - `~/.local/share/sayso` (history and recordings)
 6. Open System Settings > Privacy & Security. In Accessibility and Input Monitoring, select Sayso if it is listed and click the minus button. In Microphone, turn Sayso off, or run `tccutil reset Microphone sh.syahi.sayso` in Terminal to remove the entry.
@@ -113,5 +116,5 @@ The installers run only on Apple Silicon Macs (M1 or later): the app inside is b
 
 - Open Check Setup from the menu bar icon. It says in plain words what needs attention.
 - If the dictation key does nothing, another app may have Secure Keyboard Entry turned on. Check Setup says so. Turn it off in that app. It is often Terminal or a password manager.
-- If the Globe key opens the emoji picker, go to System Settings > Keyboard and set "Press Globe key to" to "Do Nothing".
+- If the Globe key opens the emoji picker, go to System Settings > Keyboard and set "Press Globe key to" to "Do Nothing". The Globe key step in the setup guide has a button that opens this page.
 - Open an issue on the [project page](https://github.com/syahi-labs/sayso/issues) with what Check Setup says. Do not paste your dictation.

@@ -217,3 +217,10 @@ def test_whispercpp_model_must_be_one_that_is_offered():
         assert load_config(None, {"stt.whispercpp_model": name}).stt.whispercpp_model == name
     with pytest.raises(ValueError, match="stt.whispercpp_model must be one of"):
         load_config(None, {"stt.whispercpp_model": "huge"})
+
+
+def test_hindi_script_defaults_to_devanagari_and_takes_only_the_two_choices():
+    assert load_config(None).refine.hindi_script == "devanagari"
+    assert load_config(None, {"refine.hindi_script": "roman"}).refine.hindi_script == "roman"
+    with pytest.raises(ValueError, match="refine.hindi_script must be one of devanagari, roman"):
+        load_config(None, {"refine.hindi_script": "latin"})

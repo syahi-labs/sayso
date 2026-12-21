@@ -15,7 +15,7 @@ def probes(**over):
                 mic_rms=lambda: 0.02, accessibility_trusted=lambda: True,
                 paste_keycode=lambda: KeycodeResolution("ABC - India", 9, False),
                 input_monitoring=lambda: True, secure_input_pid=lambda: None,
-                globe_key_usage=lambda: 0,
+                globe_key_usage=lambda: 0, dictation_enabled=lambda: False,
                 backend_choice=lambda cfg: ("whisper" if cfg.stt.backend == "auto"
                                             else cfg.stt.backend, ""))
     base.update(over)
@@ -386,28 +386,48 @@ def test_globe_key_is_not_checked_or_probed_for_a_chord_without_fn(tmp_path):
     assert "globe_key" not in c
 
 
+def test_macos_dictation_on_is_a_warning_with_what_to_check():
+    c = by_name(run_checks(Config(), probes(dictation_enabled=lambda: True)))["dictation_shortcut"]
+    assert not c.ok and c.fix == ""          # a warning: dictation still works
+    assert '"Press Globe key twice"' in c.detail and "Keyboard > Dictation" in c.detail
+
+
+def test_macos_dictation_off_adds_no_line():
+    assert "dictation_shortcut" not in by_name(run_checks(Config(), probes()))
+
+
+def test_macos_dictation_probe_error_is_a_warning_not_a_crash():
+    c = by_name(run_checks(Config(), probes(
+        dictation_enabled=lambda: (_ for _ in ()).throw(ValueError("bad")))))["dictation_shortcut"]
+    assert not c.ok and c.detail.startswith("check failed")
+
+
+def test_macos_dictation_is_not_probed_for_a_chord_without_fn(tmp_path):
+    cfg = load_config(tmp_path / "none.toml", overrides={"hotkey.chord": "<ctrl>+<shift>+<space>"})
+
+    def must_not_probe():
+        raise AssertionError("probed")
+
+    assert "dictation_shortcut" not in by_name(run_checks(cfg, probes(dictation_enabled=must_not_probe)))
+
+
 def test_the_default_globe_probe_reads_hitoolbox_and_maps_unset_to_none(monkeypatch):
-    """The real probe, with `defaults` itself faked: no test reads the developer's own Mac."""
-    import subprocess
+    """The real probe, with CoreFoundation itself faked: no test reads the developer's own Mac.
+    It is the same reader the setup guide uses (globe.py)."""
+    import sys
+    import types
 
     from sayso import doctor
 
-    seen = []
-
-    class Done:
-        def __init__(self, returncode, stdout):
-            self.returncode, self.stdout = returncode, stdout
-
-    answers = iter([Done(0, "2\n"), Done(1, "")])
-
-    def fake_run(argv, **kw):
-        seen.append(argv)
-        return next(answers)
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    seen, answers = [], iter([2, None])
+    fake = types.ModuleType("CoreFoundation")
+    fake.CFPreferencesAppSynchronize = lambda domain: seen.append(("sync", domain))
+    fake.CFPreferencesCopyAppValue = lambda key, domain: seen.append((key, domain)) or next(answers)
+    monkeypatch.setitem(sys.modules, "CoreFoundation", fake)
     assert doctor._globe_key_usage() == 2
-    assert doctor._globe_key_usage() is None   # "does not exist": never set
-    assert seen[0] == ["defaults", "read", "com.apple.HIToolbox", "AppleFnUsageType"]
+    assert doctor._globe_key_usage() is None   # never set
+    assert seen[:2] == [("sync", "com.apple.HIToolbox"), ("AppleFnUsageType", "com.apple.HIToolbox")]
+    assert doctor.GLOBE_KEY_ACTIONS[2] == "Show Emoji & Symbols"
 
 
 # ---- the whisper.cpp backend ----------------------------------------------------------------
