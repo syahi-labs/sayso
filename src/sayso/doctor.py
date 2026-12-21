@@ -43,10 +43,14 @@ REMOTE_STT_FIX = ("check that the server is running and reachable "
                   "(or wait: /health says ready=false while it is loading or waiting for GPU memory)")
 REMOTE_STT_TIMEOUT_S = 3.0
 MIC_RMS_FLOOR = 1e-4
-MIC_PROBE_TIMEOUT_S = 5.0
-# Shorter than the probe's own join, so a dead mic comes back as a named MicStalled
-# rather than as the blunter "capture did not complete" timeout.
-MIC_PROBE_STALL_S = 2.0
+# The probe's own join: the stall allowance below (open plus first block, counted from before
+# the open), plus up to 2 s for the 0.5 s capture, plus a margin. Longer than both together, so a
+# dead mic always comes back as a named MicStalled rather than as the blunter "capture did not
+# complete" timeout.
+MIC_PROBE_TIMEOUT_S = 7.0
+# The probe opens a fresh stream, like a press, so it gets the same allowance as a press for a
+# waking Bluetooth headset.
+MIC_PROBE_STALL_S = 3.0
 KIOHID_REQUEST_TYPE_LISTEN_EVENT = 1
 KIOHID_ACCESS_TYPE_GRANTED = 0
 
@@ -149,18 +153,25 @@ def _mic_rms():
     the daemon thread is left to die with the process rather than trying to force PortAudio to
     unblock. Re-raises any exception the capture itself hit, MicStalled included.
 
-    The stream is closed in a finally: `stop()` only disarms now, because a Recorder keeps its
-    stream for its whole life, and this one's life is this function.
+    The microphone is opened by `start()` and let go by `stop()`, as for a dictation; the
+    `close()` in the finally covers a capture that raised in between.
     """
-    from .recorder import Recorder
+    from .recorder import MIC_STALL_HINT, MicOpenTimeout, MicStalled, Recorder
 
     result: dict = {}
 
     def _capture() -> None:
-        rec = Recorder(16000, max_seconds=0.5, stall_seconds=MIC_PROBE_STALL_S)
+        rec = Recorder(16000, max_seconds=0.5, open_timeout=MIC_PROBE_STALL_S)
         try:
-            rec.open()
-            rec.start()
+            # One allowance for the open and the first block together, counted from before the
+            # open, so a slow open cannot push the probe past its own join.
+            stall_deadline = time.monotonic() + MIC_PROBE_STALL_S
+            try:
+                rec.start()
+            except MicOpenTimeout:
+                raise MicStalled(MIC_STALL_HINT.format(seconds=MIC_PROBE_STALL_S)) from None
+            if not rec.wait_ready(max(0.0, stall_deadline - time.monotonic())):
+                raise MicStalled(MIC_STALL_HINT.format(seconds=MIC_PROBE_STALL_S))
             deadline = time.monotonic() + 2.0
             while rec.is_recording and time.monotonic() < deadline:
                 time.sleep(0.05)
@@ -399,8 +410,9 @@ def run_checks(cfg: Config, probes: dict | None = None) -> list[Check]:
     out: list[Check] = []
 
     free = p["free_ram_gb"]()
-    out.append(Check("ram", free >= cfg.safety.min_free_ram_gb, f"{free:.1f} GB free",
-                     "" if free >= cfg.safety.min_free_ram_gb else "close other apps that use a lot of memory"))
+    enough = free >= cfg.safety.min_free_ram_gb
+    out.append(Check("ram", enough, f"{free:.1f} GB free",
+                     "" if enough else "close other apps that use a lot of memory"))
 
     if cfg.refine.backend == "openai":
         out.extend(_openai_checks(cfg, p))

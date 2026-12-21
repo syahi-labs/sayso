@@ -6,9 +6,9 @@ starts a recording on the way down and stops it on the way up. Esc cancels in bo
 A double-press is a tap too. A press that lands in LOCKED within `double_tap_ms` of the press
 that locked is absorbed, so a user's double-press locks the recording instead of
 starting it and stopping it at once. The same window guards the other end: a press within
-`double_tap_ms` of the press that stopped a locked recording is absorbed too, in IDLE and in
-`pending_press`, so a double-press used to stop does not start the next recording. 0 turns
-both off.
+`double_tap_ms` of the press that stopped a locked recording is absorbed too (in IDLE, and
+silently in `busy_press`), so a double-press used to stop does not start the next recording. 0
+turns both off.
 
 Everything here is a function of the timestamps it is handed: the caller owns the clock, the
 threads and the session. `press`, `release`, `tick` and `session_idle` each return one `Effect`,
@@ -16,10 +16,13 @@ and the binding layer turns `START`/`STOP` into `Session.start_recording`/`stop_
 is what makes the gesture testable against a synthetic timeline with no pynput and no mic.
 
 The caller must respect one rule, because the machine deliberately does not know about the
-session: feed a chord-down to `press` while the session is IDLE or RECORDING, and to
-`pending_press` while it is PROCESSING. A press dropped during PROCESSING would desync the
-parity, and the next edge would start a recording that nobody ever stops; instead it is
-remembered and replayed by `session_idle`.
+session: feed a chord-down to `press` while the session is IDLE or RECORDING. A chord-down that
+lands while the session is PROCESSING (the last dictation is still being transcribed) and the
+machine is IDLE goes to `busy_press` instead, which leaves the machine IDLE: the press is
+dropped, the caller reports "busy", and its key-up then arrives in IDLE and is ignored, so the
+parity holds and nothing can turn into a hands-free recording later. (An earlier design
+remembered such a press and replayed it once the session was idle; a whole hold-to-talk made
+during a long transcription then came back as a locked recording that ran until the cap.)
 
 States and every transition:
 
@@ -39,23 +42,20 @@ States and every transition:
     RELEASE_PENDING  -> HOLDING (a regrab        none (duplicate key-up)     grace elapsed:
                      inside the grace,                                         STOP -> IDLE
                      cancels the pending stop)
-    PENDING_PRESS    none (chord down again)    none (remembers the key-up) none
 
-`session_idle` says the session is not recording any more, whatever the machine believed.
-In PENDING_PRESS it returns START and enters HELD if the chord is still down (the user is
-mid-gesture, so the hold rule still applies from here) or LOCKED if it was already released
-(the gesture was a tap, and a tap locks). In every other non-idle state the recording ended
-without a gesture of ours: the duration cap, a dead microphone, a take with no audio in it.
-The machine drops back to IDLE there, or the next tap would be read as the stop of a recording
-that is already over and the user would press twice to start once. The caller must not report
-a session that went idle before a recording it has since started; the binding guards that with
-a start counter.
+`session_idle` says the session is not recording any more, whatever the machine believed. In
+every non-idle state the recording ended without a gesture of ours: the duration cap, a dead
+microphone, a take with no audio in it. The machine drops back to IDLE there, or the next tap
+would be read as the stop of a recording that is already over and the user would press twice to
+start once. It never starts anything. The caller must not report a session that went idle before
+a recording it has since started; the binding guards that with a start counter.
 
-`pending_press` absorbs a press inside the stop window the same way `press` does in IDLE, and
-stays IDLE: the stop it follows is what put the session into PROCESSING.
+`busy_press` answers whether a dropped press is worth a "busy" cue: not when it lands inside the
+stop window, because then it is the second half of the double-press that stopped the recording
+now being transcribed.
 
-`reset` puts the machine back in IDLE and forgets a pending press and the stop window: Esc
-cancels the recording, so the machine must not go on believing one is running.
+`reset` puts the machine back in IDLE and forgets the stop window: Esc cancels the recording, so
+the machine must not go on believing one is running.
 """
 from __future__ import annotations
 
@@ -66,11 +66,10 @@ HELD = "HELD"
 LOCKED = "LOCKED"
 HOLDING = "HOLDING"
 RELEASE_PENDING = "RELEASE_PENDING"
-PENDING_PRESS = "PENDING_PRESS"
 
-STATES = (IDLE, HELD, LOCKED, HOLDING, RELEASE_PENDING, PENDING_PRESS)
+STATES = (IDLE, HELD, LOCKED, HOLDING, RELEASE_PENDING)
 
-__all__ = ["HELD", "HOLDING", "IDLE", "LOCKED", "PENDING_PRESS", "RELEASE_PENDING", "STATES",
+__all__ = ["HELD", "HOLDING", "IDLE", "LOCKED", "RELEASE_PENDING", "STATES",
            "ActivationMachine", "Effect"]
 
 
@@ -95,7 +94,6 @@ class ActivationMachine:
         self._press_ms: float = 0.0
         self._release_ms: float = 0.0   # when the deferred chord-up landed (RELEASE_PENDING only)
         self._stop_ms: float = float("-inf")  # when a press last stopped a LOCKED recording
-        self._pending_released = False  # the remembered press was let go before the replay
 
     # ---- edges ------------------------------------------------------------------------------
 
@@ -127,8 +125,6 @@ class ActivationMachine:
             # a repeat never reaches this state in the first place.)
             self.state = HOLDING
             return Effect.NONE
-        if self.state == PENDING_PRESS:
-            self._pending_released = False  # down again: replay it as a hold, not as a tap
         return Effect.NONE  # HELD and HOLDING: the chord is already down
 
     def release(self, t_ms: float) -> Effect:
@@ -144,8 +140,6 @@ class ActivationMachine:
             self._release_ms = t_ms
             self.state = RELEASE_PENDING
             return Effect.NONE
-        if self.state == PENDING_PRESS:
-            self._pending_released = True
         return Effect.NONE  # IDLE, LOCKED, RELEASE_PENDING
 
     def tick(self, t_ms: float) -> Effect:
@@ -164,38 +158,26 @@ class ActivationMachine:
 
     # ---- the session talking back ------------------------------------------------------------
 
-    def pending_press(self, t_ms: float) -> Effect:
-        """A chord-down that arrived while the session was PROCESSING. Remembered, not dropped,
-        unless it is the second half of a double-press that stopped a locked recording."""
-        if self.state == IDLE and self._in_stop_window(t_ms):
-            return Effect.NONE
-        self.state = PENDING_PRESS
-        self._press_ms = t_ms
-        self._pending_released = False
-        return Effect.NONE
+    def busy_press(self, t_ms: float) -> bool:
+        """A chord-down while the session is PROCESSING and this machine is IDLE. The press is
+        dropped and the machine stays IDLE. True when the caller should say "busy"; False for
+        the second half of a double-press that stopped the recording, which is silent."""
+        return not self._in_stop_window(t_ms)
 
     def session_idle(self, t_ms: float) -> Effect:
-        """The session is idle. Replays a remembered press; otherwise nothing is recording."""
-        if self.state != PENDING_PRESS:
-            # HELD, HOLDING, LOCKED or RELEASE_PENDING here all mean the recording this machine
-            # thought it owned ended without us: the cap, a dead mic, an empty take. Believing
-            # otherwise costs the user the next press.
-            self.state = IDLE
-            return Effect.NONE
-        if self._pending_released:
-            self.state = LOCKED  # the gesture was a tap; a tap locks, and the next press stops
-        else:
-            self._press_ms = t_ms  # still held: measure the threshold from the replay
-            self.state = HELD
-        self._pending_released = False
-        return Effect.START
+        """The session is idle, so nothing is recording, whatever this machine believed.
+
+        HELD, HOLDING, LOCKED or RELEASE_PENDING here all mean the recording this machine thought
+        it owned ended without us: the cap, a dead mic, an empty take. Believing otherwise costs
+        the user the next press. Never starts anything."""
+        self.state = IDLE
+        return Effect.NONE
 
     def reset(self) -> None:
-        """Esc. The recording is gone, so no pending stop and no pending press may survive it."""
+        """Esc. The recording is gone, so no pending stop may survive it."""
         self.state = IDLE
         self._press_ms = self._release_ms = 0.0
         self._stop_ms = float("-inf")
-        self._pending_released = False
 
     def _in_stop_window(self, t_ms: float) -> bool:
         return t_ms - self._stop_ms < self.double_tap_ms

@@ -8,10 +8,12 @@ speech into text), setup (setup is not finished), error (something needs the use
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass
+from typing import Callable
 
 from ..session import IDLE, PROCESSING, RECORDING
-from .errors import FriendlyError, friendly_error
+from .errors import FriendlyError, friendly_error, record_error, record_notice
 
 ICON_IDLE, ICON_LISTENING, ICON_WORKING, ICON_SETUP, ICON_ERROR = (
     "idle", "listening", "working", "setup", "error")
@@ -26,6 +28,10 @@ LINE_TRANSCRIBING = "Transcribing…"
 LINE_NO_SPEECH = "No speech detected. Nothing was pasted."
 LINE_STOPPED = "Not running"
 
+# How long a dropped press's "Still working on the last dictation" line shows over
+# "Transcribing…" before the line goes back to it.
+BUSY_NOTICE_SECONDS = 2.0
+
 # Engine phases.
 STOPPED, NEEDS_SETUP, STARTING, READY = "stopped", "needs_setup", "starting", "ready"
 
@@ -39,6 +45,10 @@ class Snapshot:
     last_problem: str   # the technical text of the most recent problem, for Check Setup
     no_speech: bool = False   # the last dictation heard no speech; cleared by the next one
     last_text: str = ""       # the text of this run's last good dictation, kept in memory only
+    notice: str = ""          # a line that is not an error ("Copied. ..."); cleared by the next
+    # A short-lived line (a dropped busy press) shown over "Transcribing…", already expired here
+    # when its time is up, and cleared by the result of the dictation it was waiting on.
+    transient: str = ""
 
     @property
     def icon(self) -> str:
@@ -68,15 +78,20 @@ class Snapshot:
             if self.session_state == RECORDING:
                 return LINE_LISTENING
             if self.session_state == PROCESSING:
-                return LINE_TRANSCRIBING
+                return self.transient or LINE_TRANSCRIBING
+            if self.transient:
+                return self.transient
             if self.no_speech:
                 return LINE_NO_SPEECH
+            if self.notice:
+                return self.notice
             return f"Ready. Hold {self.hotkey_words} to talk." if self.hotkey_words else "Ready"
         return LINE_STOPPED
 
 
 class AppState:
-    def __init__(self, hotkey_words: str = "") -> None:
+    def __init__(self, hotkey_words: str = "",
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self._lock = threading.Lock()
         self._phase = STOPPED
         self._session_state = IDLE
@@ -85,11 +100,18 @@ class AppState:
         self._last_problem = ""
         self._no_speech = False
         self._last_text = ""
+        self._notice = ""
+        self._clock = clock
+        self._transient = ""
+        self._transient_until = 0.0
 
     def snapshot(self) -> Snapshot:
         with self._lock:
+            if self._transient and self._clock() >= self._transient_until:
+                self._transient = ""
             return Snapshot(self._phase, self._session_state, self._error, self._hotkey_words,
-                            self._last_problem, self._no_speech, self._last_text)
+                            self._last_problem, self._no_speech, self._last_text, self._notice,
+                            self._transient)
 
     def set_hotkey_words(self, words: str) -> None:
         with self._lock:
@@ -135,6 +157,8 @@ class AppState:
             if state == RECORDING and self._phase == READY:
                 self._error = None   # the user is trying again; the old complaint is stale
                 self._no_speech = False
+                self._notice = ""
+                self._transient = ""
 
     def observe_record(self, rec: dict) -> None:
         """One history record, from the pipeline thread. An error shows; the next good dictation
@@ -143,17 +167,30 @@ class AppState:
 
         The text of the last good dictation is kept here, in memory, for Copy Last Transcript
         and Paste Last Transcript. With history off it is the only copy, and it is gone when
-        the app quits."""
+        the app quits.
+
+        A press dropped while a dictation is being transcribed shows "Still working on the last
+        dictation" over "Transcribing…" for `BUSY_NOTICE_SECONDS`; any result clears it."""
         status = rec.get("status")
+        notice = record_notice(rec)
+        if status == "busy":
+            with self._lock:
+                self._transient = notice or ""
+                self._transient_until = self._clock() + BUSY_NOTICE_SECONDS
+            return
+        with self._lock:
+            self._transient = ""   # the dictation the busy press waited on has its result
         if status == "error":
-            self.fail(str(rec.get("error") or "dictation failed"))
+            self.fail(record_error(rec))
             with self._lock:
                 self._no_speech = False
+                self._notice = ""
         elif status == "ok":
             self.clear_error()
             text = rec.get("refined")
             with self._lock:
                 self._no_speech = False
+                self._notice = notice or ""   # "Copied. Press Command-V to paste", or nothing
                 if isinstance(text, str) and text.strip():
                     self._last_text = text
         elif status == "empty":

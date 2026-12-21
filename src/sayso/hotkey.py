@@ -21,7 +21,7 @@ from typing import Callable
 from pynput import keyboard
 from pynput.keyboard import Key, KeyCode
 
-from .activation import HELD, HOLDING, PENDING_PRESS, RELEASE_PENDING, ActivationMachine, Effect
+from .activation import HELD, HOLDING, IDLE, RELEASE_PENDING, ActivationMachine, Effect
 from .config import Config
 from .dispatch import SessionDispatcher
 from .session import PROCESSING, RECORDING
@@ -431,14 +431,32 @@ class HoldTracker:
             self.on_stop()
 
 
-def toggle_bindings(chord: str, session) -> dict[str, Callable[[], None]]:
+def toggle_bindings(chord: str, session,
+                    cancels: CancelWatch | None = None) -> dict[str, Callable[[], None]]:
     # `session` here is whatever the listener may call: `run_hotkey_loop` passes a
     # SessionDispatcher, never the Session itself, so these callbacks only enqueue.
     # Esc is bound to session.cancel, which is a no-op unless the session is RECORDING,
     # so Esc while idle or processing changes nothing. It still reaches the focused app;
     # pynput observes keys, it does not swallow them. Each `|` alternative is its own binding.
-    bindings: dict[str, Callable[[], None]] = {part: session.toggle for part in split_chord(chord)}
-    bindings["<esc>"] = session.cancel
+    #
+    # With `cancels`, Esc is also counted on the listener thread and every toggle carries an Esc
+    # check snapshotted at the press, as in the other modes: an Esc while the microphone is
+    # still opening, or before its first block, ends that wait instead of queueing behind it.
+    if cancels is None:
+        bindings: dict[str, Callable[[], None]] = {
+            part: session.toggle for part in split_chord(chord)}
+        bindings["<esc>"] = session.cancel
+        return bindings
+
+    def toggle() -> None:
+        session.toggle(abort_if=cancels.aborter())
+
+    def cancel() -> None:
+        cancels.request()
+        session.cancel()
+
+    bindings = {part: toggle for part in split_chord(chord)}
+    bindings["<esc>"] = cancel
     return bindings
 
 
@@ -448,15 +466,21 @@ def hold_tracker(chord: str, session, post_release_ms: int = 0,
     `audio.post_release_ms` buffer, and the same way out of it when Esc lands mid-buffer.
 
     With no buffer configured (the default) the stop is the plain call it always was."""
+    on_start = session.start_recording
+    if cancels is not None:
+        def on_start() -> None:
+            # Snapshotted on the listener thread, at the press: an Esc from here on ends the
+            # wait for the first block, which would otherwise hold the cancel behind it.
+            session.start_recording(abort_if=cancels.aborter())
+
     if not post_release_ms:
-        return HoldTracker(parse_chords(chord), on_start=session.start_recording,
-                           on_stop=session.stop_recording)
+        return HoldTracker(parse_chords(chord), on_start=on_start, on_stop=session.stop_recording)
 
     def on_stop() -> None:
         session.stop_recording(post_release_ms=post_release_ms,
                                should_abort=cancels.aborter() if cancels is not None else None)
 
-    return HoldTracker(parse_chords(chord), on_start=session.start_recording, on_stop=on_stop)
+    return HoldTracker(parse_chords(chord), on_start=on_start, on_stop=on_stop)
 
 
 def hold_on_press(tracker: HoldTracker, session, cancels: CancelWatch | None = None) -> Callable:
@@ -503,8 +527,11 @@ class AutoBinding:
       Event whenever no stop is pending.
 
     The session's own `on_idle` fires on the pipeline thread; the binding's handler for it does
-    nothing but submit, so a press remembered during PROCESSING is replayed on the worker like
-    every other edge.
+    nothing but submit, so the machine learns that a recording ended without a gesture of ours
+    (the cap, a dead mic) on the worker like every other edge.
+
+    A press while the session is PROCESSING is dropped with a "busy" cue (`Session.busy_press`)
+    and never reaches the machine, so nothing recorded later can come of it.
 
     The one thing that deliberately does not go through the queue is the fact of an Esc: a
     post-release buffer runs on the worker, so a cancel queued behind it would arrive after
@@ -516,8 +543,8 @@ class AutoBinding:
     character. Any other key (Esc aside) pressed while that chord is held means the press was
     never a dictation. The listener thread only notices and queues; `_combo` decides on the
     dispatcher thread, against the machine as it is there, and discards a recording that is
-    still a push (HELD, HOLDING, RELEASE_PENDING) or a press remembered during PROCESSING. A
-    LOCKED recording is hands-free, so typing during it is left alone, as it always was.
+    still a push (HELD, HOLDING, RELEASE_PENDING). A LOCKED recording is hands-free, so typing
+    during it is left alone, as it always was.
 
     A combo is silent. The discard is `Session.discard`: no error cue, no history line. For a
     one-key chord the start cue also waits `combo_window_ms` while the recording itself runs
@@ -549,8 +576,8 @@ class AutoBinding:
         self._pending = threading.Event()  # a stop is waiting out the grace; the ticker's gate
         self._closed = threading.Event()
         self._ticker: threading.Thread | None = None
-        # The session calls this back from the pipeline thread when a dictation is done. It is
-        # how a press that arrived during PROCESSING gets replayed instead of dropped.
+        # The session calls this back from the pipeline thread when a dictation is done, so the
+        # machine never goes on believing in a recording that the cap or a dead mic ended.
         session.on_idle = self.session_idle
         self.listener = (listener_factory or _listener_factory)(
             on_press=self.on_press, on_release=self.on_release)
@@ -583,7 +610,9 @@ class AutoBinding:
                     # Snapshotted on the edge: a combo key or an Esc from here on silences
                     # this start. One-key chords only; a multi-key chord has no combo.
                     quiet = self._quiet_since_now() if len(chord) == 1 else None
-                    self.dispatcher.submit(lambda: self._press(t, quiet))
+                    # Any chord: an Esc from here on ends the wait for the first block.
+                    abort = self._cancels.aborter()
+                    self.dispatcher.submit(lambda: self._press(t, quiet, abort))
                     return
 
     def on_release(self, key) -> None:
@@ -626,11 +655,19 @@ class AutoBinding:
         combo, esc = self._combos.aborter(), self._cancels.aborter()
         return lambda: combo() or esc()
 
-    def _press(self, t_ms: float, quiet: Callable[[], bool] | None = None) -> None:
+    def _press(self, t_ms: float, quiet: Callable[[], bool] | None = None,
+               abort: Callable[[], bool] | None = None) -> None:
         busy = getattr(self.session, "state", None) == PROCESSING
-        # A press during PROCESSING is remembered rather than applied: applying it would start a
-        # recording on top of an in-flight dictation, and dropping it would desync the parity.
-        self._drive(self.machine.pending_press if busy else self.machine.press, t_ms, quiet)
+        if busy and self.machine.state == IDLE:
+            # The last dictation is still being transcribed. Dropped, not remembered: the
+            # machine stays IDLE, so this press's key-up is ignored and no hold or tap made now
+            # can turn into a recording later. A double-press's second half stays silent.
+            if self.machine.busy_press(t_ms):
+                self.session.busy_press()
+            return
+        # PROCESSING with the machine not IDLE: the cap ended a recording the machine still
+        # holds. press() resolves it (a LOCKED stop is a no-op on the session) without starting.
+        self._drive(self.machine.press, t_ms, quiet, abort)
 
     def _release(self, t_ms: float) -> None:
         self._drive(self.machine.release, t_ms)
@@ -649,16 +686,12 @@ class AutoBinding:
             self.session.discard()
             self.machine.reset()
             self._sync_ticker()
-        elif state == PENDING_PRESS:
-            # The press is waiting out a dictation still PROCESSING. Forget it, or it would
-            # start a recording of its own once that dictation lands.
-            self.machine.reset()
-            self._sync_ticker()
         # IDLE: the press was the stop of a locked recording, or already cancelled. LOCKED:
         # hands-free, and typing during it is the user's own business.
 
     def _drive(self, call: Callable[[float], Effect], t_ms: float,
-               quiet: Callable[[], bool] | None = None) -> None:
+               quiet: Callable[[], bool] | None = None,
+               abort: Callable[[], bool] | None = None) -> None:
         # Snapshotted before the transition, not after it: an Esc landing in between is an Esc
         # meant for the recording this call is about to end, and the buffer has to see it.
         aborter = self._cancels.aborter()
@@ -672,12 +705,12 @@ class AutoBinding:
             self._starts += 1  # dispatcher thread only; read by session_idle on another
             if quiet is not None and self.combo_window_ms:
                 # One-key chord: record now, cue later, once a combo has had its chance.
-                self.session.start_recording(quiet_if=quiet, defer_cue=True)
+                self.session.start_recording(quiet_if=quiet, defer_cue=True, abort_if=abort)
                 started = self._starts
                 self._schedule(self.combo_window_ms / 1000.0,
                                lambda: self.dispatcher.submit(lambda: self._cue(started, quiet)))
             else:
-                self.session.start_recording(quiet_if=quiet)
+                self.session.start_recording(quiet_if=quiet, abort_if=abort)
         elif effect is Effect.STOP:
             # Out of RELEASE_PENDING the stop is a push-to-talk release, which users perform a
             # little early, so it gets the configured buffer, and an Esc landing inside that
@@ -768,7 +801,8 @@ def build_listener(chord: str, mode: str, dispatcher, session=None, cfg: Config 
     """The listener for a mode, not yet started, wired to the dispatcher rather than the session.
 
     `auto` also needs the session itself: the binding reads its state to decide whether a
-    press can be applied now or must be remembered, and it hangs its idle callback on it. Every call it makes still happens on the dispatcher's thread.
+    press can be applied now or must be dropped as busy, and it hangs its idle callback on it.
+    Every call it makes still happens on the dispatcher's thread.
 
     `toggle` runs on pynput's GlobalHotKeys, which never sees Fn, so a chord with `<fn>` is
     refused there rather than left to never fire. `cmd_run` refuses it at start-up first."""
@@ -776,7 +810,8 @@ def build_listener(chord: str, mode: str, dispatcher, session=None, cfg: Config 
         problem = chord_problem(chord, mode)
         if problem:
             raise ValueError(problem)
-        return recovering(keyboard.GlobalHotKeys)(toggle_bindings(chord, dispatcher))
+        return recovering(keyboard.GlobalHotKeys)(
+            toggle_bindings(chord, dispatcher, CancelWatch()))
     if mode == "hold":
         cfg = cfg or Config()
         cancels = CancelWatch()

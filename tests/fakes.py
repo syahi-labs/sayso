@@ -17,19 +17,21 @@ from sayso.stt.base import Transcript
 class FakeRecorder:
     def __init__(self, audio, start_exc=None, ready=True):
         self.audio, self.started, self.stopped = audio, 0, 0
-        self.opened = self.closed = 0
+        self.prepared = self.closed = 0
         self.start_exc = start_exc
         self.ready = ready            # does a block land after arming?
         self.ready_waits = []
         self.stale_marks = 0
+        self.abort_ifs = []
 
     def mark_stale(self):
         self.stale_marks += 1
 
-    def open(self):
-        self.opened += 1
+    def prepare(self):
+        self.prepared += 1
 
-    def start(self):
+    def start(self, abort_if=None):
+        self.abort_ifs.append(abort_if)
         if self.start_exc:
             raise self.start_exc
         self.started += 1
@@ -130,6 +132,9 @@ class FakeSounds:
     def __init__(self):
         self.events = []
 
+    def busy(self):
+        self.events.append("busy")
+
     def start(self):
         self.events.append("start")
 
@@ -165,13 +170,7 @@ def build(audio_seconds=2.0, cfg=None, **kw):
 class StalledRecorder(FakeRecorder):
     """A mic that opened and never delivered a frame, handing back an empty array."""
 
-    def __init__(self, elapsed_seconds=0.0, seconds_recorded=None):
+    def __init__(self, elapsed_seconds=0.0, seconds_recorded=0):
         super().__init__(np.zeros((0,), dtype=np.float32))
-        self.stalled = False
         self.elapsed_seconds = elapsed_seconds
-        if seconds_recorded is not None:
-            self.seconds_recorded = seconds_recorded
-
-    def trip_watchdog(self):
-        """What Recorder's stall watchdog sets just before it fires on_limit."""
-        self.stalled = True
+        self.seconds_recorded = seconds_recorded

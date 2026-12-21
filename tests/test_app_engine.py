@@ -68,12 +68,13 @@ def make(*, hotkey=None, build=None, free=8.0, cfg=None):
 def test_a_good_start_goes_through_the_steps_and_ends_stopped_when_the_loop_returns():
     seen = []
     engine, state, sessions = make(hotkey=lambda c, m, s: seen.append(
-        (state.snapshot().phase, s.recorder.opened, c, m)))
+        (state.snapshot().phase, s.recorder.prepared, s.recorder.started, c, m)))
     assert engine.start() is True
-    # while the hotkey loop runs the app is READY and the microphone is open
-    assert seen == [("ready", 1, Config().hotkey.chord, "auto")]
+    # while the hotkey loop runs the app is READY, the audio library is loaded, and the
+    # microphone is not open: it opens only while a dictation records
+    assert seen == [("ready", 1, 0, Config().hotkey.chord, "auto")]
     assert state.snapshot().error is None
-    assert sessions[0].closed == 1 and sessions[0].recorder.opened == 1
+    assert sessions[0].closed == 1 and sessions[0].recorder.prepared == 1
     assert engine.running is False and engine.session is None
 
 
@@ -96,7 +97,7 @@ def test_the_hotkey_words_come_from_the_config():
 
 
 def test_low_memory_refuses_to_start_with_the_memory_message_and_loads_nothing():
-    engine, state, sessions = make(free=1.0)
+    engine, state, sessions = make(free=0.8)
     engine.start()
     snap = state.snapshot()
     assert snap.error.kind == errors.OUT_OF_MEMORY and snap.phase == "stopped"
@@ -112,17 +113,6 @@ def test_a_missing_microphone_grant_becomes_the_microphone_message():
     engine.start()
     assert state.snapshot().error.kind == errors.MIC_PERMISSION
     assert sessions[0].closed == 1   # the microphone is handed back
-
-
-def test_the_recorder_failing_to_open_is_reported_and_closes_the_session():
-    def build(cfg, on_record=None):
-        s = FakeSession(cfg)
-        s.recorder.open = lambda: (_ for _ in ()).throw(MicStalled("no audio"))
-        return s
-
-    engine, state, _ = make(build=build)
-    engine.start()
-    assert state.snapshot().error.kind == errors.MIC_PERMISSION and state.snapshot().phase == "stopped"
 
 
 def test_a_hotkey_permission_error_is_reported():
@@ -166,7 +156,7 @@ def test_start_twice_runs_once():
 
 
 def test_try_again_after_a_failure_starts_a_new_run():
-    engine, state, sessions = make(free=1.0)
+    engine, state, sessions = make(free=0.8)
     engine.start()
     engine._free_ram_gb = lambda: 8.0
     engine.start()

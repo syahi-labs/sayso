@@ -5,7 +5,8 @@ the sign that it worked, so there is no third "done" cue. A dictation that heard
 breath, silence, an accidental tap) makes no sound at all: the session decides that from the
 dictation's own result and does not call `error()` for it, and the menu says "No speech
 detected". The error cue is kept for a real failure (a dead microphone, a crash, a cancelled
-recording), and a warning cue plays a few seconds before the recording cap.
+recording), a warning cue plays a few seconds before the recording cap, and a busy cue answers a
+press made while the last dictation is still being transcribed (the press is dropped).
 
 The sounds are the stock macOS ones in /System/Library/Sounds, played in this process through
 System Sound Services (AudioToolbox): each file is registered once per process, however often
@@ -27,6 +28,7 @@ _SOUNDS = {
     "stop": "/System/Library/Sounds/Pop.aiff",
     "error": "/System/Library/Sounds/Basso.aiff",
     "warn": "/System/Library/Sounds/Funk.aiff",  # the recording cap is close
+    "busy": "/System/Library/Sounds/Morse.aiff",  # a press dropped: still transcribing
 }
 
 _AUDIO_TOOLBOX = "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox"
@@ -168,6 +170,11 @@ class Sounds:
     def warn(self) -> None:
         self._cue("warn")
 
+    def busy(self) -> None:
+        """A press dropped because the last dictation is still being transcribed. Its own
+        sound: the cap warning means something else."""
+        self._cue("busy")
+
 
 class NullSounds:
     def start(self) -> None: ...
@@ -175,3 +182,4 @@ class NullSounds:
     def done(self) -> None: ...
     def error(self) -> None: ...
     def warn(self) -> None: ...
+    def busy(self) -> None: ...

@@ -61,7 +61,7 @@ Sayso has no Dock icon. A small microphone appears in the menu bar, and a window
 
 Work down the list. Each step turns to Done by itself when macOS says yes.
 
-1. **Microphone.** Click Allow the microphone, then Allow in the macOS prompt. While Sayso runs, the microphone stays open, so the macOS microphone indicator stays on. Audio between dictations is thrown away, never stored or sent.
+1. **Microphone.** Click Allow the microphone, then Allow in the macOS prompt. The microphone is open only while you dictate, so between dictations nothing is captured and the macOS microphone indicator is off.
 2. **Accessibility.** Sayso pastes your words by pressing Command and V for you, which macOS calls Accessibility. Click Allow Accessibility. In the list, turn Sayso on.
 3. **Input Monitoring.** Sayso needs to notice when you press the dictation key. It does not record or keep what you type. Turn Sayso on in the list. If it stays off after you turn it on, quit Sayso from the menu and open it again.
 4. **Speech model.** With `Sayso.dmg`, click Download. The window shows the progress and has a Cancel button, and Try again if it fails. With `Sayso-offline.dmg` this step says the model is included.

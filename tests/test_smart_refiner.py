@@ -443,3 +443,49 @@ def test_a_prompt_over_the_token_quality_cap_is_skipped_even_with_few_words():
     llm = FakeLlama("x", n_prompt=smart_mod.QUALITY_MAX_TOKENS + 1)
     res = refiner(llm).refine("short hindi line", "clean")
     assert res.used_fallback and res.reason == "too_long"
+
+
+def test_warmup_runs_one_throwaway_clean_up_after_the_load():
+    """llama.cpp builds its compute graphs on the first generation. The warm-up pays for that,
+    on a made-up sentence, so the first real dictation does not."""
+    from sayso.refine.smart import WARMUP_TEXT
+
+    llm = FakeLlama("So the meeting with Kavya Labs is at four, and then we review the plan.")
+    r = refiner(llm, timeout_s=5.0)
+    r.warmup()
+    assert len(llm.completions) == 1
+    assert WARMUP_TEXT.split(",")[0].replace("um ", "") in llm.prompts[0]
+
+
+def test_a_warmup_that_could_not_load_does_not_try_a_dry_run():
+    r = refiner(None, path=None)
+    r.warmup()
+    assert r.last_warmup_error == "no_model"
+
+
+def test_a_dry_run_that_raises_never_breaks_the_warmup():
+    class Broken(FakeLlama):
+        def create_completion(self, prompt, **kw):
+            raise RuntimeError("metal")
+
+    r = refiner(Broken("x"))
+    assert r.warmup() >= 0 and r.last_warmup_error == ""
+
+
+def test_a_dictation_during_the_first_load_waits_briefly_then_falls_back():
+    """The dictation is not held for the whole time limit behind a model load: a short wait,
+    then the basic clean-up with reason `loading`, which the app can show."""
+    import time as _time
+
+    from sayso.refine.smart import LOADING_WAIT_S
+
+    r = refiner(FakeLlama("x"), timeout_s=10.0)
+    r._lock.acquire()               # a warm-up holds the lock while it loads
+    try:
+        t0 = _time.monotonic()
+        res = r.refine("um hello there friend how are you doing today", "clean")
+        waited = _time.monotonic() - t0
+    finally:
+        r._lock.release()
+    assert res.used_fallback and res.reason == "loading"
+    assert LOADING_WAIT_S <= waited < 2.0

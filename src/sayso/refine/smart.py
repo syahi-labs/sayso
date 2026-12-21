@@ -50,6 +50,13 @@ QUALITY_MAX_WORDS = 140
 # How long a failure (no file, a load error) is remembered, so a broken Smart does not retry the
 # load on every dictation.
 FAILURE_MEMORY_S = 60.0
+# How long a dictation waits for the lock while the model is not loaded yet, which means a load
+# (the warm-up after choosing Smart) is holding it. Loads take seconds, so the dictation does not
+# wait for one: it falls back at once with reason "loading", which history records.
+LOADING_WAIT_S = 0.3
+# The warm-up's dry run: long enough to pass the short-transcript skip and to build every compute
+# graph the first real dictation would otherwise build. Made up, and thrown away.
+WARMUP_TEXT = "um so the meeting with Kavya Labs is at four, uh, and then we review the plan"
 
 REASON_NO_MODEL = "no_model"
 REASON_NO_RUNTIME = "no_runtime"
@@ -202,9 +209,10 @@ class SmartRefiner:
             return fallback(REASON_CLOSED)
         started = self._clock()
         # A load that is still running (the warm-up) or another generation holds the lock. The
-        # paste must not wait longer than the time limit for it.
+        # paste must not wait longer than the time limit for it, and never waits out a load.
         # One deadline for the whole call: the wait for the lock and the writing share it.
-        if not self._lock.acquire(timeout=self.timeout_s):
+        wait = self.timeout_s if self._llm is not None else min(self.timeout_s, LOADING_WAIT_S)
+        if not self._lock.acquire(timeout=wait):
             return fallback(REASON_LOADING)
         try:
             loaded = self._llm is not None
@@ -271,7 +279,17 @@ class SmartRefiner:
                 self.last_warmup_error = str(exc)
             except Exception as exc:  # noqa: BLE001
                 self.last_warmup_error = type(exc).__name__
+        if not self.last_warmup_error:
+            self.dry_run()
         return self._clock() - t0
+
+    def dry_run(self) -> None:
+        """One throwaway clean-up of a made-up sentence, so llama.cpp builds its GPU graphs now
+        and not on the first dictation. Best effort, and its reply is never pasted."""
+        try:
+            self.refine(WARMUP_TEXT, "clean")
+        except Exception:  # noqa: BLE001 - a failed dry run costs time, never a dictation
+            pass
 
 
 class _Unavailable(Exception):

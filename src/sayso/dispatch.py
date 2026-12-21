@@ -45,14 +45,23 @@ class SessionDispatcher:
 
     # ---- the four calls the hotkey layer makes -----------------------------------------------
 
-    def toggle(self) -> None:
-        self.submit(self.session.toggle)
+    def toggle(self, abort_if: Callable[[], bool] | None = None) -> None:
+        """`abort_if` is forwarded like start_recording's; left out, the plain call."""
+        if abort_if is None:
+            self.submit(self.session.toggle)
+        else:
+            self.submit(lambda: self.session.toggle(abort_if=abort_if))
 
     def cancel(self) -> None:
         self.submit(self.session.cancel)
 
-    def start_recording(self) -> None:
-        self.submit(self.session.start_recording)
+    def start_recording(self, abort_if: Callable[[], bool] | None = None) -> None:
+        """`abort_if` is forwarded so Esc can end the wait for the first block (see
+        Session.start_recording); left out, the call is the plain one it always was."""
+        if abort_if is None:
+            self.submit(self.session.start_recording)
+        else:
+            self.submit(lambda: self.session.start_recording(abort_if=abort_if))
 
     def stop_recording(self, post_release_ms: float | None = None,
                        should_abort: Callable[[], bool] | None = None) -> None:

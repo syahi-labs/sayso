@@ -10,7 +10,6 @@ import pytest
 from fakes import with_ollama_refiner
 
 from sayso import cli, hotkey
-from sayso import recorder as recorder_mod
 from sayso.cli import force_exit_after as real_force_exit_after  # bound before conftest
 from sayso.refine.base import RefineResult
 from sayso.sounds import NullSounds
@@ -111,10 +110,10 @@ def test_set_overrides_parse_types():
 
 
 def test_run_refuses_when_low_ram(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(cli, "free_ram_gb", lambda: 1.0)
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 0.8)
     code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
     assert code == 2
-    assert "3.0 GB" in capsys.readouterr().err
+    assert "1.0 GB" in capsys.readouterr().err
 
 
 def test_run_warms_up_prints_ready_and_honours_no_history(monkeypatch, tmp_path, capsys):
@@ -151,21 +150,18 @@ def test_run_warms_up_prints_ready_and_honours_no_history(monkeypatch, tmp_path,
 class StubRecorder:
     """Stands in for the PortAudio-backed Recorder. No test may open a real input stream."""
 
-    def __init__(self, *args, open_exc=None, **kwargs):
-        self.opened = self.closed = 0
-        self.open_exc = open_exc
+    def __init__(self, *args, **kwargs):
+        self.prepared = self.started = self.closed = 0
         self.on_limit = None
 
-    def open(self):
-        if self.open_exc is not None:
-            raise self.open_exc
-        self.opened += 1
+    def prepare(self):
+        self.prepared += 1
 
     def close(self):
         self.closed += 1
 
-    def start(self):
-        pass
+    def start(self, abort_if=None):
+        self.started += 1
 
     def wait_ready(self, timeout):
         return True
@@ -200,93 +196,17 @@ class StubSession:
         self.closed += 1
 
 
-def test_run_opens_the_microphone_once_at_startup_and_closes_it_on_the_way_out(monkeypatch, tmp_path):
-    """One stream for the whole session: opening it on the press is what ate the first words."""
+def test_run_opens_no_microphone_at_startup_and_hands_it_back_on_the_way_out(monkeypatch, tmp_path):
+    """The microphone opens on each press now. Start-up only loads the audio library."""
     session = StubSession()
     monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
     monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
-    opened_before_loop = []
+    seen = []
     monkeypatch.setattr(cli, "run_hotkey_loop",
-                        lambda chord, mode, s: opened_before_loop.append(s.recorder.opened))
+                        lambda chord, mode, s: seen.append((s.recorder.prepared, s.recorder.started)))
     assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 0
-    assert opened_before_loop == [1]   # open, then listen: the first press has a live stream
+    assert seen == [(1, 0)]   # prepared before listening, and nothing recording
     assert session.closed == 1
-
-
-def test_run_exits_2_and_prints_the_hint_when_the_microphone_delivers_nothing(monkeypatch, tmp_path,
-                                                                              capsys):
-    """Better here, in one line before the banner, than as a dictation the user finds out later
-    was never recorded."""
-    hint = recorder_mod.MIC_STALL_HINT.format(seconds=5.0)
-    session = StubSession(recorder=StubRecorder(open_exc=recorder_mod.MicStalled(hint)))
-    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
-    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
-    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: pytest.fail("must not listen"))
-    assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 2
-    err = capsys.readouterr().err
-    assert err.strip() == hint
-    assert "Privacy & Security > Microphone" in err
-
-
-def test_a_stalled_microphone_at_startup_still_arms_the_force_exit_and_hands_the_mic_back(
-        monkeypatch, tmp_path, capsys):
-    """Recorder.open()'s own failure path closes a device that never delivered a frame, and
-    shutdown closes it again; both are Pa_StopStream on the main thread, where Ctrl+C is gone.
-    An early `return 2` would have run all of that with no fallback armed."""
-    hint = recorder_mod.MIC_STALL_HINT.format(seconds=5.0)
-    session = StubSession(recorder=StubRecorder(open_exc=recorder_mod.MicStalled(hint)))
-    armed = []
-    monkeypatch.setattr(cli, "force_exit_after", lambda seconds, code, **kw: armed.append((seconds, code)))
-    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
-    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
-    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: pytest.fail("must not listen"))
-    assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 2
-    assert capsys.readouterr().err.strip() == hint
-    assert armed == [(cli.FORCE_EXIT_SECONDS, 2)]   # once, and with the exit code it will use
-    assert session.closed == 1
-
-
-def test_the_force_exit_is_armed_before_the_shutdown_that_can_block_on_the_stalled_path(
-        monkeypatch, tmp_path, capsys):
-    """Same guarantee as the hotkey-loop path, on the path a dead microphone takes."""
-    order = []
-    armed_event = threading.Event()
-
-    class Blocking(StubSession):
-        def close(self):
-            order.append("shutdown-start")
-            armed_event.wait(0.5)   # stands in for a blocking Pa_StopStream
-            super().close()
-            order.append("shutdown-done")
-
-    session = Blocking(recorder=StubRecorder(open_exc=recorder_mod.MicStalled("mic is dead")))
-    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
-    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
-    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: pytest.fail("must not listen"))
-
-    def arm(seconds, code, **kw):
-        order.append("armed")
-        armed_event.set()   # releases the blocked shutdown, so a wrong order fails fast
-        return None
-
-    monkeypatch.setattr(cli, "force_exit_after", arm)
-    assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 2
-    capsys.readouterr()
-    assert order == ["armed", "shutdown-start", "shutdown-done"]
-    assert session.closed == 1
-
-
-def test_the_ram_recheck_and_the_ready_line_come_after_the_microphone_is_open(monkeypatch, tmp_path,
-                                                                             capsys):
-    frees = iter([8.0, 1.2])
-    monkeypatch.setattr(cli, "free_ram_gb", lambda: next(frees))
-    session = StubSession(recorder=StubRecorder(open_exc=recorder_mod.MicStalled("mic is dead")))
-    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
-    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: pytest.fail("must not listen"))
-    assert cli.main(["run", "--config", str(tmp_path / "none.toml")]) == 2
-    out, err = capsys.readouterr()
-    assert "ready" not in out
-    assert err.strip() == "mic is dead"   # and not the low-memory warning the second free would give
 
 
 def test_run_exits_2_when_the_hotkey_never_arms(monkeypatch, tmp_path, capsys):
@@ -339,7 +259,7 @@ def test_run_warns_once_when_the_refiner_never_reached_ollama(monkeypatch, tmp_p
 def test_run_warns_when_the_models_ate_the_ram_it_checked_for(monkeypatch, tmp_path, capsys):
     """The gate runs before anything is loaded, so it can pass and still leave the Mac swapping
     once whisper and a 7B refiner are resident. Warn, do not refuse: the session is already warm."""
-    frees = iter([8.0, 1.2])
+    frees = iter([8.0, 0.6])
     monkeypatch.setattr(cli, "free_ram_gb", lambda: next(frees))
     monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
     monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
@@ -347,7 +267,7 @@ def test_run_warns_when_the_models_ate_the_ram_it_checked_for(monkeypatch, tmp_p
                     "--set", "refine.backend=ollama"])
     assert code == 0  # a warning, not a refusal
     err = capsys.readouterr().err
-    assert "1.2 GB free after warm-up" in err and "3.0 GB floor" in err
+    assert "0.6 GB free after warm-up" in err and "1.0 GB floor" in err
     assert "ollama stop qwen2.5-coder:7b" in err and "refine.backend=none" in err
 
 
@@ -908,7 +828,7 @@ def test_format_record_lines():
         == "[empty] prompt_echo (3.0s of audio)"
     assert cli.format_record({"status": "error", "error": "RuntimeError: boom"}) == "[error] RuntimeError: boom"
     assert cli.format_record({"status": "cancelled", "audio_s": 1.5}) == "[cancelled] 1.5s discarded"
-    assert cli.format_record({"status": "ignored_toggle"}) == "[ignored_toggle]"
+    assert cli.format_record({"status": "busy"}) == "[busy]"
 
 
 def test_format_record_shows_when_cleanup_fell_back_to_raw():
@@ -1317,6 +1237,9 @@ def test_the_ready_line_still_reports_history_off():
     ("hotkey.combo_window_ms=-1", "hotkey.combo_window_ms is -1, expected 0 to 500"),
     ("hotkey.combo_window_ms=501", "hotkey.combo_window_ms is 501, expected 0 to 500"),
     ("audio.post_release_ms=1501", "audio.post_release_ms is 1501, expected 0 to 1500"),
+    ("audio.stall_seconds=0", "audio.stall_seconds is 0.0, expected 0.5 to 10.0"),
+    ("audio.stall_seconds=11", "audio.stall_seconds is 11.0, expected 0.5 to 10.0"),
+    ("inject.paste_delay_ms=50", "inject.paste_delay_ms is 50, expected 100 to 5000"),
 ])
 def test_run_rejects_an_out_of_range_gesture_timing_before_building_anything(
         monkeypatch, tmp_path, capsys, override, expected):
@@ -1338,7 +1261,9 @@ def test_run_rejects_an_out_of_range_gesture_timing_before_building_anything(
     ("hotkey.release_grace_ms=0",), ("audio.post_release_ms=1500",),
     ("hotkey.double_tap_ms=0",), ("hotkey.double_tap_ms=1000",),
     ("hotkey.combo_window_ms=0",),
-    ("hotkey.combo_window_ms=500", "hotkey.hold_threshold_ms=2000")])
+    ("hotkey.combo_window_ms=500", "hotkey.hold_threshold_ms=2000"),
+    ("audio.stall_seconds=0.5",), ("audio.stall_seconds=10",),
+    ("inject.paste_delay_ms=100",), ("inject.paste_delay_ms=5000",)])
 def test_the_bounds_themselves_are_allowed(monkeypatch, tmp_path, capsys, override):
     monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
     monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
@@ -1627,3 +1552,39 @@ def test_selftest_expect_llama_needs_the_library_and_metal(capsys, monkeypatch):
     monkeypatch.setattr(smart, "llama_version", lambda: "9.9.9")
     assert main(["selftest", "--expect-llama"]) == 0
     assert "llama-cpp-python 9.9.9 imports, Metal present" in capsys.readouterr().out
+
+
+def test_a_dictation_left_on_the_clipboard_says_so_on_its_line():
+    rec = {"status": "ok", "refined": "hello", "latency_ms": {"total": 900},
+           "code": "copied_no_field"}
+    assert cli.format_record(rec) == "[ok 0.9s copied:no-field] hello"
+
+
+class _NamedT:
+    def __init__(self, name):
+        self.name = name
+
+
+def test_voice_detection_is_warmed_only_for_local_backends(monkeypatch):
+    import sys
+    import types
+
+    calls = []
+    vad = types.ModuleType("faster_whisper.vad")
+    vad.VadOptions = lambda: "opts"
+    vad.get_vad_model = lambda: calls.append("model")
+    vad.get_speech_timestamps = lambda audio, opts, sampling_rate: calls.append(
+        ("run", len(audio), sampling_rate))
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", vad)
+    assert cli.warm_voice_detection(_NamedT("server")) == 0.0
+    assert calls == []
+    cli.warm_voice_detection(_NamedT("whisper"))
+    assert calls == ["model", ("run", 8000, 16000)]
+
+
+def test_a_voice_detection_warm_up_that_fails_is_one_line_and_never_stops_run(monkeypatch, capsys):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", None)
+    assert cli.warm_voice_detection(_NamedT("whispercpp")) >= 0.0
+    assert "voice detection warm-up skipped" in capsys.readouterr().err

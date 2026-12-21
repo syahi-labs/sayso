@@ -18,7 +18,9 @@ from .engine import Engine, prepare_config
 from .guide import Guide
 from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissions, Permissions
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
-from ..session import PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_NOT_PASTED, PASTED
+from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_NOT_PASTED,
+                       PASTED)
+from .. import status
 from .state import NEEDS_SETUP, AppState
 
 LOGIN_APPROVAL = ("To finish, turn on Sayso in System Settings > General > Login Items & "
@@ -33,6 +35,8 @@ PASTE_FAILED = ("Sayso could not paste. Click where the text should go, then cho
 PASTE_BUSY_TEXT = ("A dictation is in progress, so Sayso did not paste. When it finishes, choose "
                    "Paste Last Transcript again.")
 PASTE_STOPPING = "Sayso is stopping, so it did not paste."
+# No text field had the focus: the transcript is on the clipboard, as after a dictation.
+PASTE_COPIED_TEXT = status.TEXT[status.COPIED_NO_FIELD]
 
 
 class Shell(Protocol):
@@ -274,7 +278,8 @@ class AppController:
             except Exception:  # noqa: BLE001 - a worker must end in a message
                 outcome = PASTE_NOT_PASTED
             message = {PASTED: None, PASTE_BLANK: NOTHING_TO_PASTE, PASTE_BUSY: PASTE_BUSY_TEXT,
-                       PASTE_CLOSING: PASTE_STOPPING}.get(outcome, PASTE_FAILED)
+                       PASTE_CLOSING: PASTE_STOPPING,
+                       PASTE_COPIED: PASTE_COPIED_TEXT}.get(outcome, PASTE_FAILED)
             if message:
                 self.shell.on_main(lambda: self.shell.alert("Sayso", message))
 

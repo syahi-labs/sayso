@@ -19,20 +19,23 @@ from sayso.hotkey import (
     recovering,
     run_hotkey_loop,
     toggle_bindings,
+    CancelWatch,
 )
 
 
 class SessionSpy:
     def __init__(self):
         self.calls = []
+        self.toggle_aborts = []
 
-    def toggle(self):
+    def toggle(self, abort_if=None):
         self.calls.append("toggle")
+        self.toggle_aborts.append(abort_if)
 
     def cancel(self):
         self.calls.append("cancel")
 
-    def start_recording(self):
+    def start_recording(self, abort_if=None):
         self.calls.append("start")
 
     def stop_recording(self):
@@ -250,10 +253,36 @@ def test_build_listener_binds_the_dispatcher_not_the_session():
     """The session must never be called from the tap callback; only the dispatcher may be."""
     s = SessionSpy()
     d = SessionDispatcher(s, start=False)
+    jobs = []
+    d.submit = jobs.append   # keep the jobs instead of running them
     listener = build_listener("<ctrl>+<space>", "toggle", d)
     actions = [hk._on_activate for hk in listener._hotkeys]
-    assert d.toggle in actions and d.cancel in actions
     assert s.toggle not in actions and s.cancel not in actions
+    for action in actions:
+        action()             # what the tap thread does
+    assert s.calls == []     # nothing reached the session on the tap thread
+    for job in jobs:
+        job()
+    assert sorted(s.calls) == ["cancel", "toggle"]
+
+
+def test_toggle_mode_esc_can_cut_the_wait_for_the_microphone():
+    """Review N2: toggle mode passes an Esc check too, snapshotted at the press, so an Esc while
+    the device is still opening (or before its first block) is not stuck behind the wait."""
+    s = SessionSpy()
+    d = SessionDispatcher(s, start=False)
+    jobs = []
+    d.submit = jobs.append
+    cancels = CancelWatch()
+    bindings = toggle_bindings("<ctrl>+<space>", d, cancels)
+    bindings["<ctrl>+<space>"]()
+    jobs.pop(0)()
+    abort = s.toggle_aborts[-1]
+    assert abort is not None and abort() is False
+    bindings["<esc>"]()        # counted on the listener thread, before the queued cancel runs
+    assert abort() is True
+    jobs.pop(0)()
+    assert s.calls == ["toggle", "cancel"]
 
 
 # ---- auto mode: tap to lock, hold to talk -----------------------------------------------------
@@ -268,9 +297,11 @@ class AutoSessionSpy:
         self.aborters = []
         self.on_idle = None
         self.quiet = []
+        self.abort_ifs = []
 
-    def start_recording(self, quiet_if=None, defer_cue=False):
+    def start_recording(self, quiet_if=None, defer_cue=False, abort_if=None):
         self.calls.append("start")
+        self.abort_ifs.append(abort_if)
         self.quiet.append(quiet_if)
         self.state = "RECORDING"
 
@@ -290,6 +321,9 @@ class AutoSessionSpy:
     def cancel(self):
         self.calls.append("cancel")
         self.state = "IDLE"
+
+    def busy_press(self):
+        self.calls.append("busy")
 
     def finish(self):
         """What the real Session's worker does in its finally: back to IDLE, then on_idle."""
@@ -340,12 +374,15 @@ class FakeClock:
 
 
 def auto_cfg(**audio):
+    """Config defaults, except no post-release buffer unless asked: these timelines read the
+    stop call itself. The shipped default buffer has its own test."""
     from dataclasses import replace
 
     from sayso.config import Config
 
     cfg = Config()
-    return replace(cfg, audio=replace(cfg.audio, **audio)) if audio else cfg
+    audio.setdefault("post_release_ms", 0)
+    return replace(cfg, audio=replace(cfg.audio, **audio))
 
 
 def auto_setup(dispatcher_cls=InlineDispatcher, cfg=None, **kw):
@@ -408,7 +445,9 @@ def test_a_regrab_inside_the_grace_does_not_end_the_sentence():
     assert s.calls == ["start", ("stop", 0)]
 
 
-def test_a_press_during_processing_is_replayed_when_the_session_goes_idle():
+def test_a_press_during_processing_is_dropped_with_a_busy_cue():
+    """The old design remembered it and replayed it once the dictation landed, so a whole
+    hold-to-talk made during a long transcription came back as a locked recording."""
     b, s, clock, _ = auto_setup()
     chord_down(b, clock, 0)
     chord_up(b, clock, 400)
@@ -416,14 +455,41 @@ def test_a_press_during_processing_is_replayed_when_the_session_goes_idle():
     b.tick()
     assert s.state == "PROCESSING" and s.calls == ["start", ("stop", 0)]
     chord_down(b, clock, 800)                # the user starts the next sentence straight away
-    chord_up(b, clock, 900)
-    assert s.calls == ["start", ("stop", 0)]  # not applied on top of the in-flight dictation
-    clock.at_ms(2000)
+    clock.at_ms(1500)
+    b.tick()
+    chord_up(b, clock, 2500)                 # a whole hold, made while it was transcribing
+    clock.at_ms(2600)
+    b.tick()
+    assert s.calls == ["start", ("stop", 0), "busy"]   # said busy once, started nothing
+    assert b.machine.state == "IDLE"
     s.finish()                               # the worker is done: Session.on_idle fires
-    assert s.calls == ["start", ("stop", 0), "start"]
-    assert s.state == "RECORDING"
-    chord_down(b, clock, 3000)               # released before the replay, so it locked
-    assert s.calls[-1] == ("stop", 0)
+    assert s.calls == ["start", ("stop", 0), "busy"]   # nothing replayed
+    assert s.state == "IDLE"
+    chord_down(b, clock, 3000)               # the next press is an ordinary start
+    assert s.calls[-1] == "start"
+
+
+def test_a_tap_during_processing_never_becomes_a_hands_free_recording():
+    b, s, clock, _ = auto_setup()
+    chord_down(b, clock, 0)
+    chord_up(b, clock, 400)
+    clock.at_ms(460)
+    b.tick()
+    chord_down(b, clock, 800)
+    chord_up(b, clock, 860)                  # a tap, which would lock
+    s.finish()
+    assert s.calls == ["start", ("stop", 0), "busy"] and s.state == "IDLE"
+
+
+def test_the_default_config_buffers_a_hold_release_by_150_ms():
+    from sayso.config import Config
+
+    b, s, clock, _ = auto_setup(cfg=Config())
+    chord_down(b, clock, 0)
+    chord_up(b, clock, 400)
+    clock.at_ms(460)
+    b.tick()
+    assert s.calls == ["start", ("stop", 150)]
 
 
 def test_esc_cancels_and_resets_the_machine():
@@ -588,7 +654,8 @@ class BufferingSessionSpy(AutoSessionSpy):
 
 def test_a_chord_press_during_the_buffer_cannot_start_a_recording_out_of_order():
     """Everything the binding does runs on the one worker, so a press that lands inside the
-    buffer waits its turn and is then read against a session that is already PROCESSING."""
+    buffer waits its turn and is then read against a session that is already PROCESSING, which
+    drops it as busy."""
     import time
 
     session = BufferingSessionSpy()
@@ -606,9 +673,12 @@ def test_a_chord_press_during_the_buffer_cannot_start_a_recording_out_of_order()
         binding.on_release(Key.space)
         assert wait_until(lambda: "stop-end" in session.calls)
         time.sleep(0.05)
-        assert session.calls == ["start", "stop-begin", "stop-end"]  # no second start
-        session.finish()                      # the dictation lands; the press was remembered
-        assert wait_until(lambda: session.calls[-1] == "start")
+        # No second start: the press waited its turn, found the dictation PROCESSING, and was
+        # dropped as busy.
+        assert session.calls == ["start", "stop-begin", "stop-end", "busy"]
+        session.finish()                      # the dictation lands; nothing is replayed
+        time.sleep(0.05)
+        assert session.calls[-1] == "busy"
     finally:
         binding.close()
         dispatcher.close()
@@ -660,7 +730,7 @@ class BufferSpy:
         self.calls = []
         self.aborters = []
 
-    def start_recording(self):
+    def start_recording(self, abort_if=None):
         self.calls.append("start")
 
     def stop_recording(self, post_release_ms=None, should_abort=None):
@@ -735,7 +805,7 @@ class HoldSessionDouble:
     def cancel(self):
         self.calls.append("cancel")
 
-    def start_recording(self):
+    def start_recording(self, abort_if=None):
         self.calls.append("start")
         self.state = "RECORDING"
 
@@ -1165,9 +1235,9 @@ def test_the_combo_guard_decides_on_the_dispatcher_not_the_listener_thread():
     assert s.calls == ["start", "discard"] and b.machine.state == "IDLE"
 
 
-def test_a_combo_during_processing_forgets_the_remembered_press():
-    """A press remembered during PROCESSING would start a recording once the dictation lands.
-    Under a combo it was never a dictation, so it is forgotten instead."""
+def test_a_combo_during_processing_starts_nothing_later():
+    """Fn+arrow while a dictation is still being transcribed: the Fn press is dropped as busy,
+    the combo finds nothing to discard, and nothing starts once the dictation lands."""
     b, s, clock, _ = fn_setup()
     key_down(b, clock, 0, FN)
     key_up(b, clock, 400, FN)
@@ -1175,13 +1245,13 @@ def test_a_combo_during_processing_forgets_the_remembered_press():
     b.tick()
     assert s.state == "PROCESSING"
     key_down(b, clock, 800, FN)
-    assert b.machine.state == "PENDING_PRESS"
+    assert b.machine.state == "IDLE"
     key_down(b, clock, 850, Key.right)
     assert b.machine.state == "IDLE"
     key_up(b, clock, 900, Key.right)
     key_up(b, clock, 950, FN)
     s.finish()
-    assert s.calls == ["start", ("stop", 0)]   # no replayed start
+    assert s.calls == ["start", ("stop", 0), "busy"]   # no start
 
 
 # ---- silent combo, stop window, toggle sides, Fn parity ------------------------
@@ -1516,3 +1586,27 @@ def test_a_cue_queued_ahead_of_the_combo_discard_stays_silent():
     run_jobs()
     assert "start" not in parts["sounds"].events
     assert session.state == "IDLE"
+
+
+def test_the_auto_binding_hands_the_start_an_esc_check_taken_at_the_press():
+    """Review S4: Esc can end the wait for the first block on any chord."""
+    b, s, clock, _ = auto_setup()
+    chord_down(b, clock, 0)
+    abort = s.abort_ifs[0]
+    assert abort is not None and abort() is False
+    b.on_press(Key.esc)
+    assert abort() is True
+
+
+def test_the_hold_tracker_hands_the_start_an_esc_check():
+    from sayso.hotkey import CancelWatch
+
+    spy = BufferSpy()
+    seen = []
+    spy.start_recording = lambda abort_if=None: seen.append(abort_if)
+    cancels = CancelWatch()
+    tracker = hotkey.hold_tracker("<ctrl>+<space>", spy, post_release_ms=150, cancels=cancels)
+    tracker.on_start()
+    assert seen[0]() is False
+    cancels.request()
+    assert seen[0]() is True

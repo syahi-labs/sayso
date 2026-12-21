@@ -19,9 +19,16 @@ from .factories import make_local_transcriber, make_refiner, make_transcriber  #
 from .history import History, WipeLockError, start_prune_loop, retention_warning
 from .hotkey import (HOTKEY_MODES, HotkeyPermissionError, chord_problem, describe_chord,
                      run_hotkey_loop)
-from .inject import Injector, MacClipboard, PynputPaster
+from .inject import (
+    Injector,
+    MacClipboard,
+    PynputPaster,
+    focused_text_field,
+    front_app_bundle_id,
+    make_clipboard,
+)
 from .names import NameCorrector, load_name_corrector
-from .recorder import MicStalled, Recorder
+from .recorder import Recorder, mic_authorization
 from .refine.base import MODES as REFINE_MODES
 from .session import PROCESSING, RECORDING, Session
 from .sounds import NullSounds, Sounds
@@ -89,6 +96,28 @@ def free_ram_gb() -> float:
     return psutil.virtual_memory().available / 1e9
 
 
+# Transcribers that run the voice-detection model on this Mac before each decode.
+LOCAL_VAD_BACKENDS = ("whispercpp", "whisper")
+
+
+def warm_voice_detection(transcriber) -> float:
+    """Load the voice-detection model (Silero, inside faster-whisper) and run it once on half a
+    second of quiet noise, so the first dictation does not pay for the import and the model
+    session. The speech model's own warm-up skips it. Best effort; seconds spent."""
+    if getattr(transcriber, "name", "") not in LOCAL_VAD_BACKENDS:
+        return 0.0
+    t0 = time.perf_counter()
+    try:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps, get_vad_model
+
+        get_vad_model()
+        noise = np.random.default_rng(0).normal(0, 0.01, 8000).astype(np.float32)
+        get_speech_timestamps(noise, VadOptions(), sampling_rate=16000)
+    except Exception as e:  # noqa: BLE001 - a missed warm-up costs the first dictation time only
+        print(f"voice detection warm-up skipped ({type(e).__name__})", file=sys.stderr, flush=True)
+    return time.perf_counter() - t0
+
+
 class PrintInjector:
     def inject(self, text: str) -> None:
         print(text)
@@ -138,6 +167,9 @@ def format_record(rec: dict) -> str:
         # sent to the injector.
         if rec.get("inject_skipped"):
             tags.append("paste:skipped")
+        # No text field had focus: the text is on the clipboard, waiting for Cmd+V.
+        if rec.get("code") == "copied_no_field":
+            tags.append("copied:no-field")
         tag = (" " + " ".join(tags)) if tags else ""
         return f"[ok {total:.1f}s{tag}] {rec.get('refined', '')}"
     if status == "error":
@@ -166,6 +198,13 @@ RANGED_HOTKEY_FIELDS = (
     ("hotkey.double_tap_ms", 0, 1000),
     ("hotkey.combo_window_ms", 0, 500),
     ("audio.post_release_ms", 0, 1500),
+    # How long a press waits for the microphone to open and deliver. Zero used to mean "skip
+    # the check"; now every press would fail at once, and past 10 s a dead press holds every
+    # key behind it for longer than anyone waits.
+    ("audio.stall_seconds", 0.5, 10.0),
+    # The clipboard restore delay. Under 100 ms the app may read the old clipboard; past 5 s a
+    # copy the user makes is likely to land before the restore and cancel it.
+    ("inject.paste_delay_ms", 100, 5000),
 )
 
 
@@ -235,9 +274,10 @@ def shutdown(session) -> None:
     A stream left open makes sounddevice's atexit handler (sounddevice.py:2958-2972) call
     stream.stop() and then Pa_Terminate from inside Py_FinalizeEx; on a mic that never
     delivered a frame that blocks, and the user is left with a process that ignores Ctrl+C.
-    The stream now stays open for the whole session rather than per dictation, so closing it is
-    `session.close()`; `cancel` first, so a recording in flight is discarded rather than left
-    half-armed, and it is a no-op unless we are RECORDING.
+    The stream is open only while a dictation records, and `session.close()` lets go of one that
+    is still open (and puts back a clipboard restore that is still waiting); `cancel` first, so a
+    recording in flight is discarded rather than left half-armed, and it is a no-op unless we are
+    RECORDING.
 
     The other two shutdown steps own themselves and were checked rather than repeated here:
     `run_hotkey_loop` closes its SessionDispatcher in a finally, and `_listen`'s `with listener`
@@ -307,17 +347,23 @@ def make_history(cfg: Config) -> History:
 
 
 def build_session(cfg: Config, injector=None, sounds=None, on_record=None) -> Session:
-    recorder = Recorder(cfg.audio.sample_rate, cfg.audio.max_seconds, cfg.audio.stall_seconds,
-                         warn_seconds=cfg.audio.cap_warning_s)
-    injector = injector or Injector(MacClipboard(), PynputPaster(), cfg.inject.restore_clipboard,
-                                    cfg.inject.paste_delay_ms)
+    # A press waits at most `stall_seconds` for the device to open, so a hung open costs one
+    # press (reported as a microphone problem), not every press after it.
+    recorder = Recorder(cfg.audio.sample_rate, cfg.audio.max_seconds,
+                        warn_seconds=cfg.audio.cap_warning_s, open_timeout=cfg.audio.stall_seconds)
+    injector = injector or Injector(make_clipboard(), PynputPaster(), cfg.inject.restore_clipboard,
+                                    cfg.inject.paste_delay_ms,
+                                    focus=focused_text_field if cfg.inject.detect_text_field
+                                    else None,
+                                    front_app=front_app_bundle_id)
     history = make_history(cfg)
     transcriber = make_transcriber(cfg)
     if hasattr(transcriber, "on_wait"):   # a remote transcriber: say so while it waits
         transcriber.on_wait = print_wait_line
     return Session(cfg, recorder, transcriber, make_refiner(cfg), injector, history,
                    sounds or Sounds(enabled=cfg.audio.sound_effects), on_record=on_record,
-                   names=load_name_corrector(cfg.stt.vocabulary_path))
+                   names=load_name_corrector(cfg.stt.vocabulary_path),
+                   mic_status=mic_authorization)
 
 
 def read_wav(path: Path) -> tuple[np.ndarray, int]:
@@ -400,6 +446,7 @@ def cmd_run(args) -> int:
         session = build_session(cfg, on_record=fixcounts.for_config(cfg).chain(
             print_record, enabled=cfg.history.enabled))
         stt_s = session.transcriber.warmup()
+        stt_s += warm_voice_detection(session.transcriber)
         refine_s = session.refiner.warmup()
         if cfg.refine.apps:   # the first lookup imports AppKit and Quartz: not on the first press
             session.styles.warmup()
@@ -425,9 +472,9 @@ def cmd_run(args) -> int:
     # closes a device that never delivered a frame, and an early `return 2` would have left
     # `shutdown` to run with no fallback armed, on the main thread where Ctrl+C is gone.
     try:
-        # Opened once, here, and kept open for the whole session: a stream opened on the press
-        # only starts delivering frames some time later, and the user is already talking.
-        session.recorder.open()
+        # The microphone opens on each press and closes after it. This only loads the audio
+        # library and reads the device list, so the first press pays for its stream alone.
+        session.recorder.prepare()
         # The gate above ran before anything was loaded. Whisper and the Ollama model are
         # resident now, so ask again: warning, not a refusal, because a session that is already
         # warm is cheaper to keep than to restart.
@@ -458,9 +505,6 @@ def cmd_run(args) -> int:
                       f"is up", file=sys.stderr, flush=True)
         print(format_ready_line(cfg), flush=True)
         run_hotkey_loop(cfg.hotkey.chord, cfg.hotkey.mode, session)
-    except MicStalled as e:
-        print(str(e), file=sys.stderr)
-        code = 2
     except HotkeyPermissionError as e:
         print(str(e), file=sys.stderr)
         code = 2
@@ -586,7 +630,7 @@ def cmd_record_fixture(args) -> int:
             _time.sleep(0.1)
         audio = rec.stop()
     finally:
-        rec.close()  # the stream outlives stop() now; nothing else in this command will close it
+        rec.close()  # covers a start() or a wait that raised; after stop() it is a no-op
     wav_path = out_dir / f"{args.name}.wav"
     with wave.open(str(wav_path), "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)

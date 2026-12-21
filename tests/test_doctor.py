@@ -98,7 +98,7 @@ def test_mic_capture_error_is_a_failed_check_not_a_crash():
 
 
 def test_low_ram_fails():
-    c = by_name(run_checks(Config(), probes(free_ram_gb=lambda: 2.0)))
+    c = by_name(run_checks(Config(), probes(free_ram_gb=lambda: 0.8)))
     assert not c["ram"].ok
 
 
@@ -512,3 +512,29 @@ def test_smart_checks_pass_with_the_model_and_metal(tmp_path):
                                        smart_runtime=lambda: {"installed": True, "version": "0.3.38",
                                                               "metal": True})))
     assert c["smart_model"].ok and c["smart_runtime"].ok and "Metal present" in c["smart_runtime"].detail
+
+
+def test_the_mic_probe_names_a_hung_open_as_the_stall_hint(monkeypatch):
+    """Review N4: the probe's allowance covers the open and the first block together, and an
+    open that never finishes comes back as the named MicStalled, not the blunt timeout."""
+    from sayso import doctor, recorder
+    from sayso.recorder import MIC_STALL_HINT, MicOpenTimeout, MicStalled
+
+    made = []
+
+    class HungOpen:
+        def __init__(self, *a, **kw):
+            made.append(kw)
+
+        def start(self):
+            raise MicOpenTimeout("did not open")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(recorder, "Recorder", HungOpen)
+    with pytest.raises(MicStalled) as info:
+        doctor._mic_rms()
+    assert str(info.value) == MIC_STALL_HINT.format(seconds=doctor.MIC_PROBE_STALL_S)
+    assert made[0]["open_timeout"] == doctor.MIC_PROBE_STALL_S
+    assert doctor.MIC_PROBE_TIMEOUT_S > doctor.MIC_PROBE_STALL_S + 2.0

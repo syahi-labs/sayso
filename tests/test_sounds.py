@@ -73,7 +73,7 @@ def test_a_player_that_raises_something_else_is_not_swallowed_here():
 
 def test_null_sounds_is_silent_and_total():
     n = NullSounds()
-    for cue in (n.start, n.stop, n.done, n.error, n.warn):
+    for cue in (n.start, n.stop, n.done, n.error, n.warn, n.busy):
         assert cue() is None
 
 
@@ -82,6 +82,27 @@ def test_the_cap_warning_cue_is_its_own_sound():
     Sounds(player=played.append).warn()
     assert played == [_SOUNDS["warn"]]
     assert _SOUNDS["warn"] not in [v for k, v in _SOUNDS.items() if k != "warn"]
+
+
+def test_the_busy_cue_is_its_own_sound_and_obeys_the_switch():
+    """Review N5: a dropped press used to borrow the cap warning."""
+    played = []
+    s = Sounds(player=played.append)
+    s.busy()
+    assert played == [_SOUNDS["busy"]]
+    assert _SOUNDS["busy"] not in [v for k, v in _SOUNDS.items() if k != "busy"]
+    s.set_enabled(False)
+    s.busy()
+    assert played == [_SOUNDS["busy"]]
+
+
+def test_a_busy_press_in_a_real_session_plays_the_busy_cue():
+    from fakes import build
+
+    played = []
+    session, _ = build(sounds=Sounds(player=played.append))
+    session.busy_press()
+    assert played == [_SOUNDS["busy"]]
 
 
 # ---- no speech, no error cue ------------------------------------------------------------------

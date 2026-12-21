@@ -5,8 +5,8 @@ import numpy as np
 
 from fakes import FakeHistory, FakeInjector, FakeRecorder, FakeRefiner, FakeTranscriber
 from sayso.config import Config
-from sayso.session import (IDLE, PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_NOT_PASTED,
-                           PASTED, PROCESSING, RECORDING, Session)
+from sayso.session import (IDLE, PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED,
+                           PASTE_NOT_PASTED, PASTED, PROCESSING, RECORDING, Session)
 from sayso.sounds import NullSounds
 
 
@@ -63,3 +63,36 @@ def test_it_waits_for_a_paste_already_in_progress():
         assert t.is_alive() and inj.texts == []
     t.join(2)
     assert done == [PASTED] and inj.texts == ["Kal tak bhej dena."]
+
+
+def test_a_paste_with_no_text_field_focused_is_reported_as_copied():
+    """Paste Last Transcript into a place with no text field: the text is on the clipboard, but
+    nothing was pasted. Its own outcome, so the menu says "Copied" instead of claiming success
+    or saying it could not paste (review N13)."""
+    class NoField(FakeInjector):
+        def inject(self, text):
+            super().inject(text)
+            return "copied_no_field"
+
+    s, _ = session(NoField())
+    assert s.paste_text("Meera ko call karo.") == PASTE_COPIED
+
+
+def test_an_injector_that_says_it_did_not_paste_is_not_pasted():
+    class Refused(FakeInjector):
+        def inject(self, text):
+            super().inject(text)
+            return False
+
+    s, _ = session(Refused())
+    assert s.paste_text("Meera ko call karo.") == PASTE_NOT_PASTED
+
+
+def test_the_real_injector_outcome_for_a_good_paste_is_pasted():
+    class Pasting(FakeInjector):
+        def inject(self, text):
+            super().inject(text)
+            return "pasted"
+
+    s, _ = session(Pasting())
+    assert s.paste_text("Meera ko call karo.") == PASTED
