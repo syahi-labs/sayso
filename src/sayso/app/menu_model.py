@@ -30,6 +30,7 @@ ACT_GUIDE = "guide"
 ACT_QUIT = "quit"
 ACT_RETRY = "retry"
 ACT_SMART_CANCEL = "smart_cancel"
+ACT_RESET_FIX_COUNTS = "reset_fix_counts"
 ACT_FIX_PREFIX = "fix:"       # + an errors.ACTION_ value
 
 KIND_ITEM, KIND_SEPARATOR, KIND_HEADER = "item", "separator", "header"
@@ -69,8 +70,9 @@ def login_title(status: str) -> str:
 
 
 def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status: str,
-               setup_complete: bool, smart_view=None) -> list[MenuItem]:
-    """`smart_view` is the Smart model's `DownloadView` while it downloads, else None."""
+               setup_complete: bool, smart_view=None, fix_line: str | None = None) -> list[MenuItem]:
+    """`smart_view` is the Smart model's `DownloadView` while it downloads, else None.
+    `fix_line` is the fix-rate line ("Fixed 3 of 41 this week"), None when counting is off."""
     items: list[MenuItem] = [MenuItem(KIND_HEADER, snap.status_line)]
     if snap.error is not None:
         items.append(MenuItem(title=snap.error.action_label,
@@ -97,6 +99,11 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
         items.append(MenuItem(title=title, action=ACT_TIER + tier, checked=current == tier, indent=1))
     items.append(MenuItem(KIND_HEADER, speech_model_line(cfg)))
     items.append(separator())
+
+    if fix_line is not None:
+        items.append(MenuItem(KIND_HEADER, fix_line))
+        items.append(MenuItem(title="Reset fix counts", action=ACT_RESET_FIX_COUNTS, indent=1))
+        items.append(separator())
 
     items.append(MenuItem(title=login_title(login_status), action=ACT_LOGIN,
                           checked=login_status == LOGIN_ON,

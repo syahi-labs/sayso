@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 from typing import Callable, Protocol
 
-from .. import config as config_module
+from .. import config as config_module, fixcounts
 from ..config import Config
 from . import errors, menu_model as mm, report, settings
 from .download import ModelDownload, source_for
@@ -47,7 +47,8 @@ class AppController:
                  guide_seen: Callable[[], bool] = settings.guide_seen,
                  mark_guide_seen: Callable[[], None] = settings.mark_guide_seen,
                  check_runner=report.run_setup_checks, mic_tester=report.test_microphone,
-                 model_source: Callable[[Config], object] = source_for) -> None:
+                 model_source: Callable[[Config], object] = source_for,
+                 fix_counts: Callable[[Config], fixcounts.FixCounts] = fixcounts.for_config) -> None:
         self.shell = shell
         self.state = state or AppState()
         self._load_cfg = load_cfg
@@ -59,6 +60,7 @@ class AppController:
         self._guide_seen, self._mark_guide_seen = guide_seen, mark_guide_seen
         self._check_runner, self._mic_tester = check_runner, mic_tester
         self._model_source = model_source
+        self._fix_counts = fix_counts
         self.cfg = self._read_cfg()
         # After the settings are read: the Smart hook finds its folder from them.
         self.smart = smart or self._default_smart()
@@ -124,7 +126,14 @@ class AppController:
         return mm.build_menu(self.state.snapshot(), self.cfg, smart_present=self.smart.present(),
                              login_status=self.login.status(),
                              setup_complete=self.guide.setup_complete(),
-                             smart_view=self.smart.view())
+                             smart_view=self.smart.view(), fix_line=self._fix_line())
+
+    def _fix_line(self) -> str | None:
+        """Read on each menu open: a small file, and the engine may have counted since."""
+        counts = self._fix_counts(self.cfg)
+        if not counts.enabled:
+            return None
+        return fixcounts.week_line(counts.this_week())
 
     def handle(self, action: str) -> None:
         try:
@@ -137,6 +146,8 @@ class AppController:
             self._choose_tier(action[len(mm.ACT_TIER):])
         elif action == mm.ACT_SMART_CANCEL:
             self.smart.cancel()
+        elif action == mm.ACT_RESET_FIX_COUNTS:
+            self._fix_counts(self.cfg).reset()
         elif action == mm.ACT_LOGIN:
             self._toggle_login()
         elif action == mm.ACT_CHECK_SETUP:
