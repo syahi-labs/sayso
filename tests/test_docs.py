@@ -3,7 +3,8 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DOCS = ["README.md", "PRIVACY.md", "CONTRIBUTING.md", "THIRD_PARTY_NOTICES.md", "NOTICE", "LICENSE"]
+DOCS = ["README.md", "PRIVACY.md", "CONTRIBUTING.md", "THIRD_PARTY_NOTICES.md", "AGENTS.md",
+        "docs/maintainers.md", "NOTICE", "LICENSE"]
 EM_DASH = chr(0x2014)
 
 
@@ -71,7 +72,7 @@ def test_contributing_says_no_outside_pull_requests_during_the_beta():
 
 
 def test_no_doc_uses_a_home_folder_path():
-    for name in DOCS[:4]:
+    for name in DOCS[:6]:
         assert not re.search("/" + "Users" + "/", read(name)), name
 
 
@@ -83,3 +84,38 @@ def test_docs_cover_the_openai_compatible_refiner():
     for needle in ("refine.base_url", "https", "SAYSO_REFINE_API_KEY", "never written to `history.jsonl`",
                    "GET /models", "no dictation text"):
         assert needle in privacy, needle
+
+
+def test_agents_md_links_only_to_files_that_exist():
+    text = read("AGENTS.md")
+    links = re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", text)
+    local = [link for link in links if not link.startswith("http")]
+    assert {"README.md", "CONTRIBUTING.md", "PRIVACY.md", "docs/maintainers.md"} <= set(local)
+    for link in local:
+        assert (ROOT / link).exists(), link
+
+
+def test_maintainer_docs_link_only_to_files_that_exist():
+    text = read("docs/maintainers.md")
+    for link in re.findall(r"\]\((\.\./[^)#]+)(?:#[^)]*)?\)", text):
+        assert (ROOT / "docs" / link).resolve().exists(), link
+
+
+def test_the_merge_is_a_local_squash_as_syahi_labs():
+    for name in ("CONTRIBUTING.md", "docs/maintainers.md"):
+        text = read(name)
+        assert "Syahi Labs <noreply@syahi.sh>" in text, name
+        assert "check_private.py --log" in text, name
+    contributing = read("CONTRIBUTING.md")
+    assert "git merge --squash" in contributing
+    # gh pr merge appears only in the sentence that forbids it.
+    for line in contributing.splitlines():
+        if "gh pr merge" in line:
+            assert line.startswith("Squash merge only, done locally. Never use"), line
+
+
+def test_the_process_needs_no_particular_tool_or_assistant():
+    for name in ("AGENTS.md", "CONTRIBUTING.md", "docs/maintainers.md"):
+        text = read(name).lower()
+        for needle in ("/pr-loop", "slash command", "subagent", "plugin"):
+            assert needle not in text, (name, needle)
