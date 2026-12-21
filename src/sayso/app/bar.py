@@ -3,10 +3,16 @@ on. `bar_model` decides what it shows, how big it is and where it sits; this mod
 that and turns clicks into calls.
 
 Rules it keeps, the same as `ui.py`:
-* Made and touched on the main thread only. Its own timer runs there: about 30 times a second
-  while the bars or the dots move, 10 times a second otherwise. The audio thread only ever
-  writes one float (`bar_model.LevelMeter`); clicks only queue work on the hotkey layer's
-  dispatcher (`hotkey.HotkeyRemote`), so nothing here waits for the microphone.
+* Made and touched on the main thread only. Its own timer runs there only while something is
+  happening: about 30 times a second while the bars or the dots move (10 under Reduce Motion),
+  10 times a second while a result shows. Hidden or at rest there is no timer: the app's own
+  tick (`ui.AppKitShell.sync_bar`) looks in on it. The audio thread only ever writes one float
+  (`bar_model.LevelMeter`); clicks only queue work on the hotkey layer's dispatcher
+  (`hotkey.HotkeyRemote`), so nothing here waits for the microphone.
+* It sits just below the Dock's window level, so a Dock that slides in over it (an auto-hidden
+  Dock) stays on top and keeps its clicks.
+* VoiceOver hears each change of state (Listening…, Transcribing…, Pasted, a problem) without
+  moving to the bar, and the bar's buttons are its actions.
 * The panel never takes the keyboard focus and never activates Sayso: the text you are typing
   into keeps it. It joins every Space, stays out of full-screen apps, and can be left out of
   screen sharing.
@@ -15,21 +21,26 @@ Rules it keeps, the same as `ui.py`:
 * With the setting Off there is no bar at all: no panel, no timer, no level meter."""
 from __future__ import annotations
 
+import gc
 import math
 import sys
 import time
+import weakref
 from typing import Callable
 
 import objc
-from AppKit import (NSAccessibilityGroupRole, NSAnimationContext, NSAppearanceNameAqua,
+from AppKit import (NSAccessibilityAnnouncementKey,
+                    NSAccessibilityAnnouncementRequestedNotification,
+                    NSAccessibilityCustomAction, NSAccessibilityGroupRole,
+                    NSAccessibilityPostNotificationWithUserInfo, NSAccessibilityPriorityHigh,
+                    NSAccessibilityPriorityKey, NSAnimationContext, NSAppearanceNameAqua,
                     NSAppearanceNameDarkAqua, NSApplication, NSAttributedString,
-                    NSBackingStoreBuffered, NSBezierPath, NSColor, NSEvent, NSFont,
-                    NSFontAttributeName, NSFontWeightMedium, NSFontWeightRegular,
-                    NSFontWeightSemibold, NSForegroundColorAttributeName, NSMakeRect, NSMenu,
-                    NSMenuItem, NSPanel, NSScreen, NSStatusWindowLevel, NSTimer,
-                    NSTrackingActiveAlways, NSTrackingArea, NSTrackingInVisibleRect,
-                    NSTrackingMouseEnteredAndExited, NSView,
-                    NSWindowCollectionBehaviorCanJoinAllSpaces,
+                    NSBackingStoreBuffered, NSBezierPath, NSColor, NSDockWindowLevel, NSEvent,
+                    NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightSemibold,
+                    NSForegroundColorAttributeName, NSMakeRect, NSMenu, NSMenuItem, NSPanel,
+                    NSScreen, NSTimer, NSTrackingActiveAlways, NSTrackingArea,
+                    NSTrackingInVisibleRect, NSTrackingMouseEnteredAndExited, NSView,
+                    NSWindowAnimationBehaviorNone, NSWindowCollectionBehaviorCanJoinAllSpaces,
                     NSWindowCollectionBehaviorFullScreenAuxiliary,
                     NSWindowCollectionBehaviorFullScreenNone,
                     NSWindowCollectionBehaviorIgnoresCycle, NSWindowCollectionBehaviorStationary,
@@ -45,7 +56,8 @@ PILL_LIGHT = (23, 24, 30, 0.92)
 PILL_DARK = (44, 46, 58, 0.94)
 BEHAVIOUR = (NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary
              | NSWindowCollectionBehaviorIgnoresCycle | NSWindowCollectionBehaviorFullScreenNone)
-ANIMATION_BEHAVIOR_NONE = 2   # NSWindowAnimationBehaviorNone: our own animation, no zoom
+# One below the Dock: over ordinary and floating windows, under a Dock that slides in.
+BAR_LEVEL = NSDockWindowLevel - 1
 
 
 def _rgba(r: float, g: float, b: float, a: float = 1.0) -> "NSColor":
@@ -88,12 +100,18 @@ class _BarPanel(NSPanel):
 
 
 class _BarView(NSView):
+    """Holds the bar weakly: the bar owns the panel and the panel owns this view, so a strong
+    link back would be a cycle through Objective-C that Python cannot collect."""
+
     def initWithBar_(self, bar):
         self = objc.super(_BarView, self).initWithFrame_(NSMakeRect(0, 0, bm.SLIVER_W, bm.SLIVER_H))
         if self is not None:
-            self.bar = bar
+            self.bar_ref = weakref.ref(bar)
             self.area = None
         return self
+
+    def bar(self):
+        return self.bar_ref() if self.bar_ref is not None else None
 
     def isFlipped(self):
         return True   # y grows downwards, as bar_model's hit test expects
@@ -111,26 +129,40 @@ class _BarView(NSView):
         objc.super(_BarView, self).updateTrackingAreas()
 
     def mouseEntered_(self, event):
-        self.bar.set_hover(True)
+        bar = self.bar()
+        if bar is not None:
+            bar.guarded(bar.set_hover, True)
 
     def mouseExited_(self, event):
-        self.bar.set_hover(False)
+        bar = self.bar()
+        if bar is not None:
+            bar.guarded(bar.set_hover, False)
 
     def mouseDown_(self, event):
-        self.bar.mouse_down()
+        bar = self.bar()
+        if bar is not None:
+            bar.guarded(bar.mouse_down)
 
     def mouseDragged_(self, event):
-        self.bar.mouse_dragged()
+        bar = self.bar()
+        if bar is not None:
+            bar.guarded(bar.mouse_dragged)
 
     def mouseUp_(self, event):
-        point = self.convertPoint_fromView_(event.locationInWindow(), None)
-        self.bar.mouse_up(point.x, point.y)
+        bar = self.bar()
+        if bar is not None:
+            point = self.convertPoint_fromView_(event.locationInWindow(), None)
+            bar.guarded(bar.mouse_up, point.x, point.y)
 
     def rightMouseDown_(self, event):
-        self.bar.right_click(event, self)
+        bar = self.bar()
+        if bar is not None:
+            bar.guarded(bar.right_click, event, self)
 
     def drawRect_(self, rect):
-        self.bar.draw(self.bounds())
+        bar = self.bar()
+        if bar is not None:
+            bar.guarded(bar.draw, self.bounds())
 
     def isAccessibilityElement(self):
         return True
@@ -139,21 +171,52 @@ class _BarView(NSView):
         return NSAccessibilityGroupRole
 
     def accessibilityLabel(self):
-        return self.bar.current.spoken or bm.SPOKEN_RESTING
+        bar = self.bar()
+        return (bar.current.spoken if bar is not None else "") or bm.SPOKEN_RESTING
+
+    def accessibilityCustomActions(self):
+        bar = self.bar()
+        return bar.accessibility_actions() if bar is not None else []
 
 
 class _Call(NSObject):
-    """A target for the timer and the context menu. Held by the bar for as long as it lives."""
+    """A target for the timer, the context menu and the VoiceOver actions. It holds its method
+    weakly (see `_BarView`), so a bar that is turned Off can go."""
 
     def initWithFn_(self, fn):
         self = objc.super(_Call, self).init()
         if self is not None:
-            self.fn = fn
+            self.fn = weakref.WeakMethod(fn)
         return self
+
+    def call(self) -> bool:
+        fn = self.fn() if self.fn is not None else None
+        if fn is None:
+            return False
+        fn()
+        return True
 
     @objc.IBAction
     def fire_(self, sender):
-        self.fn()
+        self.call()
+
+
+class _BarAction(NSObject):
+    """One of the bar's buttons as a VoiceOver action. Holds the bar weakly (see `_BarView`)."""
+
+    def initWithBar_what_(self, bar, what):
+        self = objc.super(_BarAction, self).init()
+        if self is not None:
+            self.bar_ref, self.what = weakref.ref(bar), what
+        return self
+
+    @objc.typedSelector(b"Z@:@")
+    def perform_(self, sender):
+        bar = self.bar_ref()
+        if bar is None:
+            return False
+        bar.guarded(bar.do, self.what)
+        return True
 
 
 def _make_panel() -> "NSPanel":
@@ -162,7 +225,7 @@ def _make_panel() -> "NSPanel":
         NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel,
         NSBackingStoreBuffered, True)
     panel.setFloatingPanel_(True)
-    panel.setLevel_(NSStatusWindowLevel)
+    panel.setLevel_(BAR_LEVEL)
     panel.setOpaque_(False)
     panel.setBackgroundColor_(NSColor.clearColor())
     panel.setHasShadow_(True)
@@ -173,7 +236,7 @@ def _make_panel() -> "NSPanel":
     # Every Space, not in Mission Control or the window cycle, and no FullScreenAuxiliary: so
     # it is not drawn over an app in full screen.
     panel.setCollectionBehavior_(BEHAVIOUR)
-    panel.setAnimationBehavior_(ANIMATION_BEHAVIOR_NONE)
+    panel.setAnimationBehavior_(NSWindowAnimationBehaviorNone)   # our own animation, no zoom
     panel.setAccessibilityLabel_(bm.SPOKEN_RESTING)
     return panel
 
@@ -186,6 +249,7 @@ class RecordingBar:
         cfg = controller.cfg.recording_bar
         self.model = bm.BarModel(cfg.show)
         self.edge = cfg.position
+        self._cfg_position = cfg.position   # the setting as last synced
         self.meter = bm.LevelMeter()
         self.smoother = bm.LevelSmoother()
         # Use Original ships in a later change; the Pasted state shows its button only when
@@ -198,7 +262,7 @@ class RecordingBar:
         self.panel.setContentView_(self.view)
         self._fonts = {
             "label": NSFont.systemFontOfSize_weight_(13, NSFontWeightMedium),
-            "meta": NSFont.monospacedDigitSystemFontOfSize_weight_(13, NSFontWeightRegular),
+            "meta": NSFont.monospacedDigitSystemFontOfSize_weight_(13, NSFontWeightMedium),
             "action": NSFont.systemFontOfSize_weight_(12, NSFontWeightSemibold),
             "cancel": NSFont.systemFontOfSize_weight_(15, NSFontWeightSemibold),
         }
@@ -208,9 +272,11 @@ class RecordingBar:
         self._drag: dict | None = None
         self._tapped = None                      # the recorder the level meter is attached to
         self._timer = None
-        self._fast: bool | None = None
+        self._interval: float | None = None
         self._ticker = _Call.alloc().initWithFn_(self.tick)
         self._hide_target = _Call.alloc().initWithFn_(self._hide_for_an_hour)
+        self._a11y: list = []                    # the VoiceOver actions; they hold no bar
+        self._a11y_view: bm.BarView | None = None
         self._t0 = time.monotonic()
         self._failed = False
         self._sharing: bool | None = None
@@ -219,37 +285,45 @@ class RecordingBar:
     # ---- life ---------------------------------------------------------------------------------
 
     def start(self) -> None:
-        self._schedule(False)
         self.tick()
 
     def close(self) -> None:
-        if self._timer is not None:
-            self._timer.invalidate()
-            self._timer = None
+        self._schedule(None)
         self._detach_meter()
         self.meter.active = False
         self._shown = False
         self.panel.orderOut_(None)
+        self._a11y, self._a11y_view = [], None
 
     def sync(self, cfg) -> None:
-        """The recording_bar settings, as the controller has them now (shell tick)."""
+        """The recording_bar settings, as the controller has them now, and a look at the app
+        (shell tick, 5 times a second). With no timer of its own running (hidden or at rest) this
+        is how the bar sees a dictation start."""
         self.model.set_show(cfg.show)
-        if cfg.position != self.edge and self._drag is None:
-            self.edge = cfg.position
+        if cfg.position != self._cfg_position:
+            # Changed in the settings file. A drag changes it too, and has already moved the bar.
+            self._cfg_position = cfg.position
+            if self._drag is None:
+                self.edge = cfg.position
         self.set_sharing(cfg.hide_from_screen_sharing)
+        if self._timer is None:
+            self.tick()
 
     def set_sharing(self, hide: bool) -> None:
         if hide != self._sharing:
             self._sharing = hide
             self.panel.setSharingType_(NSWindowSharingNone if hide else NSWindowSharingReadOnly)
 
-    def _schedule(self, fast: bool) -> None:
-        if self._timer is not None and fast == self._fast:
+    def _schedule(self, interval: float | None) -> None:
+        """Run the bar's own timer at `interval` seconds, or stop it (None)."""
+        if interval == self._interval and (self._timer is not None) == (interval is not None):
             return
         if self._timer is not None:
             self._timer.invalidate()
-        self._fast = fast
-        interval = bm.FAST_TICK_S if fast else bm.IDLE_TICK_S
+            self._timer = None
+        self._interval = interval
+        if interval is None:
+            return
         self._timer = NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(
             interval, self._ticker, "fire:", None, True)
         self._timer.setTolerance_(interval / 4)
@@ -258,13 +332,19 @@ class RecordingBar:
 
     # ---- the tick -----------------------------------------------------------------------------
 
-    def tick(self) -> None:
+    def guarded(self, fn: Callable, *args) -> None:
+        """Run `fn` and keep any exception inside the bar: one line on stderr, the first time.
+        Every way into the bar (its timer, the shell tick, the mouse, VoiceOver) goes through
+        here, so a fault in the bar never reaches the run loop or the rest of the app."""
         try:
-            self._tick()
+            fn(*args)
         except Exception as exc:  # noqa: BLE001 - a bar must never take the app down
             if not self._failed:
                 self._failed = True
                 print(f"recording bar: {type(exc).__name__}", file=sys.stderr, flush=True)
+
+    def tick(self) -> None:
+        self.guarded(self._tick)
 
     def _tick(self) -> None:
         now = time.monotonic()
@@ -278,7 +358,7 @@ class RecordingBar:
         if listening:
             self.smoother.push(self.meter.take())
         self._render(self.model.update(inp, now))
-        self._schedule(self.model.wants_fast_ticks())
+        self._schedule(self.model.tick_interval(self.reduce_motion()))
 
     def _attach_meter(self) -> None:
         session = getattr(self.controller.engine, "session", None)
@@ -320,18 +400,23 @@ class RecordingBar:
 
     def _screen_visible(self, repick: bool) -> bm.Rect:
         """The visible frame of the screen the pointer is on. Picked again only at rest and when
-        the bar first appears, so a dictation's bar does not jump screens with the pointer."""
-        if self._visible is not None and not repick:
-            return self._visible
+        the bar first appears, so a dictation's bar does not jump screens with the pointer; but
+        also when the screen it was on is gone (unplugged mid-dictation) or has changed shape."""
         screens = list(NSScreen.screens() or [])
         if not screens:
             main = NSScreen.mainScreen()
             screens = [main] if main is not None else []
         if not screens:
             return self._visible or (0.0, 0.0, 1440.0, 900.0)
+        visibles = [_rect(s.visibleFrame()) for s in screens]
+        if self._visible is not None and not repick:
+            kept = bm.same_screen(self._visible, visibles)
+            if kept is not None:
+                self._visible = visibles[kept]
+                return self._visible
         pointer = NSEvent.mouseLocation()
         i = bm.screen_for_point((pointer.x, pointer.y), [_rect(s.frame()) for s in screens])
-        self._visible = _rect(screens[i].visibleFrame())
+        self._visible = visibles[i]
         return self._visible
 
     def _render(self, view: bm.BarView) -> None:
@@ -341,19 +426,23 @@ class RecordingBar:
                 self._hide()
             return
         changed = view != self.current
-        self.current = view
+        previous, self.current = self.current, view
         lay = bm.layout(view, self._measure)
         dragging = self._drag is not None and self._drag["moved"]
         if not dragging:
             repick = not self._shown or view.state == bm.RESTING
-            frame = bm.bar_frame(self.edge, self._screen_visible(repick), lay)
+            before = self._visible
+            visible = self._screen_visible(repick)
+            frame = bm.bar_frame(self.edge, visible, lay)
             if not self._shown:
                 self.lay = lay
                 self._show(frame)
             elif frame != self._frame:
                 growing = lay.width > self.lay.width or lay.height > self.lay.height
                 self.lay = lay
-                self._move(frame, bm.GROW_S if growing else bm.SHRINK_S)
+                # On another screen now: go there at once, not in a slide across the gap.
+                self._move(frame, 0.0 if visible != before else
+                           bm.GROW_S if growing else bm.SHRINK_S)
             else:
                 self.lay = lay
         else:
@@ -362,8 +451,30 @@ class RecordingBar:
             self.view.setNeedsDisplay_(True)
             self.panel.invalidateShadow()
             self.panel.setAccessibilityLabel_(view.spoken or bm.SPOKEN_RESTING)
+            self._announce(bm.announcement(previous, view))
         elif view.wave or view.dots:
             self.view.setNeedsDisplay_(True)
+
+    def _announce(self, text: str) -> None:
+        if not text:
+            return
+        NSAccessibilityPostNotificationWithUserInfo(
+            NSApplication.sharedApplication(), NSAccessibilityAnnouncementRequestedNotification,
+            {NSAccessibilityAnnouncementKey: text,
+             NSAccessibilityPriorityKey: NSAccessibilityPriorityHigh})
+
+    def accessibility_actions(self) -> list:
+        """The current buttons as NSAccessibilityCustomActions. The targets are kept here (an
+        action holds its target weakly) and hold the bar weakly themselves."""
+        if self._a11y_view != self.current:
+            self._a11y_view = self.current
+            self._a11y = []
+            for name, what in bm.accessible_actions(self.current):
+                target = _BarAction.alloc().initWithBar_what_(self, what)
+                action = NSAccessibilityCustomAction.alloc().initWithName_target_selector_(
+                    name, target, "perform:")
+                self._a11y.append((action, target))
+        return [action for action, _target in self._a11y]
 
     def _animate(self, duration: float, change: Callable, done: Callable[[], None]) -> None:
         if duration <= 0 or self.reduce_motion():
@@ -431,8 +542,13 @@ class RecordingBar:
         NSColor.colorWithWhite_alpha_(0.0, 0.01).set()
         NSBezierPath.fillRect_(NSMakeRect(0, 0, w, h))
         x, y = (w - bm.SLIVER_W) / 2, h - bm.SLIVER_H
+        path = _round_rect(x + 0.25, y + 0.25, bm.SLIVER_W - 0.5, bm.SLIVER_H - 0.5,
+                           (bm.SLIVER_H - 0.5) / 2)
         self._pill().set()
-        _round_rect(x, y, bm.SLIVER_W, bm.SLIVER_H, bm.SLIVER_H / 2).fill()
+        path.fill()
+        _white(0.08).set()   # the same faint ring as the capsule
+        path.setLineWidth_(0.5)
+        path.stroke()
         dots, d, gap = 5, 3.0, 4.0
         left = x + (bm.SLIVER_W - (dots * d + (dots - 1) * gap)) / 2
         _white(0.55).set()
@@ -524,8 +640,8 @@ class RecordingBar:
             self._click(x, y)
 
     def _drop(self) -> None:
-        """A drag ended: snap to the bottom centre, or the left or right side, of the screen it
-        was dropped on, and remember which."""
+        """A drag ended: snap to the centre, or the left or right side, of the bottom of the
+        screen it was dropped on, and remember which."""
         frame = self.panel.frame()
         screen = self.panel.screen() or NSScreen.mainScreen()
         visible = _rect(screen.visibleFrame()) if screen is not None else self._screen_visible(True)
@@ -535,7 +651,10 @@ class RecordingBar:
         self._move(bm.bar_frame(self.edge, visible, self.lay), bm.SHRINK_S)
 
     def _click(self, x: float, y: float) -> None:
-        what = bm.click(self.current, bm.hit(self.lay, x, y))
+        self.do(bm.click(self.current, bm.hit(self.lay, x, y)))
+
+    def do(self, what: str) -> None:
+        """Carry out a click (or the same VoiceOver action): one of bar_model's CLICK_ values."""
         remote = bm.hotkey_remote(self.controller)
         if what == bm.CLICK_FIX and self.model.fix_action:
             self.controller.handle(ACT_FIX_PREFIX + self.model.fix_action)
@@ -544,6 +663,7 @@ class RecordingBar:
         elif remote is not None:
             if what == bm.CLICK_START:
                 remote.start_hands_free()
+                self._schedule(bm.SLOW_TICK_S)   # look again soon, not at the next shell tick
             elif what == bm.CLICK_CANCEL:
                 remote.cancel()
             elif what == bm.CLICK_FINISH:
@@ -560,6 +680,9 @@ class RecordingBar:
         NSMenu.popUpContextMenu_withEvent_forView_(menu, event, view)
 
     def _hide_for_an_hour(self) -> None:
+        self.guarded(self._hide_now)
+
+    def _hide_now(self) -> None:
         self.model.hide_for_an_hour(time.monotonic())
         self._render(self.model.view(time.monotonic()))
 
@@ -581,6 +704,8 @@ def build_for_selftest(controller) -> list[str]:
         problems.append("the recording bar does not join every Space")
     if behaviour & NSWindowCollectionBehaviorFullScreenAuxiliary:
         problems.append("the recording bar would show over full-screen apps")
+    if panel.level() >= NSDockWindowLevel:
+        problems.append("the recording bar would cover the Dock")
     for view in bm.sample_views():
         lay = bm.layout(view, bar._measure)
         if not view.visible or lay.width <= 0:
@@ -594,7 +719,15 @@ def build_for_selftest(controller) -> list[str]:
             problems.append(f"the recording bar could not draw state {view.state}")
             continue
         bar.view.cacheDisplayInRect_toBitmapImageRep_(bounds, rep)
+        if len(bar.accessibility_actions()) != len(bm.accessible_actions(view)):
+            problems.append(f"the recording bar's VoiceOver actions are wrong in state {view.state}")
     if panel.isVisible():
         problems.append("the recording bar was shown during the build check")
     bar.close()
+    # Turning the bar Off must let it go: nothing on the Objective-C side may hold it.
+    gone = weakref.ref(bar)
+    del bar
+    gc.collect()
+    if gone() is not None:
+        problems.append("the recording bar is kept alive after it is closed")
     return problems

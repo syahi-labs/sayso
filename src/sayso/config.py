@@ -24,7 +24,7 @@ POSITIVE_INT_KEYS = (("refine", "num_ctx"),)
 CHOICE_KEYS = {("refine", "fallback"): ("basic", "raw"),
                ("stt", "whispercpp_model"): MODEL_NAMES,
                ("recording_bar", "show"): ("always", "while_dictating", "off"),
-               ("recording_bar", "position"): ("bottom", "left", "right")}
+               ("recording_bar", "position"): ("centre", "left", "right")}
 
 SEED_CONFIG = """# sayso starter config, privacy retention defaults.
 # 0 for either value below keeps everything forever.
@@ -294,9 +294,9 @@ class RecordingBarCfg:
     # that grows while you dictate; while_dictating: only while you dictate and just after;
     # off: never (the app does no work for it at all). The menu writes this.
     show: str = "always"
-    # Where it sits at the bottom of the screen the pointer is on: bottom (the centre), left or
-    # right. Dragging the bar writes this.
-    position: str = "bottom"
+    # Where it sits along the bottom of the screen the pointer is on: centre, left or right.
+    # Dragging the bar writes this.
+    position: str = "centre"
     # Leave the bar out of screen sharing and screen recordings.
     hide_from_screen_sharing: bool = False
 

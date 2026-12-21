@@ -339,6 +339,7 @@ class AppKitShell:
         self._last_icon = None
         self._ticks = 0
         self.bar = None   # the recording bar (bar.py), when its setting is not Off
+        self._bar_failed = False
 
     def bind(self, controller: AppController) -> None:
         self.controller = controller
@@ -364,20 +365,36 @@ class AppKitShell:
     def tick(self) -> None:
         self.controller.tick()
         self.update_icon()
-        self.sync_bar()
         self._ticks += 1
         if self._guide is not None and self._ticks % GUIDE_POLL_EVERY == 0 and self._guide.window.isVisible():
             self.controller.guide.refresh()
             self._guide.reload()
+        self.sync_bar()
 
     def sync_bar(self) -> None:
         """Build, change or remove the recording bar to match the setting. Off means no bar at
-        all: no panel, no timer, no level meter on the microphone."""
+        all: no panel, no timer, no level meter on the microphone. A bar that fails to build or
+        sync says so once on stderr and stays off for this run; the rest of the tick goes on."""
+        if self._bar_failed:
+            return
+        try:
+            self._sync_bar()
+        except Exception as exc:  # noqa: BLE001 - the bar must never stop the menu's tick
+            self._bar_failed = True
+            print(f"recording bar: {type(exc).__name__}", file=sys.stderr, flush=True)
+            bar, self.bar = self.bar, None
+            if bar is not None:
+                try:
+                    bar.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _sync_bar(self) -> None:
         cfg = self.controller.cfg.recording_bar
         if cfg.show == "off":
             if self.bar is not None:
-                self.bar.close()
-                self.bar = None
+                bar, self.bar = self.bar, None
+                bar.close()
             return
         if self.bar is None:
             from .bar import RecordingBar

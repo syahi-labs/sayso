@@ -15,6 +15,7 @@ States, in the order a dictation goes through them:
     TRANSCRIBING  "Transcribing…" with three dots
     PASTED        "Pasted" and the word count, then back to rest
     NO_SPEECH     "No speech detected", nothing pasted
+    NOTHING_PASTED  speech, but nothing to paste (only fillers, or too unsure to paste)
     COPIED        no text field had the focus: "Copied. Press Command-V to paste"
     ATTENTION     a problem, with one Fix… button that opens the fix for that kind of problem
 """
@@ -22,16 +23,22 @@ from __future__ import annotations
 
 import math
 from collections import deque
+import time
 from dataclasses import dataclass
 from typing import Callable
 
+from ..session import IDLE as SESSION_IDLE
+from ..session import PROCESSING as SESSION_PROCESSING
+from ..session import RECORDING as SESSION_RECORDING
+from .state import LINE_LISTENING, LINE_TRANSCRIBING, NO_OUTCOME, READY, Outcome
+
 # ---- states, settings and words -------------------------------------------------------------
 
-HIDDEN, RESTING, LISTENING, HANDS_FREE, TRANSCRIBING, PASTED, NO_SPEECH, COPIED, ATTENTION = (
-    "hidden", "resting", "listening", "hands_free", "transcribing", "pasted", "no_speech",
-    "copied", "attention")
-STATES = (HIDDEN, RESTING, LISTENING, HANDS_FREE, TRANSCRIBING, PASTED, NO_SPEECH, COPIED,
-          ATTENTION)
+(HIDDEN, RESTING, LISTENING, HANDS_FREE, TRANSCRIBING, PASTED, NO_SPEECH, NOTHING_PASTED, COPIED,
+ ATTENTION) = ("hidden", "resting", "listening", "hands_free", "transcribing", "pasted",
+               "no_speech", "nothing_pasted", "copied", "attention")
+STATES = (HIDDEN, RESTING, LISTENING, HANDS_FREE, TRANSCRIBING, PASTED, NO_SPEECH, NOTHING_PASTED,
+          COPIED, ATTENTION)
 
 # recording_bar.show
 SHOW_ALWAYS, SHOW_WHILE_DICTATING, SHOW_OFF = "always", "while_dictating", "off"
@@ -39,29 +46,28 @@ SHOW_CHOICES = (SHOW_ALWAYS, SHOW_WHILE_DICTATING, SHOW_OFF)
 SHOW_TITLES = {SHOW_ALWAYS: "Always", SHOW_WHILE_DICTATING: "Only While Dictating",
                SHOW_OFF: "Off"}
 
-# recording_bar.position: along the bottom of the screen.
-EDGE_BOTTOM, EDGE_LEFT, EDGE_RIGHT = "bottom", "left", "right"
-EDGES = (EDGE_BOTTOM, EDGE_LEFT, EDGE_RIGHT)
+# recording_bar.position: along the bottom of the screen, in the centre or at a side.
+EDGE_CENTRE, EDGE_LEFT, EDGE_RIGHT = "centre", "left", "right"
+EDGES = (EDGE_CENTRE, EDGE_LEFT, EDGE_RIGHT)
 
-# The session's own states (sayso.session), copied so this module imports nothing heavy.
-SESSION_IDLE, SESSION_RECORDING, SESSION_PROCESSING = "IDLE", "RECORDING", "PROCESSING"
-
-# Status codes a dictation can report (sayso.status). Only the ones the bar acts on.
+# The status code (a record's `code`) for a dictation left on the clipboard because no text field
+# had the focus. Matched as a code, never as the words shown for it.
 CODE_COPIED_NO_FIELD = "copied_no_field"
-CODE_BUSY = "busy"
 
-LABEL_TRANSCRIBING = "Transcribing…"
 LABEL_PASTED = "Pasted"
 LABEL_NO_SPEECH = "No speech detected"
+LABEL_NOTHING_PASTED = "Nothing pasted"
 META_NOTHING_PASTED = "Nothing pasted"
+# The bar's labels carry no full stop, as in the design; the status line's sentence for the same
+# code ends with one.
 LABEL_COPIED = "Copied. Press Command-V to paste"
 ACTION_DONE_TITLE = "Done"
+ACTION_CANCEL_TITLE = "Cancel"
 ACTION_FIX_TITLE = "Fix…"
 ACTION_USE_ORIGINAL_TITLE = "Use Original"
 HIDE_FOR_AN_HOUR = "Hide for 1 Hour"
 HOVER_META = "Click for hands-free mode"
 # Spoken by VoiceOver for states that show no words of their own.
-SPOKEN_LISTENING = "Listening…"
 SPOKEN_HANDS_FREE = "Hands-free mode"
 SPOKEN_RESTING = "Recording bar"
 
@@ -87,7 +93,7 @@ COPIED_HOLD_S = 4.0        # long enough to read what to press
 ATTENTION_HOLD_S = 8.0
 HIDE_FOR_S = 3600.0
 FAST_TICK_S = 1 / 30       # while the bars or the dots move
-IDLE_TICK_S = 0.1          # otherwise: watching for the next dictation
+SLOW_TICK_S = 0.1          # a dictation under Reduce Motion, or a result waiting to go
 
 
 @dataclass(frozen=True)
@@ -97,9 +103,7 @@ class BarInput:
     session: str = SESSION_IDLE    # IDLE, RECORDING or PROCESSING
     hands_free: bool = False       # this recording is in hands-free mode
     error: object | None = None    # the current FriendlyError (title, action), or None
-    no_speech: bool = False        # the last dictation heard no speech
-    notice: str = ""               # a status code from the last dictation, or ""
-    last_text: str = ""            # the last good dictation's text (words are counted, not kept)
+    outcome: Outcome = NO_OUTCOME  # what came of the last dictation (state.Outcome)
     hotkey_words: str = ""         # "Fn or right Option"
     can_start: bool = False        # a click can start hands-free mode right now
 
@@ -145,22 +149,22 @@ def timer_text(seconds: float) -> str:
 
 
 class BarModel:
-    """The state machine. `update` is called on every tick with a fresh `BarInput` and the
-    monotonic time, and returns the `BarView` to draw."""
+    """The state machine. `update` is called with a fresh `BarInput` and the monotonic time, and
+    returns the `BarView` to draw. Hide for 1 Hour is measured on `wall` (wall-clock seconds),
+    which keeps counting while the Mac sleeps; the monotonic clock does not."""
 
-    def __init__(self, show: str = SHOW_ALWAYS) -> None:
+    def __init__(self, show: str = SHOW_ALWAYS, wall: Callable[[], float] = time.time) -> None:
         self.show = show if show in SHOW_CHOICES else SHOW_ALWAYS
         self.state = HIDDEN
         self.hover = False
-        self.hidden_until = float("-inf")   # Hide for 1 Hour hides the resting bar until then
+        self.hidden_until = float("-inf")   # wall clock: Hide for 1 Hour hides the resting bar
+        self._wall = wall
         self._since = 0.0                   # when the current state began
         self._started = 0.0                 # when the current recording began, for the timer
         self._prev_session = SESSION_IDLE
         self._seen_error: object | None = None    # the last problem already shown or settled
         self._error: object | None = None         # the problem ATTENTION shows
-        self._error_at_start: object | None = None
-        self._text_at_start = ""
-        self._processed = False             # this dictation went through PROCESSING
+        self._seen_seq: int | None = None   # the last dictation outcome already accounted for
         self._words = 0
         self._input = BarInput()
 
@@ -171,7 +175,7 @@ class BarModel:
             self.show = show
 
     def hide_for_an_hour(self, now: float) -> None:
-        self.hidden_until = now + HIDE_FOR_S
+        self.hidden_until = self._wall() + HIDE_FOR_S
         if self.state == RESTING:
             self._enter(HIDDEN, now)
 
@@ -182,7 +186,7 @@ class BarModel:
             self.state, self._since = state, now
 
     def _rest_state(self, inp: BarInput, now: float) -> str:
-        if self.show == SHOW_ALWAYS and inp.ready and now >= self.hidden_until:
+        if self.show == SHOW_ALWAYS and inp.ready and self._wall() >= self.hidden_until:
             return RESTING
         return HIDDEN
 
@@ -190,6 +194,8 @@ class BarModel:
         self._input = inp
         prev, session = self._prev_session, inp.session
         self._prev_session = session
+        if self._seen_seq is None:
+            self._seen_seq = inp.outcome.seq   # what happened before the bar existed is not news
         if self.show == SHOW_OFF:
             self._enter(HIDDEN, now)
             return self.view(now)
@@ -201,9 +207,9 @@ class BarModel:
         elif session == SESSION_PROCESSING:
             if prev == SESSION_IDLE:
                 self._begin(inp, now)   # a recording too short to see: time it from here
-            self._processed = True
             self._enter(TRANSCRIBING, now)
-        elif prev in (SESSION_RECORDING, SESSION_PROCESSING):
+        elif prev in (SESSION_RECORDING, SESSION_PROCESSING) or self._is_new(inp.outcome):
+            # A dictation just ended (or ended between two reads, unseen): show what came of it.
             self._finish(inp, now)
         elif inp.error is not None and inp.error is not self._seen_error:
             # A problem outside a dictation (the engine could not start), or one recorded just
@@ -214,34 +220,47 @@ class BarModel:
         self._expire(inp, now)
         return self.view(now)
 
+    def _is_new(self, outcome: Outcome) -> bool:
+        return self._seen_seq is not None and outcome.seq > self._seen_seq
+
     def _begin(self, inp: BarInput, now: float) -> None:
         self._started = now
-        self._text_at_start = inp.last_text
-        self._error_at_start = inp.error
-        self._processed = False
+        self._seen_error = inp.error        # an older problem is not this dictation's
+        if self._is_new(inp.outcome):
+            self._seen_seq = inp.outcome.seq   # nor an older outcome
 
     def _finish(self, inp: BarInput, now: float) -> None:
-        """A dictation just ended. Its outcome is already in the state: a dictation records its
-        result before the session goes back to IDLE."""
-        if inp.error is not None and inp.error is not self._error_at_start:
+        """A dictation ended. Its record is already in: a dictation records its result before
+        the session goes back to IDLE. What the bar says comes from that one record, never from
+        what the app happened to remember of earlier ones."""
+        out = inp.outcome if self._is_new(inp.outcome) else None
+        if out is not None:
+            self._seen_seq = out.seq
+        if inp.error is not None and inp.error is not self._seen_error:
             self._seen_error = self._error = inp.error
             self._enter(ATTENTION, now)
             return
         self._seen_error = inp.error
-        if inp.no_speech:
-            self._enter(NO_SPEECH, now)
-        elif inp.notice == CODE_COPIED_NO_FIELD:
-            self._enter(COPIED, now)
-        elif (self._processed or inp.last_text != self._text_at_start) and inp.last_text.strip():
-            self._words = word_count(inp.last_text)
-            self._enter(PASTED, now)
-        else:
-            # Cancelled (cancel button, Esc) or discarded: straight back to rest. A problem
-            # recorded a moment later still shows, as a fresh error on the next tick.
+        if out is None:
+            # Cancelled before anything was recorded, or discarded: straight back to rest. A
+            # problem recorded a moment later still shows, as a fresh error on the next tick.
             self._enter(self._rest_state(inp, now), now)
+        elif out.status == "empty":
+            self._enter(NO_SPEECH, now)
+        elif out.status == "ok" and out.code == CODE_COPIED_NO_FIELD:
+            self._enter(COPIED, now)
+        elif out.status == "ok" and out.injected:
+            self._words = out.words
+            self._enter(PASTED, now)
+        elif out.status in ("ok", "low_confidence"):
+            # Fillers only, or too unsure to paste: something was heard, nothing was pasted.
+            self._enter(NOTHING_PASTED, now)
+        else:
+            self._enter(self._rest_state(inp, now), now)   # cancelled (Esc, the cancel button)
 
     def _expire(self, inp: BarInput, now: float) -> None:
-        holds = {PASTED: PASTED_HOLD_S, NO_SPEECH: NO_SPEECH_HOLD_S, COPIED: COPIED_HOLD_S,
+        holds = {PASTED: PASTED_HOLD_S, NO_SPEECH: NO_SPEECH_HOLD_S,
+                 NOTHING_PASTED: NO_SPEECH_HOLD_S, COPIED: COPIED_HOLD_S,
                  ATTENTION: ATTENTION_HOLD_S}
         if self.state in holds:
             if self.state == ATTENTION and inp.error is None:
@@ -271,10 +290,10 @@ class BarModel:
                            action=ACTION_DONE_TITLE if hands_free else "",
                            action_do=DO_DONE if hands_free else "",
                            cancel=hands_free or self.hover, lamp=LAMP_LISTENING, wave=True,
-                           spoken=SPOKEN_HANDS_FREE if hands_free else SPOKEN_LISTENING)
+                           spoken=SPOKEN_HANDS_FREE if hands_free else LINE_LISTENING)
         if s == TRANSCRIBING:
-            return BarView(s, "capsule", label=LABEL_TRANSCRIBING, lamp=LAMP_TRANSCRIBING,
-                           dots=True, spoken=LABEL_TRANSCRIBING)
+            return BarView(s, "capsule", label=LINE_TRANSCRIBING, lamp=LAMP_TRANSCRIBING,
+                           dots=True, spoken=LINE_TRANSCRIBING)
         if s == PASTED:
             return BarView(s, "capsule", label=LABEL_PASTED, meta=words_meta(self._words),
                            action=ACTION_USE_ORIGINAL_TITLE if SHOW_USE_ORIGINAL else "",
@@ -283,6 +302,9 @@ class BarModel:
         if s == NO_SPEECH:
             return BarView(s, "capsule", label=LABEL_NO_SPEECH, meta=META_NOTHING_PASTED,
                            lamp=LAMP_NO_SPEECH, spoken=f"{LABEL_NO_SPEECH}. {META_NOTHING_PASTED}.")
+        if s == NOTHING_PASTED:
+            return BarView(s, "capsule", label=LABEL_NOTHING_PASTED, lamp=LAMP_NO_SPEECH,
+                           spoken=LABEL_NOTHING_PASTED)
         if s == COPIED:
             return BarView(s, "capsule", label=LABEL_COPIED, lamp=LAMP_DONE, spoken=LABEL_COPIED)
         title = getattr(self._error, "title", "") or "Something went wrong"
@@ -294,24 +316,32 @@ class BarModel:
         """What Fix… does: the shown problem's errors.ACTION_ value, or ""."""
         return getattr(self._error, "action", "") or ""
 
-    def wants_fast_ticks(self) -> bool:
-        return self.state in (LISTENING, HANDS_FREE, TRANSCRIBING)
+    def tick_interval(self, reduce_motion: bool = False) -> float | None:
+        """How often the bar's own timer should run, or None for no timer at all. Hidden or at
+        rest the bar has nothing to animate; the app's own tick wakes it when a dictation starts.
+        Under Reduce Motion nothing moves, so nothing runs 30 times a second."""
+        if self.state in (HIDDEN, RESTING):
+            return None
+        if self.state in (LISTENING, HANDS_FREE, TRANSCRIBING) and not reduce_motion:
+            return FAST_TICK_S
+        return SLOW_TICK_S
+
+
+# States a VoiceOver user is told about as they happen, without moving to the bar.
+ANNOUNCED = (LISTENING, HANDS_FREE, TRANSCRIBING, PASTED, NO_SPEECH, NOTHING_PASTED, COPIED,
+             ATTENTION)
+
+
+def announcement(previous: BarView, view: BarView) -> str:
+    """What VoiceOver should say for the change from `previous` to `view`, or ""."""
+    if view.state == previous.state and view.label == previous.label:
+        return ""
+    if view.state not in ANNOUNCED:
+        return ""
+    return view.spoken
 
 
 # ---- the one adapter between the app and the bar --------------------------------------------
-
-def _notice_codes() -> dict[str, str]:
-    """{status line text: status code}, for the notices the app's state carries as text. Empty
-    when this build has no status codes yet."""
-    try:
-        from .. import status  # type: ignore[attr-defined]
-    except ImportError:
-        return {}
-    return {text: code for code, text in getattr(status, "TEXT", {}).items()}
-
-
-_NOTICE_CODES = _notice_codes()
-
 
 def hotkey_remote(controller):
     """The running hotkey layer's `HotkeyRemote`, or None when nothing is listening."""
@@ -327,27 +357,45 @@ def read_input(controller) -> BarInput:
     session = engine.session_state()
     controller.state.observe_session(session)
     snap = controller.state.snapshot()
+    outcome = controller.state.outcome()
     remote = hotkey_remote(controller)
     hands_free = False
-    if remote is not None and session == SESSION_RECORDING:
+    if remote is not None:
         try:
-            hands_free = bool(remote.hands_free())
+            # Read on every tick, recording or not, so a stale answer can never outlive the
+            # recording it belonged to.
+            hands_free = bool(remote.hands_free()) and session == SESSION_RECORDING
         except Exception:  # noqa: BLE001 - a bar must never break on a read
             hands_free = False
-    return BarInput(ready=snap.phase == "ready", session=session, hands_free=hands_free,
-                    error=snap.error, no_speech=snap.no_speech,
-                    notice=_NOTICE_CODES.get(getattr(snap, "notice", "") or "", ""),
-                    last_text=snap.last_text or "", hotkey_words=snap.hotkey_words,
-                    can_start=remote is not None and snap.phase == "ready")
+    return BarInput(ready=snap.phase == READY, session=session, hands_free=hands_free,
+                    error=snap.error, outcome=outcome, hotkey_words=snap.hotkey_words,
+                    can_start=remote is not None and snap.phase == READY)
+
+
+def accessible_actions(view: BarView) -> list[tuple[str, str]]:
+    """The bar's buttons as VoiceOver actions: (name, what `click` returns), in screen order."""
+    actions = []
+    if view.state == RESTING:
+        actions.append((SPOKEN_HANDS_FREE, CLICK_START))
+    if view.cancel or view.state in (LISTENING, HANDS_FREE):
+        # The cancel button shows on hover; for VoiceOver it is always there while recording.
+        actions.append((ACTION_CANCEL_TITLE, CLICK_CANCEL))
+    if view.action:
+        do = {DO_DONE: CLICK_FINISH, DO_FIX: CLICK_FIX,
+              DO_USE_ORIGINAL: CLICK_USE_ORIGINAL}.get(view.action_do, CLICK_NONE)
+        if do:
+            actions.append((view.action, do))
+    return actions
 
 
 # ---- the microphone level -------------------------------------------------------------------
 
 class LevelMeter:
     """The level the bars follow. `feed` runs on the audio thread for every block: one dot
-    product while the bar is listening, one attribute read otherwise. It keeps the loudest
-    block since the main thread last asked, as a plain float, so neither side ever waits for
-    the other. Nothing is stored beyond that one number."""
+    product (no temporary array) while the bar is listening, one attribute read otherwise. It
+    keeps the loudest block since the main thread last asked, as a plain float, so neither side
+    ever waits for the other. Nothing is stored beyond that one number, and no reference to the
+    block is kept: it is only valid during the callback."""
 
     def __init__(self) -> None:
         self.active = False   # set by the main thread while a recording shows
@@ -360,7 +408,7 @@ class LevelMeter:
             x = block[:, 0] if getattr(block, "ndim", 1) == 2 else block
             n = len(x)
             if n:
-                ms = float((x * x).sum()) / n
+                ms = float(x.dot(x)) / n
                 if ms > self._peak:
                     self._peak = ms
         except Exception:  # noqa: BLE001 - the audio thread must never see an exception
@@ -494,7 +542,7 @@ def layout(view: BarView, measure: Callable[[str, str], float]) -> Layout:
             x += GAP
         pieces.append(Piece(kind, x, width, text))
         x += width
-    width = x + END_SPACER + PAD_R
+    width = x + GAP + END_SPACER + PAD_R   # the design's gap after the last item, then the end
     return Layout(width, CAPSULE_H, tuple(pieces))
 
 
@@ -545,25 +593,54 @@ def bar_frame(edge: str, visible: Rect, lay: Layout) -> Rect:
     return (round(x), round(vy + BOTTOM_MARGIN), w, h)
 
 
-def snap_edge(center_x: float, visible: Rect) -> str:
+def snap_edge(mid_x: float, visible: Rect) -> str:
     """Where a dropped bar goes: the left third of the screen is left, the right third right,
-    the middle the bottom centre."""
+    the middle the centre."""
     vx, _vy, vw, _vh = visible
-    if center_x < vx + vw / 3:
+    if mid_x < vx + vw / 3:
         return EDGE_LEFT
-    if center_x > vx + 2 * vw / 3:
+    if mid_x > vx + 2 * vw / 3:
         return EDGE_RIGHT
-    return EDGE_BOTTOM
+    return EDGE_CENTRE
 
 
 def screen_for_point(point: tuple[float, float], frames: list[Rect]) -> int:
-    """The index of the screen whose frame holds `point` (the pointer), else 0 (the main
-    screen). Frames in AppKit's global coordinates."""
+    """The index of the screen whose frame holds `point` (the pointer). Frames in AppKit's
+    global coordinates, y upwards. The top edge counts: on a screen's top row (its menu bar) the
+    pointer reads exactly the frame's top. Side by side screens share an x edge, which belongs
+    to the right one, as the pointer reports it. A point outside every screen (possible for a
+    moment while screens change) picks the nearest screen; no screens at all gives 0."""
     px, py = point
     for i, (x, y, w, h) in enumerate(frames):
-        if x <= px < x + w and y <= py < y + h:
+        if x <= px < x + w and y <= py <= y + h:
             return i
-    return 0
+    best, best_d = 0, math.inf
+    for i, (x, y, w, h) in enumerate(frames):
+        dx = max(x - px, 0.0, px - (x + w))
+        dy = max(y - py, 0.0, py - (y + h))
+        d = dx * dx + dy * dy
+        if d < best_d:
+            best, best_d = i, d
+    return best
+
+
+def overlaps(a: Rect, b: Rect) -> bool:
+    """Whether two rectangles share any area."""
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
+
+
+def same_screen(previous: Rect, visibles: list[Rect]) -> int | None:
+    """Mid-dictation the bar stays on its screen: the index of the screen whose visible frame is
+    `previous`, or that overlaps it (the same screen, its Dock shown or hidden since). None when
+    that screen is gone (unplugged), and the bar has to move to the pointer's screen."""
+    if previous in visibles:
+        return visibles.index(previous)
+    for i, visible in enumerate(visibles):
+        if overlaps(previous, visible):
+            return i
+    return None
 
 
 def sample_views(hotkey_words: str = "Fn or right Option") -> list[BarView]:
@@ -586,10 +663,13 @@ def sample_views(hotkey_words: str = "Fn or right Option") -> list[BarView]:
     m.hover = False
     views.append(m.update(BarInput(ready=True, session=SESSION_RECORDING, hands_free=True), 9.0))
     views.append(m.update(BarInput(ready=True, session=SESSION_PROCESSING), 10.0))
-    views.append(m.update(BarInput(ready=True, last_text="Kal ki meeting 11 baje"), 11.0))
-    for outcome in (BarInput(ready=True, no_speech=True),
-                    BarInput(ready=True, notice=CODE_COPIED_NO_FIELD, last_text="Kal ki meeting"),
-                    BarInput(ready=True, error=_Problem())):
+    pasted = Outcome(1, "ok", True, "", 5)
+    views.append(m.update(BarInput(ready=True, outcome=pasted), 11.0))
+    for seq, (out, error) in enumerate(((Outcome(0, "empty"), None),
+                                        (Outcome(0, "low_confidence"), None),
+                                        (Outcome(0, "ok", True, CODE_COPIED_NO_FIELD, 4), None),
+                                        (Outcome(0, "error"), _Problem())), start=2):
         m.update(rec, 20.0)
-        views.append(m.update(outcome, 21.0))
+        out = Outcome(seq, out.status, out.injected, out.code, out.words)
+        views.append(m.update(BarInput(ready=True, outcome=out, error=error), 21.0))
     return views

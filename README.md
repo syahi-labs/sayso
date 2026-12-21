@@ -61,13 +61,12 @@ A small dark bar sits at the bottom of the screen the pointer is on, just above 
 - Listening: bars that follow your voice, so a silent microphone shows at once, and a timer. Point at it for a cancel button (×).
 - Hands-free mode: the same, with × to cancel and Done to finish.
 - Transcribing…, then Pasted with the number of words, and it shrinks back.
-- No speech detected, when it heard only silence. Nothing is pasted.
-- Copied. Press Command-V to paste, when no text field had the focus.
+- No speech detected, when it heard only silence, or Nothing pasted, when it heard only filler words or was too unsure of what it heard to paste it.
 - A problem, such as No microphone found, with one Fix… button.
 
-Click the resting bar to start hands-free mode. Esc or × cancels, Done or the shortcut finishes. Drag the bar to the left or right of the bottom edge, or back to the centre, and Sayso remembers where. The bar never takes the keyboard focus from the app you are typing in, and it stays out of apps in full screen. With Reduce Motion on (System Settings > Accessibility > Display), the bars stand still.
+Click the resting bar to start hands-free mode. Esc or × cancels, Done or the shortcut finishes. Drag the bar to the left or right of the bottom edge, or back to the centre, and Sayso remembers where. The bar never takes the keyboard focus from the app you are typing in, and it stays out of apps in full screen. With Reduce Motion on (System Settings > Accessibility > Display), the bars stand still. VoiceOver reads out each change (Listening…, Transcribing…, Pasted, a problem), and the bar's buttons are in its Actions.
 
-To hide it, right-click the resting bar and choose Hide for 1 Hour (it still appears while you dictate), or, under Recording bar in the menu, choose Only While Dictating or Off. Off removes it completely. The setting is `recording_bar.show` (`always`, `while_dictating` or `off`) in the settings file, where the bar's place is `recording_bar.position` (`bottom`, `left` or `right`). Set `recording_bar.hide_from_screen_sharing = true` to leave it out of screen sharing and screen recordings. The bar reads the microphone level only to draw it: the level is worked out on this Mac and never saved.
+To hide it, right-click the resting bar and choose Hide for 1 Hour (it still appears while you dictate), or, under Recording bar in the menu, choose Only While Dictating or Off. Off removes it completely. The setting is `recording_bar.show` (`always`, `while_dictating` or `off`) in the settings file, where the bar's place is `recording_bar.position` (`centre`, `left` or `right`). Set `recording_bar.hide_from_screen_sharing = true` to leave it out of screen sharing and screen recordings. The bar reads the microphone level only to draw it: the level is worked out on this Mac and never saved.
 
 ## Clean-up: three tiers
 

@@ -832,11 +832,34 @@ class HotkeyRemote:
     microphone. In mode auto the binding's own gesture machine takes the calls, so a click and a
     tap on the chord can never disagree about what is recording. Modes toggle and hold have no
     machine: a recording started from the bar is hands-free there too, and ends with Done, Esc
-    or the shortcut."""
+    or the shortcut.
 
-    def __init__(self, mode: str, session, dispatcher, binding: "AutoBinding | None" = None) -> None:
+    Hold mode: whether the recording came from the bar belongs to that one recording. Every
+    start is counted on the dispatcher thread (the chord's through `tracker`, the bar's in its
+    own job), and the recording is hands-free only while the bar's start is the latest one. So
+    however a bar recording ends (Done, the cancel button, Esc, the shortcut, the length cap, a
+    silent microphone), the next push to talk is a push to talk. `cancels` is the hold
+    listener's Esc counter: the cancel button bumps it too, so it ends a post-release buffer
+    exactly as Esc does."""
+
+    def __init__(self, mode: str, session, dispatcher, binding: "AutoBinding | None" = None, *,
+                 cancels: CancelWatch | None = None, tracker: HoldTracker | None = None) -> None:
         self.mode, self.session, self.dispatcher, self.binding = mode, session, dispatcher, binding
-        self._bar_started = False  # hold mode: this recording came from a click
+        self.cancels = cancels
+        self._starts = 0          # dispatcher thread only: every start, chord or bar
+        self._bar_start = -1      # the value of _starts when the bar last started a recording
+        if tracker is not None:
+            chord_start = tracker.on_start
+
+            def on_start() -> None:
+                # Listener thread: queued ahead of the chord's own start, so it lands first.
+                self.dispatcher.submit(self._count_start)
+                chord_start()
+
+            tracker.on_start = on_start
+
+    def _count_start(self) -> None:
+        self._starts += 1
 
     def start_hands_free(self) -> None:
         if self.binding is not None:
@@ -846,8 +869,10 @@ class HotkeyRemote:
         def job() -> None:
             if getattr(self.session, "state", None) in (RECORDING, PROCESSING):
                 return
+            self._count_start()
             self.session.start_recording()
-            self._bar_started = getattr(self.session, "state", None) == RECORDING
+            if getattr(self.session, "state", None) == RECORDING:
+                self._bar_start = self._starts
 
         self.dispatcher.submit(job)
 
@@ -857,7 +882,7 @@ class HotkeyRemote:
             return
 
         def job() -> None:
-            self._bar_started = False
+            self._bar_start = -1
             if getattr(self.session, "state", None) == RECORDING:
                 self.session.stop_recording()
 
@@ -867,18 +892,22 @@ class HotkeyRemote:
         if self.binding is not None:
             self.binding.bar_cancel()
             return
-        self._bar_started = False
+        if self.cancels is not None:
+            self.cancels.request()   # now, as Esc does: a stop waiting out its buffer gives up
+
+        def forget() -> None:
+            self._bar_start = -1
+
+        self.dispatcher.submit(forget)
         self.dispatcher.cancel()
 
     def hands_free(self) -> bool:
-        """Read on the main thread, often: plain attribute reads, no lock, no queue."""
-        recording = getattr(self.session, "state", None) == RECORDING
-        if not recording:
-            self._bar_started = False  # whatever ended it, the next recording starts fresh
+        """Read on the main thread, often: plain attribute reads, no lock, no queue, no writes."""
+        if getattr(self.session, "state", None) != RECORDING:
             return False
         if self.binding is not None:
             return self.binding.bar_hands_free()
-        return self.mode == "toggle" or self._bar_started
+        return self.mode == "toggle" or self._bar_start == self._starts
 
 
 def _publish_remote(session, remote: HotkeyRemote | None) -> None:
@@ -924,8 +953,10 @@ def build_listener(chord: str, mode: str, dispatcher, session=None, cfg: Config 
         cfg = cfg or Config()
         cancels = CancelWatch()
         tracker = hold_tracker(chord, dispatcher, cfg.audio.post_release_ms, cancels)
-        return listening(keyboard.Listener)(
+        listener = listening(keyboard.Listener)(
             on_press=hold_on_press(tracker, dispatcher, cancels), on_release=tracker.release)
+        listener.cancels, listener.hold_tracker = cancels, tracker   # for the recording bar
+        return listener
     if session is None:
         raise ValueError("auto mode needs the session, not only the dispatcher")
     return auto_binding(chord, session, dispatcher, cfg).listener
@@ -950,8 +981,10 @@ def run_hotkey_loop(chord: str, mode: str, session) -> None:
     try:
         listener = build_listener(chord, mode, dispatcher, session=session,
                                   cfg=getattr(session, "cfg", None))
-        _publish_remote(session, HotkeyRemote(mode, session, dispatcher,
-                                              getattr(listener, "auto_binding", None)))
+        _publish_remote(session, HotkeyRemote(
+            mode, session, dispatcher, getattr(listener, "auto_binding", None),
+            cancels=getattr(listener, "cancels", None),
+            tracker=getattr(listener, "hold_tracker", None)))
         _listen(listener)
     finally:
         _publish_remote(session, None)

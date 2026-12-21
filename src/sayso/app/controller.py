@@ -305,6 +305,9 @@ class AppController:
 
     def _set_bar_value(self, key: str, value: str) -> None:
         settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "recording_bar", key, value)
+        self._keep_bar_value(key, value)
+
+    def _keep_bar_value(self, key: str, value: str) -> None:
         # Not re-read from disk, for the same reason as a tier switch.
         self.cfg = dataclasses.replace(self.cfg, recording_bar=dataclasses.replace(
             self.cfg.recording_bar, **{key: value}))
@@ -318,9 +321,11 @@ class AppController:
         if edge not in bar_model.EDGES or edge == self.cfg.recording_bar.position:
             return
         try:
-            self._set_bar_value("position", edge)
-        except OSError:
-            pass   # an unwritable settings folder: the bar still moves, for this run
+            settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "recording_bar",
+                                      "position", edge)
+        except (OSError, ValueError):
+            pass   # an unwritable or unreadable settings file: the place still holds, this run
+        self._keep_bar_value("position", edge)
 
     def handle(self, action: str) -> None:
         try:

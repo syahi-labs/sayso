@@ -1,5 +1,6 @@
 """The recording bar's logic: its states, layout, placement, the level meter and the setting.
 No AppKit, no window, no microphone: the AppKit side is built offscreen by `selftest --ui`."""
+import itertools
 import math
 
 import numpy as np
@@ -9,7 +10,7 @@ from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from sayso import config, hotkey
 from sayso.app import bar_model as bm, controller as ctl, menu_model as mm
 from sayso.app.errors import ACTION_RETRY, MIC_MISSING, make_error
-from sayso.app.state import AppState
+from sayso.app.state import AppState, Outcome
 from sayso.config import Config
 from sayso.recorder import Recorder
 
@@ -28,12 +29,22 @@ class Problem:
         self.title, self.action = title, action
 
 
-def dictate(m, *, start=0.0, text="", outcome=None, through_processing=True):
-    """One dictation: record, maybe transcribe, then the outcome input. Returns the view."""
-    m.update(inp(R, last_text=m._input.last_text), start)
+_seq = itertools.count(1)
+
+
+def out(status="ok", injected=True, code="", words=0):
+    """A fresh dictation outcome, as AppState.outcome() hands it out."""
+    return Outcome(next(_seq), status, injected, code, words)
+
+
+def dictate(m, *, start=0.0, outcome=None, error=None, through_processing=True):
+    """One dictation: record, maybe transcribe, then idle with `outcome` (None: no record, as
+    for a discard). Returns the view."""
+    old = m._input.outcome
+    m.update(inp(R, outcome=old), start)
     if through_processing:
-        m.update(inp(P, last_text=m._input.last_text), start + 2)
-    return m.update(outcome or inp(last_text=text), start + 3)
+        m.update(inp(P, outcome=old), start + 2)
+    return m.update(inp(outcome=outcome or old, error=error), start + 3)
 
 
 # ---- the states --------------------------------------------------------------------------------
@@ -57,11 +68,12 @@ def test_a_push_to_talk_dictation_goes_listening_transcribing_pasted_then_rest()
     assert m.update(inp(R), 8.2).meta == "0:07"
     v = m.update(inp(P), 9.0)
     assert v.state == bm.TRANSCRIBING and v.dots and v.label == "Transcribing…"
-    v = m.update(inp(last_text="Kal ki meeting 11 baje shift kar dete hain"), 9.5)
+    done = out(words=9)
+    v = m.update(inp(outcome=done), 9.5)
     assert v.state == bm.PASTED and v.label == "Pasted" and v.meta == "9 words"
     assert v.action == "" and v.lamp == bm.LAMP_DONE   # Use Original comes in a later change
-    assert m.update(inp(last_text="x"), 9.5 + bm.PASTED_HOLD_S - 0.01).state == bm.PASTED
-    assert m.update(inp(last_text="x"), 9.5 + bm.PASTED_HOLD_S + 0.001).state == bm.RESTING
+    assert m.update(inp(outcome=done), 9.5 + bm.PASTED_HOLD_S - 0.01).state == bm.PASTED
+    assert m.update(inp(outcome=done), 9.5 + bm.PASTED_HOLD_S + 0.001).state == bm.RESTING
 
 
 def test_hover_while_listening_shows_cancel_and_hands_free_shows_cancel_and_done():
@@ -86,46 +98,42 @@ def test_a_tap_turns_listening_into_hands_free_mode_without_restarting_the_timer
 
 def test_a_cancelled_recording_goes_straight_back_to_rest():
     m = bm.BarModel()
-    v = dictate(m, outcome=inp(), through_processing=False)
-    assert v.state == bm.RESTING
+    assert dictate(m, outcome=out("cancelled", False), through_processing=False).state == bm.RESTING
+    assert dictate(m, outcome=None, through_processing=False).state == bm.RESTING   # discarded
 
 
 def test_no_speech_says_so_and_pastes_nothing():
     m = bm.BarModel()
-    v = dictate(m, outcome=inp(no_speech=True))
+    nothing = out("empty", False)
+    v = dictate(m, outcome=nothing)
     assert v.state == bm.NO_SPEECH and v.label == "No speech detected"
     assert v.meta == "Nothing pasted" and v.lamp == bm.LAMP_NO_SPEECH
-    assert m.update(inp(no_speech=True), 3 + bm.NO_SPEECH_HOLD_S).state == bm.RESTING
+    assert m.update(inp(outcome=nothing), 3 + bm.NO_SPEECH_HOLD_S).state == bm.RESTING
 
 
 def test_no_text_field_says_copied_and_what_to_press():
     m = bm.BarModel()
-    v = dictate(m, outcome=inp(notice=bm.CODE_COPIED_NO_FIELD, last_text="Kal ki meeting"))
+    v = dictate(m, outcome=out(code=bm.CODE_COPIED_NO_FIELD, words=3))
     assert v.state == bm.COPIED and v.label == "Copied. Press Command-V to paste"
-
-
-def test_a_busy_notice_is_not_an_outcome_of_its_own():
-    m = bm.BarModel()
-    v = dictate(m, outcome=inp(notice=bm.CODE_BUSY, last_text="Kal ki meeting"))
-    assert v.state == bm.PASTED
 
 
 def test_a_failed_dictation_needs_attention_with_one_fix_button():
     m = bm.BarModel()
     problem = Problem()
-    v = dictate(m, outcome=inp(error=problem))
+    failed = out("error", False)
+    v = dictate(m, outcome=failed, error=problem)
     assert v.state == bm.ATTENTION and v.label == "No microphone found"
     assert v.action == "Fix…" and v.action_do == bm.DO_FIX and v.lamp == bm.LAMP_ATTENTION
     assert m.fix_action == ACTION_RETRY
     # It goes back to rest after a while, and the same problem does not pop up again.
-    assert m.update(inp(error=problem), 3 + bm.ATTENTION_HOLD_S).state == bm.RESTING
-    assert m.update(inp(error=problem), 30).state == bm.RESTING
+    assert m.update(inp(error=problem, outcome=failed), 3 + bm.ATTENTION_HOLD_S).state == bm.RESTING
+    assert m.update(inp(error=problem, outcome=failed), 30).state == bm.RESTING
 
 
 def test_a_problem_recorded_just_after_the_session_went_idle_still_shows():
     m = bm.BarModel()
-    assert dictate(m, outcome=inp(), through_processing=False).state == bm.RESTING
-    assert m.update(inp(error=Problem()), 3.05).state == bm.ATTENTION
+    assert dictate(m, outcome=None, through_processing=False).state == bm.RESTING
+    assert m.update(inp(error=Problem(), outcome=out("error", False)), 3.05).state == bm.ATTENTION
 
 
 def test_a_problem_outside_a_dictation_shows_even_before_the_engine_is_ready():
@@ -144,25 +152,80 @@ def test_a_fixed_problem_leaves_attention_at_once():
 
 def test_the_pointer_over_the_bar_keeps_a_result_on_screen():
     m = bm.BarModel()
-    dictate(m, text="ek do teen")
+    done = out(words=3)
+    dictate(m, outcome=done)
     m.hover = True
-    assert m.update(inp(last_text="ek do teen"), 60).state == bm.PASTED
+    assert m.update(inp(outcome=done), 60).state == bm.PASTED
     m.hover = False
-    assert m.update(inp(last_text="ek do teen"), 61).state == bm.RESTING
+    assert m.update(inp(outcome=done), 61).state == bm.RESTING
 
 
 def test_a_dictation_too_quick_to_see_recording_still_reports_its_result():
     m = bm.BarModel()
-    m.update(inp(last_text="old"), 0)
-    m.update(inp(P, last_text="old"), 0.1)
-    assert m.update(inp(last_text="naya text"), 0.3).meta == "2 words"
+    m.update(inp(), 0)
+    m.update(inp(P), 0.1)
+    assert m.update(inp(outcome=out(words=2)), 0.3).meta == "2 words"
 
 
-def test_a_new_text_without_a_seen_transcription_still_counts_as_pasted():
+def test_a_dictation_the_bar_never_saw_at_all_still_reports_its_result():
+    """The bar looks in 5 times a second at rest: a short dictation can start and end between
+    two looks. Its record is still news."""
     m = bm.BarModel()
-    m.update(inp(last_text="old"), 0)
-    v = dictate(m, text="bilkul naya", through_processing=False)
-    assert v.state == bm.PASTED and v.meta == "2 words"
+    m.update(inp(), 0)
+    v = m.update(inp(outcome=out(words=4)), 0.2)
+    assert v.state == bm.PASTED and v.meta == "4 words"
+
+
+def test_what_happened_before_the_bar_existed_is_not_shown():
+    m = bm.BarModel()
+    assert m.update(inp(outcome=out(words=4)), 0).state == bm.RESTING
+
+
+def test_pasted_comes_from_this_dictations_record_never_from_an_earlier_text():
+    """Low confidence and filler-only dictations paste nothing. The app still remembers the
+    previous dictation's text for Paste Last Transcript; the bar must not call that Pasted."""
+    m = bm.BarModel()
+    m.update(inp(), 0)
+    assert dictate(m, outcome=out(words=5), start=1).meta == "5 words"
+    v = dictate(m, outcome=out("low_confidence", False), start=10)
+    assert v.state == bm.NOTHING_PASTED and v.label == "Nothing pasted" and v.meta == ""
+    assert v.lamp == bm.LAMP_NO_SPEECH
+    v = dictate(m, outcome=out("ok", False), start=20)   # fillers only: nothing_to_paste
+    assert v.state == bm.NOTHING_PASTED
+    # The same text dictated twice is two dictations, two results.
+    assert dictate(m, outcome=out(words=5), start=30).state == bm.PASTED
+    assert dictate(m, outcome=out(words=5), start=40).state == bm.PASTED
+
+
+def test_voiceover_hears_each_change_of_state_once():
+    m = bm.BarModel()
+    rest = m.update(inp(), 0)
+    listening = m.update(inp(R), 1)
+    assert bm.announcement(rest, listening) == "Listening…"
+    assert bm.announcement(listening, m.update(inp(R), 2)) == ""   # the timer ticking: quiet
+    transcribing = m.update(inp(P), 3)
+    assert bm.announcement(listening, transcribing) == "Transcribing…"
+    pasted = m.update(inp(outcome=out(words=3)), 4)
+    assert bm.announcement(transcribing, pasted) == "Pasted, 3 words"
+    back = m.update(inp(outcome=m._input.outcome), 9)
+    assert bm.announcement(pasted, back) == ""                     # back to rest: nothing to say
+    views = {v.state: v for v in bm.sample_views()}
+    assert bm.announcement(rest, views[bm.NO_SPEECH]) == "No speech detected. Nothing pasted."
+    assert bm.announcement(rest, views[bm.ATTENTION]) == "No microphone found"
+    assert bm.announcement(rest, views[bm.COPIED]) == bm.LABEL_COPIED
+
+
+def test_the_buttons_are_voiceover_actions():
+    views = {v.state: v for v in bm.sample_views()}
+    assert bm.accessible_actions(views[bm.RESTING]) == [("Hands-free mode", bm.CLICK_START)]
+    assert bm.accessible_actions(views[bm.HANDS_FREE]) == [("Cancel", bm.CLICK_CANCEL),
+                                                           ("Done", bm.CLICK_FINISH)]
+    # The cancel button only shows on hover; VoiceOver has it whenever something is recording.
+    plain = bm.BarView(bm.LISTENING, "capsule", wave=True)
+    assert bm.accessible_actions(plain) == [("Cancel", bm.CLICK_CANCEL)]
+    assert bm.accessible_actions(views[bm.ATTENTION]) == [("Fix…", bm.CLICK_FIX)]
+    assert bm.accessible_actions(views[bm.PASTED]) == []
+    assert bm.accessible_actions(views[bm.TRANSCRIBING]) == []
 
 
 def test_one_word_is_singular():
@@ -175,27 +238,41 @@ def test_only_while_dictating_hides_the_resting_bar_but_not_the_dictation():
     m = bm.BarModel(bm.SHOW_WHILE_DICTATING)
     assert m.update(inp(), 0).state == bm.HIDDEN
     assert m.update(inp(R), 1).state == bm.LISTENING
-    v = m.update(inp(last_text="haan theek hai"), 2)
+    done = out(words=3)
+    v = m.update(inp(outcome=done), 2)
     assert v.state == bm.PASTED
-    assert m.update(inp(last_text="haan theek hai"), 3).state == bm.HIDDEN
+    assert m.update(inp(outcome=done), 3).state == bm.HIDDEN
 
 
 def test_off_shows_nothing_ever():
     m = bm.BarModel(bm.SHOW_OFF)
-    assert not dictate(m, text="kuch bhi").visible
+    assert not dictate(m, outcome=out(words=2)).visible
     assert not m.update(inp(error=Problem()), 9).visible
     assert not m.update(inp(R), 10).visible
 
 
 def test_hide_for_an_hour_hides_the_resting_bar_and_still_shows_dictation():
-    m = bm.BarModel()
+    wall = [1_000_000.0]
+    m = bm.BarModel(wall=lambda: wall[0])
     m.update(inp(), 0)
     m.hide_for_an_hour(0)
     assert m.state == bm.HIDDEN
+    wall[0] += 100
     assert m.update(inp(), 100).state == bm.HIDDEN
     assert m.update(inp(R), 200).state == bm.LISTENING
     assert m.update(inp(), 201).state == bm.HIDDEN   # cancelled: back to hidden, not resting
-    assert m.update(inp(), bm.HIDE_FOR_S).state == bm.RESTING
+    wall[0] += bm.HIDE_FOR_S - 100
+    assert m.update(inp(), 202).state == bm.RESTING
+
+
+def test_hide_for_an_hour_counts_the_time_the_mac_slept():
+    """The monotonic clock stops while the Mac sleeps; the hour is an hour on the wall clock."""
+    wall = [5_000.0]
+    m = bm.BarModel(wall=lambda: wall[0])
+    m.update(inp(), 10.0)
+    m.hide_for_an_hour(10.0)
+    wall[0] += 8 * 3600   # a night with the lid closed, while the monotonic time stood still
+    assert m.update(inp(), 10.5).state == bm.RESTING
 
 
 def test_the_bar_is_hidden_until_the_engine_is_ready():
@@ -214,27 +291,44 @@ def test_a_change_of_setting_applies_on_the_next_tick():
     assert m.show == bm.SHOW_WHILE_DICTATING
 
 
-def test_only_moving_states_ask_for_fast_ticks():
+def test_the_bars_own_timer_runs_only_while_something_is_happening():
     m = bm.BarModel()
     m.update(inp(), 0)
-    assert not m.wants_fast_ticks()
+    assert m.tick_interval() is None                 # at rest: no timer at all
     m.update(inp(R), 1)
-    assert m.wants_fast_ticks()
+    assert m.tick_interval() == bm.FAST_TICK_S
     m.update(inp(P), 2)
-    assert m.wants_fast_ticks()
-    m.update(inp(last_text="ho gaya"), 3)
-    assert not m.wants_fast_ticks()
+    assert m.tick_interval() == bm.FAST_TICK_S
+    m.update(inp(outcome=out(words=2)), 3)
+    assert m.tick_interval() == bm.SLOW_TICK_S       # a result waiting to go
+    m.update(inp(outcome=m._input.outcome), 3 + bm.PASTED_HOLD_S + 0.01)
+    assert m.tick_interval() is None
+    hidden = bm.BarModel(bm.SHOW_WHILE_DICTATING)
+    hidden.update(inp(), 0)
+    assert hidden.tick_interval() is None
+
+
+def test_reduce_motion_never_asks_for_30_ticks_a_second():
+    m = bm.BarModel()
+    for session in (R, P):
+        m.update(inp(session), 1)
+        assert m.tick_interval(reduce_motion=True) == bm.SLOW_TICK_S
 
 
 def test_every_word_on_the_bar_follows_the_wording_standard():
-    words = [bm.LABEL_TRANSCRIBING, bm.LABEL_PASTED, bm.LABEL_NO_SPEECH, bm.META_NOTHING_PASTED,
-             bm.LABEL_COPIED, bm.ACTION_DONE_TITLE, bm.ACTION_FIX_TITLE,
+    words = [bm.LINE_TRANSCRIBING, bm.LABEL_PASTED, bm.LABEL_NO_SPEECH, bm.META_NOTHING_PASTED,
+             bm.LABEL_NOTHING_PASTED, bm.LABEL_COPIED, bm.ACTION_DONE_TITLE, bm.ACTION_FIX_TITLE,
+             bm.ACTION_CANCEL_TITLE,
              bm.ACTION_USE_ORIGINAL_TITLE, bm.HIDE_FOR_AN_HOUR, bm.HOVER_META,
              *bm.SHOW_TITLES.values()]
     for w in words:
         assert "..." not in w and chr(0x2014) not in w and chr(0x2013) not in w
         assert "pill" not in w.lower() and "hud" not in w.lower()
-    assert bm.LABEL_TRANSCRIBING.endswith("…") and bm.ACTION_FIX_TITLE.endswith("…")
+    assert bm.LINE_TRANSCRIBING.endswith("…") and bm.ACTION_FIX_TITLE.endswith("…")
+    # The bar says Transcribing… with the menu's own word, not a copy of it.
+    from sayso.app import state
+
+    assert bm.LINE_TRANSCRIBING is state.LINE_TRANSCRIBING
     assert bm.SHOW_TITLES == {"always": "Always", "while_dictating": "Only While Dictating",
                               "off": "Off"}
 
@@ -262,7 +356,9 @@ def test_the_sliver_and_the_capsule_have_the_design_sizes():
     assert kinds[0] == ("lamp", 14, 10)
     assert kinds[1] == ("wave", 34, bm.WAVE_W)
     assert kinds[2] == ("meta", 34 + bm.WAVE_W + 10, 28)
-    assert lay.width == kinds[2][1] + 28 + bm.END_SPACER + bm.PAD_R
+    # The design's gap after the last item, then the end spacer and the padding: 24 pt.
+    assert lay.width == kinds[2][1] + 28 + bm.GAP + bm.END_SPACER + bm.PAD_R
+    assert bm.GAP + bm.END_SPACER + bm.PAD_R == 24
 
 
 def test_the_cancel_button_takes_the_left_padding_down_to_8():
@@ -303,7 +399,7 @@ VISIBLE = (0.0, 70.0, 1440.0, 800.0)   # a Dock at the bottom: the visible frame
 
 def test_the_bar_sits_at_the_bottom_centre_clear_of_the_dock():
     lay = bm.Layout(200.0, 44.0)
-    x, y, w, h = bm.bar_frame(bm.EDGE_BOTTOM, VISIBLE, lay)
+    x, y, w, h = bm.bar_frame(bm.EDGE_CENTRE, VISIBLE, lay)
     assert (x, y, w, h) == (620, 70 + bm.BOTTOM_MARGIN, 200.0, 44.0)
 
 
@@ -325,9 +421,9 @@ def test_the_sliver_and_the_capsule_share_their_bottom_line_and_anchor():
 
 def test_a_dropped_bar_snaps_by_thirds_of_the_screen():
     assert bm.snap_edge(100, VISIBLE) == bm.EDGE_LEFT
-    assert bm.snap_edge(720, VISIBLE) == bm.EDGE_BOTTOM
+    assert bm.snap_edge(720, VISIBLE) == bm.EDGE_CENTRE
     assert bm.snap_edge(1400, VISIBLE) == bm.EDGE_RIGHT
-    assert bm.snap_edge(-3000, (-3840.0, 0.0, 1920.0, 1080.0)) == bm.EDGE_BOTTOM
+    assert bm.snap_edge(-3000, (-3840.0, 0.0, 1920.0, 1080.0)) == bm.EDGE_CENTRE
 
 
 def test_the_screen_is_the_one_the_pointer_is_on():
@@ -336,7 +432,31 @@ def test_the_screen_is_the_one_the_pointer_is_on():
     assert bm.screen_for_point((10, 10), screens) == 0
     assert bm.screen_for_point((-5, 500), screens) == 1
     assert bm.screen_for_point((2000, 900), screens) == 2
-    assert bm.screen_for_point((99999, 0), screens) == 0   # off every screen: the main one
+    assert bm.screen_for_point((1440, 500), screens) == 2   # a shared x edge: the right screen's
+
+
+def test_the_top_row_of_a_screen_is_on_that_screen():
+    """In a screen's menu bar the pointer reads exactly the frame's top."""
+    screens = [(0.0, 0.0, 1440.0, 900.0), (1440.0, 200.0, 1280.0, 800.0)]
+    assert bm.screen_for_point((2000, 1000), screens) == 1   # top row of the second screen
+    assert bm.screen_for_point((700, 900), screens) == 0     # top row of the main screen
+
+
+def test_a_pointer_off_every_screen_picks_the_nearest_one():
+    screens = [(0.0, 0.0, 1440.0, 900.0), (1440.0, 200.0, 1280.0, 800.0)]
+    assert bm.screen_for_point((99999, 500), screens) == 1
+    assert bm.screen_for_point((-50, -50), screens) == 0
+    assert bm.screen_for_point((5, 5), []) == 0
+
+
+def test_mid_dictation_the_bar_keeps_its_screen_unless_that_screen_is_gone():
+    main, external = (0.0, 70.0, 1440.0, 830.0), (1440.0, 0.0, 1920.0, 1055.0)
+    assert bm.same_screen(external, [main, external]) == 1
+    # The same screen with its Dock hidden since: still that screen.
+    assert bm.same_screen(external, [main, (1440.0, 0.0, 1920.0, 1080.0)]) == 1
+    # Unplugged mid-dictation: the bar has to move.
+    assert bm.same_screen(external, [main]) is None
+    assert not bm.overlaps((0, 0, 100, 100), (100, 0, 100, 100))   # touching is not sharing
 
 
 def test_the_timer_reads_minutes_and_seconds():
@@ -448,6 +568,26 @@ def test_the_recorder_hands_every_block_to_the_level_tap_and_costs_nothing_witho
     rec.close()
 
 
+def test_a_level_tap_that_raises_never_reaches_the_audio_stream():
+    """A callback that raises aborts a sounddevice stream: the recorder keeps the tap's faults."""
+    streams = []
+
+    def factory(rate, callback):
+        streams.append(AutofeedStream(callback))
+        return streams[-1]
+
+    def broken(block):
+        raise RuntimeError("boom")
+
+    rec = Recorder(16000, 10, stream_factory=factory)
+    rec.start()
+    rec.level_tap = broken
+    streams[-1].callback(np.full((160, 1), 0.25, dtype=np.float32), 160, None, None)
+    audio = rec.stop()
+    assert len(audio) > 0   # the block still went into the recording
+    rec.close()
+
+
 # ---- the adapter -------------------------------------------------------------------------------
 
 class FakeRemote:
@@ -488,7 +628,7 @@ def test_the_adapter_reads_the_session_and_shares_it_with_the_app_state():
     c = FakeController(FakeEngine("RECORDING", FakeSession(remote)), state)
     got = bm.read_input(c)
     assert got.session == R and got.ready and got.hands_free and got.can_start
-    assert not got.no_speech                       # the new recording cleared it, as the menu does
+    assert got.outcome.status == "empty" and got.outcome.seq == 1
     assert state.snapshot().session_state == R
     assert bm.hotkey_remote(c) is remote
 
@@ -497,24 +637,81 @@ def test_the_adapter_with_nothing_listening_offers_no_click():
     state = AppState("Fn")
     state.ready()
     got = bm.read_input(FakeController(FakeEngine("IDLE", None), state))
-    assert not got.can_start and not got.hands_free and got.notice == ""
+    assert not got.can_start and not got.hands_free and got.outcome.seq == 0
 
 
-def test_the_adapter_turns_a_status_line_notice_into_its_code(monkeypatch):
-    class Snap:
-        phase, error, no_speech, last_text, hotkey_words = "ready", None, False, "abc", "Fn"
-        notice = "Copied. Press Command-V to paste."
+def test_hands_free_is_only_ever_true_while_recording():
+    state = AppState("Fn")
+    state.ready()
+    remote = FakeRemote(hands_free=True)
+    got = bm.read_input(FakeController(FakeEngine("PROCESSING", FakeSession(remote)), state))
+    assert not got.hands_free
 
-    class State:
-        def observe_session(self, s):
-            pass
 
-        def snapshot(self):
-            return Snap()
+def run_records(state, *records):
+    for rec in records:
+        state.observe_record(rec)
+    return state.outcome()
 
-    monkeypatch.setattr(bm, "_NOTICE_CODES", {Snap.notice: bm.CODE_COPIED_NO_FIELD})
-    got = bm.read_input(FakeController(FakeEngine(), State()))
-    assert got.notice == bm.CODE_COPIED_NO_FIELD and got.last_text == "abc"
+
+def test_the_app_state_keeps_one_outcome_per_dictation_with_its_own_word_count():
+    state = AppState()
+    state.ready()
+    o = run_records(state, {"status": "ok", "refined": "Kal ki meeting 11 baje", "injected": True})
+    assert (o.seq, o.status, o.injected, o.words, o.code) == (1, "ok", True, 5, "")
+    o = run_records(state, {"status": "low_confidence", "refined": "kuch", "injected": False})
+    assert (o.seq, o.status, o.injected, o.words) == (2, "low_confidence", False, 0)
+    o = run_records(state, {"status": "ok", "refined": "", "injected": False,
+                            "inject_skipped": "nothing_to_paste"})
+    assert (o.seq, o.status, o.injected, o.words) == (3, "ok", False, 0)
+    assert state.snapshot().last_text == "Kal ki meeting 11 baje"   # still there for Paste Last
+    o = run_records(state, {"status": "busy", "code": "busy"})        # a dropped press
+    assert o.seq == 3
+
+
+def test_low_confidence_and_filler_only_dictations_never_show_pasted_through_the_adapter():
+    """The whole path: real AppState records, the adapter, the model."""
+    state = AppState("Fn")
+    state.ready()
+    engine = FakeEngine("IDLE", FakeSession(FakeRemote()))
+    c = FakeController(engine, state)
+    m = bm.BarModel()
+
+    def run(record, t):
+        engine.value = "RECORDING"
+        m.update(bm.read_input(c), t)
+        engine.value = "PROCESSING"
+        m.update(bm.read_input(c), t + 1)
+        state.observe_record(record)   # recorded before the session goes back to IDLE
+        engine.value = "IDLE"
+        return m.update(bm.read_input(c), t + 2)
+
+    m.update(bm.read_input(c), 0)
+    v = run({"status": "ok", "refined": "Kal ki meeting 11 baje", "injected": True}, 1)
+    assert v.state == bm.PASTED and v.meta == "5 words"
+    v = run({"status": "low_confidence", "refined": "kal", "injected": False}, 10)
+    assert v.state == bm.NOTHING_PASTED
+    v = run({"status": "ok", "refined": "", "injected": False,
+             "inject_skipped": "nothing_to_paste"}, 20)
+    assert v.state == bm.NOTHING_PASTED
+    v = run({"status": "ok", "refined": "Kal ki meeting 11 baje", "injected": True}, 30)
+    assert v.state == bm.PASTED   # the same text again is a new dictation
+    v = run({"status": "empty"}, 40)
+    assert v.state == bm.NO_SPEECH
+
+
+def test_copied_is_matched_by_its_code_through_the_real_app_state():
+    state = AppState("Fn")
+    state.ready()
+    engine = FakeEngine("PROCESSING", FakeSession(FakeRemote()))
+    c = FakeController(engine, state)
+    m = bm.BarModel()
+    m.update(bm.read_input(c), 0)
+    state.observe_record({"status": "ok", "refined": "Kal ki meeting", "injected": True,
+                          "code": "copied_no_field"})
+    engine.value = "IDLE"
+    v = m.update(bm.read_input(c), 1)
+    assert v.state == bm.COPIED and v.label == bm.LABEL_COPIED
 
 
 def test_a_remote_that_breaks_never_breaks_the_bar():
@@ -567,6 +764,12 @@ class Inline:
 
     def cancel(self):
         self.submit(self.session.cancel)
+
+    def start_recording(self, **kw):
+        self.submit(lambda: self.session.start_recording(**kw))
+
+    def stop_recording(self, post_release_ms=None, should_abort=None):
+        self.submit(lambda: self.session.stop_recording(post_release_ms, should_abort))
 
 
 class Listener:
@@ -634,11 +837,81 @@ def test_toggle_and_hold_start_finish_and_cancel_from_the_bar(mode):
     assert session.calls[-1] == "cancel" and not remote.hands_free()
 
 
-def test_a_held_recording_in_hold_mode_is_not_hands_free():
+def hold_setup():
+    """Hold mode as `run_hotkey_loop` builds it: the real listener, tracker and Esc counter."""
     session = SessionSpy()
-    remote = hotkey.HotkeyRemote("hold", session, Inline(session))
-    session.state = "RECORDING"   # started by holding the shortcut
-    assert not remote.hands_free()
+    dispatcher = Inline(session)
+    listener = hotkey.build_listener("<ctrl>+<space>", "hold", dispatcher)
+    remote = hotkey.HotkeyRemote("hold", session, dispatcher, cancels=listener.cancels,
+                                 tracker=listener.hold_tracker)
+    session.hotkey_remote = remote
+
+    class Engine:
+        def __init__(self):
+            self.session = session
+
+        def session_state(self):
+            return session.state
+
+    state = AppState("Fn")
+    state.ready()
+    return listener, remote, session, FakeController(Engine(), state)
+
+
+def hold_chord(listener, session):
+    from pynput.keyboard import Key
+
+    listener.on_press(Key.ctrl)
+    listener.on_press(Key.space)
+    return lambda: listener.on_release(Key.space)
+
+
+def test_a_held_recording_in_hold_mode_is_not_hands_free():
+    listener, remote, session, c = hold_setup()
+    release = hold_chord(listener, session)
+    assert session.state == "RECORDING" and not bm.read_input(c).hands_free
+    release()
+
+
+@pytest.mark.parametrize("ending", ["shortcut", "esc", "silent mic"])
+def test_after_a_bar_recording_however_it_ended_the_next_hold_is_push_to_talk(ending):
+    """The bar's hands-free flag belongs to the recording the bar started. Through the adapter,
+    as the bar reads it."""
+    from pynput.keyboard import Key
+
+    listener, remote, session, c = hold_setup()
+    remote.start_hands_free()
+    assert bm.read_input(c).hands_free
+    if ending == "shortcut":
+        hold_chord(listener, session)()       # press and release the shortcut: it stops
+        assert session.calls[-1][0] == "stop"   # with whatever post-release buffer is set
+    elif ending == "esc":
+        listener.on_press(Key.esc)
+        assert session.calls[-1] == "cancel"
+    else:
+        session.state = "IDLE"                # the session ended it on its own
+    session.state = "IDLE"
+    assert not bm.read_input(c).hands_free
+    release = hold_chord(listener, session)   # the next dictation: held
+    assert session.state == "RECORDING"
+    got = bm.read_input(c)
+    assert got.session == R and not got.hands_free
+    release()
+
+
+def test_the_cancel_button_in_hold_mode_bumps_the_esc_counter_at_once():
+    """A stop waiting out the post-release buffer watches that counter: the cancel button has to
+    end the buffer exactly as the Esc key does."""
+    listener, remote, session, _ = hold_setup()
+    before = listener.cancels.generation()
+    remote.cancel()
+    assert listener.cancels.generation() == before + 1
+
+
+def test_build_listener_hands_the_bar_its_hold_tracker_and_esc_counter():
+    listener, *_ = hold_setup()
+    assert isinstance(listener.cancels, hotkey.CancelWatch)
+    assert isinstance(listener.hold_tracker, hotkey.HoldTracker)
 
 
 def test_the_hotkey_loop_hangs_the_remote_on_the_session_while_it_listens(monkeypatch):
@@ -655,11 +928,23 @@ def test_the_hotkey_loop_hangs_the_remote_on_the_session_while_it_listens(monkey
     assert session.hotkey_remote is None
 
 
+def test_the_hotkey_loop_gives_the_hold_remote_the_listeners_esc_counter(monkeypatch):
+    session = SessionSpy()
+    seen = {}
+
+    def fake_listen(listener):
+        seen["remote"], seen["listener"] = session.hotkey_remote, listener
+
+    monkeypatch.setattr(hotkey, "_listen", fake_listen)
+    hotkey.run_hotkey_loop("<ctrl>+<space>", "hold", session)
+    assert seen["remote"].cancels is seen["listener"].cancels
+
+
 # ---- the setting: config, menu, controller -----------------------------------------------------
 
-def test_the_setting_defaults_to_always_at_the_bottom_and_shared():
+def test_the_setting_defaults_to_always_in_the_centre_and_shared():
     cfg = Config()
-    assert cfg.recording_bar.show == "always" and cfg.recording_bar.position == "bottom"
+    assert cfg.recording_bar.show == "always" and cfg.recording_bar.position == "centre"
     assert cfg.recording_bar.hide_from_screen_sharing is False
     assert set(bm.SHOW_CHOICES) == set(config.CHOICE_KEYS[("recording_bar", "show")])
     assert set(bm.EDGES) == set(config.CHOICE_KEYS[("recording_bar", "position")])
@@ -679,7 +964,8 @@ def test_the_setting_round_trips_through_config_toml(tmp_path):
     assert cfg.history.history_days == 90 and path.read_text().startswith("# mine\n")
 
 
-@pytest.mark.parametrize("key,value", [("show", "sometimes"), ("position", "top")])
+@pytest.mark.parametrize("key,value", [("show", "sometimes"), ("position", "top"),
+                                       ("position", "bottom")])
 def test_a_bad_value_is_refused_by_name(tmp_path, key, value):
     path = tmp_path / "config.toml"
     path.write_text(f'[recording_bar]\n{key} = "{value}"\n', encoding="utf-8")
@@ -750,6 +1036,19 @@ def test_a_drag_to_an_edge_is_remembered():
     assert config.load_config(config.DEFAULT_CONFIG_PATH).recording_bar.position == "left"
     c.set_bar_position("top")   # not an edge: ignored
     assert c.cfg.recording_bar.position == "left"
+
+
+@pytest.mark.parametrize("fault", [OSError("read-only"), UnicodeDecodeError("utf-8", b"", 0, 1,
+                                                                            "bad byte")])
+def test_a_drop_that_cannot_be_saved_still_holds_for_this_run(monkeypatch, fault):
+    c, _ = make_controller()
+
+    def fail(*a, **k):
+        raise fault
+
+    monkeypatch.setattr(ctl.settings, "set_config_value", fail)
+    c.set_bar_position("right")
+    assert c.cfg.recording_bar.position == "right"   # the next sync keeps the bar where it is
 
 
 def test_the_fix_button_runs_the_same_fix_as_the_menu():
