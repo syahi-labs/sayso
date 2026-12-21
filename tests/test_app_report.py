@@ -188,3 +188,10 @@ def test_a_missing_custom_speech_model_says_the_standard_one_is_used():
     lines = report.format_report([doctor.Check("whisper_cache", False, "no model.bin at /x", "fix")], cfg)
     assert lines[0].label == "Custom speech model"
     assert lines[0].text == "Your custom speech model was not found, so Sayso uses the standard one."
+
+
+def test_one_verb_for_the_missing_microphone_everywhere():
+    from sayso.app import errors as errors_mod
+
+    assert report._BAD["microphone"][1].startswith("No microphone found. Connect one,")
+    assert errors_mod._MESSAGES[errors_mod.MIC_MISSING][1].startswith("Connect a microphone")

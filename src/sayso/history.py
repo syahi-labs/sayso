@@ -505,7 +505,9 @@ class History:
 
             return entries, recordings, left_alone
 
-    def last_ok(self) -> dict | None:
+    def last_ok(self, with_text: bool = False) -> dict | None:
+        """The newest ok record. `with_text` skips one whose pasted text is blank (a dictation
+        that was all fillers), as Copy and Paste Last Transcript need."""
         if not self.path.exists():
             return None
         # Bytes, decoded per line: a final line cut off mid-character (a crash, a full disk)
@@ -518,6 +520,9 @@ class History:
             except ValueError:  # UnicodeDecodeError and JSONDecodeError are both ValueErrors
                 continue
             if isinstance(rec, dict) and rec.get("status") == "ok":
+                if with_text and not (isinstance(rec.get("refined"), str)
+                                      and rec["refined"].strip()):
+                    continue
                 return rec
         return None
 

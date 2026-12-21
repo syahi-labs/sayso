@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 # Kinds. The menu offers a fix button for the kinds that have an action.
-MIC_MISSING = "mic_missing"            # no microphone is plugged in or selected
+MIC_MISSING = "mic_missing"            # no microphone is connected or selected
 MIC_PERMISSION = "mic_permission"      # a microphone exists but gives us nothing
 HOTKEY_PERMISSION = "hotkey_permission"  # Accessibility or Input Monitoring is missing
 MODEL_MISSING = "model_missing"

@@ -385,6 +385,28 @@ def test_sayso_run_wires_the_counter_in_front_of_the_terminal_line(tmp_path, mon
     assert fixcounts.for_config(cfg_at(tmp_path)).this_week()["pasted"] == 1
 
 
+def test_the_week_key_and_the_window():
+    assert fixcounts.week_key(DAY) == "2026-W52"
+    assert fixcounts.REDICTATE_WINDOW_S == 30.0
+
+
+# ---- review round 1 ---------------------------------------------------------------------------
+
+def test_the_default_clock_keeps_counting_while_the_mac_sleeps(tmp_path, monkeypatch):
+    """time.monotonic() on macOS stops during sleep; CLOCK_MONOTONIC does not."""
+    c = fixcounts.FixCounts(tmp_path / "fix-counts.json")
+    assert c._clock is fixcounts.sleep_counting_clock
+    asked = []
+
+    def fake_clock_gettime(clock_id):
+        asked.append(clock_id)
+        return 42.0
+
+    monkeypatch.setattr(fixcounts.time, "clock_gettime", fake_clock_gettime)
+    assert fixcounts.sleep_counting_clock() == 42.0
+    assert asked == [fixcounts.time.CLOCK_MONOTONIC]
+
+
 def test_a_paste_before_sleep_and_a_dictation_after_wake_is_not_said_again(tmp_path):
     clock = Clock()
     c = counter(tmp_path, clock)

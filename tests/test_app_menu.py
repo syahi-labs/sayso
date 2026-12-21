@@ -195,3 +195,20 @@ def test_an_openai_backend_ticks_custom_server_and_nothing_else():
     ticked = {i.action: i.checked for i in menu(cfg=cfg_with(backend="openai"))
               if i.action.startswith("tier:")}
     assert ticked == {"tier:basic": False, "tier:smart": False, "tier:power": True}
+
+
+def test_not_running_with_nothing_wrong_offers_try_again_and_ready_does_not():
+    """The alert for a start refused while the last run stops says "choose Try Again", so the
+    item must be there."""
+    st = AppState("Fn")
+    assert st.snapshot().phase == "stopped"
+    items = menu(st)
+    assert items[0].title == "Not running" and items[1].action == mm.ACT_RETRY
+    assert items[1].title == "Try Again"
+    st.ready()
+    assert mm.ACT_RETRY not in [i.action for i in menu(st)]
+
+
+def test_the_tooltips_say_why_in_plain_words():
+    assert mm.PASTE_NOT_RUNNING_TIP == "Sayso is not running."
+    assert mm.PASTE_BUSY_TIP == "A dictation is in progress."

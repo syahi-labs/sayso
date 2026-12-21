@@ -158,6 +158,17 @@ class Session:
         except Exception:  # noqa: BLE001 - shutdown must not raise; the force-exit is the guarantee
             pass
 
+    def paste_text(self, text: str) -> bool:
+        """Paste `text` again (the menu's Paste Last Transcript), by the same rules as a
+        dictation's own paste: under `_inject_lock`, never after close(), and only while no
+        dictation is under way. True when it was pasted."""
+        if not text.strip():
+            return False
+        with self._inject_lock:
+            if self._closing or self.state != IDLE:
+                return False
+            return self.injector.inject(text) is not False
+
     def wait_idle(self, timeout: float | None = None) -> bool:
         """Block until PROCESSING has cleared, or `timeout` seconds pass; True either way
         except on a timeout that ran out first.
@@ -623,6 +634,6 @@ class Session:
         rec["latency_ms"]["total"] = int((self.clock() - t0) * 1000)
         if status == "ok":
             self.sounds.done()
-        else:
+        elif status != "empty":   # no speech heard is not a failure: the status line says so
             self.sounds.error()
         return self._record(rec)

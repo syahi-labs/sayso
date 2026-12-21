@@ -315,12 +315,8 @@ def build_session(cfg: Config, injector=None, sounds=None, on_record=None) -> Se
     transcriber = make_transcriber(cfg)
     if hasattr(transcriber, "on_wait"):   # a remote transcriber: say so while it waits
         transcriber.on_wait = print_wait_line
-    if sounds is None:
-        sounds = Sounds(enabled=cfg.audio.sound_effects)
-        # The cues see each record first, so a dictation that heard no speech stays silent.
-        on_record = sounds.watching(on_record)
     return Session(cfg, recorder, transcriber, make_refiner(cfg), injector, history,
-                   sounds, on_record=on_record,
+                   sounds or Sounds(enabled=cfg.audio.sound_effects), on_record=on_record,
                    names=load_name_corrector(cfg.stt.vocabulary_path))
 
 

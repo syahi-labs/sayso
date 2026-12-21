@@ -48,7 +48,7 @@ Sayso has no Dock icon. It lives in the menu bar as a small microphone.
 - A dot at the top right: setup is not finished. Open the menu and choose Finish Setup.
 - A line through it: something needs you. Open the menu and it says what.
 
-A soft sound plays when recording starts and another when it stops. A dictation that heard no speech makes no sound, and the menu says "No speech detected". The sounds play at your Mac's alert volume; turn them off with Sound Effects in the menu.
+A soft sound plays when recording starts and another when it stops. A dictation that heard no speech makes no sound, and the menu says "No speech detected". The sounds play at your Mac's alert volume; turn them off with Sound Effects in the menu. If "Play user interface sound effects" is off in System Settings > Sound, Sayso's sounds are off too.
 
 The menu also pastes or copies your last dictation again (Paste Last Transcript, Copy Last Transcript), lets you pick the clean-up tier, says where speech runs, and has Open at Login, Sound Effects, Check Setup, the Setup Guide, the settings folder (Command-Comma), About Sayso and Quit Sayso (Command-Q).
 

@@ -2,19 +2,23 @@
 
 Two soft cues per dictation: one when recording starts and one when it stops. The pasted text is
 the sign that it worked, so there is no third "done" cue. A dictation that heard no speech (a
-breath, silence, an accidental tap) makes no sound at all; the menu says "No speech detected".
-The error cue is kept for a real failure (a dead microphone, a crash, a cancelled recording), and
-a warning cue plays a few seconds before the recording cap.
+breath, silence, an accidental tap) makes no sound at all: the session decides that from the
+dictation's own result and does not call `error()` for it, and the menu says "No speech
+detected". The error cue is kept for a real failure (a dead microphone, a crash, a cancelled
+recording), and a warning cue plays a few seconds before the recording cap.
 
 The sounds are the stock macOS ones in /System/Library/Sounds, played in this process through
-System Sound Services (AudioToolbox): each file is loaded once, up front, and a cue is one call
-with its id. No process is started per cue. System sounds play through the device chosen under
-"Play sound effects through" at the alert volume, and stay quiet when "Play user interface sound
-effects" is off, so Sayso is never louder than the Mac's own alerts. `audio.sound_effects =
-false` (or Sound Effects in the menu) turns every cue off."""
+System Sound Services (AudioToolbox): each file is registered once per process, however often
+a session is rebuilt, and freed when the process exits. A cue is one call with its id, and no
+process is started per cue. System sounds play through the device chosen under "Play sound
+effects through" at the alert volume, and stay quiet when "Play user interface sound effects"
+is off, so Sayso is never louder than the Mac's own alerts. `audio.sound_effects = false` (or
+Sound Effects in the menu) turns every cue off."""
 from __future__ import annotations
 
+import atexit
 import ctypes
+import functools
 import threading
 from typing import Callable
 
@@ -27,14 +31,6 @@ _SOUNDS = {
 
 _AUDIO_TOOLBOX = "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox"
 _CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
-
-# How long an error cue waits for the record that explains it (see Sounds.watching). The record
-# follows on the same thread within microseconds; the wait only matters if none ever comes.
-ERROR_SETTLE_S = 0.25
-
-# The statuses whose error cue stays silent: nothing went wrong, nothing was heard.
-QUIET_STATUSES = frozenset({"empty"})
-
 
 class SystemSoundPlayer:
     """Plays sound files through System Sound Services. `load` registers a file once and keeps
@@ -80,6 +76,18 @@ class SystemSoundPlayer:
         # Asynchronous: returns at once, and is safe from any thread.
         self._at.AudioServicesPlaySystemSound(self._ids[path])
 
+    def close(self) -> None:
+        """Free every registered sound. Safe to call twice; a later cue registers again."""
+        if self._at is None:
+            return
+        with self._lock:
+            ids, self._ids = list(self._ids.values()), {}
+        for sound_id in ids:
+            try:
+                self._at.AudioServicesDisposeSystemSoundID(sound_id)
+            except (OSError, AttributeError):
+                pass
+
 
 def _load_libraries() -> tuple:
     at = ctypes.CDLL(_AUDIO_TOOLBOX)
@@ -93,21 +101,24 @@ def _load_libraries() -> tuple:
     at.AudioServicesCreateSystemSoundID.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
     at.AudioServicesPlaySystemSound.restype = None
     at.AudioServicesPlaySystemSound.argtypes = [ctypes.c_uint32]
+    at.AudioServicesDisposeSystemSoundID.restype = ctypes.c_int32
+    at.AudioServicesDisposeSystemSoundID.argtypes = [ctypes.c_uint32]
     return at, cf
 
 
+@functools.lru_cache(maxsize=1)
 def default_player() -> Callable[[str], None]:
-    return SystemSoundPlayer()
+    """One player per process: the app rebuilds its session on every Try Again, and each
+    rebuild must not register the sounds again."""
+    player = SystemSoundPlayer()
+    atexit.register(player.close)
+    return player
 
 
 class Sounds:
     def __init__(self, player: Callable[[str], None] | None = None, *, enabled: bool = True) -> None:
         self._play = player if player is not None else default_player()
         self._enabled = enabled
-        # Error cues waiting for their record, one per thread (see `watching`).
-        self._pending: dict[int, tuple[object, threading.Timer]] = {}
-        self._pending_lock = threading.Lock()
-        self._settle = False
         load = getattr(self._play, "load", None)
         if load is not None:
             for path in _SOUNDS.values():   # preloaded, so the first cue is not late
@@ -142,58 +153,8 @@ class Sounds:
         """Silent on purpose: the pasted text says it worked."""
 
     def error(self) -> None:
-        if not self._settle:
-            self._cue("error")
-            return
-        # The session calls error() and then records the outcome on the same thread. Wait for
-        # that record, so a dictation that only heard silence can stay quiet. If no record comes
-        # (a caller that cues without recording), the timer plays the cue anyway.
-        me, token = threading.get_ident(), object()
-        timer = threading.Timer(ERROR_SETTLE_S, self._fire, args=(me, token))
-        timer.daemon = True
-        with self._pending_lock:
-            earlier = self._pending.pop(me, None)
-            self._pending[me] = (token, timer)
-        if earlier is not None:
-            earlier[1].cancel()
-            self._cue("error")   # an earlier cue on this thread was never explained: play it now
-        timer.start()
-
-    def _fire(self, ident: int, token: object) -> None:
-        with self._pending_lock:
-            entry = self._pending.get(ident)
-            if entry is None or entry[0] is not token:
-                return   # already settled by its record, or replaced by a later cue
-            del self._pending[ident]
-        try:
-            self._cue("error")
-        except Exception:  # noqa: BLE001 - nothing may escape a timer thread
-            pass
-
-    def _observe(self, rec: dict) -> None:
-        with self._pending_lock:
-            entry = self._pending.pop(threading.get_ident(), None)
-        if entry is None:
-            return
-        entry[1].cancel()
-        if rec.get("status") not in QUIET_STATUSES:
-            self._cue("error")
-
-    def watching(self, on_record: Callable[[dict], None] | None) -> Callable[[dict], None]:
-        """An on_record that shows each record to these cues first, then hands it on. Once a
-        session's records come through here, an error cue waits for the record that follows it
-        and stays silent when that record says no speech was heard."""
-        self._settle = True
-
-        def record(rec: dict) -> None:
-            try:
-                self._observe(rec)
-            except Exception:  # noqa: BLE001 - a cue must never cost the record
-                pass
-            if on_record is not None:
-                on_record(rec)
-
-        return record
+        """A real failure. The session does not call this for a dictation that heard nothing."""
+        self._cue("error")
 
     def warn(self) -> None:
         self._cue("warn")

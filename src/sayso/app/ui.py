@@ -17,7 +17,8 @@ from typing import Callable
 
 import objc
 from AppKit import (NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion,
-                    NSAboutPanelOptionCredits, NSAlert, NSApplication,
+                    NSAboutPanelOptionCredits, NSAboutPanelOptionVersion, NSAlert,
+                    NSAlertFirstButtonReturn, NSApplication,
                     NSApplicationActivationPolicyAccessory, NSBackingStoreBuffered, NSBezierPath,
                     NSBitmapImageRep, NSButton, NSColor, NSFont, NSGraphicsContext, NSImage, NSMakeRect,
                     NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSProgressIndicator,
@@ -399,16 +400,23 @@ class AppKitShell:
         app.orderFrontStandardAboutPanelWithOptions_({
             NSAboutPanelOptionApplicationName: "Sayso",
             NSAboutPanelOptionApplicationVersion: version,
+            # Empty, or AppKit adds the bundle's build number (or Python's) in brackets.
+            NSAboutPanelOptionVersion: "",
             NSAboutPanelOptionCredits: NSAttributedString.alloc().initWithString_(credits),
         })
 
-    def alert(self, title: str, text: str) -> None:
+    def alert(self, title: str, text: str, button: str = "") -> bool:
         NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
         box = NSAlert.alloc().init()
         box.setMessageText_(title)
         box.setInformativeText_(text)
-        box.addButtonWithTitle_("OK")
-        box.runModal()
+        if not button:
+            box.addButtonWithTitle_("OK")   # informational only
+            box.runModal()
+            return False
+        box.addButtonWithTitle_(button)     # the first button is the default
+        box.addButtonWithTitle_("Cancel")
+        return box.runModal() == NSAlertFirstButtonReturn
 
     def open_folder(self, path: Path) -> None:
         NSWorkspace.sharedWorkspace().openURL_(NSURL.fileURLWithPath_(str(path)))
@@ -453,7 +461,7 @@ class _QuietShell:
     def show_report(self, lines): ...
     def show_mic_result(self, text): ...
     def show_about(self, version, credits): ...
-    def alert(self, title, text): ...
+    def alert(self, title, text, button=""): return False
     def open_folder(self, path): ...
     def copy_text(self, text): ...
     def quit(self): ...

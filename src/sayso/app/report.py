@@ -37,7 +37,7 @@ class ReportLine:
 # name -> (label, text when it is not fine). Checks not listed fall back to doctor's own words.
 _BAD = {
     "ram": ("Memory", "Your Mac is low on memory. Close a few apps, then check again."),
-    "microphone": ("Microphone", "No microphone found. Plug one in, or choose one in System "
+    "microphone": ("Microphone", "No microphone found. Connect one, or choose one in System "
                                  "Settings > Sound > Input."),
     "accessibility": ("Accessibility", NOT_ALLOWED),
     "input_monitoring": ("Input Monitoring", NOT_ALLOWED),

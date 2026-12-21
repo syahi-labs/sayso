@@ -1,9 +1,8 @@
 """The menu as data. `build_menu` turns the app's state into a list of items; `ui.py` turns that
 list into an NSMenu, and a click comes back as the item's `action` string. Tested without AppKit.
 
-The words follow the Sayso UI wording standard: title case for commands, "…" on an item that asks
-or explains something before it acts, the names macOS uses for its own settings, and no model,
-library or file names."""
+The words: title case for commands, "…" on an item that asks or explains something before it
+acts, the names macOS uses for its own settings, and no model, library or file names."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -43,8 +42,8 @@ KIND_ITEM, KIND_SEPARATOR, KIND_HEADER = "item", "separator", "header"
 
 # Why Copy Last Transcript or Paste Last Transcript cannot be chosen, shown as the item's tooltip.
 NO_TRANSCRIPT_TIP = "No dictation yet."
-PASTE_NOT_RUNNING_TIP = "Sayso pastes once it is running."
-PASTE_BUSY_TIP = "Sayso is dictating now."
+PASTE_NOT_RUNNING_TIP = "Sayso is not running."
+PASTE_BUSY_TIP = "A dictation is in progress."
 
 
 @dataclass(frozen=True)
@@ -108,6 +107,10 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
             items.append(MenuItem(title="Try Again", action=ACT_RETRY))
     elif snap.phase == "needs_setup" or not setup_complete:
         items.append(MenuItem(title="Finish Setup…", action=ACT_GUIDE))
+    elif snap.phase == "stopped":
+        # Not running with nothing wrong (it stopped, or a start was refused while the last run
+        # was still stopping): the way to start it again.
+        items.append(MenuItem(title="Try Again", action=ACT_RETRY))
     items.append(separator())
 
     items.append(MenuItem(title="Paste Last Transcript", action=ACT_PASTE_LAST,
