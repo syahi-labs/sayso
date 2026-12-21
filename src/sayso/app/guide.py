@@ -13,9 +13,10 @@ The Hindi words step is built but off (`HINDI_SCRIPT_STEP`) until the dictation 
 The permission, model and Globe key steps finish by themselves when macOS or the disk says so.
 `refresh()` re-reads the three permissions and is cheap enough for the app's own timer. The Globe
 key settings are read only by `resume()` (the window opening) and `poll()` (the visible window,
-about once a second), which also looks for the Try it dictation; never at app start. Nothing here prompts until the user presses that step's button, the
-model never downloads until its button is pressed, and the Globe key settings are only read, never
-changed: the buttons open Keyboard settings and the person changes them there.
+about once a second), which also looks for the Try it dictation; never at app start. Nothing here
+prompts until the user presses that step's button, the model never downloads until its button is
+pressed, and the Globe key settings are only read, never changed: the buttons open Keyboard
+settings and the person changes them there.
 
 What the person did (welcomed, chose a script, tried a dictation, skipped a step) is kept in a
 small store, so a guide closed halfway opens again where it stopped."""

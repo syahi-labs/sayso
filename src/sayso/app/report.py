@@ -63,7 +63,8 @@ _BAD = {
 }
 _LABELS = {
     "stt_backend": "Speech", "stt_fallback": "Speech fallback", "paste_keycode": "Keyboard layout",
-    "globe_key": "Globe key", "dictation_shortcut": "macOS Dictation", "privacy": "Privacy", "whispercpp_metal": "Speed (graphics chip)",
+    "globe_key": "Globe key", "dictation_shortcut": "macOS Dictation", "privacy": "Privacy",
+    "whispercpp_metal": "Speed (graphics chip)",
 }
 # What a passing check says, when doctor's own detail is technical.
 _OK = {
