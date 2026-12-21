@@ -70,11 +70,11 @@ You can tell Sayso to clean up differently in different apps, for example more f
 
 ## Privacy
 
-In local mode, which is the default, your audio and text stay on this Mac. The microphone is open only while you dictate: it opens when you press the key and closes when the dictation ends, so between dictations nothing is captured and the macOS microphone indicator is off. There is no analytics, no crash report and no update check. Downloading a model sends no audio and no text. Your dictation history is a plain file on your Mac that you can turn off or wipe. The details, including what the optional backends send, are in [PRIVACY.md](PRIVACY.md).
+In local mode, which is the default, your audio and text stay on this Mac. The microphone is open only while you dictate: it opens when you press the key and closes when the dictation ends (about 200 ms after you let go), so between dictations nothing is captured and the macOS microphone indicator is off. There is no analytics, no crash report and no update check. Downloading a model sends no audio and no text. Your dictation history is a plain file on your Mac that you can turn off or wipe. The details, including what the optional backends send, are in [PRIVACY.md](PRIVACY.md).
 
 ## What it does
 
-- Works in any app. Sayso pastes the text where your cursor is, then puts your previous clipboard back. If no text field has the focus, the text stays on the clipboard and Sayso says "Copied. Press Command-V to paste".
+- Works in any app. Sayso pastes the text where your cursor is, then puts your previous clipboard back. If no text field has the focus, the text stays on the clipboard so you can paste it yourself.
 - Handles Hinglish. A sentence that mixes Hindi and English keeps each word in its own script.
 - Runs on your Mac by default. Speech is turned into text on your machine with an open speech model. No account, no key, no server.
 - Guards against bad output. Sayso catches a sentence the speech model said twice, a stock phrase it made up over silence, and a clean-up step that would drop, add or reorder words. When a guard trips, you get the plain transcript, not a made-up one.
@@ -208,7 +208,7 @@ Short version. The full text is in [PRIVACY.md](PRIVACY.md).
 
 - In local mode, your audio stays on this Mac.
 - The microphone is open only while you dictate. Between dictations nothing is captured.
-- The paste goes through the clipboard. Your previous clipboard is kept in memory only and put back after the paste, and your dictation is marked so clipboard managers skip it.
+- The paste goes through the clipboard. Your previous clipboard is kept in memory only and put back after the paste, except a password manager's copy, which is never read or put back. Your dictation is marked so clipboard managers skip it, and it is not sent to your other devices through Universal Clipboard.
 - No analytics, no crash reports, no update check.
 - `~/.local/share/sayso/history.jsonl` holds your dictated text, with file mode 0600. Turn it off with `history.enabled = false`. Wipe it with `sayso wipe`.
 - `~/.local/share/sayso/fix-counts.json` holds counts only: how many dictations were pasted and how many you said again within 30 seconds. No text. Zero it with `sayso stats --reset`.

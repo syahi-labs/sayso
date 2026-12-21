@@ -518,10 +518,9 @@ def test_guard_does_not_steal_the_processing_state():
 def test_a_microphone_that_never_delivered_a_frame_reads_as_a_permission_error():
     """Whisper would only report an empty transcript, which reads like a bad take rather than
     a missing grant, and the state machine used to sit in RECORDING forever."""
-    s, p = build(recorder=StalledRecorder())
+    s, p = build(recorder=StalledRecorder(elapsed_seconds=3.0))
     s.start_recording()
     assert s.state == "RECORDING"
-    p["recorder"].trip_watchdog()
     s.stop_recording()
     assert s.state == "IDLE"
     rec = p["history"].records[0]
@@ -534,11 +533,9 @@ def test_a_microphone_that_never_delivered_a_frame_reads_as_a_permission_error()
     assert "latency_ms" not in rec
 
 
-def test_the_stall_message_uses_the_configured_seconds():
-    cfg = load_config(None, overrides={"audio.stall_seconds": 2.5})
-    s, p = build(cfg=cfg, recorder=StalledRecorder())
+def test_the_stall_message_names_how_long_the_recording_ran():
+    s, p = build(recorder=StalledRecorder(elapsed_seconds=2.5))
     s.toggle()
-    p["recorder"].trip_watchdog()
     s.toggle()
     assert p["history"].records[0]["error"] == MIC_STALL_HINT.format(seconds=2.5)
 
@@ -776,9 +773,8 @@ def test_a_cancelled_recording_is_not_saved():
 
 
 def test_a_dead_microphone_is_not_saved():
-    s, p = build(recorder=StalledRecorder())
+    s, p = build(recorder=StalledRecorder(elapsed_seconds=0.8))
     s.start_recording()
-    p["recorder"].trip_watchdog()
     s.stop_recording()
     assert p["history"].saved == []
     assert "audio_path" not in p["history"].records[0]
@@ -1516,3 +1512,101 @@ def test_every_code_with_words_has_honest_words():
     assert "Command-V" in status.TEXT[status.COPIED_NO_FIELD]
     assert "Privacy" not in status.TEXT[status.MIC_NO_SOUND]
     assert "Privacy" in status.TEXT[status.MIC_PERMISSION]
+
+
+# ---- round 1 review: the microphone is let go on every path --------------------------------------
+
+
+def test_a_quiet_check_that_raises_after_the_open_lets_the_microphone_go():
+    """Review S1 / validator L1: _guarded used to reset the state and leave the stream open."""
+    from test_recorder import make_factory, released
+
+    streams = []
+    recorder = Recorder(16000, max_seconds=60.0, stream_factory=make_factory(streams, autofeed=160))
+    parts = dict(recorder=recorder, transcriber=FakeTranscriber(), refiner=FakeRefiner(),
+                 injector=FakeInjector(), history=FakeHistory(), sounds=FakeSounds())
+    s = Session(Config(), **parts)
+
+    def boom():
+        raise RuntimeError("quiet check")
+
+    s.start_recording(quiet_if=boom)
+    assert s.state == "IDLE"
+    assert not recorder.is_open and not recorder.is_recording and released(streams[0])
+    assert parts["history"].records[0]["status"] == "error"
+
+
+def test_a_mode_lookup_that_raises_after_the_open_lets_the_microphone_go():
+    s, p = build()
+
+    class BadStyles:
+        def mode_now(self):
+            raise RuntimeError("front app")
+
+    s.styles = BadStyles()
+    s.start_recording()
+    assert s.state == "IDLE" and p["recorder"].stopped == 1
+
+
+def test_esc_ends_the_wait_for_the_first_block_at_once():
+    """Review S4: on a silent device the wait ran its full grace with Esc queued behind it."""
+    s, p = build(recorder=FakeRecorder(np.zeros(16000, dtype=np.float32), ready=False))
+    s.cfg = load_config(None, overrides={"audio.stall_seconds": 5.0})
+    pressed = []
+    t0 = time.monotonic()
+    threading.Timer(0.05, lambda: pressed.append(1)).start()
+    s.start_recording(abort_if=lambda: bool(pressed))
+    assert time.monotonic() - t0 < 1.0
+    assert s.state == "RECORDING"            # left for the queued cancel, which owns the outcome
+    assert p["history"].records == [] and p["sounds"].events == []
+    s.cancel()
+    assert s.state == "IDLE" and p["history"].records[-1]["status"] == "cancelled"
+
+
+def test_without_esc_the_sliced_wait_still_reports_a_dead_press():
+    s, p = build(recorder=FakeRecorder(np.zeros(16000, dtype=np.float32), ready=False))
+    s.cfg = load_config(None, overrides={"audio.stall_seconds": 0.1})
+    s.start_recording(abort_if=lambda: False)
+    assert s.state == "IDLE" and p["history"].records[0]["code"] == "mic_permission"
+
+
+def test_an_open_that_never_finishes_is_reported_as_a_microphone_problem():
+    """Review S3: a hung open used to hold the dispatcher, and every press after it, for good."""
+    from sayso.recorder import MicOpenTimeout
+
+    rec_ = FakeRecorder(np.zeros(0, dtype=np.float32),
+                        start_exc=MicOpenTimeout("the microphone did not open within 3.0s"))
+    rec_.open_timeout = 3.0
+    s, p = build(recorder=rec_)
+    s.mic_status = lambda: "granted"
+    s.start_recording()
+    assert s.state == "IDLE"
+    rec = p["history"].records[0]
+    assert rec["code"] == "mic_no_sound" and rec["error"] == MIC_NO_SOUND_HINT.format(seconds=3.0)
+    assert p["sounds"].events == ["error"] and rec_.stale_marks == 1
+
+
+def test_close_puts_the_clipboard_back_before_it_touches_the_microphone():
+    """Review N11: a wedged close would otherwise keep the restore from ever running."""
+    order = []
+
+    class Flushing(FakeInjector):
+        def flush(self):
+            order.append("flush")
+
+    class Closing(FakeRecorder):
+        def close(self):
+            order.append("close")
+
+    s, _ = build(injector=Flushing(), recorder=Closing(np.zeros(0, dtype=np.float32)))
+    s.close()
+    assert order == ["flush", "close"]
+
+
+def test_the_clipboard_snapshot_time_goes_into_latency():
+    class Timed(FakeInjector):
+        last_snapshot_ms = 3.5
+
+    s, p = build(injector=Timed())
+    s.toggle(); s.toggle()
+    assert p["history"].records[0]["latency_ms"]["clipboard_snapshot"] == 3.5

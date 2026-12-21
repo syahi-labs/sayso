@@ -25,13 +25,21 @@ Shortly before the cap (`warn_seconds` ahead of it) `on_warn` fires once per rec
 so the user can wrap up instead of being cut mid-sentence.
 
 Closing a stream (Pa_StopStream, then close) can block, most of all on a device that never
-delivered a frame, so `stop()` hands the stream to a daemon thread and returns at once. The next
-`start()` waits briefly for those releases before it opens a new stream.
+delivered a frame, so `stop()` hands the stream to a daemon thread and returns at once. A press
+never waits for those closes unless it has to re-enumerate devices (below), and even then it
+waits for each close at most once: a close that is still stuck after that is left alone for good,
+so one wedged device cannot tax every later dictation.
+
+Opening can block too (Pa_OpenStream on a Bluetooth device that goes away mid-open). With
+`open_timeout` set, the open runs on a helper thread and `start()` gives up after that long with
+`MicOpenTimeout`, so a hung open costs one press, not every press after it. A stream that the
+stuck open hands back later is closed at once.
 
 PortAudio lists devices once, when it initialises, so it keeps naming the old default input after
 AirPods connect or a USB mic is unplugged. Before each open, `start()` asks CoreAudio which device
 is the default now and re-initialises PortAudio when it changed, or when the session marked the
-last stream stale (a press that heard nothing). No app restart."""
+last stream stale (a press that heard nothing). A refresh that cannot run yet (a close or an open
+still in flight) or that fails is tried again on the next press. No app restart."""
 from __future__ import annotations
 
 import sys
@@ -53,9 +61,9 @@ MIC_NO_SOUND_HINT = ("the microphone sent no sound within {seconds}s of the key 
                      "Bluetooth headset can take a moment to wake up, so try again; if it keeps "
                      "happening, check the input in System Settings > Sound")
 
-# Longest start() waits for streams still closing before it opens a new one. A healthy stop
-# takes about one buffer; this only bites when a close is wedged, and then the new stream is
-# opened anyway (with the old device list).
+# Longest a press that needs a device refresh waits for streams still closing. A healthy close
+# takes about one buffer. A close still stuck after this is never waited on again; the refresh is
+# put off until it finishes, and the new stream opens on the old device list meanwhile.
 RELEASE_JOIN_SECONDS = 0.5
 
 # Microphone permission words, as `mic_authorization` reports them.
@@ -65,6 +73,11 @@ MIC_GRANTED, MIC_DENIED, MIC_UNDETERMINED, MIC_RESTRICTED = (
 
 class MicStalled(RuntimeError):
     """The stream opened and delivered nothing. Almost always a missing Microphone grant."""
+
+
+class MicOpenTimeout(MicStalled):
+    """Opening the input stream did not finish within `open_timeout`. The recording is disarmed
+    and the recorder marked stale; a stream the stuck open hands back later is closed."""
 
 
 def _default_stream_factory(sample_rate: int, callback):
@@ -149,8 +162,12 @@ class Recorder:
         device_probe: Callable[[], object] | None = None,
         refresh_devices: Callable[[], None] | None = None,
         audio_init: Callable[[], None] | None = None,
+        open_timeout: float | None = None,
     ) -> None:
         self.sample_rate = sample_rate
+        # Longest start() waits for the stream to open, or None to open on the caller's thread
+        # with no limit.
+        self.open_timeout = open_timeout
         self.max_frames = int(max_seconds * sample_rate)
         self.on_limit: Callable[[], None] | None = None
         self.on_warn: Callable[[], None] | None = None
@@ -187,7 +204,10 @@ class Recorder:
         # carrying its token, so a block from a stream we have let go of (its stop() may outlive
         # us) is dropped before it can touch the lock or the buffers.
         self._token: object | None = None
+        # Closes (and timed-out opens) still running. `_releasers` may be waited on once;
+        # `_abandoned` holds the ones a wait already gave up on, which are only ever polled.
         self._releasers: list[threading.Thread] = []
+        self._abandoned: list[threading.Thread] = []
 
     @property
     def is_open(self) -> bool:
@@ -292,36 +312,51 @@ class Recorder:
         return thread
 
     def _settle_releases(self) -> bool:
-        """Wait, briefly, for streams still closing. True when none is left."""
+        """True when no close or open is still running. Waits, briefly and at most once per
+        thread, for the closes not yet waited on; a thread still alive after that wait moves to
+        `_abandoned` and is never waited on again."""
         deadline = time.monotonic() + RELEASE_JOIN_SECONDS
         for thread in list(self._releasers):
             thread.join(max(0.0, deadline - time.monotonic()))
-        self._releasers = [t for t in self._releasers if t.is_alive()]
-        return not self._releasers
+        self._abandoned = [t for t in self._abandoned + self._releasers if t.is_alive()]
+        self._releasers = []
+        return not self._abandoned
 
-    def _open_stream(self, t0: float) -> None:
-        settled = self._settle_releases()
+    def _refresh_if_needed(self) -> None:
+        """Re-enumerate PortAudio's devices when the default input changed or the last stream
+        was marked stale. Only a press that needs a refresh waits for closes in flight. The
+        need is cleared only once a refresh has actually run, so one that had to be put off, or
+        that failed, is tried again on the next press."""
         device = self._probe_device()
         changed = (device is not None and self._last_device is not None
                    and device != self._last_device)
-        if self._stale or changed:
-            if not settled:
-                # Re-enumerating under a stream that is still open is not safe.
-                _note("old stream still closing, keeping the previous device list")
-            else:
-                try:
-                    self._refresh_devices()
-                except Exception as e:  # noqa: BLE001 - the old device list beats no recording
-                    _note(f"could not refresh the device list ({type(e).__name__})")
+        if not (self._stale or changed):
+            if device is not None:
+                self._last_device = device
+            return
+        if not self._settle_releases():
+            # Re-enumerating under a stream that is still open is not safe.
+            _note("old stream still closing, keeping the previous device list for now")
+            return
+        try:
+            self._refresh_devices()
+        except Exception as e:  # noqa: BLE001 - the old device list beats no recording
+            _note(f"could not refresh the device list ({type(e).__name__}), will try again")
+            return
         self._stale = False
         if device is not None:
             self._last_device = device
+
+    def _open_stream(self, t0: float, take: int) -> None:
+        self._refresh_if_needed()
         token = object()
         # Built outside the lock: Pa_OpenStream can take a while on a waking device, and no
         # callback can run before start().
         stream = self._factory(self.sample_rate, self._callback_for(token))
         with self._lock:
-            keep = self._armed and self._stream is None
+            # Still this dictation's open: not stopped, closed, or given up on (a timed-out open
+            # whose press is over must not hand its stream to the next press).
+            keep = self._armed and self._take == take and self._stream is None
             if keep:
                 self._token, self._stream = token, stream
         if not keep:
@@ -333,15 +368,39 @@ class Recorder:
             # Drop it under the lock, then close it outside the lock (closing while holding it
             # is the deadlock close() also avoids).
             with self._lock:
-                if self._stream is stream:
+                ours = self._stream is stream
+                if ours:
                     self._stream = None
                     self._token = None
             try:
                 stream.close()
             except Exception:  # noqa: BLE001 - a stream that never started may refuse to close
                 pass
+            if not ours:
+                return  # stopped or closed meanwhile (shutdown): that path owns the outcome
             raise
         self.last_open_ms = round((self._clock() - t0) * 1000.0, 1)
+
+    def _open_with_timeout(self, t0: float, take: int) -> None:
+        """`_open_stream` on a helper thread, given up on after `open_timeout`."""
+        failure: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                self._open_stream(t0, take)
+            except BaseException as e:  # noqa: BLE001 - handed to the waiting press
+                failure.append(e)
+
+        thread = threading.Thread(target=run, name="recorder-open", daemon=True)
+        thread.start()
+        thread.join(self.open_timeout)
+        if thread.is_alive():
+            # Counted with the closes in flight: no device refresh may run under it.
+            self._abandoned.append(thread)
+            self._stale = True
+            raise MicOpenTimeout(f"the microphone did not open within {self.open_timeout}s")
+        if failure:
+            raise failure[0]
 
     def start(self) -> None:
         """Arm a recording, then open the microphone for it.
@@ -349,20 +408,25 @@ class Recorder:
         Arming comes first, so the first block the new stream delivers is already kept. Returns
         once the stream is running, which is usually tens of milliseconds and can be longer for a
         Bluetooth headset; it does not wait for the first block (see `wait_ready`). Raises what
-        PortAudio raises (no input device, for example), with the recording disarmed again."""
+        PortAudio raises (no input device, for example), or `MicOpenTimeout`, with the recording
+        disarmed again."""
         with self._lock:
             self._chunks, self._frames, self._limit_fired = [], 0, False
             self._warn_fired = False
             self.first_frame_seen.clear()
             self.last_open_ms = self.last_first_frame_ms = None
             self._take += 1
+            take = self._take
             self._started_at = t0 = self._clock()
             self._armed = True
             need_open = self._stream is None
         if not need_open:
             return
         try:
-            self._open_stream(t0)
+            if self.open_timeout is None:
+                self._open_stream(t0, take)
+            else:
+                self._open_with_timeout(t0, take)
         except BaseException:
             with self._lock:
                 self._armed = False

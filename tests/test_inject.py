@@ -131,11 +131,11 @@ def test_a_second_paste_before_the_restore_keeps_the_users_original():
     assert cb.text == "old stuff" and cb.restores == 1
 
 
-def test_without_restore_the_text_stays_on_the_clipboard_unmarked_and_nothing_is_scheduled():
+def test_without_restore_the_text_stays_on_the_clipboard_marked_and_nothing_is_scheduled():
     cb = FakeClipboard()
     inj, sched = injector(cb, restore=False)
     assert inj.inject("hi") == status.PASTED
-    assert cb.text == "hi" and cb.writes == [("hi", False)]
+    assert cb.text == "hi" and cb.writes == [("hi", True)]
     assert cb.snapshots == 0 and sched.pending == []
 
 
@@ -144,7 +144,7 @@ def test_with_no_text_field_the_dictation_is_kept_on_the_clipboard():
     inj, sched = injector(cb, focus=lambda: False)
     assert inj.inject("kept") == status.COPIED_NO_FIELD
     assert inj.paster.pasted == ["kept"]        # Cmd+V still goes out, in case the app takes it
-    assert cb.writes == [("kept", False)]       # unmarked: it is the user's clipboard now
+    assert cb.writes == [("kept", True)]        # marked: clipboard managers still skip it
     assert sched.pending == [] and cb.text == "kept"
 
 
@@ -203,7 +203,7 @@ def test_a_clipboard_too_big_to_keep_is_not_restored():
     cb.snapshot = lambda: None
     inj, sched = injector(cb)
     assert inj.inject("x") == status.PASTED
-    assert cb.writes == [("x", False)] and sched.pending == []
+    assert cb.writes == [("x", True)] and sched.pending == []
 
 
 def test_a_clipboard_without_a_change_count_always_restores():
@@ -226,7 +226,12 @@ def test_a_clipboard_without_a_change_count_always_restores():
     ("AXCell", False, True, True),
     ("AXList", False, False, False),          # a Finder list
     ("AXButton", False, False, False),
-    (None, False, False, False),
+    ("AXList", True, False, True),            # a list that reports a text selection: text
+    (None, False, False, None),               # nothing known
+    ("AXWindow", False, False, None),         # an app with no tree reports its window: unknown
+    ("AXGroup", False, False, None),
+    ("AXScrollArea", False, False, None),
+    ("AXUnknown", False, False, None),
 ])
 def test_judge_focus(role, selection, settable, expected):
     assert judge_focus(role, selection, settable) is expected
@@ -415,3 +420,221 @@ def test_the_default_paster_resolves_through_carbon():
     from sayso.keylayout import resolve_paste_keycode
 
     assert PynputPaster()._resolve_keycode is resolve_paste_keycode
+
+
+# ---- round 1 review -------------------------------------------------------------------------------
+
+def fake_ax(monkeypatch, *, trusted=True, focused=(0, "el"), role=(0, "AXTextArea"),
+            selection=(0, "range"), settable=(0, True)):
+    """A fake ApplicationServices. Each answer is (error, value); 0 is success."""
+    import sys
+    import types
+
+    ax = types.ModuleType("ApplicationServices")
+    ax.kAXErrorSuccess, ax.kAXErrorNoValue, ax.kAXErrorAttributeUnsupported = 0, -25212, -25205
+    ax.kAXErrorCannotComplete = -25204
+    reads = []
+    answers = {"AXFocusedUIElement": focused, "AXRole": role, "AXSelectedTextRange": selection}
+
+    def copy(element, attribute, _):
+        reads.append(attribute)
+        return answers[attribute]
+
+    def is_settable(element, attribute, _):
+        reads.append("settable:" + attribute)
+        return settable
+
+    ax.AXIsProcessTrusted = lambda: trusted
+    ax.AXUIElementCreateSystemWide = lambda: "system"
+    ax.AXUIElementSetMessagingTimeout = lambda element, seconds: None
+    ax.AXUIElementCopyAttributeValue = copy
+    ax.AXUIElementIsAttributeSettable = is_settable
+    monkeypatch.setitem(sys.modules, "ApplicationServices", ax)
+    return reads
+
+
+TIMEOUT = (-25204, None)      # kAXErrorCannotComplete: no answer within the messaging timeout
+NO_VALUE = (-25212, None)
+UNSUPPORTED = (-25205, None)
+
+
+def test_a_text_area_is_a_field(monkeypatch):
+    fake_ax(monkeypatch)
+    assert focused_text_field() is True
+
+
+def test_a_finder_style_list_with_nothing_editable_is_no_field(monkeypatch):
+    fake_ax(monkeypatch, role=(0, "AXList"), selection=UNSUPPORTED, settable=(0, False))
+    assert focused_text_field() is False
+
+
+def test_an_electron_style_window_with_no_tree_is_unknown(monkeypatch):
+    """Review C1: an app that builds no Accessibility tree reports its window (or a bare group)
+    as focused, with no selection and no settable value. That is not evidence of no field."""
+    fake_ax(monkeypatch, role=(0, "AXWindow"), selection=NO_VALUE, settable=(0, False))
+    assert focused_text_field() is None
+    fake_ax(monkeypatch, role=(0, "AXGroup"), selection=UNSUPPORTED, settable=UNSUPPORTED)
+    assert focused_text_field() is None
+
+
+def test_no_focused_element_reported_is_unknown(monkeypatch):
+    fake_ax(monkeypatch, focused=NO_VALUE)
+    assert focused_text_field() is None
+
+
+@pytest.mark.parametrize("where", ["focused", "role", "selection", "settable"])
+def test_a_read_that_times_out_is_unknown_and_stops_there(monkeypatch, where):
+    """Review C1: every read timing out used to add up to "no field"."""
+    answers = dict(role=(0, "AXList"), selection=UNSUPPORTED, settable=(0, False))
+    answers[where] = TIMEOUT
+    reads = fake_ax(monkeypatch, **answers)
+    assert focused_text_field() is None
+    order = ["AXFocusedUIElement", "AXRole", "AXSelectedTextRange", "settable:AXValue"]
+    stop = ["focused", "role", "selection", "settable"].index(where)
+    assert reads == order[:stop + 1]                 # at most one timeout is ever paid
+
+
+def test_an_untrusted_process_is_unknown(monkeypatch):
+    reads = fake_ax(monkeypatch, trusted=False)
+    assert focused_text_field() is None and reads == []
+
+
+def test_a_password_managers_copy_is_never_put_back():
+    """Review C2: putting a concealed copy back would look like a fresh copy and defeat the
+    manager's own clearing. The dictation replaces it, and nothing is restored."""
+    cb = FakeClipboard(({"public.utf8-plain-text": b"hunter2",
+                         "org.nspasteboard.ConcealedType": b""},))
+    cb.snapshot = lambda: None if any("org.nspasteboard.ConcealedType" in i for i in cb.items) \
+        else Snapshot(tuple(cb.items))
+    inj, sched = injector(cb)
+    assert inj.inject("dictated") == status.PASTED
+    assert sched.pending == [] and cb.text == "dictated"
+
+
+@pytest.mark.parametrize("marker", ["org.nspasteboard.ConcealedType",
+                                    "org.nspasteboard.TransientType"])
+def test_mac_pasteboard_never_reads_a_sensitive_copy(fake_appkit, marker):
+    board = FakeBoard(({"public.utf8-plain-text": b"hunter2", marker: b""},))
+    reads = []
+    board.items[0].dataForType_ = lambda kind: reads.append(kind)
+    assert MacPasteboard(board).snapshot() is None
+    assert reads == []                               # the secret was never copied into memory
+
+
+def test_a_snapshot_that_fails_never_fails_the_paste():
+    """Validator L2."""
+    cb = FakeClipboard()
+
+    def boom():
+        raise RuntimeError("the owning app did not answer")
+
+    cb.snapshot = boom
+    inj, sched = injector(cb)
+    assert inj.inject("x") == status.PASTED
+    assert inj.paster.pasted == ["x"] and sched.pending == []
+
+
+def test_a_second_paste_after_a_copy_keeps_the_new_copy():
+    """Review S5: the second paste used to reuse the first snapshot and lose the copy."""
+    cb = FakeClipboard()
+    inj, sched = injector(cb)
+    inj.inject("first")
+    cb.user_copies("copied in between")
+    inj.inject("second")
+    sched.run()
+    assert cb.text == "copied in between"
+
+
+def test_a_write_that_fails_puts_the_users_clipboard_back_first():
+    """Review N10."""
+    cb = FakeClipboard()
+    real_write = cb.write_text
+
+    def half_write(text, transient):
+        cb.items = []                                # cleared, then the write fails
+        raise RuntimeError("pasteboard")
+
+    cb.write_text = half_write
+    inj, _ = injector(cb)
+    with pytest.raises(RuntimeError):
+        inj.inject("x")
+    assert cb.text == "old stuff"
+    cb.write_text = real_write
+
+
+def test_with_a_remote_desktop_in_front_the_dictation_stays():
+    """Review S10: a remote client syncs the clipboard on its own schedule, so a restore could
+    reach the remote machine before the dictation does."""
+    cb = FakeClipboard()
+    sched = FakeScheduler()
+    inj = Injector(cb, FakePaster(cb), restore_clipboard=True, paste_delay_ms=750,
+                   schedule=sched, front_app=lambda: "com.microsoft.rdc.macos")
+    assert inj.inject("x") == status.PASTED
+    assert sched.pending == [] and cb.snapshots == 0 and cb.writes == [("x", True)]
+
+
+@pytest.mark.parametrize("bundle", ["com.apple.Notes", None])
+def test_any_other_front_app_restores(bundle):
+    cb = FakeClipboard()
+    sched = FakeScheduler()
+    inj = Injector(cb, FakePaster(cb), restore_clipboard=True, paste_delay_ms=750,
+                   schedule=sched, front_app=lambda: bundle)
+    inj.inject("x")
+    assert len(sched.pending) == 1
+
+
+def test_the_snapshot_time_is_kept_for_history():
+    cb = FakeClipboard()
+    ticks = iter([1.000, 1.004])
+    inj = Injector(cb, FakePaster(cb), restore_clipboard=True, paste_delay_ms=750,
+                   schedule=FakeScheduler(), clock=lambda: next(ticks))
+    inj.inject("x")
+    assert inj.last_snapshot_ms == pytest.approx(4.0)
+    inj.restore_clipboard = False
+    inj.inject("y")
+    assert inj.last_snapshot_ms is None
+
+
+class SizedData(bytes):
+    """NSData-like: reports its size before anything copies it."""
+    copies = 0
+
+    def length(self):
+        return len(self)
+
+    def __bytes__(self):
+        SizedData.copies += 1
+        return memoryview(self).tobytes()
+
+
+def test_the_size_cap_is_checked_before_any_data_is_copied(fake_appkit, monkeypatch):
+    """Review S6."""
+    from sayso import inject as inject_mod
+
+    monkeypatch.setattr(inject_mod, "SNAPSHOT_MAX_BYTES", 4)
+    board = FakeBoard(({"public.png": b"12345"},))
+    board.items[0].dataForType_ = lambda kind: SizedData(b"12345")
+    SizedData.copies = 0
+    assert MacPasteboard(board).snapshot() is None
+    assert SizedData.copies == 0
+
+
+def test_writes_stay_on_this_mac(fake_appkit):
+    """Review S8: prepareForNewContentsWithOptions_(current host only) keeps the dictation and
+    the restore off Universal Clipboard."""
+    board = FakeBoard(RICH)
+    calls = []
+    board.prepareForNewContentsWithOptions_ = lambda option: (calls.append(option),
+                                                              board.clearContents())
+    pb = MacPasteboard(board)
+    snap = pb.snapshot()
+    pb.write_text("x", transient=True)
+    pb.restore(snap)
+    assert calls == [1, 1]
+
+
+def test_the_text_only_fallback_never_restores():
+    """Review N9 / validator N2: with no change count it could overwrite a copy the user made."""
+    from sayso.inject import MacClipboard
+
+    assert MacClipboard().snapshot() is None

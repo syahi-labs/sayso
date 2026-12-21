@@ -72,7 +72,8 @@ class AudioCfg:
     # The microphone opens on the press. A press that has heard nothing for this long is a dead
     # mic: the start cue is skipped and the error says why. Long enough for a Bluetooth headset,
     # which can take a second or two to switch to its microphone profile; audio that arrives
-    # within this time is kept, so a slow start costs no words, only a later start cue.
+    # within this time is kept, so a slow start costs no words, only a later start cue. Also the
+    # longest the press waits for the device to open at all. 0.5 to 10; Esc ends the wait early.
     stall_seconds: float = 3.0
     # Keep capturing for this long after a push-to-talk release (hotkey.mode auto holding the
     # chord, or mode hold), because a release lands a little before the last word is finished.
@@ -291,8 +292,9 @@ class SafetyCfg:
     # Sayso itself needs an estimated 1.3 to 1.6 GB with Basic (the 574 MB speech model, its
     # buffers and the runtime), of which a few hundred MB is already in use when this is checked.
     # 1.0 GB still covers loading the model without heavy swapping; the old 3.0 refused to start
-    # on many 8 GB Macs with a browser open. Smart adds about 0.6 GB and falls back to Basic if it
-    # cannot load.
+    # on many 8 GB Macs with a browser open. Smart adds about 0.6 GB, and nothing stops it loading
+    # under memory pressure (macOS swaps rather than failing the load); the check after warm-up
+    # is what warns when the models left too little free.
     min_free_ram_gb: float = 1.0
 
 

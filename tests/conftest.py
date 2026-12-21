@@ -66,14 +66,16 @@ def no_real_audio_devices(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_real_mic_grant_or_focus_probe(monkeypatch):
-    """The microphone grant is read through AVFoundation and the focused field through
-    Accessibility. Neither may touch the Mac the suite runs on; both answer "unknown" here and
-    the tests about them pass their own."""
+    """The microphone grant is read through AVFoundation, the focused field through
+    Accessibility and the front app through the window server. None may touch the Mac the suite
+    runs on; all answer "unknown" here and the tests about them pass their own."""
     from sayso import inject, recorder
     monkeypatch.setattr(recorder, "mic_authorization", lambda: None)
     monkeypatch.setattr(inject, "focused_text_field", lambda: None)
+    monkeypatch.setattr(inject, "front_app_bundle_id", lambda: None)
     monkeypatch.setattr(cli, "mic_authorization", lambda: None)
     monkeypatch.setattr(cli, "focused_text_field", lambda: None)
+    monkeypatch.setattr(cli, "front_app_bundle_id", lambda: None)
 
 
 @pytest.fixture(autouse=True)

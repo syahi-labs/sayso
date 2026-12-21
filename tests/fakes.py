@@ -168,13 +168,7 @@ def build(audio_seconds=2.0, cfg=None, **kw):
 class StalledRecorder(FakeRecorder):
     """A mic that opened and never delivered a frame, handing back an empty array."""
 
-    def __init__(self, elapsed_seconds=0.0, seconds_recorded=None):
+    def __init__(self, elapsed_seconds=0.0, seconds_recorded=0):
         super().__init__(np.zeros((0,), dtype=np.float32))
-        self.stalled = False
         self.elapsed_seconds = elapsed_seconds
-        if seconds_recorded is not None:
-            self.seconds_recorded = seconds_recorded
-
-    def trip_watchdog(self):
-        """What Recorder's stall watchdog sets just before it fires on_limit."""
-        self.stalled = True
+        self.seconds_recorded = seconds_recorded

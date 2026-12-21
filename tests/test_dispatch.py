@@ -15,7 +15,7 @@ class SessionSpy:
     def cancel(self):
         self.calls.append("cancel")
 
-    def start_recording(self):
+    def start_recording(self, abort_if=None):
         self.calls.append("start")
 
     def stop_recording(self, post_release_ms=None, should_abort=None):

@@ -32,7 +32,7 @@ class SessionSpy:
     def cancel(self):
         self.calls.append("cancel")
 
-    def start_recording(self):
+    def start_recording(self, abort_if=None):
         self.calls.append("start")
 
     def stop_recording(self):
@@ -268,9 +268,11 @@ class AutoSessionSpy:
         self.aborters = []
         self.on_idle = None
         self.quiet = []
+        self.abort_ifs = []
 
-    def start_recording(self, quiet_if=None, defer_cue=False):
+    def start_recording(self, quiet_if=None, defer_cue=False, abort_if=None):
         self.calls.append("start")
+        self.abort_ifs.append(abort_if)
         self.quiet.append(quiet_if)
         self.state = "RECORDING"
 
@@ -699,7 +701,7 @@ class BufferSpy:
         self.calls = []
         self.aborters = []
 
-    def start_recording(self):
+    def start_recording(self, abort_if=None):
         self.calls.append("start")
 
     def stop_recording(self, post_release_ms=None, should_abort=None):
@@ -774,7 +776,7 @@ class HoldSessionDouble:
     def cancel(self):
         self.calls.append("cancel")
 
-    def start_recording(self):
+    def start_recording(self, abort_if=None):
         self.calls.append("start")
         self.state = "RECORDING"
 
@@ -1555,3 +1557,27 @@ def test_a_cue_queued_ahead_of_the_combo_discard_stays_silent():
     run_jobs()
     assert "start" not in parts["sounds"].events
     assert session.state == "IDLE"
+
+
+def test_the_auto_binding_hands_the_start_an_esc_check_taken_at_the_press():
+    """Review S4: Esc can end the wait for the first block on any chord."""
+    b, s, clock, _ = auto_setup()
+    chord_down(b, clock, 0)
+    abort = s.abort_ifs[0]
+    assert abort is not None and abort() is False
+    b.on_press(Key.esc)
+    assert abort() is True
+
+
+def test_the_hold_tracker_hands_the_start_an_esc_check():
+    from sayso.hotkey import CancelWatch
+
+    spy = BufferSpy()
+    seen = []
+    spy.start_recording = lambda abort_if=None: seen.append(abort_if)
+    cancels = CancelWatch()
+    tracker = hotkey.hold_tracker("<ctrl>+<space>", spy, post_release_ms=150, cancels=cancels)
+    tracker.on_start()
+    assert seen[0]() is False
+    cancels.request()
+    assert seen[0]() is True

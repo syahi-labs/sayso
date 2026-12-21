@@ -17,7 +17,7 @@ from .config import Config
 from .names import NameCorrector
 from .pipeline import finalize
 from . import status
-from .recorder import MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT
+from .recorder import MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT, MicOpenTimeout
 from .stt.remote import FALLBACK_NAME
 from .styles import StyleResolver
 from .textnorm import normalize
@@ -30,9 +30,13 @@ PASTED, PASTE_BLANK, PASTE_CLOSING, PASTE_BUSY, PASTE_NOT_PASTED = (
 
 __all__ = ["IDLE", "MIC_NO_SOUND_HINT", "MIC_STALL_HINT", "PROCESSING", "RECORDING", "Session"]
 
-# How long a stream has to have been open before delivering nothing counts as broken rather
-# than as a press too quick to catch anything.
+# How long a recording has to have been running, counted from the key press (so the time the
+# stream took to open is part of it), before having delivered nothing counts as a broken
+# microphone rather than as a press too quick to catch anything.
 MIN_MIC_OPEN_SECONDS = 0.5
+
+# The wait for a press's first block is sliced this finely when Esc can cut it short.
+FRAME_WAIT_SLICE_S = 0.025
 
 # The post-release buffer is waited out in slices this long, so an Esc during the buffer is
 # acted on within 25 ms instead of at the end of it.
@@ -108,12 +112,16 @@ class Session:
         self._guarded(self._toggle)
 
     def start_recording(self, quiet_if: Callable[[], bool] | None = None,
-                        defer_cue: bool = False) -> None:
+                        defer_cue: bool = False,
+                        abort_if: Callable[[], bool] | None = None) -> None:
         """Arm a recording. `quiet_if`, when it answers True once audio is flowing, skips the
         start cue: the hotkey layer passes one so a press that turned into a keyboard shortcut
         (Fn+arrow) does not announce a recording it is about to discard. `defer_cue` skips it
-        here altogether; the caller plays it later with `start_cue`."""
-        self._guarded(lambda: self._start_recording(quiet_if, defer_cue))
+        here altogether; the caller plays it later with `start_cue`. `abort_if` is polled while
+        the press waits for its first block (up to `audio.stall_seconds`), and ends that wait
+        as soon as it answers True: the hotkey layer passes one that sees Esc, whose queued
+        cancel would otherwise sit behind the wait."""
+        self._guarded(lambda: self._start_recording(quiet_if, defer_cue, abort_if))
 
     def start_cue(self, quiet_if: Callable[[], bool] | None = None) -> None:
         """The start cue a `defer_cue` start left out, if that recording is still running and
@@ -162,16 +170,18 @@ class Session:
         effect even if that call raises or blocks."""
         with self._inject_lock:
             self._closing = True
-        try:
-            self.recorder.close()
-        except Exception:  # noqa: BLE001 - shutdown must not raise; the force-exit is the guarantee
-            pass
+        # The clipboard first: it is quick and cannot block on audio, while closing a wedged
+        # device can, and the force-exit may then end the process before anything after it.
         flush = getattr(self.injector, "flush", None)   # a clipboard restore still waiting
         if flush is not None:
             try:
                 flush()
             except Exception:  # noqa: BLE001
                 pass
+        try:
+            self.recorder.close()
+        except Exception:  # noqa: BLE001 - shutdown must not raise; the force-exit is the guarantee
+            pass
 
     def paste_text(self, text: str) -> str:
         """Paste `text` again (the menu's Paste Last Transcript), by the same rules as a
@@ -358,6 +368,11 @@ class Session:
                     t = self.clock()
                     outcome = self.injector.inject(final)
                     rec["latency_ms"]["inject"] = int((self.clock() - t) * 1000)
+                    # The clipboard snapshot is part of that time; kept on its own so a slow
+                    # app that owns the clipboard shows up.
+                    snap_ms = getattr(self.injector, "last_snapshot_ms", None)
+                    if isinstance(snap_ms, (int, float)):
+                        rec["latency_ms"]["clipboard_snapshot"] = snap_ms
                     rec["injected"] = True
                     if outcome == status.COPIED_NO_FIELD:
                         # Cmd+V went out, but no text field had focus: the text is on the
@@ -379,8 +394,16 @@ class Session:
                 # A worker thread owns PROCESSING and clears it itself; stealing the state here
                 # would let a new recording overlap an in-flight inject.
                 recovered = self.state != PROCESSING
+                was_recording = self.state == RECORDING
                 if recovered:
                     self.state = IDLE
+            if was_recording:
+                # The microphone is open only while a dictation records: a failure that ends
+                # the recording lets it go too, whatever raised.
+                try:
+                    self.recorder.stop()
+                except Exception:  # noqa: BLE001 - the recovery path may not raise either
+                    pass
             if recovered:
                 # Same rule as every other way back to IDLE: say so, or the hotkey layer would go
                 # on believing in a recording that is over and need an extra press.
@@ -429,7 +452,8 @@ class Session:
         self._record({"status": "busy", "code": status.BUSY})
 
     def _start_recording(self, quiet_if: Callable[[], bool] | None = None,
-                         defer_cue: bool = False) -> None:
+                         defer_cue: bool = False,
+                         abort_if: Callable[[], bool] | None = None) -> None:
         with self._lock:
             state = self.state
             if state == IDLE:
@@ -445,10 +469,18 @@ class Session:
         # speech that is not recorded.
         try:
             self.recorder.start()
+        except MicOpenTimeout:
+            # The device never finished opening. Reported like a press that heard nothing; the
+            # recorder has already disarmed and marked itself stale.
+            self._report_dead_press(getattr(self.recorder, "open_timeout", None)
+                                    or self.cfg.audio.stall_seconds)
+            return
         except BaseException:
             with self._lock:
                 self.state = IDLE   # no mode is kept; _guarded reports the failure
             raise
+        # Anything that raises from here on reaches _guarded with the state still RECORDING,
+        # and _guarded lets the microphone go before it reports the failure.
         # The front app is read after the open, while it is still the app the user is
         # dictating into (the paste happens later).
         mode = self.styles.mode_now()
@@ -458,8 +490,8 @@ class Session:
         # The stream is already open and running, but arming is not the same as capturing: the
         # cue has to wait for a block to actually land, or it says "go" while the buffer is
         # still empty and the first words of the sentence are lost. Off the listener thread by
-        # construction (the dispatcher owns this call), so a second of waiting is affordable.
-        if not self._wait_for_frames():
+        # construction (the dispatcher owns this call).
+        if not self._wait_for_frames(abort_if):
             return
         with self._lock:
             if self.state != RECORDING:
@@ -479,28 +511,35 @@ class Session:
         self._play_start_cue()
 
     def _play_start_cue(self) -> None:
-        try:
-            self.sounds.start()
-        except Exception:
-            # _guarded is about to reset the state to IDLE. A recording left armed would keep
-            # filling with audio nobody will read, so disarm it first and hand the original
-            # failure on with a clean recorder.
-            try:
-                self.recorder.stop()
-            except Exception:  # noqa: BLE001 - the recovery path may not raise either
-                pass
-            raise
+        # A cue that raises reaches _guarded with the state RECORDING, which stops the recorder
+        # (and so lets the microphone go) before it resets the state to IDLE.
+        self.sounds.start()
 
-    def _wait_for_frames(self) -> bool:
+    def _wait_for_frames(self, abort_if: Callable[[], bool] | None = None) -> bool:
         """True once the armed recording is really capturing; otherwise report and go IDLE.
 
-        Same diagnosis as the old stall path: nothing is coming out of the microphone, which is
-        the Microphone grant nine times out of ten. It just arrives on the press now, instead of
-        after the user has finished a sentence into a dead stream."""
+        Nothing coming out of the microphone is reported on the press, instead of after the user
+        has finished a sentence into a dead stream. With `abort_if` the wait is sliced and ends
+        early, returning False with the recording still armed, once it answers True: the Esc
+        that made it True has a cancel queued behind this call, and that cancel owns the
+        outcome."""
         wait_ready = getattr(self.recorder, "wait_ready", None)
         grace = self.cfg.audio.stall_seconds
-        if wait_ready is None or wait_ready(grace):
+        if wait_ready is None:
             return True
+        if abort_if is None:
+            if wait_ready(grace):
+                return True
+        else:
+            deadline = time.monotonic() + grace
+            while True:
+                left = deadline - time.monotonic()
+                if wait_ready(max(0.0, min(FRAME_WAIT_SLICE_S, left))):
+                    return True
+                if abort_if():
+                    return False
+                if left <= 0:
+                    break
         with self._lock:
             if self.state != RECORDING:
                 return False  # already stopped or cancelled; that path owns the record
@@ -509,14 +548,23 @@ class Session:
             self.recorder.stop()
         except Exception:  # noqa: BLE001 - the diagnosis matters more than the disarm
             pass
+        self._report_dead_press(grace, claimed=True)
+        return False
+
+    def _report_dead_press(self, seconds: float, claimed: bool = False) -> None:
+        """A press that never got audio: back to IDLE (unless the caller already moved there),
+        a stale mark for the recorder, the error cue, the record, and the idle notice."""
+        if not claimed:
+            with self._lock:
+                if self.state == RECORDING:
+                    self.state = IDLE
         self._mark_mic_stale()
         try:
             self.sounds.error()
         except Exception:  # noqa: BLE001 - a dead cue must not cost the diagnosis
             pass
-        self._record(self._mic_failure(grace))
+        self._record(self._mic_failure(seconds))
         self._went_idle()  # a press died here: whoever waits on IDLE must hear about it
-        return False
 
     def _mic_failure(self, seconds: float) -> dict:
         """The record for a press that heard nothing. Only a microphone macOS says is allowed
@@ -533,8 +581,9 @@ class Session:
                 "error": MIC_STALL_HINT.format(seconds=seconds)}
 
     def _mark_mic_stale(self) -> None:
-        """A press that heard nothing: have the recorder reopen its stream on the current
-        default input device next time, instead of failing the same way until a restart."""
+        """A press that heard nothing: have the recorder re-read the device list before its next
+        open, so it opens the current default input instead of failing the same way until a
+        restart."""
         mark = getattr(self.recorder, "mark_stale", None)
         if mark is None:
             return
@@ -546,15 +595,12 @@ class Session:
     def _silent_for(self) -> float | None:
         """Seconds the mic was open with nothing coming out of it, or None if it looked fine.
 
-        Two ways to know, and a short press needs the second one. Either the recorder is marked
-        stalled (its open-time check found a device delivering nothing), or the recording had
-        been armed long enough that a working mic would have produced something. Without that
-        second test a quick push-to-talk with no Microphone grant reports `[empty] nothing heard
-        (0.0s of audio)`, which sends the user to look at their diction instead of at System
-        Settings. The press-time `wait_for_frames` check catches most of this first; this stays
-        as the backstop for a mic that dies between the first block and the release."""
-        if getattr(self.recorder, "stalled", False):
-            return self.cfg.audio.stall_seconds
+        Nothing recorded although the recording had been running long enough that a working mic
+        would have produced something. Without this a quick push-to-talk with no Microphone
+        grant reports `[empty] nothing heard (0.0s of audio)`, which sends the user to look at
+        their diction instead of at System Settings. The press-time `_wait_for_frames` check
+        catches most of this first; this stays as the backstop for a stop that lands before that
+        check has decided."""
         open_for = getattr(self.recorder, "elapsed_seconds", 0.0)
         if getattr(self.recorder, "seconds_recorded", None) == 0 and open_for >= MIN_MIC_OPEN_SECONDS:
             return round(open_for, 1)

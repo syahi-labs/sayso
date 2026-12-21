@@ -4,8 +4,9 @@ load, microphone open, the hotkey listener) happens on its own thread, never the
 
 `start()` runs: check memory, load the settings, build the session, load the models (speech,
 voice detection, and the clean-up model with a dry run), prepare the audio library, then block in
-the hotkey loop until it ends. The microphone itself is opened only while a dictation records. Any failure becomes a friendly error on
-the state, and `start()` can be called again (the menu's Try again)."""
+the hotkey loop until it ends. The microphone itself is opened only while a dictation records.
+Any failure becomes a friendly error on the state, and `start()` can be called again (the menu's
+Try again)."""
 from __future__ import annotations
 
 import os

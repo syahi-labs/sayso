@@ -1237,6 +1237,9 @@ def test_the_ready_line_still_reports_history_off():
     ("hotkey.combo_window_ms=-1", "hotkey.combo_window_ms is -1, expected 0 to 500"),
     ("hotkey.combo_window_ms=501", "hotkey.combo_window_ms is 501, expected 0 to 500"),
     ("audio.post_release_ms=1501", "audio.post_release_ms is 1501, expected 0 to 1500"),
+    ("audio.stall_seconds=0", "audio.stall_seconds is 0.0, expected 0.5 to 10.0"),
+    ("audio.stall_seconds=11", "audio.stall_seconds is 11.0, expected 0.5 to 10.0"),
+    ("inject.paste_delay_ms=50", "inject.paste_delay_ms is 50, expected 100 to 5000"),
 ])
 def test_run_rejects_an_out_of_range_gesture_timing_before_building_anything(
         monkeypatch, tmp_path, capsys, override, expected):
@@ -1258,7 +1261,9 @@ def test_run_rejects_an_out_of_range_gesture_timing_before_building_anything(
     ("hotkey.release_grace_ms=0",), ("audio.post_release_ms=1500",),
     ("hotkey.double_tap_ms=0",), ("hotkey.double_tap_ms=1000",),
     ("hotkey.combo_window_ms=0",),
-    ("hotkey.combo_window_ms=500", "hotkey.hold_threshold_ms=2000")])
+    ("hotkey.combo_window_ms=500", "hotkey.hold_threshold_ms=2000"),
+    ("audio.stall_seconds=0.5",), ("audio.stall_seconds=10",),
+    ("inject.paste_delay_ms=100",), ("inject.paste_delay_ms=5000",)])
 def test_the_bounds_themselves_are_allowed(monkeypatch, tmp_path, capsys, override):
     monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
     monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())

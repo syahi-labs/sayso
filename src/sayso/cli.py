@@ -19,7 +19,14 @@ from .factories import make_local_transcriber, make_refiner, make_transcriber  #
 from .history import History, WipeLockError, start_prune_loop, retention_warning
 from .hotkey import (HOTKEY_MODES, HotkeyPermissionError, chord_problem, describe_chord,
                      run_hotkey_loop)
-from .inject import Injector, MacClipboard, PynputPaster, focused_text_field, make_clipboard
+from .inject import (
+    Injector,
+    MacClipboard,
+    PynputPaster,
+    focused_text_field,
+    front_app_bundle_id,
+    make_clipboard,
+)
 from .names import NameCorrector, load_name_corrector
 from .recorder import Recorder, mic_authorization
 from .refine.base import MODES as REFINE_MODES
@@ -191,6 +198,13 @@ RANGED_HOTKEY_FIELDS = (
     ("hotkey.double_tap_ms", 0, 1000),
     ("hotkey.combo_window_ms", 0, 500),
     ("audio.post_release_ms", 0, 1500),
+    # How long a press waits for the microphone to open and deliver. Zero used to mean "skip
+    # the check"; now every press would fail at once, and past 10 s a dead press holds every
+    # key behind it for longer than anyone waits.
+    ("audio.stall_seconds", 0.5, 10.0),
+    # The clipboard restore delay. Under 100 ms the app may read the old clipboard; past 5 s a
+    # copy the user makes is likely to land before the restore and cancel it.
+    ("inject.paste_delay_ms", 100, 5000),
 )
 
 
@@ -333,12 +347,15 @@ def make_history(cfg: Config) -> History:
 
 
 def build_session(cfg: Config, injector=None, sounds=None, on_record=None) -> Session:
+    # A press waits at most `stall_seconds` for the device to open, so a hung open costs one
+    # press (reported as a microphone problem), not every press after it.
     recorder = Recorder(cfg.audio.sample_rate, cfg.audio.max_seconds,
-                         warn_seconds=cfg.audio.cap_warning_s)
+                        warn_seconds=cfg.audio.cap_warning_s, open_timeout=cfg.audio.stall_seconds)
     injector = injector or Injector(make_clipboard(), PynputPaster(), cfg.inject.restore_clipboard,
                                     cfg.inject.paste_delay_ms,
                                     focus=focused_text_field if cfg.inject.detect_text_field
-                                    else None)
+                                    else None,
+                                    front_app=front_app_bundle_id)
     history = make_history(cfg)
     transcriber = make_transcriber(cfg)
     if hasattr(transcriber, "on_wait"):   # a remote transcriber: say so while it waits
@@ -613,7 +630,7 @@ def cmd_record_fixture(args) -> int:
             _time.sleep(0.1)
         audio = rec.stop()
     finally:
-        rec.close()  # the stream outlives stop() now; nothing else in this command will close it
+        rec.close()  # covers a start() or a wait that raised; after stop() it is a no-op
     wav_path = out_dir / f"{args.name}.wav"
     with wave.open(str(wav_path), "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)

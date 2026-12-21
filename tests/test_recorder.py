@@ -645,6 +645,171 @@ def test_no_refresh_while_an_old_stream_is_still_closing(monkeypatch, capsys):
     gate.set()
 
 
+def wedged_first_close(streams, gate):
+    """A factory whose first stream's stop() blocks until `gate` is set; the rest are healthy."""
+    class SlowStop(FakeStream):
+        def stop(self):
+            gate.wait(10)
+            super().stop()
+
+    def factory(sample_rate, callback):
+        s = (SlowStop if not streams else FakeStream)(callback, autofeed=0)
+        streams.append(s)
+        return s
+    return factory
+
+
+def test_a_wedged_close_costs_later_presses_nothing_when_no_refresh_is_needed():
+    """Review M1/S2: one stuck close used to cost every later press 0.5 s of its first word."""
+    gate, streams, dev = threading.Event(), [], Device(41)
+    r = Recorder(16000, 10, stream_factory=wedged_first_close(streams, gate),
+                 device_probe=lambda: dev.id, refresh_devices=lambda: None)
+    r.prepare()
+    r.start()
+    r.stop()                            # its close hangs in the background for good
+    for _ in range(3):
+        t0 = time.monotonic()
+        r.start()
+        assert time.monotonic() - t0 < 0.1
+        r.stop()
+    gate.set()
+
+
+def test_a_wedged_close_is_waited_on_once_and_never_again(monkeypatch):
+    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.2)
+    gate, streams, refreshes, dev = threading.Event(), [], [], Device(41)
+    r = Recorder(16000, 10, stream_factory=wedged_first_close(streams, gate),
+                 device_probe=lambda: dev.id, refresh_devices=lambda: refreshes.append(1))
+    r.prepare()
+    r.start()
+    r.stop()
+    r.mark_stale()                      # a refresh is needed, so this press may wait once
+    t0 = time.monotonic()
+    r.start()
+    assert 0.15 < time.monotonic() - t0 < 1.0
+    r.stop()
+    t0 = time.monotonic()
+    r.start()                           # still stale, still stuck: no second wait
+    assert time.monotonic() - t0 < 0.1
+    assert refreshes == []
+    r.stop()
+    gate.set()
+    assert wait_until(lambda: streams[0].closed)
+    r.start()                           # the stuck close finished: the refresh runs now
+    assert refreshes == [1]
+    r.stop()
+
+
+def test_a_device_change_put_off_by_a_slow_close_is_picked_up_later(monkeypatch):
+    """Review L3: the change used to be used up by the press that could not refresh."""
+    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.02)
+    gate, streams, refreshes, dev = threading.Event(), [], [], Device(41)
+    r = Recorder(16000, 10, stream_factory=wedged_first_close(streams, gate),
+                 device_probe=lambda: dev.id, refresh_devices=lambda: refreshes.append(1))
+    r.prepare()
+    r.start()
+    r.stop()
+    dev.id = 77
+    r.start()
+    assert refreshes == []
+    r.stop()
+    gate.set()
+    assert wait_until(lambda: streams[0].closed)
+    r.start()
+    assert refreshes == [1]
+    r.stop()
+    r.start()
+    assert refreshes == [1]             # and only once
+
+
+def test_a_failed_refresh_is_tried_again_on_the_next_press():
+    streams, dev, calls = [], Device(41), []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("PortAudio")
+
+    r = Recorder(16000, 10, stream_factory=make_factory(streams), device_probe=lambda: dev.id,
+                 refresh_devices=flaky)
+    r.prepare()
+    dev.id = 77
+    r.start()
+    r.stop()
+    r.start()
+    assert len(calls) == 2
+    r.stop()
+    r.start()
+    assert len(calls) == 2
+
+
+# ---- a hung open ----------------------------------------------------------------------------------
+
+def test_a_hung_open_gives_up_after_the_timeout_and_frees_later_presses():
+    """Review S3: a Pa_OpenStream that never returns used to hold the dispatcher, and every
+    later press and Esc behind it, for good."""
+    from sayso.recorder import MicOpenTimeout
+
+    gate, streams, refreshes = threading.Event(), [], []
+
+    def factory(sample_rate, callback):
+        if not streams:
+            streams.append("hung")
+            gate.wait(10)
+        s = FakeStream(callback, autofeed=0)
+        streams.append(s)
+        return s
+
+    r = Recorder(16000, 10, stream_factory=factory, open_timeout=0.1, device_probe=lambda: 41,
+                 refresh_devices=lambda: refreshes.append(1))
+    t0 = time.monotonic()
+    with pytest.raises(MicOpenTimeout):
+        r.start()
+    assert time.monotonic() - t0 < 1.0
+    assert not r.is_recording and not r.is_open
+    r.start()                           # the next press opens normally
+    assert r.is_open and refreshes == []   # no refresh under the open still in flight
+    second = streams[-1]
+    gate.set()                          # the stuck open finally hands back a stream
+    assert wait_until(lambda: len(streams) == 3)
+    late = streams[-1]
+    assert released(late) and not late.started   # closed at once, never this dictation's
+    assert r._stream is second
+    second.feed(160)
+    assert r.stop().shape == (160,)
+
+
+def test_an_open_with_a_timeout_reports_its_own_failure():
+    def factory(sample_rate, callback):
+        raise OSError("no input device")
+
+    r = Recorder(16000, 10, stream_factory=factory, open_timeout=1.0)
+    with pytest.raises(OSError, match="no input device"):
+        r.start()
+    assert not r.is_recording
+
+
+def test_a_start_refused_because_the_stream_was_closed_meanwhile_is_not_an_error():
+    """Validator N5: a close at shutdown while stream.start() runs makes PortAudio refuse the
+    start. The stream is closed and nobody is left to tell."""
+    streams = []
+    r = None
+
+    class ClosedUnderUs(FakeStream):
+        def start(self):
+            r.close()
+            raise RuntimeError("stream closed")
+
+    def factory(sample_rate, callback):
+        s = ClosedUnderUs(callback, autofeed=0)
+        streams.append(s)
+        return s
+
+    r = Recorder(16000, 10, stream_factory=factory)
+    r.start()
+    assert not r.is_open and not r.is_recording and streams[0].closed
+
+
 # ---- the microphone grant ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("code,word", [(3, "granted"), (2, "denied"), (1, "restricted"),
