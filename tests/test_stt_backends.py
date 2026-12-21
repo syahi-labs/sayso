@@ -229,6 +229,17 @@ def test_a_short_quiet_confident_thanks_is_kept_on_both_backends(kind, text):
     assert t.text == text.strip() and tr.last_reason == ""
 
 
+def test_an_edge_outro_over_the_last_words_tail_is_dropped_on_both_backends(kind):
+    """Speech runs to 3.0 s and the outro's segment starts at 2.9 s, so it has voice and a
+    confident logprob. An outro is never rescued, so it is dropped."""
+    audio = np.concatenate([tone(3.0), silence(9.0)])
+    s = Script([seg(" Send the report.", 0.0, 2.9, lp=-0.2, nsp=0.01),
+                seg(" Thanks for watching!", 2.9, 11.8, lp=-0.2, nsp=0.01)])
+    tr = build(kind, s)
+    t = tr.transcribe(audio, SR, "en")
+    assert t.text == "Send the report." and t.edge_phrases_dropped == 1 and tr.last_reason == ""
+
+
 # ---- doubling, foreign script -------------------------------------------------------------
 
 def test_a_doubled_sentence_collapses(kind):

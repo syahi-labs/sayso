@@ -675,7 +675,7 @@ def test_a_clearly_said_didnt_catch_that_still_pastes():
 def test_didnt_catch_that_never_drops_an_edge_segment():
     # whole-clip only: a real trailing line whose segment timing stretched over a pause stays
     audio = speech_then_silence(speech_s=4.2, silence_s=7.8)
-    segs = [tseg(" Hey Rahul, call me back.", 0.0, 3.3), tseg(" sorry i didnt catch that", 3.4, 12.0)]
+    segs = [tseg(" Hey Meera, call me back.", 0.0, 3.3), tseg(" sorry i didnt catch that", 3.4, 12.0)]
     kept, dropped = drop_edge_stock_phrases(segs, audio)
     assert dropped == 0 and kept is segs
     assert not is_stock_phrase("sorry i didnt catch that")   # not in the edge rule's set
@@ -726,10 +726,29 @@ def test_dictated_phrases_are_kept_on_a_short_quiet_clip(text):
     assert keeps_dictated_phrase(text, _frames(1.52, 4), -0.626, 3.8e-09)
 
 
-def test_a_decomposed_hindi_thanks_is_matched_after_nfc():
+@pytest.mark.parametrize("text", [
+    "शु\u200cक्रिया।",        # ZWNJ inside the word
+    "शुक्रिया\u200d",         # ZWJ after it
+    "धन्य\u200dवाद।",         # ZWJ inside
+    "\u200cधन्यवाद",          # ZWNJ before it
+])
+def test_a_hindi_thanks_with_a_joiner_in_it_is_still_a_dictated_phrase(text):
+    """Zero-width joiners are format characters, not letters or marks, so the key drops them."""
+    assert text != text.replace("\u200c", "").replace("\u200d", "")
+    assert keeps_dictated_phrase(text, _frames(1.52, 4), -0.626, 3.8e-09)
+
+
+def test_the_phrase_key_normalises_both_spellings_of_a_nukta_letter():
+    """U+0958 (क़ as one code point) and क plus the nukta sign U+093C are canonically equal. NFC
+    keeps the two-code-point form (U+0958 is excluded from composition), so `_norm` must give
+    both spellings that one key. A Latin letter with a combining accent is composed."""
     import unicodedata
-    word = unicodedata.normalize("NFD", "शुक्रिया।")
-    assert keeps_dictated_phrase(word, _frames(1.52, 4), -0.626, 3.8e-09)
+
+    from sayso.stt.guards import _norm
+    precomposed, decomposed = "\u0958", "\u0915\u093c"
+    assert precomposed != decomposed
+    assert _norm(precomposed) == _norm(decomposed) == unicodedata.normalize("NFC", decomposed)
+    assert _norm("Cafe\u0301") == "caf\u00e9"
 
 
 @pytest.mark.parametrize("text", [

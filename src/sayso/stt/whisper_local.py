@@ -131,10 +131,11 @@ class WhisperLocalTranscriber:
     logprob_calibrated = True
     # The logprob limit of the whole-clip stock-phrase rescue. One rule for every local backend
     # (`guards.keeps_dictated_phrase`): a stock phrase over a mostly silent clip is blanked unless
-    # it is a phrase a person dictates on its own (thanks, bye), the clip looks like one short
-    # utterance (at most 3 s, at least 5% voiced), and the model does not doubt it: the clip has
-    # voice (3 30 ms frames at rms 0.005 or more in any 150 ms window), its mean no_speech_prob
-    # is under NO_SPEECH_PROB_SILENT and its mean avg_logprob is at or over this limit.
+    # it is a phrase a person dictates on its own (`guards.DICTATED_PHRASES`), the clip looks like
+    # one short utterance (at most 3 s, at least 5% voiced), and the model does not doubt it: the
+    # clip has voice (3 30 ms frames at rms 0.005 or more in some 150 ms window), its mean
+    # no_speech_prob is under NO_SPEECH_PROB_SILENT and its mean avg_logprob is at or over this
+    # limit.
     # whisper.cpp has no no_speech_prob, so there only the logprob counts.
     whole_clip_doubt_logprob: float = -1.1
 

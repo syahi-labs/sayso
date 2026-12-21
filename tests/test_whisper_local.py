@@ -1140,10 +1140,8 @@ def test_a_dictated_phrase_on_a_founding_shape_is_blanked(text):
         assert t.text == "" and tr.last_reason == "silence_phrase"
 
 
-@pytest.mark.parametrize("hindi", [" धन्यवाद।", " शुक्रिया।"])
-def test_a_hindi_thanks_is_blanked_on_the_outro_shape_and_kept_when_short(hindi):
-    import unicodedata
-    word = unicodedata.normalize("NFC", hindi)
+@pytest.mark.parametrize("word", [" धन्यवाद।", " शुक्रिया।"])
+def test_a_hindi_thanks_is_blanked_on_the_outro_shape_and_kept_when_short(word):
     t, tr = _run([_stock(word, -0.3, 0.2, 19.0)], _outro_incident(), "hi")
     assert t.text == "" and tr.last_reason == "silence_phrase"
     t, tr = _run([_stock(word, -0.626, 3.8e-09, 1.52)], _quiet_voiced(1.52, 4), "hi")
@@ -1166,6 +1164,18 @@ def test_the_5_percent_boundary_on_a_5_s_clip():
     assert _run([_stock(" Thank you.", -0.3, 1e-9, 3.0)], _quiet_voiced(3.0, 5))[0].text \
         == "Thank you."
     assert _run([_stock(" Thank you.", -0.3, 1e-9, 3.0)], _quiet_voiced(3.0, 4))[0].text == ""
+
+
+@pytest.mark.parametrize("seconds, frames", [(3.5, 10), (4.0, 12), (6.5, 20)])
+def test_a_confident_thank_you_alone_in_a_hold_over_3_s_is_blanked(seconds, frames):
+    """ACCEPTED LIMIT (guards.py, RESCUE_MAX_S comment): a clearly spoken, confident "Thank you."
+    alone in a key hold longer than 3 s, the rest silent (8.6% to 9.2% voiced), is blanked. It
+    pasted before the 3 s cap; blanking is the safe side. Over 10% voiced it is not mostly silent,
+    so it pastes whatever the length."""
+    t, tr = _run([_stock(" Thank you.", -0.3, 1e-9, seconds)], _quiet_voiced(seconds, frames))
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+    loud = _quiet_voiced(3.5, 12)                       # 10.3% voiced
+    assert _run([_stock(" Thank you.", -0.3, 1e-9, 3.5)], loud)[0].text == "Thank you."
 
 
 def test_an_edge_outro_that_starts_inside_the_last_word_is_dropped():

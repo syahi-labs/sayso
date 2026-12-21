@@ -24,12 +24,13 @@ What whisper.cpp does not give us, and what stands in:
   by `test_known_gap_stock_phrase_over_loud_non_speech_is_kept`.
   The whole-clip guard (a stock phrase as the entire transcript over mostly silent audio) follows
   the shared rule, `guards.keeps_dictated_phrase`: blanked, unless the phrase is one a person
-  dictates on its own (thanks, bye; never a subtitle outro, a bare "you" or a "didn't catch
-  that" line), the clip looks like one short utterance (at most 3 s, at least 5% voiced), the
-  clip has voice (3 frames at rms 0.005 or more in any 150 ms window, `guards.has_voice`, so a
-  lone click never counts) and the clip-wide mean logprob is at or over `STOCK_LOW_LOGPROB`
-  (-1.1). The remaining gap: a confident "thanks" or "bye" over a clip of 3 s or less with a
-  breath or a clack that lights 5% of it is kept, because real short speech looks the same.
+  dictates on its own (`guards.DICTATED_PHRASES`; never a subtitle outro, a bare "you" or a
+  "didn't catch that" line), the clip looks like one short utterance (at most 3 s, at least 5%
+  voiced), the clip has voice (3 frames at rms 0.005 or more in some 150 ms window,
+  `guards.has_voice`, so a lone click never counts) and the clip-wide mean logprob is at or over
+  `STOCK_LOW_LOGPROB` (-1.1). The remaining gap: a confident phrase from
+  `guards.DICTATED_PHRASES` over a clip of 3 s or less with a breath or a clack that lights 5% of
+  it is kept, because real short speech looks the same.
   Pinned by the whole-clip tests in tests/test_whispercpp.py.
 - `avg_logprob`: the natural log of the binding's per-segment probability, which averages ALL the
   tokens whisper.cpp decoded for the segment, special and timestamp tokens included. That is not

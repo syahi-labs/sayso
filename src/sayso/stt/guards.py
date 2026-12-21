@@ -122,12 +122,20 @@ DICTATED_PHRASES = frozenset(unicodedata.normalize("NFC", p) for p in (
 # 44 mostly silent clips that came out empty found one that an "either" rule would have pasted
 # as a confident "Thank you.": 1.44 s but 4.2% voiced (two frames at 0.01, a 0.0041 floor). With
 # both, the replay pastes none.
-# Known gap, kept small on purpose: a confident "thanks" or "bye" over a clip of 3 s or less with
-# 5% or more of it at 0.01 (a breath or a clack of 0.09 s or more in a 1.5 s clip) pastes,
-# because quiet real speech of that length looks the same. A likelier route through the same
-# gap is at the edge: a confident "Thank you." segment of 3 s or less is kept when the previous
-# word's tail spills 0.1 to 0.15 s into it (a 0.1 s spill into a 2 s segment lights four frames,
-# 6% voiced). Pinned by `test_known_gap_a_short_thank_you_segment_over_a_word_tail_is_kept`.
+# Known gap, kept small on purpose: a confident phrase from DICTATED_PHRASES over a clip of 3 s or
+# less with 5% or more of it at 0.01 (a breath or a clack of 0.09 s or more in a 1.5 s clip)
+# pastes, because quiet real speech of that length looks the same. A likelier route through the
+# same gap is at the edge: a confident "Thank you." segment of 3 s or less is kept when the
+# previous word's tail spills 0.1 to 0.15 s into it (a 0.1 s spill into a 2 s segment lights four
+# frames, 6% voiced). Pinned by `test_known_gap_a_short_thank_you_segment_over_a_word_tail_is_kept`.
+# Accepted limits on the safe side (blank rather than paste), both from the 3 s cap:
+# - a real closing "Thank you." whose segment the model stretches over a pause, so that the
+#   segment is longer than 3 s, is dropped from the end of the dictation
+#   (`test_a_closing_thank_you_stretched_over_a_long_pause_is_dropped`);
+# - a clearly spoken, confident "Thank you." alone in a key hold longer than 3 s is blanked when
+#   the clip is mostly silent (measured: 3.5 s at 8.6% voiced, 4.0 s at 9.0%, 6.5 s at 9.2% all
+#   blank; before this rule they pasted). Pinned by
+#   `test_a_confident_thank_you_alone_in_a_hold_over_3_s_is_blanked`.
 RESCUE_MAX_S = 3.0
 RESCUE_MIN_VOICED_FRACTION = 0.05
 # Slack for the voiced-share compare: 0.15 / 3.0 lands just under 0.05 in floating point, and
