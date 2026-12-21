@@ -66,7 +66,7 @@ def test_a_second_launch_with_setup_missing_stays_quiet_in_the_menu():
     c, shell, engine, state, marks = make(seen=True)
     c.launch()
     assert shell.events == [] and marks == [] and engine.starts == 0
-    assert c.menu()[0].title == "Setup needed"
+    assert c.menu()[0].title == "Finish setting up Sayso"
 
 
 def test_launch_with_everything_granted_starts_listening_and_shows_nothing():
@@ -135,7 +135,7 @@ def test_choosing_smart_goes_to_the_stub_and_changes_nothing():
     c, shell, engine, *_ = make(granted(), smart=StubSmartHook())
     c.handle("tier:smart")
     assert not config.DEFAULT_CONFIG_PATH.exists() and engine.applied == []
-    assert shell.events == [("alert", "Smart clean-up", "Smart clean-up is not available in this version yet.")]
+    assert shell.events == [("alert", "Smart Clean-up", "Smart clean-up is not available in this version yet.")]
 
 
 def test_smart_uses_a_supplied_hook():
@@ -161,10 +161,10 @@ def test_smart_uses_a_supplied_hook():
     c, shell, *_ = make(granted(), smart=Hook())
     assert any(i.title == "Smart" for i in c.menu())
     c.handle("tier:smart")
-    assert shell.events[-1] == ("alert", "Smart clean-up", "hooked")
+    assert shell.events[-1] == ("alert", "Smart Clean-up", "hooked")
 
 
-def test_start_at_login_toggles_and_explains_a_failure():
+def test_open_at_login_toggles_and_explains_a_failure():
     login = FakeLogin()
     c, shell, *_ = make(granted(), login=login)
     c.handle("login")
@@ -174,10 +174,10 @@ def test_start_at_login_toggles_and_explains_a_failure():
     bad = FakeLogin(result=LoginResult(False, "not signed, add it by hand"))
     c2, shell2, *_ = make(granted(), login=bad)
     c2.handle("login")
-    assert shell2.events == [("alert", "Start at login", "not signed, add it by hand")]
+    assert shell2.events == [("alert", "Open at Login", "not signed, add it by hand")]
 
 
-def test_start_at_login_that_needs_approval_says_where():
+def test_open_at_login_that_needs_approval_says_where():
     class Pending(FakeLogin):
         def set_enabled(self, enabled):
             self._status = mm.LOGIN_NEEDS_APPROVAL
@@ -185,7 +185,7 @@ def test_start_at_login_that_needs_approval_says_where():
 
     c, shell, *_ = make(granted(), login=Pending())
     c.handle("login")
-    assert "Login Items" in shell.events[-1][2]
+    assert "System Settings > General > Login Items & Extensions" in shell.events[-1][2]
 
 
 def test_open_settings_folder_creates_it_and_opens_it(tmp_path):
@@ -198,7 +198,8 @@ def test_open_settings_folder_creates_it_and_opens_it(tmp_path):
 def test_about_and_quit():
     c, shell, engine, *_ = make(granted())
     c.handle("about")
-    assert shell.events[-1][0] == "about" and "Runs on your Mac" in shell.events[-1][2]
+    kind, version, credits = shell.events[-1]
+    assert kind == "about" and version == mm.about_version() and "Runs on this Mac" in credits
     c.handle("quit")
     assert engine.stopped == 1 and shell.events[-1] == "quit"
 
@@ -257,7 +258,7 @@ def test_a_click_that_raises_becomes_a_plain_alert():
     assert shell.events[-1][0] == "alert" and "kaboom" not in shell.events[-1][2]
 
 
-# ---- Check setup ------------------------------------------------------------------------------
+# ---- Check Setup ------------------------------------------------------------------------------
 
 def test_check_setup_shows_checking_then_the_lines_and_never_opens_the_mic():
     mic = []
@@ -326,7 +327,7 @@ def test_try_again_while_the_old_run_is_still_closing_says_so():
     c, shell, engine, state, _ = make(granted())
     engine.start = lambda: False
     c.handle("retry")
-    assert shell.events[-1][0] == "alert" and "shutting down" in shell.events[-1][2]
+    assert shell.events[-1] == ("alert", "Sayso", ctl.STILL_STOPPING)
 
 
 def test_a_tier_switch_does_not_reread_a_file_that_has_a_typo_elsewhere():
@@ -341,7 +342,7 @@ def test_test_microphone_while_listening_does_not_open_a_second_stream():
     c, shell, engine, state, _ = make(granted(), mic_tester=lambda: mic.append(1) or "x")
     state.ready()
     c.test_microphone()
-    assert mic == [] and "already listening" in shell.events[-1][1]
+    assert mic == [] and shell.events[-1] == ("mic", ctl.MIC_IN_USE)
 
 
 def openai_cfg():
@@ -350,17 +351,18 @@ def openai_cfg():
         base.refine, backend="openai", model="my-model", base_url="http://localhost:1234/v1"))
 
 
-def test_choosing_power_on_an_openai_server_changes_nothing_and_names_the_server():
+def test_choosing_custom_server_on_an_openai_server_changes_nothing_and_names_it():
     c, shell, engine, *_ = make(granted(), cfg=openai_cfg())
     c.handle("tier:power")
     assert not config.DEFAULT_CONFIG_PATH.exists()      # config.toml untouched, not even created
     assert engine.applied == [] and c.cfg.refine.backend == "openai"
     kind, title, text = shell.events[-1]
-    assert kind == "alert" and "OpenAI-compatible server (my-model)" in text and "Ollama" not in text
+    assert kind == "alert" and title == "Custom Server"
+    assert "your server (my-model)" in text and "Ollama" not in text
     assert "key" not in text.lower() and "localhost" not in text
 
 
-def test_choosing_power_on_an_existing_config_file_leaves_the_file_byte_for_byte():
+def test_choosing_custom_server_on_an_existing_config_file_leaves_the_file_byte_for_byte():
     path = config.DEFAULT_CONFIG_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('# mine\n[refine]\nbackend = "openai"  # my server\n', encoding="utf-8")
@@ -375,3 +377,122 @@ def test_choosing_basic_from_an_openai_server_still_works():
     c.handle("tier:basic")
     assert engine.applied == ["basic"]
     assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.backend == "basic"
+
+
+# ---- sound effects ------------------------------------------------------------------------------
+
+class SessionWithSounds:
+    def __init__(self):
+        from sayso.sounds import Sounds
+        self.sounds = Sounds(player=lambda path: None)
+        self.injector = RecordingInjector()
+
+
+class RecordingInjector:
+    def __init__(self):
+        self.pasted = []
+
+    def inject(self, text):
+        self.pasted.append(text)
+
+
+def test_sound_effects_writes_the_config_and_flips_the_running_session():
+    c, shell, engine, *_ = make(granted(), load_cfg=lambda: config.load_config(config.DEFAULT_CONFIG_PATH))
+    engine.session = SessionWithSounds()
+    assert next(i for i in c.menu() if i.action == mm.ACT_SOUNDS).checked
+    c.handle(mm.ACT_SOUNDS)
+    assert config.load_config(config.DEFAULT_CONFIG_PATH).audio.sound_effects is False
+    assert "sound_effects = false" in config.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8")
+    assert not engine.session.sounds.enabled and not c.cfg.audio.sound_effects
+    assert not next(i for i in c.menu() if i.action == mm.ACT_SOUNDS).checked
+    c.handle(mm.ACT_SOUNDS)
+    assert config.load_config(config.DEFAULT_CONFIG_PATH).audio.sound_effects is True
+    assert engine.session.sounds.enabled and shell.events == []
+
+
+def test_sound_effects_with_no_engine_running_only_writes_the_config():
+    c, shell, engine, *_ = make(FakePermissions())
+    c.handle(mm.ACT_SOUNDS)
+    assert config.load_config(config.DEFAULT_CONFIG_PATH).audio.sound_effects is False
+
+
+# ---- the last transcript ------------------------------------------------------------------------
+
+def history_cfg(tmp_path, enabled=True):
+    base = Config()
+    return dataclasses.replace(base, history=dataclasses.replace(
+        base.history, enabled=enabled, path=tmp_path / "history.jsonl"))
+
+
+def write_history(path, *records):
+    import json
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records),
+                    encoding="utf-8")
+
+
+def last_items(c):
+    return {i.action: i for i in c.menu() if i.action in (mm.ACT_COPY_LAST, mm.ACT_PASTE_LAST)}
+
+
+def test_copy_last_transcript_copies_the_last_good_dictation_from_history(tmp_path):
+    cfg = history_cfg(tmp_path)
+    c, shell, engine, state, _ = make(granted(), cfg=cfg)
+    assert not last_items(c)[mm.ACT_COPY_LAST].enabled       # no history file yet
+    write_history(cfg.history.path, {"status": "ok", "refined": "Meera ko call karo."},
+                  {"status": "empty"}, {"status": "error", "error": "boom"})
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled
+    c.handle(mm.ACT_COPY_LAST)
+    assert shell.events[-1] == ("copy", "Meera ko call karo.")
+
+
+def test_with_history_off_the_last_transcript_comes_from_memory_for_this_run(tmp_path):
+    cfg = history_cfg(tmp_path, enabled=False)
+    c, shell, engine, state, _ = make(granted(), cfg=cfg)
+    assert not last_items(c)[mm.ACT_COPY_LAST].enabled
+    state.observe_record({"status": "ok", "refined": "Kavya Labs ka report bhej do."})
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled
+    c.handle(mm.ACT_COPY_LAST)
+    assert shell.events[-1] == ("copy", "Kavya Labs ka report bhej do.")
+    assert not cfg.history.path.exists()                     # nothing written to disk
+
+
+def test_paste_last_transcript_pastes_through_the_sessions_injector(tmp_path):
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})
+    c, shell, engine, state, _ = make(granted(), cfg=cfg)
+    assert last_items(c)[mm.ACT_PASTE_LAST].tip == mm.PASTE_NOT_RUNNING_TIP
+    c.launch()
+    engine.session = SessionWithSounds()
+    assert last_items(c)[mm.ACT_PASTE_LAST].enabled
+    c.handle(mm.ACT_PASTE_LAST)
+    assert engine.session.injector.pasted == ["Kal tak bhej dena."]
+
+
+def test_paste_last_transcript_waits_while_a_dictation_is_running(tmp_path):
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})
+    c, shell, engine, state, _ = make(granted(), cfg=cfg)
+    c.launch()
+    engine.session = SessionWithSounds()
+    engine.session_state_value = "RECORDING"
+    item = last_items(c)[mm.ACT_PASTE_LAST]
+    assert not item.enabled and item.tip == mm.PASTE_BUSY_TIP
+    c.handle(mm.ACT_PASTE_LAST)                              # a stale click does nothing
+    assert engine.session.injector.pasted == []
+
+
+def test_paste_last_transcript_failure_is_a_plain_alert(tmp_path):
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})
+    c, shell, engine, state, _ = make(granted(), cfg=cfg)
+    c.launch()
+    engine.session = SessionWithSounds()
+    engine.session.injector.inject = lambda text: (_ for _ in ()).throw(RuntimeError("secret"))
+    c.handle(mm.ACT_PASTE_LAST)
+    assert shell.events[-1][0] == "alert" and "secret" not in shell.events[-1][2]
+
+
+def test_copy_with_nothing_to_copy_says_so(tmp_path):
+    c, shell, *_ = make(granted(), cfg=history_cfg(tmp_path))
+    c.handle(mm.ACT_COPY_LAST)
+    assert shell.events[-1] == ("alert", "Sayso", ctl.NOTHING_TO_COPY)

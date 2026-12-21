@@ -1,15 +1,22 @@
-"""Check setup, in plain English. `sayso doctor` is written for a terminal and says "add your
-terminal app"; the app has its own words for the same checks. No AppKit, no I/O."""
+"""Check Setup, in plain English. `sayso doctor` is written for a terminal and says "add your
+terminal app"; the app has its own words for the same checks. Technical detail (model and library
+names, addresses, key codes) stays in `sayso doctor`; this window says what it means for the
+person. No AppKit, no I/O."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 from ..config import Config
-from ..doctor import MIC_PROBE_TIMEOUT, Check, run_checks
+from ..doctor import GLOBE_KEY_ACTIONS, MIC_PROBE_TIMEOUT, Check, remote_hosts, run_checks
+from ..history import describe_retention
 
 OK, ATTENTION, NOTE = "ok", "attention", "note"
 
 SKIP_MIC = "skip-mic"
+
+NOT_DOWNLOADED = "Not downloaded yet. Choose Setup Guide to download it."
+NOT_ALLOWED = "Not allowed yet. Choose Setup Guide and allow Sayso."
+NOT_CHECKED = "Not checked, because Sayso cannot reach your server."
 
 
 class _MicSkipped(Exception):
@@ -32,67 +39,159 @@ _BAD = {
     "ram": ("Memory", "Your Mac is low on memory. Close a few apps, then check again."),
     "microphone": ("Microphone", "No microphone found. Plug one in, or choose one in System "
                                  "Settings > Sound > Input."),
-    "accessibility": ("Accessibility (typing for you)",
-                      "Not allowed yet. Open the setup guide and allow Sayso."),
-    "input_monitoring": ("Input Monitoring (the dictation key)",
-                         "Not allowed yet. Open the setup guide and allow Sayso."),
+    "accessibility": ("Accessibility", NOT_ALLOWED),
+    "input_monitoring": ("Input Monitoring", NOT_ALLOWED),
     "secure_input": ("Secure Keyboard Entry",
-                     "Another app has Secure Keyboard Entry turned on, which blocks the dictation "
-                     "key. Turn it off in that app, often Terminal or a password manager."),
-    "ollama": ("Ollama (for Power clean-up)",
-               "Not running. Power clean-up uses Basic until you start Ollama."),
-    "ollama_model": ("Ollama model", ""),
+                     "Another app has Secure Keyboard Entry on, which blocks your shortcut. Turn "
+                     "it off in that app, often Terminal or a password manager."),
+    "ollama": ("Custom server (Ollama)",
+               "Not running. Sayso uses Basic clean-up until you start Ollama."),
+    "ollama_model": ("Custom server model", "The model in your settings is not on the server."),
+    "refiner_server": ("Clean-up server",
+                       "Sayso cannot reach your server. Check that it is running."),
+    "refiner_model": ("Clean-up model", "Your server does not have the model in your settings."),
     "smart_model": ("Smart clean-up model", "Not downloaded yet. Choose Smart in the Sayso menu to "
-                    "download it. Basic is used until then."),
-    "smart_runtime": ("Smart clean-up engine", "Smart clean-up cannot start on this Mac."),
-    "whisper_cache": ("Speech model", "Not downloaded yet. Open the setup guide to download it."),
-    "whispercpp_model": ("Speech model", "Not downloaded yet. Open the setup guide to download it."),
-    "remote_stt": ("Speech server", ""),
+                    "download it. Sayso uses Basic until then."),
+    "smart_runtime": ("Smart clean-up", "Smart clean-up cannot start on this Mac."),
+    "whisper_cache": ("Speech model", NOT_DOWNLOADED),
+    "whispercpp_model": ("Speech model", NOT_DOWNLOADED),
+    "whispercpp_install": ("Speech engine",
+                           "Sayso is damaged. Download it again and replace the copy in "
+                           "Applications."),
+    "remote_stt": ("Speech server", "Your speech server is not ready yet. Check that it is "
+                                    "running, or wait a minute while it starts."),
 }
 _LABELS = {
-    "stt_backend": "Speech engine", "paste_keycode": "Keyboard layout", "globe_key": "Globe key",
-    "privacy": "Privacy", "whispercpp_install": "whisper.cpp", "whispercpp_metal": "Mac GPU",
+    "stt_backend": "Speech", "stt_fallback": "Speech fallback", "paste_keycode": "Keyboard layout",
+    "globe_key": "Globe key", "privacy": "Privacy", "whispercpp_metal": "Speed (graphics chip)",
+}
+# What a passing check says, when doctor's own detail is technical.
+_OK = {
+    "ram": "Enough free memory",
+    "accessibility": "Allowed.",
+    "input_monitoring": "Allowed.",
+    "secure_input": "Off.",
+    "whispercpp_install": "Installed",
+    "whispercpp_model": "Ready",
+    "whisper_cache": "Ready",
+    "whispercpp_metal": "Using the graphics chip",
+    "smart_model": "Ready",
+    "ollama": "Running",
+    "ollama_model": "Ready",
+    "refiner_server": "Running",
+    "refiner_model": "Ready",
+    "remote_stt": "Ready",
+    "globe_key": "Set to Do Nothing",
 }
 # Warnings that do not stop dictation.
 _NOTES = {"paste_keycode", "globe_key", "whispercpp_metal"}
-# Only worth a line when Power clean-up is chosen.
+# Failures that need the person even when doctor has no fix line for them. Any other failure with
+# no fix line is a note.
+_ATTENTION = {"ram", "microphone", "accessibility", "input_monitoring", "secure_input", "ollama",
+              "ollama_model", "smart_model", "smart_runtime", "whisper_cache", "whispercpp_model",
+              "remote_stt"}
+# Only worth a line when Custom Server clean-up with Ollama is chosen.
 _POWER_ONLY = {"ollama", "ollama_model"}
 # Only worth a line when Smart clean-up is chosen.
 _SMART_ONLY = {"smart_model", "smart_runtime"}
+# Problems first, then notes, then what is fine.
+_ORDER = {ATTENTION: 0, NOTE: 1, OK: 2}
 
 
 def _fallback_label(name: str) -> str:
     return name.replace("_", " ").capitalize()
 
 
+def _label(c: Check, cfg: Config) -> str:
+    if c.name == "whisper_cache" and cfg.stt.whisper_weights:
+        return "Custom speech model"
+    return _BAD.get(c.name, (None, ""))[0] or _LABELS.get(c.name) or _fallback_label(c.name)
+
+
 def format_report(checks: list[Check], cfg: Config, last_problem: str = "") -> list[ReportLine]:
     lines: list[ReportLine] = []
     for c in checks:
         if c.name == "mic_rms":
-            continue   # the microphone is only opened by the Test microphone button
+            continue   # the microphone is only opened by the Test Microphone button
         if c.name in _POWER_ONLY and cfg.refine.backend != "ollama":
             continue
         if c.name in _SMART_ONLY and cfg.refine.backend != "smart":
             continue
-        label = _BAD.get(c.name, (None, ""))[0] or _LABELS.get(c.name) or _fallback_label(c.name)
+        label = _label(c, cfg)
         if c.ok:
-            lines.append(ReportLine(label, OK, _ok_text(c)))
+            lines.append(ReportLine(label, OK, _ok_text(c, cfg)))
             continue
-        status = NOTE if (c.name in _NOTES or not c.fix and c.name not in _BAD) else ATTENTION
-        bad = _BAD.get(c.name, (None, ""))[1]
-        text = bad or (c.detail + (f" {c.fix}" if c.fix else ""))
-        lines.append(ReportLine(label, status, text))
+        status = NOTE if (c.name in _NOTES or not c.fix and c.name not in _ATTENTION) else ATTENTION
+        lines.append(ReportLine(label, status, _bad_text(c, cfg)))
+    lines.sort(key=lambda line: _ORDER[line.status])   # stable: the checks keep their order
     if last_problem:
         lines.append(ReportLine("Last problem", ATTENTION, last_problem))
     return lines
 
 
-def _ok_text(c: Check) -> str:
-    if c.name == "accessibility" or c.name == "input_monitoring":
-        return "Allowed."
-    if c.name == "secure_input":
-        return "Off."
-    return c.detail
+def _ok_text(c: Check, cfg: Config) -> str:
+    if c.name == "stt_backend":
+        return "Runs on your server" if cfg.stt.backend == "remote" else "Runs on this Mac"
+    if c.name == "microphone":
+        return f"Found: {c.detail}"   # the device names are the person's own words
+    if c.name == "smart_runtime":
+        return "Ready, but slower on this Mac" if "MISSING" in c.detail else "Ready"
+    if c.name == "paste_keycode":
+        return _layout_name(c.detail)
+    if c.name == "privacy":
+        return privacy_text(cfg)
+    return _OK.get(c.name, c.detail)
+
+
+def _bad_text(c: Check, cfg: Config) -> str:
+    if c.detail == "skipped":
+        return NOT_CHECKED
+    if c.name == "whisper_cache" and cfg.stt.whisper_weights:
+        return "Your custom speech model was not found, so Sayso uses the standard one."
+    if c.name == "refiner_server" and not c.detail.startswith("unreachable"):
+        return "The server address in your settings is not valid."
+    if c.name == "stt_fallback":
+        return "Using the slower speech engine on this Mac."
+    if c.name == "whispercpp_metal":
+        if "not loaded yet" in c.detail or "not reported" in c.detail:
+            return "Not checked yet. Sayso checks after it has started once."
+        return "Not using the graphics chip, so dictation may be slower."
+    if c.name == "paste_keycode":
+        if c.detail.startswith("check failed"):
+            return "Sayso could not check the keyboard layout."
+        return (f"{_layout_name(c.detail)}. Sayso could not check this layout, so pasting may "
+                "not work.")
+    if c.name == "globe_key":
+        return _globe_text(c.detail)
+    bad = _BAD.get(c.name, (None, ""))[1]
+    return bad or (c.detail + (f" {c.fix}" if c.fix else ""))
+
+
+def _layout_name(detail: str) -> str:
+    """doctor's "U.S.: keycode 9" without the key code."""
+    return detail.rsplit(": keycode", 1)[0]
+
+
+def _globe_text(detail: str) -> str:
+    fix = "In System Settings > Keyboard, set Press Globe key to Do Nothing."
+    prefix = "Press Globe key to: "
+    action = detail[len(prefix):].split(".", 1)[0] if detail.startswith(prefix) else ""
+    if action in GLOBE_KEY_ACTIONS.values():
+        return (f"Your Globe key is set to {action}, so it may do that instead of starting a "
+                f"dictation. {fix}")
+    if detail.startswith("check failed"):
+        return "Sayso could not read the Globe key setting."
+    return f"Your Globe key may do something else instead of starting a dictation. {fix}"
+
+
+def privacy_text(cfg: Config) -> str:
+    """Where dictation goes and what is kept, in sentences."""
+    hosts = remote_hosts(cfg)
+    where = (f"Dictations are sent to {', '.join(hosts)}." if hosts
+             else "Everything stays on this Mac.")
+    recordings, history = describe_retention(cfg.history.enabled, cfg.history.keep_audio_days,
+                                             cfg.history.recordings_days, cfg.history.history_days)
+    return f"{where} Recordings: {recordings}. History: {history}."
 
 
 def needs_attention(lines: list[ReportLine]) -> bool:
@@ -106,23 +205,23 @@ def run_setup_checks(cfg: Config, last_problem: str = "", *, runner=run_checks) 
 
 
 def mic_test_message(result) -> str:
-    """The Test microphone button's answer. `result` is the RMS float, MIC_PROBE_TIMEOUT or an
+    """The Test Microphone button's answer. `result` is the RMS float, MIC_PROBE_TIMEOUT or an
     exception."""
     if result is MIC_PROBE_TIMEOUT:
-        return ("The microphone did not answer in 5 seconds. Check that Sayso is allowed under "
-                "System Settings > Privacy & Security > Microphone.")
+        return ("The microphone did not respond. Check that Sayso is turned on in System "
+                "Settings > Privacy & Security > Microphone.")
     if isinstance(result, BaseException):
-        return ("Sayso could not use the microphone. Check that it is plugged in and that Sayso "
-                "is allowed under System Settings > Privacy & Security > Microphone.")
+        return ("Sayso could not use the microphone. Check that it is connected and that Sayso "
+                "is turned on in System Settings > Privacy & Security > Microphone.")
     if result > 1e-4:
-        return "The microphone works. Sayso heard sound."
-    return ("Sayso heard silence. Check that the microphone is not muted, or choose another one "
-            "in System Settings > Sound > Input.")
+        return "The microphone works."
+    return ("No audio from the microphone. Check that it is not muted, or choose another one in "
+            "System Settings > Sound > Input.")
 
 
 def test_microphone(probe=None) -> str:
     """Open the microphone for half a second and say what it heard. Only ever called from the
-    Test microphone button."""
+    Test Microphone button."""
     from ..doctor import _mic_rms
 
     try:

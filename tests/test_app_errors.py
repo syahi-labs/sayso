@@ -45,3 +45,21 @@ def test_the_detail_is_only_the_exception_class_never_the_message():
 
 def test_hotkey_help_says_to_relaunch_if_input_monitoring_stays_off():
     assert "quit and reopen Sayso" in errors.make_error(errors.HOTKEY_PERMISSION).help
+
+
+def test_the_words_follow_the_wording_standard():
+    titles = {k: errors.make_error(k) for k in (errors.MIC_MISSING, errors.MIC_PERMISSION,
+                                               errors.HOTKEY_PERMISSION, errors.MODEL_MISSING,
+                                               errors.OUT_OF_MEMORY, errors.BAD_CONFIG, errors.OTHER)}
+    assert titles[errors.MIC_PERMISSION].title == "No audio from the microphone"
+    assert titles[errors.HOTKEY_PERMISSION].title == "Sayso cannot detect your shortcut"
+    assert titles[errors.MODEL_MISSING].title == "Speech model not downloaded"
+    assert {e.action_label for e in titles.values()} == {
+        "Try Again", "Open Setup Guide", "Open Settings Folder", "Check Setup…"}
+    for err in titles.values():
+        text = err.title + " " + err.help + " " + err.action_label
+        assert "press Try again" not in text and "..." not in text
+        assert "dictation key" not in text and "Plug in" not in text
+        assert "the setup guide" not in text
+    assert "System Settings > Privacy & Security > Accessibility" in \
+        titles[errors.HOTKEY_PERMISSION].help

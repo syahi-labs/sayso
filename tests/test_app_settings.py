@@ -50,6 +50,22 @@ def test_the_same_key_in_another_section_is_left_alone(tmp_path):
     assert read(path) == {"stt": {"backend": "whisper"}, "refine": {"backend": "ollama"}}
 
 
+def test_a_bool_is_written_as_a_toml_bool_and_flips_in_place(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("[audio]\nmax_seconds = 60.0\n", encoding="utf-8")
+    set_config_value(path, "audio", "sound_effects", False)
+    assert read(path) == {"audio": {"max_seconds": 60.0, "sound_effects": False}}
+    assert config.load_config(path).audio.sound_effects is False
+    set_config_value(path, "audio", "sound_effects", True)
+    assert read(path) == {"audio": {"max_seconds": 60.0, "sound_effects": True}}
+
+
+def test_the_smart_size_is_one_figure_from_the_pinned_file():
+    from sayso.app.download import format_bytes
+    from sayso.refine import smart_model
+    assert settings.smart_size() == format_bytes(smart_model.SIZE) == "397 MB"
+
+
 def test_the_written_file_loads_as_a_real_config(tmp_path):
     path = tmp_path / "config.toml"
     set_config_value(path, "refine", "backend", "ollama")
@@ -65,7 +81,8 @@ def test_tiers_map_to_backends():
 
 def test_smart_offers_a_download_when_absent_and_nothing_is_checked_for_off():
     choices = {c.tier: c for c in tier_choices("basic", smart_present=False)}
-    assert choices[TIER_SMART].title == "Smart: Download (about 400 MB)"
+    assert choices[TIER_SMART].title == "Smart (397 MB Download)…"
+    assert choices[TIER_POWER].title == "Custom Server…"
     assert choices[TIER_BASIC].checked and not choices[TIER_POWER].checked
     assert not any(c.checked for c in tier_choices("none", smart_present=True))
     assert {c.tier: c.title for c in tier_choices("basic", True)}[TIER_SMART] == "Smart"

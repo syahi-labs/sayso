@@ -1,5 +1,5 @@
-"""Where the app keeps things, the one setting it can change (the clean-up tier), and the Smart
-tier hook (the real one is in `smart.py`).
+"""Where the app keeps things, the settings it can change (the clean-up tier and sound effects),
+and the Smart tier hook (the real one is in `smart.py`).
 
 Writing config.toml is done line by line, not by loading and dumping the file, so the comments and
 the order a person wrote stay exactly as they were."""
@@ -16,13 +16,32 @@ from .. import config as config_module
 
 TIER_BASIC, TIER_SMART, TIER_POWER = "basic", "smart", "power"
 TIERS = (TIER_BASIC, TIER_SMART, TIER_POWER)
-TIER_LABELS = {TIER_BASIC: "Basic", TIER_SMART: "Smart", TIER_POWER: "Power"}
+# What a person sees. The "power" tier is shown as Custom Server: Ollama or another
+# OpenAI-compatible server the user runs. The internal name stays "power".
+TIER_LABELS = {TIER_BASIC: "Basic", TIER_SMART: "Smart", TIER_POWER: "Custom Server"}
 # tier -> the value of refine.backend the menu writes. Power stands for two backends (see
 # POWER_BACKENDS); the menu writes "ollama".
 TIER_BACKENDS = {TIER_BASIC: "basic", TIER_SMART: "smart", TIER_POWER: "ollama"}
 # Every refine.backend value that is the Power tier: Ollama, or any OpenAI-compatible server.
 POWER_BACKENDS = ("ollama", "openai")
-SMART_DOWNLOAD_LABEL = "Download (about 400 MB)"
+
+
+def smart_size() -> str:
+    """The Smart download's size, from the pinned file size, so every place says one figure."""
+    from ..refine import smart_model
+    from .download import format_bytes
+
+    return format_bytes(smart_model.SIZE)
+
+
+def tier_title(tier: str, smart_present: bool) -> str:
+    """A tier's menu title. An ellipsis where choosing it asks or explains something first:
+    the Smart download, and the Custom Server note."""
+    if tier == TIER_SMART and not smart_present:
+        return f"Smart ({smart_size()} Download)…"
+    if tier == TIER_POWER:
+        return f"{TIER_LABELS[tier]}…"
+    return TIER_LABELS[tier]
 
 
 def settings_dir() -> Path:
@@ -70,12 +89,16 @@ def tier_of(backend: str) -> str | None:
 _SECTION = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
 
 
-def set_config_value(path: Path, section: str, key: str, value: str) -> None:
-    """Set `key = "value"` under `[section]` in the TOML file at `path`, creating the file,
-    the section or the key as needed. `value` is a plain string. Other lines are left alone."""
+def set_config_value(path: Path, section: str, key: str, value: str | bool) -> None:
+    """Set `key = "value"` (or `key = true` for a bool) under `[section]` in the TOML file at
+    `path`, creating the file, the section or the key as needed. A string value is a plain
+    string. Other lines are left alone."""
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     lines = text.splitlines()
-    rendered = f'{key} = "{value}"'
+    if isinstance(value, bool):
+        rendered = f"{key} = {'true' if value else 'false'}"
+    else:
+        rendered = f'{key} = "{value}"'
     key_line = re.compile(rf"^\s*{re.escape(key)}\s*=")
     in_section, section_end, done, has_section = False, None, False, False
     for i, line in enumerate(lines):
@@ -161,10 +184,5 @@ class TierChoice:
 
 def tier_choices(backend: str, smart_present: bool) -> list[TierChoice]:
     current = tier_of(backend)
-    out = []
-    for tier in TIERS:
-        title = TIER_LABELS[tier]
-        if tier == TIER_SMART and not smart_present:
-            title = f"{title}: {SMART_DOWNLOAD_LABEL}"
-        out.append(TierChoice(tier, title, current == tier, True))
-    return out
+    return [TierChoice(tier, tier_title(tier, smart_present), current == tier, True)
+            for tier in TIERS]

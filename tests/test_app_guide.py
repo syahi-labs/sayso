@@ -174,8 +174,8 @@ def test_the_copy_has_no_dashes_and_mentions_the_unsigned_rule_once_with_a_link(
 
 def test_the_intro_says_where_dictation_can_go_in_the_same_words_as_about():
     from sayso.app import menu_model as mm
-    assert g.INTRO.endswith("Your audio and text stay here unless you choose a speech or clean-up "
-                            "server on another machine.")
+    assert g.INTRO.endswith("Sayso runs on this Mac. Your audio and text stay on this Mac unless "
+                            "you choose a server on another computer.")
     assert mm.PRIVACY_LINE in g.INTRO and mm.PRIVACY_LINE in mm.ABOUT_PRIVACY
     assert "sends nothing anywhere" not in g.INTRO
     assert "\N{EM DASH}" not in g.INTRO

@@ -3,8 +3,8 @@
 Written to from several threads (the engine thread, the pipeline thread, the main thread), so
 every method takes one lock and `snapshot` hands out an immutable copy.
 
-Icon states: idle (ready, waiting for the key), listening (recording), working (turning speech
-into text), error (something needs the user)."""
+Icon states: idle (ready, waiting for the shortcut), listening (recording), working (turning
+speech into text), setup (setup is not finished), error (something needs the user)."""
 from __future__ import annotations
 
 import threading
@@ -13,8 +13,18 @@ from dataclasses import dataclass
 from ..session import IDLE, PROCESSING, RECORDING
 from .errors import FriendlyError, friendly_error
 
-ICON_IDLE, ICON_LISTENING, ICON_WORKING, ICON_ERROR = "idle", "listening", "working", "error"
-ICON_STATES = (ICON_IDLE, ICON_LISTENING, ICON_WORKING, ICON_ERROR)
+ICON_IDLE, ICON_LISTENING, ICON_WORKING, ICON_SETUP, ICON_ERROR = (
+    "idle", "listening", "working", "setup", "error")
+ICON_STATES = (ICON_IDLE, ICON_LISTENING, ICON_WORKING, ICON_SETUP, ICON_ERROR)
+
+# What the status line says. One word per state, the same everywhere (the recording bar and the
+# home window use these too).
+LINE_SETUP = "Finish setting up Sayso"
+LINE_STARTING = "Starting…"
+LINE_LISTENING = "Listening…"
+LINE_TRANSCRIBING = "Transcribing…"
+LINE_NO_SPEECH = "No speech detected. Nothing was pasted."
+LINE_STOPPED = "Not running"
 
 # Engine phases.
 STOPPED, NEEDS_SETUP, STARTING, READY = "stopped", "needs_setup", "starting", "ready"
@@ -26,7 +36,9 @@ class Snapshot:
     session_state: str
     error: FriendlyError | None
     hotkey_words: str
-    last_problem: str   # the technical text of the most recent problem, for Check setup
+    last_problem: str   # the technical text of the most recent problem, for Check Setup
+    no_speech: bool = False   # the last dictation heard no speech; cleared by the next one
+    last_text: str = ""       # the text of this run's last good dictation, kept in memory only
 
     @property
     def icon(self) -> str:
@@ -40,6 +52,8 @@ class Snapshot:
             return ICON_IDLE
         if self.phase == STARTING:
             return ICON_WORKING
+        if self.phase == NEEDS_SETUP:
+            return ICON_SETUP
         return ICON_IDLE
 
     @property
@@ -47,16 +61,18 @@ class Snapshot:
         if self.error is not None:
             return self.error.title
         if self.phase == NEEDS_SETUP:
-            return "Setup needed"
+            return LINE_SETUP
         if self.phase == STARTING:
-            return "Getting ready..."
+            return LINE_STARTING
         if self.phase == READY:
             if self.session_state == RECORDING:
-                return "Listening..."
+                return LINE_LISTENING
             if self.session_state == PROCESSING:
-                return "Writing what you said..."
+                return LINE_TRANSCRIBING
+            if self.no_speech:
+                return LINE_NO_SPEECH
             return f"Ready. Hold {self.hotkey_words} to talk." if self.hotkey_words else "Ready"
-        return "Not running"
+        return LINE_STOPPED
 
 
 class AppState:
@@ -67,11 +83,13 @@ class AppState:
         self._error: FriendlyError | None = None
         self._hotkey_words = hotkey_words
         self._last_problem = ""
+        self._no_speech = False
+        self._last_text = ""
 
     def snapshot(self) -> Snapshot:
         with self._lock:
             return Snapshot(self._phase, self._session_state, self._error, self._hotkey_words,
-                            self._last_problem)
+                            self._last_problem, self._no_speech, self._last_text)
 
     def set_hotkey_words(self, words: str) -> None:
         with self._lock:
@@ -116,12 +134,28 @@ class AppState:
             self._session_state = state
             if state == RECORDING and self._phase == READY:
                 self._error = None   # the user is trying again; the old complaint is stale
+                self._no_speech = False
 
     def observe_record(self, rec: dict) -> None:
         """One history record, from the pipeline thread. An error shows; the next good dictation
-        clears it. A cancelled recording (Esc) is not an error."""
+        clears it. A cancelled recording (Esc) is not an error. A dictation that heard no
+        speech is not an error either: the status line says so until the next one.
+
+        The text of the last good dictation is kept here, in memory, for Copy Last Transcript
+        and Paste Last Transcript. With history off it is the only copy, and it is gone when
+        the app quits."""
         status = rec.get("status")
         if status == "error":
             self.fail(str(rec.get("error") or "dictation failed"))
+            with self._lock:
+                self._no_speech = False
         elif status == "ok":
             self.clear_error()
+            text = rec.get("refined")
+            with self._lock:
+                self._no_speech = False
+                if isinstance(text, str) and text.strip():
+                    self._last_text = text
+        elif status == "empty":
+            with self._lock:
+                self._no_speech = True

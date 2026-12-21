@@ -1,4 +1,4 @@
-"""The icon geometry: four states, drawn in code, inside the canvas."""
+"""The icon geometry: five states, drawn in code, inside the canvas."""
 import math
 
 from sayso.app import icons
@@ -8,7 +8,7 @@ from sayso.app.state import ICON_STATES
 def test_every_state_has_a_drawing_and_they_all_differ():
     assert set(icons.SHAPES) == set(ICON_STATES)
     drawings = [tuple(map(repr, icons.SHAPES[s])) for s in ICON_STATES]
-    assert len(set(drawings)) == 4
+    assert len(set(drawings)) == len(ICON_STATES) == 5
 
 
 def test_every_shape_sits_inside_the_18_point_canvas():
@@ -33,3 +33,12 @@ def test_every_shape_sits_inside_the_18_point_canvas():
 def test_only_known_shape_kinds_are_used():
     kinds = {k for shapes in icons.SHAPES.values() for k, _, _ in shapes}
     assert kinds <= {"rrect", "arc", "line", "dot"}
+
+
+def test_the_setup_badge_does_not_touch_the_microphone():
+    from sayso.app.state import ICON_SETUP
+    badge = [p for kind, p, filled in icons.SHAPES[ICON_SETUP] if kind == "dot"]
+    assert len(badge) == 1
+    cx, cy, r = badge[0]
+    body_x, _y, body_w, _h, _r = icons._BODY[1]
+    assert cx - r > body_x + body_w + icons.STROKE / 2   # a clear gap right of the body
