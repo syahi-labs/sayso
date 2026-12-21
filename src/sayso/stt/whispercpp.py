@@ -22,14 +22,15 @@ What whisper.cpp does not give us, and what stands in:
   over loud non-speech (a door slam, music, a cough fit) has plenty of voiced frames and is not
   flagged; the faster-whisper backend has the same gap when its no_speech_prob stays low. Pinned
   by `test_known_gap_stock_phrase_over_loud_non_speech_is_kept`.
-  The whole-clip guard (a stock phrase as the entire transcript) follows this rule: blanked when
-  the clip has no voice (under 3 frames at rms 0.005 or more in any 150 ms window,
-  `guards.has_voice`, so a lone click never counts), whatever the model thought; otherwise
-  blanked only when the audio is mostly silent AND the clip-wide mean logprob is under
-  `STOCK_LOW_LOGPROB` (-1.1). The remaining gap: a confident stock phrase (logprob above -1.1)
-  over any sustained sound that lights 3 frames in 150 ms (a breath, keyboard, a loud clack) is
-  kept, because real short speech looks the same. Pinned by the whole-clip tests in
-  tests/test_whispercpp.py.
+  The whole-clip guard (a stock phrase as the entire transcript over mostly silent audio) follows
+  the shared rule, `guards.keeps_dictated_phrase`: blanked, unless the phrase is one a person
+  dictates on its own (thanks, bye; never a subtitle outro, a bare "you" or a "didn't catch
+  that" line), the clip looks like one short utterance (at most 3 s, at least 5% voiced), the
+  clip has voice (3 frames at rms 0.005 or more in any 150 ms window, `guards.has_voice`, so a
+  lone click never counts) and the clip-wide mean logprob is at or over `STOCK_LOW_LOGPROB`
+  (-1.1). The remaining gap: a confident "thanks" or "bye" over a clip of 3 s or less with a
+  breath or a clack that lights 5% of it is kept, because real short speech looks the same.
+  Pinned by the whole-clip tests in tests/test_whispercpp.py.
 - `avg_logprob`: the natural log of the binding's per-segment probability, which averages ALL the
   tokens whisper.cpp decoded for the segment, special and timestamp tokens included. That is not
   faster-whisper's quantity (text tokens only), and it usually reads higher, so a number from one
@@ -110,9 +111,9 @@ _GPU_ON = re.compile(r"GPU name:\s*\S|using MTL\d* backend|found GPU device", re
 # - The whole-clip guard (`is_silence_hallucination`) is held to the same limit through the class
 #   attribute `whole_clip_doubt_logprob`. On a clip with practically no voice it blanks without
 #   doubt, since the engine already drops unsure text and the survivors are mostly confident.
-#   Above that it needs the model's doubt, because without a no_speech_prob the audio test alone
-#   blanked a 1.5 s two-word stock-phrase reference (logprob -0.69, 7.9% voiced) in the gold
-#   parity run.
+#   A dictated phrase on a short utterance needs the model's doubt before it is blanked, because
+#   without a no_speech_prob the audio test alone blanked a 1.5 s two-word stock-phrase
+#   reference (logprob -0.69, 7.9% voiced) in the gold parity run.
 # - The audio test is the guards' own `is_mostly_silent` (voiced under 10% AND under 1 s), not a
 #   looser copy. The old 30% fired on audio the guard itself calls speech.
 # - One strict limit for every segment, -1.1 (segment probability about 0.33). It is a bound
@@ -361,11 +362,11 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
     # fallback floor calibrated on faster-whisper does not apply to it. RemoteTranscriber refuses
     # a fallback that says False here.
     logprob_calibrated = False
-    # No no_speech_prob here, so the whole-clip stock-phrase guard's doubt is the logprob alone: the
-    # same limit as the segment proxy (faster-whisper shares it and also accepts no_speech_prob),
+    # No no_speech_prob here, so the whole-clip rescue's doubt is the logprob alone: the same
+    # limit as the segment proxy (faster-whisper shares it and also accepts no_speech_prob),
     # except on a clip with no voice (see `guards.has_voice`), which is blanked whatever the
-    # model thought. A clip whose stock phrase was said with logprob -0.69 over 0.12 s of voice
-    # is short real speech, not a hallucination. The doubt check uses the clip-wide mean logprob,
+    # model thought. A short clip whose "Thank you." was said with logprob -0.69 over 0.12 s of
+    # voice is real speech, not a hallucination. The doubt check uses the clip-wide mean logprob,
     # while the segment proxy judges each segment on its own.
     whole_clip_doubt_logprob = STOCK_LOW_LOGPROB
 

@@ -7,16 +7,22 @@ import numpy as np
 import pytest
 
 from sayso.stt.guards import (
+    DICTATED_PHRASES,
+    SILENCE_PHRASES,
     all_devanagari,
     collapse_repeat,
     drop_edge_stock_phrases,
     drop_foreign_script,
     has_latin,
+    has_voice,
     inside_prompt,
     is_mostly_silent,
     is_silence_hallucination,
     is_stock_phrase,
+    keeps_dictated_phrase,
     latin_only_prompt,
+    looks_like_short_utterance,
+    model_doubts,
     retry_echoes_prompt,
 )
 from sayso.textstats import trim_repetition_loops
@@ -328,7 +334,9 @@ SR = 16000
 
 
 def click_then_silence(seconds=19.0):
-    """A 60 ms click at the start and nothing else: a known shape."""
+    """A 60 ms click at the start and nothing else. A simplified stand-in: the real subtitle-outro
+    clip had 0.18 s voiced in 19.0 s and counts as voice under `has_voice` (see
+    `outro_incident` and the transcriber-level incident tests)."""
     audio = np.zeros(int(seconds * SR), dtype=np.float32)
     audio[:960] = 0.5
     return audio
@@ -430,7 +438,7 @@ def test_an_outro_in_the_middle_or_alone_is_not_this_guards_business():
 
 
 def _edge_audio(real_voice_s=0.6, pause_s=8.0):
-    """0.5 s of speech, then 0.6 s of a closing word, then a long pause."""
+    """3 s of dictation, then a 0.6 s closing word at 3.2 s, then a long pause."""
     out = np.zeros(int((6.0 + real_voice_s + pause_s) * SR), dtype=np.float32)
     out[: 3 * SR] = 0.3                                   # the dictation
     a = int(3.2 * SR)
@@ -438,13 +446,29 @@ def _edge_audio(real_voice_s=0.6, pause_s=8.0):
     return out
 
 
-def test_a_real_closing_thank_you_stretched_over_a_pause_is_kept():
+def test_a_closing_thank_you_stretched_over_a_long_pause_is_dropped():
+    """An 8.6 s segment is not one short utterance (over 3 s), so the rescue does not apply and
+    the segment goes, as it did before the voice rescue. The conservative side, on purpose."""
     from types import SimpleNamespace
     audio = _edge_audio()
     segs = [tseg(" Send the report.", 0.0, 3.0),
             SimpleNamespace(text=" Thank you.", start=3.2, end=11.8, avg_logprob=-0.2,
                             no_speech_prob=0.01)]
     kept, dropped = drop_edge_stock_phrases(segs, audio)
+    assert dropped == 1 and [s.text for s in kept] == [" Send the report."]
+
+
+def _short_edge():
+    """3 s of dictation, then a quiet 0.15 s closing word at 3.2 s, in a 2 s segment (7.5%)."""
+    return _edge_audio(real_voice_s=0.15, pause_s=0.0)
+
+
+def test_a_short_quiet_closing_thank_you_is_kept():
+    from types import SimpleNamespace
+    segs = [tseg(" Send the report.", 0.0, 3.0),
+            SimpleNamespace(text=" Thank you.", start=3.2, end=5.2, avg_logprob=-0.2,
+                            no_speech_prob=0.01)]
+    kept, dropped = drop_edge_stock_phrases(segs, _short_edge())
     assert dropped == 0 and kept is segs
 
 
@@ -464,9 +488,9 @@ def test_a_hallucinated_outro_over_silence_is_dropped_even_when_confident():
 def test_the_edge_rule_is_the_same_doubt_as_the_whole_clip_rule(logprob, nsp, dropped):
     from types import SimpleNamespace
     segs = [tseg(" Send the report.", 0.0, 3.0),
-            SimpleNamespace(text=" Thank you.", start=3.2, end=11.8, avg_logprob=logprob,
+            SimpleNamespace(text=" Thank you.", start=3.2, end=5.2, avg_logprob=logprob,
                             no_speech_prob=nsp)]
-    assert drop_edge_stock_phrases(segs, _edge_audio())[1] == dropped
+    assert drop_edge_stock_phrases(segs, _short_edge())[1] == dropped
 
 
 def test_a_click_under_an_edge_outro_does_not_keep_it():
@@ -478,6 +502,100 @@ def test_a_click_under_an_edge_outro_does_not_keep_it():
             SimpleNamespace(text=" Thanks for watching!", start=3.2, end=11.8, avg_logprob=-0.2,
                             no_speech_prob=0.01)]
     assert drop_edge_stock_phrases(segs, audio)[1] == 1
+
+
+# ---- model_doubts and has_voice -----------------------------------------------------------------
+
+def _frames(seconds, voiced_frames, level=0.3):
+    """A quiet clip with `voiced_frames` consecutive 30 ms frames at `level`, from frame 17."""
+    out = np.random.default_rng(1).normal(0, 0.001, int(seconds * SR)).astype(np.float32)
+    frame = int(0.03 * SR)
+    out[17 * frame:(17 + voiced_frames) * frame] = level
+    return out
+
+
+def test_a_short_quiet_thank_you_is_mostly_silent_by_energy_but_has_voice():
+    """1.52 s, 0.12 s voiced: the energy test alone calls it silent, so the guard needs doubt."""
+    audio = _frames(1.52, 4)
+    assert is_silence_hallucination("Thank you.", audio, 3.8e-09)
+    assert has_voice(audio)
+    assert not model_doubts(audio, -0.626, 3.8e-09)
+
+
+@pytest.mark.parametrize("logprob, nsp, doubts", [
+    (-0.626, 3.8e-09, False), (-1.1, 0.0, False), (-1.1001, 0.0, True), (-0.626, 0.6, True),
+    (-0.626, 0.5999, False), (None, 0.0, True), (-0.626, None, False)])
+def test_model_doubts_limits(logprob, nsp, doubts):
+    assert model_doubts(_frames(1.52, 4), logprob, nsp) is doubts
+
+
+@pytest.mark.parametrize("voiced_frames, voice", [(0, False), (1, False), (2, False), (3, True)])
+def test_has_voice_needs_three_frames_in_150_ms(voiced_frames, voice):
+    audio = _frames(1.5, voiced_frames)
+    assert has_voice(audio) is voice
+    assert model_doubts(audio, -0.1, 0.0) is (not voice)
+
+
+def test_has_voice_is_false_on_a_clip_shorter_than_three_frames():
+    assert not has_voice(np.full(int(0.08 * SR), 0.3, dtype=np.float32))
+    assert not has_voice(np.zeros(0, dtype=np.float32))
+
+
+# ---- outros at the edge, over the tail of the last word ------------------------------------------
+
+def test_an_outro_that_starts_inside_the_last_words_tail_is_still_dropped():
+    """Speech runs to 3.0 s and the outro's segment starts at 2.9 s, so the last word's tail
+    spills 0.1 s into it: the segment has voice and the model is sure of it. An outro is never
+    rescued, so it still goes."""
+    from types import SimpleNamespace
+    audio = np.zeros(12 * SR, dtype=np.float32)
+    audio[: 3 * SR] = 0.3
+    for text in (" Thanks for watching!", " Thank you for watching.", " Please subscribe."):
+        segs = [tseg(" Send the report.", 0.0, 2.9),
+                SimpleNamespace(text=text, start=2.9, end=11.8, avg_logprob=-0.2,
+                                no_speech_prob=0.01)]
+        assert has_voice(audio[int(2.9 * SR):int(11.8 * SR)])
+        kept, dropped = drop_edge_stock_phrases(segs, audio)
+        assert dropped == 1 and [s.text for s in kept] == [" Send the report."], text
+
+
+def test_a_short_outro_segment_over_a_word_tail_is_still_dropped():
+    """The same 0.1 s spill into a 2 s outro segment is 6% voiced and short, but an outro is not
+    a phrase a person dictates on its own, so it is never rescued."""
+    from types import SimpleNamespace
+    audio = np.zeros(12 * SR, dtype=np.float32)
+    audio[: 3 * SR] = 0.3
+    segs = [tseg(" Send the report.", 0.0, 2.9),
+            SimpleNamespace(text=" Thanks for watching!", start=2.9, end=4.9, avg_logprob=-0.2,
+                            no_speech_prob=0.01)]
+    assert drop_edge_stock_phrases(segs, audio)[1] == 1
+
+
+def test_a_dictated_closing_word_over_only_the_tail_of_speech_is_dropped():
+    """Same 0.1 s spill under a "Thank you." segment that is otherwise 8.8 s of silence: 1.1%
+    voiced and longer than 3 s, so it does not look like a short utterance."""
+    from types import SimpleNamespace
+    audio = np.zeros(12 * SR, dtype=np.float32)
+    audio[: 3 * SR] = 0.3
+    segs = [tseg(" Send the report.", 0.0, 2.9),
+            SimpleNamespace(text=" Thank you.", start=2.9, end=11.8, avg_logprob=-0.2,
+                            no_speech_prob=0.01)]
+    assert drop_edge_stock_phrases(segs, audio)[1] == 1
+
+
+def test_known_gap_a_short_thank_you_segment_over_a_word_tail_is_kept():
+    """KNOWN GAP (guards.py, RESCUE_MAX_S comment): speech runs to 3.0 s and a confident
+    " Thank you." segment covers 2.9 to 4.9 s, so the 0.1 s tail of the last word gives it
+    voice and 6% voiced in 2 s. It is kept as a short utterance. If this starts failing, the gap
+    was closed: update that comment and README.md, and delete this test."""
+    from types import SimpleNamespace
+    audio = np.zeros(12 * SR, dtype=np.float32)
+    audio[: 3 * SR] = 0.3
+    segs = [tseg(" Send the report.", 0.0, 2.9),
+            SimpleNamespace(text=" Thank you.", start=2.9, end=4.9, avg_logprob=-0.3,
+                            no_speech_prob=0.2)]
+    kept, dropped = drop_edge_stock_phrases(segs, audio)
+    assert dropped == 0 and kept is segs
 
 
 def test_segments_without_timing_are_never_dropped():
@@ -561,3 +679,82 @@ def test_didnt_catch_that_never_drops_an_edge_segment():
     kept, dropped = drop_edge_stock_phrases(segs, audio)
     assert dropped == 0 and kept is segs
     assert not is_stock_phrase("sorry i didnt catch that")   # not in the edge rule's set
+
+
+# ---- the rescue: dictated phrases on short utterances only ---------------------------------------
+
+def outro_incident():
+    """The real subtitle-outro shape: 19.0 s, 0.18 s voiced in six adjacent frames (0.9%)."""
+    return _frames(19.0, 6)
+
+
+def test_both_founding_shapes_count_as_voice_but_are_not_short_utterances():
+    for audio in (outro_incident(), quarter_second_in_ten()):
+        assert is_mostly_silent(audio) and has_voice(audio)
+        assert not looks_like_short_utterance(audio)
+
+
+def test_a_short_quiet_thank_you_looks_like_a_short_utterance():
+    assert looks_like_short_utterance(_frames(1.52, 4))
+
+
+@pytest.mark.parametrize("seconds, voiced_frames, short", [
+    (1.52, 4, True), (3.0, 6, True), (3.0, 5, True), (3.0, 4, False), (3.03, 20, False),
+    (5.0, 8, False), (5.0, 9, False), (5.0, 40, False), (1.44, 2, False), (0.0, 0, False)])
+def test_short_utterance_is_at_most_3_s_and_at_least_5_percent_voiced(seconds, voiced_frames,
+                                                                     short):
+    """On 3.0 s: 6 frames is 6%, 5 frames exactly 5% (the boundary, kept), 4 frames 4%. On 5.0 s
+    the 5% boundary falls between 8 frames (4.8%) and 9 (5.4%), and neither side is a short
+    utterance: the clip is over the 3 s cap whatever its voiced share. 1.44 s with 2 frames
+    (4.2%) is short but under 5%: an "either" rule would have kept it."""
+    audio = _frames(seconds, voiced_frames)
+    assert looks_like_short_utterance(audio) is short
+
+
+def test_the_dictated_phrases_are_nfc_and_a_subset_of_the_silence_phrases():
+    import unicodedata
+    for phrase in DICTATED_PHRASES:
+        assert unicodedata.normalize("NFC", phrase) == phrase
+    assert DICTATED_PHRASES <= SILENCE_PHRASES
+    assert DICTATED_PHRASES == {
+        "thank you", "thanks", "bye", "धन्यवाद", "शुक्रिया"}
+
+
+@pytest.mark.parametrize("text", [
+    "Thank you.", "Thanks!", "Bye.", "धन्यवाद।", "शुक्रिया", "Thank you. Thank you."])
+def test_dictated_phrases_are_kept_on_a_short_quiet_clip(text):
+    assert keeps_dictated_phrase(text, _frames(1.52, 4), -0.626, 3.8e-09)
+
+
+def test_a_decomposed_hindi_thanks_is_matched_after_nfc():
+    import unicodedata
+    word = unicodedata.normalize("NFD", "शुक्रिया।")
+    assert keeps_dictated_phrase(word, _frames(1.52, 4), -0.626, 3.8e-09)
+
+
+@pytest.mark.parametrize("text", [
+    "Thank you for watching.", "Thanks for watching!", "Thank you so much for watching.",
+    "Please subscribe.", "Subscribe.", "Like and subscribe!", "you",
+    "Sorry, I didn't catch that.", "I didn't catch that."])
+def test_outros_and_assistant_lines_are_never_rescued(text):
+    assert not keeps_dictated_phrase(text, _frames(1.52, 4), -0.1, 1e-09)
+
+
+@pytest.mark.parametrize("text", ["Thank you.", "धन्यवाद।"])
+def test_a_dictated_phrase_on_a_founding_shape_is_not_rescued(text):
+    assert not keeps_dictated_phrase(text, outro_incident(), -0.3, 0.2)
+    assert not keeps_dictated_phrase(text, quarter_second_in_ten(), -0.4, 0.1)
+
+
+def test_the_rescue_still_needs_the_model_to_be_sure():
+    audio = _frames(1.52, 4)
+    assert not keeps_dictated_phrase("Thank you.", audio, -1.5, 1e-09)
+    assert not keeps_dictated_phrase("Thank you.", audio, -0.3, 0.6)
+    assert not keeps_dictated_phrase("Thank you.", audio, None, 1e-09)
+    assert not keeps_dictated_phrase("Thank you.", _frames(1.52, 2), -0.3, 1e-09)
+
+
+def test_the_rescue_takes_the_callers_logprob_limit():
+    audio = _frames(1.52, 4)
+    assert keeps_dictated_phrase("Thank you.", audio, -1.05, 1e-09)
+    assert not keeps_dictated_phrase("Thank you.", audio, -1.05, 1e-09, logprob_limit=-1.0)

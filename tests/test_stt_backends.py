@@ -202,6 +202,33 @@ def test_a_stock_phrase_over_real_speech_stays(kind):
     assert t.text == "Send it by noon today. Thank you." and t.edge_phrases_dropped == 0
 
 
+def _voiced_frames(seconds, frames):
+    """A quiet clip with `frames` adjacent 30 ms frames at 0.3, from about 0.5 s."""
+    out = np.random.default_rng(1).normal(0, 0.001, int(seconds * SR)).astype(np.float32)
+    f = int(0.03 * SR)
+    out[17 * f:(17 + frames) * f] = 0.3
+    return out
+
+
+@pytest.mark.parametrize("text, seconds, frames, lp, nsp", [
+    (" Thank you for watching.", 19.0, 6, -0.3, 0.2),       # the subtitle-outro shape, 0.9%
+    (" Sorry, I didn't catch that.", 10.3, 8, -0.4, 0.1),   # the assistant-line shape, 2.3%
+    (" Thank you.", 19.0, 6, -0.3, 0.2),                    # a dictated phrase, still too long
+    (" धन्यवाद।", 19.0, 6, -0.3, 0.2),
+])
+def test_both_founding_shapes_are_blanked_on_both_backends(kind, text, seconds, frames, lp, nsp):
+    tr = build(kind, Script([seg(text, 0, seconds, lp=lp, nsp=nsp)]))
+    t = tr.transcribe(_voiced_frames(seconds, frames), SR, "hi")
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+@pytest.mark.parametrize("text", [" Thank you.", " धन्यवाद।"])
+def test_a_short_quiet_confident_thanks_is_kept_on_both_backends(kind, text):
+    tr = build(kind, Script([seg(text, 0, 1.52, lp=-0.626, nsp=3.8e-09)]))
+    t = tr.transcribe(_voiced_frames(1.52, 4), SR, "hi")
+    assert t.text == text.strip() and tr.last_reason == ""
+
+
 # ---- doubling, foreign script -------------------------------------------------------------
 
 def test_a_doubled_sentence_collapses(kind):
