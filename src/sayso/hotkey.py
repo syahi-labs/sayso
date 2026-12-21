@@ -431,14 +431,32 @@ class HoldTracker:
             self.on_stop()
 
 
-def toggle_bindings(chord: str, session) -> dict[str, Callable[[], None]]:
+def toggle_bindings(chord: str, session,
+                    cancels: CancelWatch | None = None) -> dict[str, Callable[[], None]]:
     # `session` here is whatever the listener may call: `run_hotkey_loop` passes a
     # SessionDispatcher, never the Session itself, so these callbacks only enqueue.
     # Esc is bound to session.cancel, which is a no-op unless the session is RECORDING,
     # so Esc while idle or processing changes nothing. It still reaches the focused app;
     # pynput observes keys, it does not swallow them. Each `|` alternative is its own binding.
-    bindings: dict[str, Callable[[], None]] = {part: session.toggle for part in split_chord(chord)}
-    bindings["<esc>"] = session.cancel
+    #
+    # With `cancels`, Esc is also counted on the listener thread and every toggle carries an Esc
+    # check snapshotted at the press, as in the other modes: an Esc while the microphone is
+    # still opening, or before its first block, ends that wait instead of queueing behind it.
+    if cancels is None:
+        bindings: dict[str, Callable[[], None]] = {
+            part: session.toggle for part in split_chord(chord)}
+        bindings["<esc>"] = session.cancel
+        return bindings
+
+    def toggle() -> None:
+        session.toggle(abort_if=cancels.aborter())
+
+    def cancel() -> None:
+        cancels.request()
+        session.cancel()
+
+    bindings = {part: toggle for part in split_chord(chord)}
+    bindings["<esc>"] = cancel
     return bindings
 
 
@@ -792,7 +810,8 @@ def build_listener(chord: str, mode: str, dispatcher, session=None, cfg: Config 
         problem = chord_problem(chord, mode)
         if problem:
             raise ValueError(problem)
-        return recovering(keyboard.GlobalHotKeys)(toggle_bindings(chord, dispatcher))
+        return recovering(keyboard.GlobalHotKeys)(
+            toggle_bindings(chord, dispatcher, CancelWatch()))
     if mode == "hold":
         cfg = cfg or Config()
         cancels = CancelWatch()

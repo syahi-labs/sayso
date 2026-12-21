@@ -578,11 +578,16 @@ def test_a_refused_or_failed_paste_says_why_in_plain_words(tmp_path):
     engine.session = SessionWithSounds()
     for answer, text in ((session_mod.PASTE_BUSY, ctl.PASTE_BUSY_TEXT),
                          (session_mod.PASTE_CLOSING, ctl.PASTE_STOPPING),
-                         (session_mod.PASTE_NOT_PASTED, ctl.PASTE_FAILED)):
+                         (session_mod.PASTE_NOT_PASTED, ctl.PASTE_FAILED),
+                         (session_mod.PASTE_COPIED, ctl.PASTE_COPIED_TEXT)):
         engine.session.paste_answer = answer
         c.handle(mm.ACT_PASTE_LAST)
         assert shell.events[-1] == ("alert", "Sayso", text)
-    assert len({ctl.PASTE_BUSY_TEXT, ctl.PASTE_STOPPING, ctl.PASTE_FAILED}) == 3
+    assert len({ctl.PASTE_BUSY_TEXT, ctl.PASTE_STOPPING, ctl.PASTE_FAILED,
+                ctl.PASTE_COPIED_TEXT}) == 4
+    # Review N13: no text field had the focus, so the transcript is on the clipboard. The
+    # message says so, as after a dictation, instead of "could not paste".
+    assert ctl.PASTE_COPIED_TEXT == "Copied. Press Command-V to paste."
     engine.session.paste_text = lambda text: (_ for _ in ()).throw(RuntimeError("secret"))
     c.handle(mm.ACT_PASTE_LAST)
     assert shell.events[-1] == ("alert", "Sayso", ctl.PASTE_FAILED)

@@ -23,7 +23,7 @@ The clipboard belongs to the user, so a paste borrows it and gives it back:
 Two cases keep the dictation on the clipboard instead of putting the old one back:
 
 - Remote desktops and virtual machines (`REMOTE_APPS`, matched on the front app's bundle id at
-  paste time). Their clients copy the Mac's clipboard to the remote side on their own schedule,
+  paste time, as a prefix, so one entry covers a vendor's builds and versions). Their clients copy the Mac's clipboard to the remote side on their own schedule,
   so a restore could reach the remote machine before it has read the dictation, and it would
   paste the user's previous clipboard instead. No fixed delay is long enough for every network,
   so none is guessed at.
@@ -65,20 +65,37 @@ SENSITIVE_TYPES = frozenset({"org.nspasteboard.ConcealedType", "org.nspasteboard
 # NSPasteboardContentsCurrentHostOnly: keep a write off Universal Clipboard.
 CURRENT_HOST_ONLY = 1
 
-# Remote-desktop, screen-sharing and virtual-machine clients (bundle ids). With one of these in
-# front the restore is skipped and the dictation stays on the clipboard (see the module notes).
-REMOTE_APPS = frozenset({
+# Remote-desktop, screen-sharing and virtual-machine clients. With one of these in front the
+# restore is skipped and the dictation stays on the clipboard (see the module notes). Each entry
+# is a lower-case bundle id prefix: it matches that id and any id under it (`com.microsoft.rdc`
+# matches `com.microsoft.rdc.mac` and `com.microsoft.rdc.macos`), so a vendor's App Store build,
+# direct build and new major version need no entry of their own. A starting set: an app missing
+# from it only means its restore runs as for any other app. Add to it here.
+REMOTE_APPS = (
     "com.apple.screensharing",               # Screen Sharing
-    "com.microsoft.rdc.macos",               # Windows App / Microsoft Remote Desktop
+    "com.apple.remotedesktop",               # Apple Remote Desktop
+    "com.microsoft.rdc",                     # Microsoft Remote Desktop 8 and 10, Windows App
     "com.citrix.receiver.icaviewer.mac",     # Citrix Viewer
     "com.vmware.fusion",                     # VMware Fusion
-    "com.parallels.desktop.console",         # Parallels Desktop
+    "com.parallels.desktop",                 # Parallels Desktop
     "com.utmapp.utm",                        # UTM
     "org.virtualbox.app.virtualboxvm",       # VirtualBox
     "com.realvnc.vncviewer",                 # RealVNC Viewer
     "com.teamviewer.teamviewer",             # TeamViewer
     "com.philandro.anydesk",                 # AnyDesk
-})
+    "com.p5sys.jump",                        # Jump Desktop
+    "tv.parsec",                             # Parsec
+    "com.lemonmojo.royaltsx",                # Royal TSX
+    "com.nomachine",                         # NoMachine
+)
+
+
+def is_remote_app(bundle_id: str | None) -> bool:
+    """True when `bundle_id` is one of `REMOTE_APPS` or sits under one. Case does not matter."""
+    if not bundle_id:
+        return False
+    bid = str(bundle_id).lower()
+    return any(bid == p or bid.startswith(p + ".") for p in REMOTE_APPS)
 
 # A clipboard bigger than this (a large image, say) is not copied into memory; it is not put back
 # after the paste either. Reading every type of a big copy can also make the app that owns it
@@ -393,7 +410,7 @@ class Injector:
             bundle = self._front_app()
         except Exception:  # noqa: BLE001 - unknown: restore as usual
             return False
-        return bool(bundle) and str(bundle).lower() in REMOTE_APPS
+        return is_remote_app(bundle)
 
     def _snapshot(self, pending: _PendingRestore | None) -> Snapshot | None:
         """What to put back after this paste, or None for nothing.
@@ -417,14 +434,16 @@ class Injector:
     def inject(self, text: str) -> str | None:
         if not text.strip():
             return None
-        self.last_snapshot_ms = None
         keep = self._field() is False
-        restore = self.restore_clipboard and not keep and not self._remote_in_front()
+        # Whether this paste puts the user's clipboard back afterwards (the setting
+        # `restore_clipboard` allows it; a no-field paste or a remote app in front does not).
+        put_back = self.restore_clipboard and not keep and not self._remote_in_front()
         with self._lock:
+            self.last_snapshot_ms = None   # this paste's timing, written under the same lock
             pending, self._pending = self._pending, None
             if pending is not None:
                 pending.cancel()
-            previous = self._snapshot(pending) if restore else None
+            previous = self._snapshot(pending) if put_back else None
             try:
                 # Always marked, so clipboard managers skip it whether or not it is put back.
                 count = self.clipboard.write_text(text, transient=True)
@@ -440,10 +459,10 @@ class Injector:
             # which is the way to get it back.
             self.paster.paste()
             if previous is not None:
-                restore = _PendingRestore(previous, count)
-                self._pending = restore
-                restore.handle = self._schedule(self.paste_delay_ms / 1000.0,
-                                                lambda: self._restore(restore))
+                waiting = _PendingRestore(previous, count)
+                self._pending = waiting
+                waiting.handle = self._schedule(self.paste_delay_ms / 1000.0,
+                                                lambda: self._restore(waiting))
         return status.COPIED_NO_FIELD if keep else status.PASTED
 
     def _restore(self, restore: _PendingRestore) -> None:

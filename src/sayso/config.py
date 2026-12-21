@@ -69,11 +69,12 @@ class AudioCfg:
     # sentence in half. 0 turns the warning off; one not shorter than the cap is ignored.
     cap_warning_s: float = 10.0
     min_seconds: float = 0.4
-    # The microphone opens on the press. A press that has heard nothing for this long is a dead
-    # mic: the start cue is skipped and the error says why. Long enough for a Bluetooth headset,
-    # which can take a second or two to switch to its microphone profile; audio that arrives
-    # within this time is kept, so a slow start costs no words, only a later start cue. Also the
-    # longest the press waits for the device to open at all. 0.5 to 10; Esc ends the wait early.
+    # The microphone opens on the press. A press that has heard nothing this long after the key
+    # went down is a dead mic: the start cue is skipped and the error says why. One limit for the
+    # device opening and its first sound together, counted from the press. Long enough for a
+    # Bluetooth headset, which can take a second or two to switch to its microphone profile;
+    # audio that arrives within this time is kept, so a slow start costs no words, only a later
+    # start cue. 0.5 to 10; Esc ends the wait early in every hotkey mode.
     stall_seconds: float = 3.0
     # Keep capturing for this long after a push-to-talk release (hotkey.mode auto holding the
     # chord, or mode hold), because a release lands a little before the last word is finished.

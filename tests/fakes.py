@@ -22,6 +22,7 @@ class FakeRecorder:
         self.ready = ready            # does a block land after arming?
         self.ready_waits = []
         self.stale_marks = 0
+        self.abort_ifs = []
 
     def mark_stale(self):
         self.stale_marks += 1
@@ -29,7 +30,8 @@ class FakeRecorder:
     def prepare(self):
         self.prepared += 1
 
-    def start(self):
+    def start(self, abort_if=None):
+        self.abort_ifs.append(abort_if)
         if self.start_exc:
             raise self.start_exc
         self.started += 1

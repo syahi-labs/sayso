@@ -573,6 +573,50 @@ def test_with_a_remote_desktop_in_front_the_dictation_stays():
     assert sched.pending == [] and cb.snapshots == 0 and cb.writes == [("x", True)]
 
 
+@pytest.mark.parametrize("bundle", [
+    "com.apple.RemoteDesktop",                 # Apple Remote Desktop
+    "com.microsoft.rdc.mac",                   # Microsoft Remote Desktop 8
+    "com.microsoft.rdc.macos",                 # Microsoft Remote Desktop 10, Windows App
+    "com.p5sys.jump.mac.viewer",               # Jump Desktop
+    "tv.parsec.www",                           # Parsec
+    "com.lemonmojo.RoyalTSX.App",              # Royal TSX
+    "com.nomachine.nxplayer",                  # NoMachine
+])
+def test_the_remote_list_covers_the_common_clients(bundle):
+    """Review N14 / validator N4: entries are prefixes, so a vendor's other builds match too."""
+    from sayso.inject import is_remote_app
+
+    assert is_remote_app(bundle)
+
+
+@pytest.mark.parametrize("bundle", ["com.microsoft.rdcx", "tv.parsecfake", "com.apple.notes",
+                                    "", None])
+def test_a_prefix_only_matches_whole_id_parts(bundle):
+    from sayso.inject import is_remote_app
+
+    assert not is_remote_app(bundle)
+
+
+def test_the_snapshot_timing_is_reset_and_written_under_the_injector_lock():
+    """Review N17: the reset happened before the lock, relying on the session to serialise."""
+    cb = FakeClipboard()
+    inj = Injector(cb, FakePaster(cb), restore_clipboard=False, paste_delay_ms=750,
+                   schedule=FakeScheduler())
+    inj.last_snapshot_ms = 9.0
+    seen = []
+
+    class SpyLock:
+        def __enter__(self):
+            seen.append(("enter", inj.last_snapshot_ms))
+
+        def __exit__(self, *exc):
+            seen.append(("exit", inj.last_snapshot_ms))
+
+    inj._lock = SpyLock()
+    inj.inject("x")
+    assert seen == [("enter", 9.0), ("exit", None)]
+
+
 @pytest.mark.parametrize("bundle", ["com.apple.Notes", None])
 def test_any_other_front_app_restores(bundle):
     cb = FakeClipboard()

@@ -152,13 +152,65 @@ def test_a_plain_paste_clears_the_copied_line():
     assert st.snapshot().status_line == "Ready. Hold Fn to talk."
 
 
-def test_a_dropped_busy_press_is_a_notice_not_an_error():
-    st = AppState("Fn")
+class Clock:
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+BUSY_LINE = "Still working on the last dictation. Try again in a moment."
+
+
+def test_a_dropped_busy_press_shows_over_transcribing_then_goes_back():
+    """Review S11 / validator L1, in the real order: a busy press can only land while the last
+    dictation is PROCESSING, where the line used to say "Transcribing…" whatever the notice."""
+    clock = Clock()
+    st = AppState("Fn", clock=clock)
     st.ready()
-    st.observe_record({"status": "busy", "code": "busy"})
+    st.observe_session(RECORDING)
+    st.observe_session(PROCESSING)
+    assert st.snapshot().status_line == "Transcribing…"
+    st.observe_record({"status": "busy", "code": "busy"})        # the dropped press
     snap = st.snapshot()
-    assert snap.error is None
-    assert snap.status_line == "Still working on the last dictation. Try again in a moment."
+    assert snap.error is None and snap.icon == ICON_WORKING
+    assert snap.status_line == BUSY_LINE
+    clock.now += 1.9
+    st.observe_session(PROCESSING)                                # the 200 ms tick
+    assert st.snapshot().status_line == BUSY_LINE
+    clock.now += 0.2                                              # about 2 s later
+    assert st.snapshot().status_line == "Transcribing…"
+    st.observe_record({"status": "ok", "refined": "Kal tak bhej dena."})
+    st.observe_session(IDLE)
+    assert st.snapshot().status_line == "Ready. Hold Fn to talk."
+
+
+def test_the_result_clears_a_busy_line_that_is_still_showing():
+    clock = Clock()
+    st = AppState("Fn", clock=clock)
+    st.ready()
+    st.observe_session(PROCESSING)
+    st.observe_record({"status": "busy", "code": "busy"})
+    st.observe_record({"status": "ok", "refined": "Kal tak bhej dena."})   # 0 s later
+    st.observe_session(IDLE)
+    assert st.snapshot().status_line == "Ready. Hold Fn to talk."
+    st.observe_session(PROCESSING)
+    st.observe_record({"status": "busy", "code": "busy"})
+    st.observe_record({"status": "empty"})
+    st.observe_session(IDLE)
+    assert st.snapshot().status_line == "No speech detected. Nothing was pasted."
+
+
+def test_a_busy_press_never_hides_the_copied_notice_for_long():
+    clock = Clock()
+    st = AppState("Fn", clock=clock)
+    st.ready()
+    st.observe_record({"status": "ok", "refined": "Kal.", "code": "copied_no_field"})
+    st.observe_record({"status": "busy", "code": "busy"})
+    assert st.snapshot().status_line == BUSY_LINE
+    clock.now += 2.5
+    assert st.snapshot().status_line == "Copied. Press Command-V to paste."
 
 
 def test_a_silent_allowed_microphone_shows_its_own_error():

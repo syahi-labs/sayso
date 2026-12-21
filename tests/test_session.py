@@ -620,7 +620,9 @@ def test_the_start_cue_waits_for_the_first_frame():
     as `प्लान है` -- the first three words were spoken into a stream with nothing in it yet."""
     s, p = build()
     s.start_recording()
-    assert p["recorder"].ready_waits == [READY_S]
+    # One budget from the press: the wait gets what the (instant) open left of it.
+    [waited] = p["recorder"].ready_waits
+    assert READY_S - 0.5 < waited <= READY_S
     assert p["sounds"].events == ["start"]
 
 
@@ -1610,3 +1612,65 @@ def test_the_clipboard_snapshot_time_goes_into_latency():
     s, p = build(injector=Timed())
     s.toggle(); s.toggle()
     assert p["history"].records[0]["latency_ms"]["clipboard_snapshot"] == 3.5
+
+
+# ---- round 2 review: hung starts, one budget, Esc during the open ----------------------------
+
+
+def test_a_hung_start_through_the_real_recorder_ends_idle_with_the_microphone_let_go():
+    """Review C3 / validator M1, end to end: state IDLE, a mic record, and once the stuck start
+    returns, its stream is stopped and closed instead of running between dictations."""
+    from test_recorder import hung_first_start, released
+
+    gate, streams = threading.Event(), []
+    recorder = Recorder(16000, max_seconds=60.0, stream_factory=hung_first_start(streams, gate),
+                        open_timeout=0.1, device_probe=lambda: 41, refresh_devices=lambda: None)
+    parts = dict(recorder=recorder, transcriber=FakeTranscriber(), refiner=FakeRefiner(),
+                 injector=FakeInjector(), history=FakeHistory(), sounds=FakeSounds())
+    s = Session(Config(), **parts)
+    s.mic_status = lambda: "granted"
+    s.start_recording()
+    assert s.state == "IDLE" and not recorder.is_open
+    assert parts["history"].records[0]["code"] == "mic_no_sound"
+    gate.set()
+    assert released(streams[0]) and not streams[0].started and not recorder.is_open
+
+
+def test_the_open_and_the_first_block_share_one_budget():
+    """Validator N1: a device that opened in 2.9 s and then sent nothing held the press for
+    5.9 s, a full `stall_seconds` for each. Now the wait gets what the open left."""
+    class SlowOpen(FakeRecorder):
+        def start(self, abort_if=None):
+            time.sleep(0.3)
+            super().start(abort_if)
+
+    rec_ = SlowOpen(np.zeros(16000, dtype=np.float32), ready=False)
+    s, p = build(recorder=rec_)
+    s.cfg = load_config(None, overrides={"audio.stall_seconds": 0.5})
+    s.start_recording()
+    [waited] = rec_.ready_waits                        # the fake answers at once, so read it
+    assert 0.1 <= waited <= 0.21                       # 0.5 less the 0.3 the open took
+    assert s.state == "IDLE" and p["history"].records[0]["status"] == "error"
+
+
+def test_esc_while_the_microphone_is_still_opening_leaves_the_outcome_to_the_cancel():
+    """Validator N2: Esc could not cut the open timeout, and the error cue then played after
+    the user had already pressed Esc."""
+    from sayso.recorder import MicOpenAborted
+
+    rec_ = FakeRecorder(np.zeros(0, dtype=np.float32),
+                        start_exc=MicOpenAborted("the wait for the microphone to open was cancelled"))
+    s, p = build(recorder=rec_)
+    escape = lambda: True  # noqa: E731
+    s.start_recording(abort_if=escape)
+    assert rec_.abort_ifs == [escape]                  # the Esc check reaches the recorder
+    assert p["history"].records == [] and p["sounds"].events == []   # no error cue, no record
+    s.cancel()
+    assert s.state == "IDLE" and p["history"].records[-1]["status"] == "cancelled"
+
+
+def test_toggle_passes_its_esc_check_to_the_start():
+    s, p = build()
+    escape = lambda: False  # noqa: E731
+    s.toggle(abort_if=escape)
+    assert s.state == "RECORDING" and p["recorder"].abort_ifs == [escape]

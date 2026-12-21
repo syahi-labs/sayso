@@ -17,7 +17,8 @@ from .config import Config
 from .names import NameCorrector
 from .pipeline import finalize
 from . import status
-from .recorder import MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT, MicOpenTimeout
+from .recorder import (MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT, MicOpenAborted,
+                       MicOpenTimeout)
 from .stt.remote import FALLBACK_NAME
 from .styles import StyleResolver
 from .textnorm import normalize
@@ -25,8 +26,8 @@ from .textstats import implausible_rate
 
 IDLE, RECORDING, PROCESSING = "IDLE", "RECORDING", "PROCESSING"
 # What Session.paste_text did.
-PASTED, PASTE_BLANK, PASTE_CLOSING, PASTE_BUSY, PASTE_NOT_PASTED = (
-    "pasted", "blank", "closing", "busy", "not_pasted")
+PASTED, PASTE_BLANK, PASTE_CLOSING, PASTE_BUSY, PASTE_NOT_PASTED, PASTE_COPIED = (
+    "pasted", "blank", "closing", "busy", "not_pasted", "copied")
 
 __all__ = ["IDLE", "MIC_NO_SOUND_HINT", "MIC_STALL_HINT", "PROCESSING", "RECORDING", "Session"]
 
@@ -108,8 +109,10 @@ class Session:
 
     # ---- public API: each one is guarded ----------------------------------------------------
 
-    def toggle(self) -> None:
-        self._guarded(self._toggle)
+    def toggle(self, abort_if: Callable[[], bool] | None = None) -> None:
+        """Start or stop. `abort_if` is the same Esc check `start_recording` takes, for a
+        toggle that starts a recording."""
+        self._guarded(lambda: self._toggle(abort_if))
 
     def start_recording(self, quiet_if: Callable[[], bool] | None = None,
                         defer_cue: bool = False,
@@ -118,9 +121,10 @@ class Session:
         start cue: the hotkey layer passes one so a press that turned into a keyboard shortcut
         (Fn+arrow) does not announce a recording it is about to discard. `defer_cue` skips it
         here altogether; the caller plays it later with `start_cue`. `abort_if` is polled while
-        the press waits for its first block (up to `audio.stall_seconds`), and ends that wait
-        as soon as it answers True: the hotkey layer passes one that sees Esc, whose queued
-        cancel would otherwise sit behind the wait."""
+        the press waits for the microphone to open and then for its first block (one budget of
+        `audio.stall_seconds` for both, counted from the press), and ends that wait as soon as
+        it answers True: the hotkey layer passes one that sees Esc, whose queued cancel would
+        otherwise sit behind the wait."""
         self._guarded(lambda: self._start_recording(quiet_if, defer_cue, abort_if))
 
     def start_cue(self, quiet_if: Callable[[], bool] | None = None) -> None:
@@ -186,7 +190,8 @@ class Session:
     def paste_text(self, text: str) -> str:
         """Paste `text` again (the menu's Paste Last Transcript), by the same rules as a
         dictation's own paste: under `_inject_lock`, never after close(), and only while no
-        dictation is under way. Returns PASTED, or why not: PASTE_BLANK, PASTE_CLOSING,
+        dictation is under way. Returns PASTED, PASTE_COPIED when no text field had the focus
+        (the text is on the clipboard, for Command-V), or why not: PASTE_BLANK, PASTE_CLOSING,
         PASTE_BUSY, or PASTE_NOT_PASTED when the injector says it did not paste."""
         if not text.strip():
             return PASTE_BLANK
@@ -196,8 +201,9 @@ class Session:
             if self.state != IDLE:
                 return PASTE_BUSY
             outcome = self.injector.inject(text)
-            # No text field had the focus: the text is on the clipboard, not pasted.
-            if outcome is False or outcome == status.COPIED_NO_FIELD:
+            if outcome == status.COPIED_NO_FIELD:
+                return PASTE_COPIED   # no text field had the focus: on the clipboard, not pasted
+            if outcome is False:
                 return PASTE_NOT_PASTED
             return PASTED
 
@@ -434,11 +440,11 @@ class Session:
         except Exception:  # noqa: BLE001 - a missed warning is cosmetic
             pass
 
-    def _toggle(self) -> None:
+    def _toggle(self, abort_if: Callable[[], bool] | None = None) -> None:
         with self._lock:
             state = self.state
         if state == IDLE:
-            self._start_recording()
+            self._start_recording(abort_if=abort_if)
         elif state == RECORDING:
             self._stop_recording()
         else:
@@ -470,9 +476,18 @@ class Session:
             return
         # The microphone opens here, first thing, and outside the lock: opening a waking
         # Bluetooth headset can take a while, and every millisecond before the device runs is
-        # speech that is not recorded.
+        # speech that is not recorded. One budget, counted from here, covers the open and the
+        # first block: a dead press costs `stall_seconds`, not that twice over.
+        pressed = time.monotonic()
         try:
-            self.recorder.start()
+            if abort_if is None:
+                self.recorder.start()
+            else:
+                self.recorder.start(abort_if=abort_if)
+        except MicOpenAborted:
+            # Esc while the device was still opening. The recorder has let go of it; the queued
+            # cancel owns the outcome, exactly as for an Esc during the first-block wait.
+            return
         except MicOpenTimeout:
             # The device never finished opening. Reported like a press that heard nothing; the
             # recorder has already disarmed and marked itself stale.
@@ -495,7 +510,7 @@ class Session:
         # cue has to wait for a block to actually land, or it says "go" while the buffer is
         # still empty and the first words of the sentence are lost. Off the listener thread by
         # construction (the dispatcher owns this call).
-        if not self._wait_for_frames(abort_if):
+        if not self._wait_for_frames(abort_if, pressed):
             return
         with self._lock:
             if self.state != RECORDING:
@@ -519,23 +534,27 @@ class Session:
         # (and so lets the microphone go) before it resets the state to IDLE.
         self.sounds.start()
 
-    def _wait_for_frames(self, abort_if: Callable[[], bool] | None = None) -> bool:
+    def _wait_for_frames(self, abort_if: Callable[[], bool] | None = None,
+                         pressed: float | None = None) -> bool:
         """True once the armed recording is really capturing; otherwise report and go IDLE.
 
         Nothing coming out of the microphone is reported on the press, instead of after the user
         has finished a sentence into a dead stream. With `abort_if` the wait is sliced and ends
         early, returning False with the recording still armed, once it answers True: the Esc
         that made it True has a cancel queued behind this call, and that cancel owns the
-        outcome."""
+        outcome.
+
+        `pressed` is when the press began (time.monotonic): the wait gets whatever is left of
+        `stall_seconds` after the open, so the open and the first block share one budget."""
         wait_ready = getattr(self.recorder, "wait_ready", None)
         grace = self.cfg.audio.stall_seconds
         if wait_ready is None:
             return True
+        deadline = (time.monotonic() if pressed is None else pressed) + grace
         if abort_if is None:
-            if wait_ready(grace):
+            if wait_ready(max(0.0, deadline - time.monotonic())):
                 return True
         else:
-            deadline = time.monotonic() + grace
             while True:
                 left = deadline - time.monotonic()
                 if wait_ready(max(0.0, min(FRAME_WAIT_SLICE_S, left))):

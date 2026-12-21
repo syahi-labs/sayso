@@ -9,8 +9,8 @@ class SessionSpy:
     def __init__(self):
         self.calls = []
 
-    def toggle(self):
-        self.calls.append("toggle")
+    def toggle(self, abort_if=None):
+        self.calls.append("toggle" if abort_if is None else ("toggle", abort_if))
 
     def cancel(self):
         self.calls.append("cancel")
@@ -146,3 +146,13 @@ def test_close_stops_the_worker():
     d.close()
     d._thread.join(5)
     assert not d._thread.is_alive()
+
+
+def test_the_toggle_wrapper_forwards_its_esc_check():
+    s = SessionSpy()
+    d = RecordingDispatcher(s)
+    predicate = lambda: False  # noqa: E731 - identity is the point
+    d.toggle(abort_if=predicate)
+    assert s.calls == []
+    d.jobs[0]()
+    assert s.calls == [("toggle", predicate)]

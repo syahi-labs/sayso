@@ -19,15 +19,18 @@ from sayso.hotkey import (
     recovering,
     run_hotkey_loop,
     toggle_bindings,
+    CancelWatch,
 )
 
 
 class SessionSpy:
     def __init__(self):
         self.calls = []
+        self.toggle_aborts = []
 
-    def toggle(self):
+    def toggle(self, abort_if=None):
         self.calls.append("toggle")
+        self.toggle_aborts.append(abort_if)
 
     def cancel(self):
         self.calls.append("cancel")
@@ -250,10 +253,36 @@ def test_build_listener_binds_the_dispatcher_not_the_session():
     """The session must never be called from the tap callback; only the dispatcher may be."""
     s = SessionSpy()
     d = SessionDispatcher(s, start=False)
+    jobs = []
+    d.submit = jobs.append   # keep the jobs instead of running them
     listener = build_listener("<ctrl>+<space>", "toggle", d)
     actions = [hk._on_activate for hk in listener._hotkeys]
-    assert d.toggle in actions and d.cancel in actions
     assert s.toggle not in actions and s.cancel not in actions
+    for action in actions:
+        action()             # what the tap thread does
+    assert s.calls == []     # nothing reached the session on the tap thread
+    for job in jobs:
+        job()
+    assert sorted(s.calls) == ["cancel", "toggle"]
+
+
+def test_toggle_mode_esc_can_cut_the_wait_for_the_microphone():
+    """Review N2: toggle mode passes an Esc check too, snapshotted at the press, so an Esc while
+    the device is still opening (or before its first block) is not stuck behind the wait."""
+    s = SessionSpy()
+    d = SessionDispatcher(s, start=False)
+    jobs = []
+    d.submit = jobs.append
+    cancels = CancelWatch()
+    bindings = toggle_bindings("<ctrl>+<space>", d, cancels)
+    bindings["<ctrl>+<space>"]()
+    jobs.pop(0)()
+    abort = s.toggle_aborts[-1]
+    assert abort is not None and abort() is False
+    bindings["<esc>"]()        # counted on the listener thread, before the queued cancel runs
+    assert abort() is True
+    jobs.pop(0)()
+    assert s.calls == ["toggle", "cancel"]
 
 
 # ---- auto mode: tap to lock, hold to talk -----------------------------------------------------

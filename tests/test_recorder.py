@@ -779,6 +779,131 @@ def test_a_hung_open_gives_up_after_the_timeout_and_frees_later_presses():
     assert r.stop().shape == (160,)
 
 
+def hung_first_start(streams, gate):
+    """A factory whose first stream's start() blocks until `gate` is set (Pa_StartStream on a
+    headset switching profile); the rest start at once."""
+    class SlowStart(FakeStream):
+        def start(self):
+            gate.wait(10)
+            super().start()
+
+    def factory(sample_rate, callback):
+        s = (SlowStart if not streams else FakeStream)(callback, autofeed=0)
+        streams.append(s)
+        return s
+    return factory
+
+
+def test_a_start_that_hangs_past_the_timeout_never_leaves_the_microphone_running():
+    """Review C3 / validator M1: the timeout gave up on the press, but the stream it had already
+    made stayed the recorder's, and started running with nobody recording when the stuck
+    start() finally returned. Now the press lets go of it, and the helper closes it."""
+    from sayso.recorder import MicOpenTimeout
+
+    gate, streams, refreshes = threading.Event(), [], []
+    r = Recorder(16000, 10, stream_factory=hung_first_start(streams, gate), open_timeout=0.1,
+                 device_probe=lambda: 41, refresh_devices=lambda: refreshes.append(1))
+    with pytest.raises(MicOpenTimeout):
+        r.start()
+    hung = streams[0]
+    assert not r.is_open and not r.is_recording      # let go of at once, for the next press
+    gate.set()                                       # the stuck start() finally returns
+    assert released(hung)
+    assert not hung.started and hung.stop_calls == 1  # stopped and closed, not left running
+    assert not r.is_open
+    assert wait_until(lambda: not any(t.is_alive() for t in r._abandoned))
+    r.start()                                        # the next press: a normal one
+    assert refreshes == [1]                          # the stale mark's refresh runs now
+    assert r.is_open and r._stream is streams[1] and streams[1].started
+    streams[1].feed(160)
+    hung.feed(1600)                                  # a stranger now: never this dictation's
+    assert r.stop().shape == (160,)
+
+
+def test_a_press_during_a_hung_start_opens_a_fresh_stream():
+    """The validator's second probe: a press that lands while start() is still stuck used to
+    reuse that stream, wait the whole timeout for nothing, and then close it under the call."""
+    from sayso.recorder import MicOpenTimeout
+
+    gate, streams, refreshes = threading.Event(), [], []
+    r = Recorder(16000, 10, stream_factory=hung_first_start(streams, gate), open_timeout=0.1,
+                 device_probe=lambda: 41, refresh_devices=lambda: refreshes.append(1))
+    with pytest.raises(MicOpenTimeout):
+        r.start()
+    r.start()                                        # start() of the first is still stuck
+    second = streams[1]
+    assert r._stream is second and second.started
+    assert refreshes == []                           # never re-enumerate under the stuck call
+    assert streams[0].stop_calls == 0                # nothing touches the stuck stream
+    gate.set()
+    assert released(streams[0]) and not streams[0].started
+    assert r._stream is second                       # the late start took nothing over
+    second.feed(320)
+    assert r.stop().shape == (320,)
+
+
+def test_a_hung_create_then_lets_the_next_press_refresh_normally():
+    from sayso.recorder import MicOpenTimeout
+
+    gate, streams, refreshes = threading.Event(), [], []
+
+    def factory(sample_rate, callback):
+        if not streams:
+            streams.append("hung")
+            gate.wait(10)
+        s = FakeStream(callback, autofeed=0)
+        streams.append(s)
+        return s
+
+    r = Recorder(16000, 10, stream_factory=factory, open_timeout=0.1, device_probe=lambda: 41,
+                 refresh_devices=lambda: refreshes.append(1))
+    with pytest.raises(MicOpenTimeout):
+        r.start()
+    gate.set()
+    assert wait_until(lambda: len(streams) == 2)
+    late = streams[1]
+    assert released(late) and not late.started and not r.is_open
+    assert wait_until(lambda: not any(t.is_alive() for t in r._abandoned))
+    r.start()
+    assert refreshes == [1] and r._stream is streams[2]
+    r.stop()
+
+
+def test_esc_ends_the_wait_for_a_device_that_is_still_opening():
+    """Validator N2: Esc could not cut the open timeout in any mode."""
+    from sayso.recorder import MicOpenAborted
+
+    gate, streams = threading.Event(), []
+    r = Recorder(16000, 10, stream_factory=hung_first_start(streams, gate), open_timeout=5.0,
+                 device_probe=lambda: 41, refresh_devices=lambda: None)
+    escaped = threading.Event()
+    threading.Timer(0.05, escaped.set).start()
+    t0 = time.monotonic()
+    with pytest.raises(MicOpenAborted):
+        r.start(abort_if=escaped.is_set)
+    assert time.monotonic() - t0 < 1.0               # not the 5 s timeout
+    assert not r.is_open and not r.is_recording
+    gate.set()
+    assert released(streams[0]) and not streams[0].started
+
+
+def test_the_still_closing_note_is_printed_once_per_stuck_call(capsys):
+    """Review N16: every press that needed a refresh printed the note again."""
+    from sayso.recorder import MicOpenTimeout
+
+    gate, streams = threading.Event(), []
+    r = Recorder(16000, 10, stream_factory=hung_first_start(streams, gate), open_timeout=0.1,
+                 device_probe=lambda: 41, refresh_devices=lambda: None)
+    with pytest.raises(MicOpenTimeout):
+        r.start()
+    for _ in range(3):
+        r.mark_stale()
+        r.start()
+        r.stop()
+    assert capsys.readouterr().err.count("old stream still closing") == 1
+    gate.set()
+
+
 def test_an_open_with_a_timeout_reports_its_own_failure():
     def factory(sample_rate, callback):
         raise OSError("no input device")

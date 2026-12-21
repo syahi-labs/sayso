@@ -45,8 +45,12 @@ class SessionDispatcher:
 
     # ---- the four calls the hotkey layer makes -----------------------------------------------
 
-    def toggle(self) -> None:
-        self.submit(self.session.toggle)
+    def toggle(self, abort_if: Callable[[], bool] | None = None) -> None:
+        """`abort_if` is forwarded like start_recording's; left out, the plain call."""
+        if abort_if is None:
+            self.submit(self.session.toggle)
+        else:
+            self.submit(lambda: self.session.toggle(abort_if=abort_if))
 
     def cancel(self) -> None:
         self.submit(self.session.cancel)

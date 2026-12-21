@@ -160,7 +160,7 @@ class StubRecorder:
     def close(self):
         self.closed += 1
 
-    def start(self):
+    def start(self, abort_if=None):
         self.started += 1
 
     def wait_ready(self, timeout):
