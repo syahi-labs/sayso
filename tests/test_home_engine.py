@@ -115,3 +115,33 @@ def test_a_styles_hindi_choice_reaches_the_running_session(running, monkeypatch)
     assert engine.session.cfg.refine.hindi_script == "roman"
     assert engine.cfg.refine.hindi_script == "roman"
     assert rows(home)["speech"].note == ""   # nothing else moved with it
+
+
+class WarmRefiner:
+    """Stands in for a loaded Smart model: counts what would unload or reload it."""
+    name = "smart"
+
+    def __init__(self):
+        self.closed = self.warmed = 0
+
+    def close(self):
+        self.closed += 1
+
+    def warmup(self):
+        self.warmed += 1
+
+
+def test_a_hindi_script_change_keeps_the_warm_refiner_and_a_tier_change_rebuilds_it(running):
+    home, app, engine = running(Config())
+    warm = engine.session.refiner = WarmRefiner()
+    queued = []
+    engine._run_async = queued.append   # anything the engine would close or warm up
+    app.save_hindi_script("roman")
+    assert engine.session.refiner is warm and queued == []
+    assert engine.session.cfg.refine.hindi_script == "roman"
+    assert engine.cfg.refine.hindi_script == "roman"
+    home.act(m.A_STRENGTH, "off")             # what the refiner is built from changes
+    assert engine.session.refiner is not warm
+    assert engine.session.refiner.name == "none"
+    assert queued == [warm.close]
+    assert engine.session.cfg.refine.hindi_script == "roman"   # kept through the rebuild

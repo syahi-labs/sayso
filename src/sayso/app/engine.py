@@ -47,6 +47,22 @@ def prepare_config(config_path: Path | None = None) -> Config:
     return cfg
 
 
+# refine settings that `factories.make_refiner` does not read: the session reads them per
+# dictation (the mode, the per-app styles, how Hindi words are written), so a change to them
+# reaches it without building, closing or warming up a refiner.
+_NOT_REFINER_INPUTS = ("mode", "apps", "hindi_script")
+
+
+def _refiner_inputs(cfg: Config) -> tuple:
+    """What the running refiner is built from: the tier that runs (after refine.strength) and
+    every refine setting but the ones above."""
+    from ..factories import refine_backend
+
+    fields = {f.name: getattr(cfg.refine, f.name) for f in dataclasses.fields(cfg.refine)
+              if f.name not in _NOT_REFINER_INPUTS}
+    return refine_backend(cfg), tuple(sorted(fields.items()))
+
+
 class Engine:
     def __init__(self, state: AppState, *,
                  load_cfg: Callable[[], Config] = prepare_config,
@@ -95,13 +111,18 @@ class Engine:
     def apply_refine_backend(self, cfg: Config) -> None:
         """Switch the clean-up tier on the running session, with no restart. Only `cfg.refine` is
         taken: a shortcut or speech setting saved since the start is not running yet, and
-        `self.cfg` must keep saying so."""
+        `self.cfg` must keep saying so. The refiner is rebuilt (the old one closed, a new Smart
+        one warmed up) only when something it is built from changed; any other refine setting
+        is handed over with the running refiner kept as it is."""
         session = self.session
         if session is None:
             return
         from ..factories import make_refiner, refine_backend
 
-        old, session.refiner = session.refiner, make_refiner(cfg)
+        rebuild = _refiner_inputs(session.cfg) != _refiner_inputs(cfg)
+        old = session.refiner
+        if rebuild:
+            session.refiner = make_refiner(cfg)
         session.cfg = dataclasses.replace(session.cfg, refine=cfg.refine)
         if self.cfg is not None:
             self.cfg = dataclasses.replace(self.cfg, refine=cfg.refine)
@@ -110,6 +131,8 @@ class Engine:
             # A speech server that also cleans up is told whether to, as the session's own
             # refiner is (only a remote transcriber has this flag).
             transcriber.refine = refine_backend(cfg) != "none"
+        if not rebuild:
+            return   # the same refiner keeps running, warm (a Hindi script change, say)
         if session.refiner is not old:
             close = getattr(old, "close", None)
             if close is not None:

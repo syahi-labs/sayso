@@ -282,10 +282,28 @@ def test_switching_to_smart_loads_its_model_off_the_main_thread_and_frees_the_ol
     engine = eng.Engine(AppState(), load_cfg=Config, run_async=started.append)
     engine.session = FakeSession(Config())
     engine.session.refiner = Old()
-    engine.apply_refine_backend(Config())
+    smart = dataclasses.replace(Config(), refine=dataclasses.replace(Config().refine, backend="smart"))
+    engine.apply_refine_backend(smart)   # Basic, the session's tier, to Smart
     assert engine.session.refiner.name == "smart"
     # the close and the warm-up are both queued for a worker, neither ran on this thread
     assert closed == [] and SmartLike.warmed == 0 and len(started) == 2
     for job in started:
         job()
     assert closed == [1] and SmartLike.warmed == 1
+
+
+def test_a_refine_setting_the_refiner_is_not_built_from_keeps_the_running_refiner():
+    started = []
+    engine = eng.Engine(AppState(), load_cfg=Config, run_async=started.append)
+    engine.session = FakeSession(Config())
+    running = engine.session.refiner
+    for change in ({"hindi_script": "roman"}, {"mode": "formal"},
+                   {"apps": (("com.kavyalabs.notes", "formal"),)}):
+        cfg = dataclasses.replace(Config(), refine=dataclasses.replace(Config().refine, **change))
+        engine.apply_refine_backend(cfg)
+        assert engine.session.refiner is running and started == []
+        assert engine.session.cfg.refine == cfg.refine
+    model = dataclasses.replace(Config(), refine=dataclasses.replace(Config().refine,
+                                                                      basic_keep=("matlab",)))
+    engine.apply_refine_backend(model)   # something the refiner is built from
+    assert engine.session.refiner is not running
