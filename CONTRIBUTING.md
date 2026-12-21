@@ -75,9 +75,9 @@ Then, for PR `<n>` whose clean reviews are on `<reviewed sha>`, run this block a
 )
 ```
 
-If it stops after the commit, drop the local commit with `git reset --hard origin/main` and do not push. The last line must show `Syahi Labs <noreply@syahi.sh>` twice.
+If it stops anywhere after the fetch, run `git reset --hard origin/main` and do not push. The last line must show `Syahi Labs <noreply@syahi.sh>` twice.
 
-**In a worktree.** `git checkout main` fails when `main` is already checked out in another worktree (`git worktree list` shows where). Either run the block in that worktree, or make a throwaway one with `main` detached and replace the first two lines of the block with nothing:
+**In a worktree.** `git checkout main` fails when `main` is already checked out in another worktree (`git worktree list` shows where). Either run the block in that worktree, or make a throwaway one with `main` detached and drop the `git checkout main` and `git pull --ff-only` lines from the block:
 
 ```
 git fetch origin
