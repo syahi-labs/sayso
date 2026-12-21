@@ -871,7 +871,7 @@ def test_lazy_model_load_is_serialised_so_two_threads_load_one_model():
 
 def test_stock_phrase_on_a_near_silent_clip_is_empty_with_a_reason():
     audio = np.zeros(19 * 16000, dtype=np.float32)
-    audio[:960] = 0.5  # a click, then nothing
+    audio[:960] = 0.5  # a 60 ms click, then nothing: a stand-in, see the founding-shape tests
     tr = make(FakeModel(segs=[seg(" Thanks for watching!", avg_logprob=-0.3, no_speech_prob=0.2)]))
     t = tr.transcribe(audio, 16000, "hi")
     assert t.text == "" and tr.last_reason == "silence_phrase"
@@ -1018,7 +1018,8 @@ def test_a_stock_phrase_over_loud_speech_is_kept_even_when_unsure():
 
 
 def test_a_high_no_speech_prob_blanks_a_stock_phrase_over_a_loud_clip():
-    """Pins the no_speech branch of _model_doubts: loud audio, confident logprob, no_speech 0.9."""
+    """Pins the no_speech branch of guards.model_doubts: loud audio, confident logprob,
+    no_speech 0.9."""
     loud = _quiet_voiced(3.0, 60)
     t, tr = _run([_stock(" Thank you.", -0.3, 0.9, 3.0)], loud)
     assert t.text == "" and tr.last_reason == "silence_phrase"
@@ -1094,7 +1095,102 @@ def test_steady_noise_under_the_voice_level_is_blanked_without_doubt(sigma, logp
     assert t.text == "" and tr.last_reason == "silence_phrase"
 
 
-def test_steady_noise_at_the_voice_level_falls_to_the_model_doubt_rule():
+def test_steady_noise_just_over_the_voice_level_is_blanked_even_when_confident():
+    """Noise at 0.006 counts as voice, but none of it reaches 0.01, so the clip is 0% voiced and
+    not a short utterance. Before the rescue needed one, a confident phrase here was kept."""
     audio = np.random.default_rng(5).normal(0, 0.006, 24000).astype(np.float32)
-    assert _run([_stock(" Thank you.", -0.63, 1e-9)], audio)[0].text == "Thank you."
+    assert _run([_stock(" Thank you.", -0.63, 1e-9)], audio)[0].text == ""
     assert _run([_stock(" Thank you.", -1.5, 1e-9)], audio)[0].text == ""
+
+
+# ---- the two founding hallucinations, on their real shapes (issue 21) ------------------------
+
+def _outro_incident():
+    """The subtitle-outro shape: 19.0 s with 0.18 s voiced in six adjacent frames (0.9%). It counts
+    as voice under guards.has_voice, so voice and confidence alone kept it."""
+    return _quiet_voiced(19.0, 6)
+
+
+def _quarter_second_in_ten():
+    """The "didn't catch that" shape: 10.3 s with 0.24 s of voice (2.3%), also voice."""
+    audio = np.zeros(int(10.3 * 16000), dtype=np.float32)
+    t = np.arange(int(0.24 * 16000), dtype=np.float32) / 16000
+    audio[16000:16000 + len(t)] = 0.3 * np.sin(2 * np.pi * 220 * t)
+    return audio
+
+
+@pytest.mark.parametrize("language", ["en", "hi"])
+def test_the_subtitle_outro_shape_is_blanked(language):
+    t, tr = _run([seg(" Thank you for watching.", start=0.0, end=19.0, avg_logprob=-0.3,
+                      no_speech_prob=0.2)], _outro_incident(), language)
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+def test_the_didnt_catch_that_shape_is_blanked():
+    t, tr = _run([seg(" Sorry, I didn't catch that.", start=0.0, end=10.3, avg_logprob=-0.4,
+                      no_speech_prob=0.1)], _quarter_second_in_ten())
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+@pytest.mark.parametrize("text", [" Thank you.", " Bye."])
+def test_a_dictated_phrase_on_a_founding_shape_is_blanked(text):
+    for audio in (_outro_incident(), _quarter_second_in_ten()):
+        t, tr = _run([seg(text, start=0.0, end=len(audio) / 16000, avg_logprob=-0.3,
+                          no_speech_prob=0.1)], audio)
+        assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+@pytest.mark.parametrize("word", [" धन्यवाद।", " शुक्रिया।"])
+def test_a_hindi_thanks_is_blanked_on_the_outro_shape_and_kept_when_short(word):
+    t, tr = _run([_stock(word, -0.3, 0.2, 19.0)], _outro_incident(), "hi")
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+    t, tr = _run([_stock(word, -0.626, 3.8e-09, 1.52)], _quiet_voiced(1.52, 4), "hi")
+    assert t.text == word.strip() and tr.last_reason == ""
+
+
+def test_a_short_quiet_confident_thank_you_is_still_kept():
+    """The clip the rescue exists for: 1.52 s, 0.12 s voiced (7.9%), logprob -0.626."""
+    t, tr = _run([_stock(" Thank you.", -0.626, 3.8e-09, 1.52)], _quiet_voiced(1.52, 4))
+    assert t.text == "Thank you." and tr.last_reason == ""
+
+
+def test_the_5_percent_boundary_on_a_5_s_clip():
+    """5.0 s with 9 voiced frames is 5.4% voiced, 8 frames 4.8%: either way it is over the 3 s
+    cap, so a confident "Thank you." is blanked. On 3.0 s, 5 frames (exactly 5%) keeps it and
+    4 frames (4%) does not."""
+    for frames in (8, 9):
+        t, tr = _run([_stock(" Thank you.", -0.3, 1e-9, 5.0)], _quiet_voiced(5.0, frames))
+        assert t.text == "" and tr.last_reason == "silence_phrase", frames
+    assert _run([_stock(" Thank you.", -0.3, 1e-9, 3.0)], _quiet_voiced(3.0, 5))[0].text \
+        == "Thank you."
+    assert _run([_stock(" Thank you.", -0.3, 1e-9, 3.0)], _quiet_voiced(3.0, 4))[0].text == ""
+
+
+@pytest.mark.parametrize("seconds, frames", [(3.5, 10), (4.0, 12), (6.5, 20)])
+def test_a_confident_thank_you_alone_in_a_hold_over_3_s_is_blanked(seconds, frames):
+    """ACCEPTED LIMIT (guards.py, RESCUE_MAX_S comment): a short, confident "Thank you." alone
+    in a key hold longer than 3 s, under 10% of it voiced (8.6% to 9.2% here), is blanked. It
+    pasted before the 3 s cap; blanking is the safe side."""
+    t, tr = _run([_stock(" Thank you.", -0.3, 1e-9, seconds)], _quiet_voiced(seconds, frames))
+    assert t.text == "" and tr.last_reason == "silence_phrase"
+
+
+@pytest.mark.parametrize("seconds, frames", [(3.5, 12), (6.5, 22)])
+def test_a_thank_you_over_10_percent_voiced_pastes_whatever_the_hold_length(seconds, frames):
+    """Just over 10% voiced (10.3% and 10.2%) the clip is not mostly silent, so the silence rule
+    never applies and the rescue is not needed: "Thank you." pastes, even past the 3 s cap."""
+    t, tr = _run([_stock(" Thank you.", -0.3, 1e-9, seconds)], _quiet_voiced(seconds, frames))
+    assert t.text == "Thank you." and tr.last_reason == ""
+
+
+def test_an_edge_outro_that_starts_inside_the_last_word_is_dropped():
+    """The outro's segment starts 0.1 s before speech ends, so it has voice and a confident
+    logprob. An outro is never rescued, so it is dropped and the dictation pastes alone."""
+    audio = np.zeros(12 * 16000, dtype=np.float32)
+    audio[: 3 * 16000] = 0.3
+    tr = make(FakeModel(segs=[
+        seg(" Send the report.", start=0.0, end=2.9, avg_logprob=-0.2, no_speech_prob=0.01),
+        seg(" Thanks for watching!", start=2.9, end=11.8, avg_logprob=-0.2, no_speech_prob=0.01),
+    ]))
+    t = tr.transcribe(audio, 16000, "en")
+    assert t.text == "Send the report." and t.edge_phrases_dropped == 1 and tr.last_reason == ""

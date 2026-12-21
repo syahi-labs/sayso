@@ -559,7 +559,7 @@ def test_with_no_probability_at_all_a_quiet_clip_is_still_blanked():
     tr = make(Engine([raw(" Thank you.", 0, 150, p=None)]))
     t = tr.transcribe(voiced_clip(1.5, 4), SR, "en")
     assert t.text == "" and tr.last_reason == "silence_phrase"
-    assert make(Engine())._model_doubts(None, voiced_clip(1.5, 4)) is True
+    assert make(Engine())._keeps_dictated_phrase(" Thank you.", None, voiced_clip(1.5, 4)) is False
 
 
 def test_both_backends_share_one_doubt_limit():

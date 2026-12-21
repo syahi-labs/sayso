@@ -14,15 +14,19 @@
    that.", at a confidence its own guards accept (a click and then
    silence was typed into the focus window).
    `is_silence_hallucination` needs BOTH the whole transcript to be one of a handful of those
-   phrases AND the clip to be mostly silent, so a clearly said "Thank you." still pastes. The
-   local transcribers add a third test before they blank (`model_doubts`): the clip has no voice
-   (under 3 frames at rms 0.005 or more in any 150 ms window), or the model agrees
-   (no_speech_prob at or over NO_SPEECH_PROB_SILENT, or mean avg_logprob under -1.1). Short real
-   speech that is a stock phrase, said confidently, is kept.
+   phrases AND the clip to be mostly silent, so a clearly said "Thank you." still pastes.
+   One narrow rescue on top (`keeps_dictated_phrase`): a quiet, confident short "Thank you." is
+   real speech, not an outro. The local transcribers keep a phrase over mostly silent audio only
+   when all three hold: it is one a person dictates on its own (DICTATED_PHRASES: thanks and
+   bye, never a subtitle outro, a bare "you" or a "didn't catch that" line); the clip looks like
+   one short utterance (`looks_like_short_utterance`: at most 3 s AND at least 5% voiced); and
+   the model does not doubt it (`model_doubts`: the clip has voice, no_speech_prob is under
+   NO_SPEECH_PROB_SILENT, and the mean avg_logprob is at or over -1.1). Everything else keeps
+   the plain silence rule above.
    The same outro also lands at the edge of real speech, as an extra first or last segment
    over a silent stretch. `drop_edge_stock_phrases` drops such a segment
-   on the same tests, judged on that segment's own stretch of audio, and keeps a segment that has
-   voice and that the model was sure of (see `model_doubts`). The assistant-style
+   on the same tests, judged on that segment's own stretch of audio, with the same rescue
+   (`keeps_dictated_phrase`), so an outro at the edge is never kept. The assistant-style
    lines are whole-clip only: they are ordinary things to dictate, and an edge segment's
    timing can stretch over a pause, so they never drop a segment of a longer dictation.
 
@@ -79,7 +83,9 @@ WHOLE_CLIP_PHRASES = SILENCE_PHRASES | WHOLE_CLIP_ONLY_PHRASES
 
 # "Mostly silent" is judged on the audio itself, 30 ms frames at a fixed RMS, because whisper's
 # own no_speech_prob did not catch such a clip. A frame is voiced at or above -40 dBFS
-# (mic noise floors sit well under 0.005, speech well over 0.02). The clip is mostly silent when
+# (speech sits well over 0.02; most mic noise floors sit under 0.005, but 3 of 44 measured
+# mostly silent clips that came out empty have a steady floor of 0.0056 to 0.0071, so the voice
+# test below cannot lean on the floor alone). The clip is mostly silent when
 # under a tenth of it is voiced AND under a second in total: a clear 0.6 s "Thank you." in a
 # short clip is 40% or more voiced, and the second cap stops a long clip from qualifying on
 # the fraction alone. Whisper's own no_speech_prob at or over its decoding default (0.6) is
@@ -93,12 +99,51 @@ SILENT_MAX_VOICED_S = 1.0
 # frame rms at or over VOICE_RMS, half of VOICED_RMS (which the silence test keeps). Quiet real
 # speech sits just under VOICED_RMS: a gold clip has only four frames over 0.01 and several
 # neighbours at 0.008 to 0.0100. Steady noise under VOICE_RMS is still no voice; steady noise at
-# or over it falls to the model-doubt rule. A click or a door tick, even one that straddles a
-# frame boundary and lights two neighbours, or two such clicks more than 150 ms apart, never
-# reaches the window count.
+# or over it counts as voice and falls to the next tests. A click or a door tick, even one that
+# straddles a frame boundary and lights two neighbours, or two such clicks more than 150 ms
+# apart, never reaches the window count.
+# Voice alone is a weak test: both founding hallucinations count as voice (a subtitle outro over
+# 19.0 s with 0.18 s voiced; "Sorry, I didn't catch that." over 10.3 s with 0.24 s voiced), and
+# so do 29 of 44 measured mostly silent clips that came out empty. That is why the rescue also
+# needs DICTATED_PHRASES and `looks_like_short_utterance`.
 VOICE_RMS = 0.005
 VOICE_MIN_FRAMES = 3
 VOICE_WINDOW_FRAMES = 5
+# The stock phrases a person really dictates on their own, in `_norm` form: the only ones the
+# rescue may keep over mostly silent audio. Subtitle outros, a bare "you" and the "didn't catch
+# that" lines are never kept there; they keep the plain silence rule. NFC here, as `_norm` is.
+DICTATED_PHRASES = frozenset(unicodedata.normalize("NFC", p) for p in (
+    "thank you", "thanks", "bye", "धन्यवाद", "शुक्रिया"))
+# One short utterance: a clip of at most RESCUE_MAX_S that is also at least
+# RESCUE_MIN_VOICED_FRACTION voiced (VOICED_RMS frames). Measured: the short real "Thank you."
+# that the rescue exists for is 1.52 s and 7.9% voiced; the two founding hallucinations are
+# 19.0 s and 0.9%, and 10.3 s and 2.3%, so each test alone excludes both with room (over three
+# times the length cap, at most half the fraction). Both are required, not either: a replay of
+# 44 mostly silent clips that came out empty found one that an "either" rule would have pasted
+# as a confident "Thank you.": 1.44 s but 4.2% voiced (two frames at 0.01, a 0.0041 floor). With
+# both, the replay pastes none.
+# Known gap, kept small on purpose: a confident phrase from DICTATED_PHRASES over a clip of 3 s or
+# less with 5% or more of it at 0.01 (a breath or a clack of 0.09 s or more in a 1.5 s clip)
+# pastes, because quiet real speech of that length looks the same. A likelier route through the
+# same gap is at the edge: a confident "Thank you." segment of 3 s or less is kept when the
+# previous word's tail spills 0.1 to 0.15 s into it (a 0.1 s spill into a 2 s segment lights four
+# frames, 6% voiced). Pinned by `test_known_gap_a_short_thank_you_segment_over_a_word_tail_is_kept`.
+# Accepted limits on the safe side (blank rather than paste), both from the 3 s cap:
+# - a real closing "Thank you." whose segment the model stretches over a pause, so that the
+#   segment is longer than 3 s, is dropped from the end of the dictation
+#   (`test_a_closing_thank_you_stretched_over_a_long_pause_is_dropped`);
+# - a short, confident "Thank you." alone in a key hold longer than 3 s is blanked when under
+#   10% of the hold is voiced, so the clip is mostly silent (for example 0.3 s of voice in a
+#   3.5 s hold, or 0.6 s in a 6.5 s hold; before this rule they pasted). Pinned at 3.5 s, 4.0 s
+#   and 6.5 s (8.6% to 9.2% voiced) by
+#   `test_a_confident_thank_you_alone_in_a_hold_over_3_s_is_blanked`. A normal "Thank you."
+#   (about 0.5 to 0.6 s voiced, 14 to 17% of a 3.5 s hold) is not mostly silent and pastes
+#   (`test_a_thank_you_over_10_percent_voiced_pastes_whatever_the_hold_length`).
+RESCUE_MAX_S = 3.0
+RESCUE_MIN_VOICED_FRACTION = 0.05
+# Slack for the voiced-share compare: 0.15 / 3.0 lands just under 0.05 in floating point, and
+# "at least 5%" must hold at exactly 5%.
+_FRACTION_EPS = 1e-9
 # The model's own doubt: a mean avg_logprob under this, or a no_speech_prob at the silent limit.
 DOUBT_LOGPROB = -1.1
 NO_SPEECH_PROB_SILENT = 0.6
@@ -352,15 +397,35 @@ def has_voice(audio16: np.ndarray) -> bool:
 def model_doubts(audio16: np.ndarray, avg_logprob: float | None,
                  no_speech_prob: float | None = None,
                  logprob_limit: float = DOUBT_LOGPROB) -> bool:
-    """The one rule for blanking a stock phrase that is already over mostly silent audio: True
-    (blank it) when the audio has no voice (see `has_voice`), or the model agrees it was not
-    speech: `no_speech_prob` at or over NO_SPEECH_PROB_SILENT, a missing `avg_logprob`, or one
-    under `logprob_limit`. False keeps a confident phrase that has real voice under it."""
+    """The model-side test of the rescue (`keeps_dictated_phrase`): True when the audio has no
+    voice (see `has_voice`), or the model agrees it was not speech: `no_speech_prob` at or over
+    NO_SPEECH_PROB_SILENT, a missing `avg_logprob`, or one under `logprob_limit`. False means a
+    confident phrase with voice under it; on its own that no longer keeps a stock phrase."""
     if avg_logprob is None or not has_voice(audio16):
         return True
     if no_speech_prob is not None and no_speech_prob >= NO_SPEECH_PROB_SILENT:
         return True
     return avg_logprob < logprob_limit
+
+
+def looks_like_short_utterance(audio16: np.ndarray) -> bool:
+    """True when the clip is at most RESCUE_MAX_S long AND at least RESCUE_MIN_VOICED_FRACTION of
+    it is voiced (see `voiced_seconds`). An empty clip is not an utterance."""
+    duration = len(audio16) / WHISPER_SR
+    if duration <= 0 or duration > RESCUE_MAX_S:
+        return False
+    return voiced_seconds(audio16) / duration >= RESCUE_MIN_VOICED_FRACTION - _FRACTION_EPS
+
+
+def keeps_dictated_phrase(text: str, audio16: np.ndarray, avg_logprob: float | None,
+                          no_speech_prob: float | None = None,
+                          logprob_limit: float = DOUBT_LOGPROB) -> bool:
+    """True when a stock phrase over mostly silent audio is real speech to keep: the whole text
+    is one of DICTATED_PHRASES (up to MAX_PHRASE_REPEATS times), the clip looks like one short
+    utterance, and the model does not doubt it (`model_doubts` is False). A subtitle outro, a
+    bare "you" or a "didn't catch that" line is never kept, however sure the model was."""
+    return (is_stock_phrase(text, DICTATED_PHRASES) and looks_like_short_utterance(audio16)
+            and not model_doubts(audio16, avg_logprob, no_speech_prob, logprob_limit))
 
 
 def is_mostly_silent(audio16: np.ndarray, no_speech_prob: float | None = None) -> bool:
@@ -397,8 +462,8 @@ def _is_edge_filler(seg, audio16: np.ndarray) -> bool:
     if window is None:
         return False
     nsp = getattr(seg, "no_speech_prob", None)
-    return is_mostly_silent(window, nsp) and model_doubts(
-        window, getattr(seg, "avg_logprob", None), nsp)
+    return is_mostly_silent(window, nsp) and not keeps_dictated_phrase(
+        getattr(seg, "text", ""), window, getattr(seg, "avg_logprob", None), nsp)
 
 
 def drop_edge_stock_phrases(segs: list, audio16: np.ndarray) -> tuple[list, int]:

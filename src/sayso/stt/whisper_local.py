@@ -21,7 +21,7 @@ from .chunking import (
 )
 from .guards import (all_devanagari, collapse_repeat, drop_edge_stock_phrases,
                      drop_foreign_script, has_latin, is_silence_hallucination,
-                     latin_only_prompt, model_doubts, retry_echoes_prompt)
+                     keeps_dictated_phrase, latin_only_prompt, retry_echoes_prompt)
 
 HF_HUB_DIR = Path("~/.cache/huggingface/hub")
 CHUNK_LANGUAGE_MODES = ("auto", "configured")
@@ -129,12 +129,14 @@ class WhisperLocalTranscriber:
     # True when this backend's avg_logprob is the quantity `stt.fallback_min_avg_logprob` was
     # calibrated on (faster-whisper's). Another backend sets False; see RemoteTranscriber.
     logprob_calibrated = True
-    # The model's own doubt, required before the whole-clip stock-phrase guard blanks a clip. One
-    # rule for every local backend (`guards.model_doubts`): a clip with no voice (under 3
-    # 30 ms frames at rms 0.005 or more in any 150 ms window) is blanked without doubt;
-    # otherwise the guard blanks only when the model agrees, that is its mean no_speech_prob is
-    # at or over NO_SPEECH_PROB_SILENT or its mean avg_logprob is under this limit. whisper.cpp
-    # has no no_speech_prob, so there only the logprob counts.
+    # The logprob limit of the whole-clip stock-phrase rescue. One rule for every local backend
+    # (`guards.keeps_dictated_phrase`): a stock phrase over a mostly silent clip is blanked unless
+    # it is a phrase a person dictates on its own (`guards.DICTATED_PHRASES`), the clip looks like
+    # one short utterance (at most 3 s, at least 5% voiced), and the model does not doubt it: the
+    # clip has voice (3 30 ms frames at rms 0.005 or more in some 150 ms window), its mean
+    # no_speech_prob is under NO_SPEECH_PROB_SILENT and its mean avg_logprob is at or over this
+    # limit.
+    # whisper.cpp has no no_speech_prob, so there only the logprob counts.
     whole_clip_doubt_logprob: float = -1.1
 
     def __init__(
@@ -230,9 +232,12 @@ class WhisperLocalTranscriber:
             text = ""
             repeat_collapsed = lang_retry = False  # nothing survived, so nothing was applied
         elif (is_silence_hallucination(text, audio16, _mean(no_speech))
-              and self._model_doubts(_mean(logprobs), audio16, _mean(no_speech))):
+              and not self._keeps_dictated_phrase(text, _mean(logprobs), audio16,
+                                                  _mean(no_speech))):
             # A subtitle outro ("Thank you for watching.") written over a click and silence.
             # Same treatment as an echo: empty, so neither the Mac nor the server pastes it.
+            # One narrow rescue (`guards.keeps_dictated_phrase`): a quiet, confident short
+            # "Thank you." is kept. Outros and longer near-silent clips still blank.
             self.last_reason = "silence_phrase"
             text = ""
             repeat_collapsed = lang_retry = False
@@ -245,13 +250,14 @@ class WhisperLocalTranscriber:
                           repeat_collapsed=repeat_collapsed, lang_retry=lang_retry,
                           edge_phrases_dropped=edge_dropped, foreign_dropped=foreign_dropped)
 
-    def _model_doubts(self, mean_logprob: float | None, audio16: np.ndarray,
-                      mean_no_speech: float | None = None) -> bool:
-        """True when the stock phrase should be blanked: the clip has no voice, there is no
-        logprob, the mean no_speech_prob is at or over the silent limit, or the mean logprob is
-        under `whole_clip_doubt_logprob`. It uses the same mean no_speech_prob as
-        `is_silence_hallucination` (one 30 s window, so mean equals max here)."""
-        return model_doubts(audio16, mean_logprob, mean_no_speech, self.whole_clip_doubt_logprob)
+    def _keeps_dictated_phrase(self, text: str, mean_logprob: float | None, audio16: np.ndarray,
+                               mean_no_speech: float | None = None) -> bool:
+        """True when the stock phrase over a mostly silent clip is kept (see
+        `guards.keeps_dictated_phrase`), with this backend's `whole_clip_doubt_logprob`. It uses
+        the same mean no_speech_prob as `is_silence_hallucination` (one 30 s window, so mean
+        equals max here)."""
+        return keeps_dictated_phrase(text, audio16, mean_logprob, mean_no_speech,
+                                     self.whole_clip_doubt_logprob)
 
     def _transcribe_whole(self, audio16: np.ndarray, language: str, prompt: str,
                           vad_filter: bool):
