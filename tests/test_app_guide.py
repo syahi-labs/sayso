@@ -194,8 +194,9 @@ def test_cancel_reaches_the_download():
     assert download._cancel.is_set()
 
 
-def test_the_microphone_text_matches_the_privacy_page_not_hold_to_listen():
+def test_the_microphone_text_matches_the_privacy_page():
+    """Review S9 / validator L5: the mic is open only while dictating now."""
     guide, _, _ = make(FakePermissions(mic=MIC_UNDETERMINED))
     message, _button = guide._message(g.MICROPHONE)
-    assert "only while you hold" not in message
-    assert "stays open" in message and "never stored or sent" in message
+    assert "stays open" not in message
+    assert "only while you dictate" in message and "nothing is captured" in message

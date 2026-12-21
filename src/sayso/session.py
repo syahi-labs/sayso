@@ -195,7 +195,11 @@ class Session:
                 return PASTE_CLOSING
             if self.state != IDLE:
                 return PASTE_BUSY
-            return PASTE_NOT_PASTED if self.injector.inject(text) is False else PASTED
+            outcome = self.injector.inject(text)
+            # No text field had the focus: the text is on the clipboard, not pasted.
+            if outcome is False or outcome == status.COPIED_NO_FIELD:
+                return PASTE_NOT_PASTED
+            return PASTED
 
     def wait_idle(self, timeout: float | None = None) -> bool:
         """Block until PROCESSING has cleared, or `timeout` seconds pass; True either way

@@ -63,3 +63,34 @@ def test_the_words_follow_the_wording_standard():
         assert "the setup guide" not in text
     assert "System Settings > Privacy & Security > Accessibility" in \
         titles[errors.HOTKEY_PERMISSION].help
+
+
+# ---- record codes from the engine (P3) ------------------------------------------------------------
+
+def test_a_silent_allowed_microphone_is_its_own_kind_not_a_permission_problem():
+    from sayso.recorder import MIC_NO_SOUND_HINT
+
+    err = errors.friendly_error(MIC_NO_SOUND_HINT.format(seconds=3.0))
+    assert err.kind == errors.MIC_NO_SOUND
+    assert "Privacy" not in err.help and err.action != errors.ACTION_OPEN_GUIDE
+
+
+@pytest.mark.parametrize("code,kind", [("mic_no_sound", errors.MIC_NO_SOUND),
+                                       ("mic_permission", errors.MIC_PERMISSION)])
+def test_a_record_code_picks_the_kind(code, kind):
+    rec = {"status": "error", "code": code, "error": "anything at all"}
+    assert errors.record_error(rec).kind == kind
+
+
+def test_a_record_without_a_code_falls_back_to_its_text():
+    rec = {"status": "error", "error": "no audio from the microphone in 3.0s: System Settings"}
+    assert errors.record_error(rec).kind == errors.MIC_PERMISSION
+
+
+def test_busy_and_copied_are_notices_not_errors():
+    assert errors.record_notice({"status": "busy", "code": "busy"}) == (
+        "Still working on the last dictation. Try again in a moment.")
+    assert errors.record_notice({"status": "ok", "code": "copied_no_field"}) == (
+        "Copied. Press Command-V to paste.")
+    assert errors.record_notice({"status": "ok"}) is None
+    assert errors.record_notice({"status": "error", "code": "mic_no_sound"}) is None

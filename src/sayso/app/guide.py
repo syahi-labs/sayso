@@ -97,9 +97,9 @@ class Guide:
         if step == MICROPHONE:
             return {
                 MIC_GRANTED: ("Allowed.", ""),
-                MIC_UNDETERMINED: ("While Sayso runs, the microphone stays open and macOS shows "
-                                   "its microphone indicator. Audio between dictations is thrown "
-                                   "away, never stored or sent.", "Allow the microphone"),
+                MIC_UNDETERMINED: ("Sayso opens the microphone only while you dictate, so macOS "
+                                   "shows its microphone indicator only then. Between dictations "
+                                   "nothing is captured.", "Allow the microphone"),
                 MIC_DENIED: ("The microphone is turned off for Sayso. Turn it on in System "
                              "Settings, then come back here.", "Open System Settings"),
                 MIC_RESTRICTED: ("This Mac does not let Sayso use the microphone (a profile or "

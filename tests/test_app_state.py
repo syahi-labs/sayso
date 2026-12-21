@@ -127,3 +127,46 @@ def test_no_string_on_the_status_line_uses_three_full_stops():
     for step in (st.needs_setup, st.starting, st.ready, st.stopped):
         step()
         assert "..." not in st.snapshot().status_line
+
+
+# ---- engine status codes (P3) ---------------------------------------------------------------------
+
+def test_a_dictation_left_on_the_clipboard_says_copied_until_the_next_press():
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "ok", "refined": "Kal tak bhej dena.", "code": "copied_no_field"})
+    snap = st.snapshot()
+    assert snap.error is None and snap.icon == ICON_IDLE
+    assert snap.status_line == "Copied. Press Command-V to paste."
+    assert snap.last_text == "Kal tak bhej dena."
+    st.observe_session(RECORDING)
+    st.observe_session(IDLE)
+    assert st.snapshot().status_line == "Ready. Hold Fn to talk."
+
+
+def test_a_plain_paste_clears_the_copied_line():
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "ok", "refined": "a", "code": "copied_no_field"})
+    st.observe_record({"status": "ok", "refined": "b"})
+    assert st.snapshot().status_line == "Ready. Hold Fn to talk."
+
+
+def test_a_dropped_busy_press_is_a_notice_not_an_error():
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "busy", "code": "busy"})
+    snap = st.snapshot()
+    assert snap.error is None
+    assert snap.status_line == "Still working on the last dictation. Try again in a moment."
+
+
+def test_a_silent_allowed_microphone_shows_its_own_error():
+    from sayso.app import errors
+
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "error", "code": "mic_no_sound", "error": "whatever"})
+    snap = st.snapshot()
+    assert snap.error.kind == errors.MIC_NO_SOUND and snap.icon == ICON_ERROR
+    assert snap.status_line == "No sound from the microphone"

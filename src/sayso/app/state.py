@@ -11,7 +11,7 @@ import threading
 from dataclasses import dataclass
 
 from ..session import IDLE, PROCESSING, RECORDING
-from .errors import FriendlyError, friendly_error
+from .errors import FriendlyError, friendly_error, record_error, record_notice
 
 ICON_IDLE, ICON_LISTENING, ICON_WORKING, ICON_SETUP, ICON_ERROR = (
     "idle", "listening", "working", "setup", "error")
@@ -39,6 +39,7 @@ class Snapshot:
     last_problem: str   # the technical text of the most recent problem, for Check Setup
     no_speech: bool = False   # the last dictation heard no speech; cleared by the next one
     last_text: str = ""       # the text of this run's last good dictation, kept in memory only
+    notice: str = ""          # a line that is not an error ("Copied. ..."); cleared by the next
 
     @property
     def icon(self) -> str:
@@ -71,6 +72,8 @@ class Snapshot:
                 return LINE_TRANSCRIBING
             if self.no_speech:
                 return LINE_NO_SPEECH
+            if self.notice:
+                return self.notice
             return f"Ready. Hold {self.hotkey_words} to talk." if self.hotkey_words else "Ready"
         return LINE_STOPPED
 
@@ -85,11 +88,12 @@ class AppState:
         self._last_problem = ""
         self._no_speech = False
         self._last_text = ""
+        self._notice = ""
 
     def snapshot(self) -> Snapshot:
         with self._lock:
             return Snapshot(self._phase, self._session_state, self._error, self._hotkey_words,
-                            self._last_problem, self._no_speech, self._last_text)
+                            self._last_problem, self._no_speech, self._last_text, self._notice)
 
     def set_hotkey_words(self, words: str) -> None:
         with self._lock:
@@ -135,6 +139,7 @@ class AppState:
             if state == RECORDING and self._phase == READY:
                 self._error = None   # the user is trying again; the old complaint is stale
                 self._no_speech = False
+                self._notice = ""
 
     def observe_record(self, rec: dict) -> None:
         """One history record, from the pipeline thread. An error shows; the next good dictation
@@ -145,17 +150,23 @@ class AppState:
         and Paste Last Transcript. With history off it is the only copy, and it is gone when
         the app quits."""
         status = rec.get("status")
+        notice = record_notice(rec)
         if status == "error":
-            self.fail(str(rec.get("error") or "dictation failed"))
+            self.fail(record_error(rec))
             with self._lock:
                 self._no_speech = False
+                self._notice = ""
         elif status == "ok":
             self.clear_error()
             text = rec.get("refined")
             with self._lock:
                 self._no_speech = False
+                self._notice = notice or ""   # "Copied. Press Command-V to paste", or nothing
                 if isinstance(text, str) and text.strip():
                     self._last_text = text
+        elif notice is not None:
+            with self._lock:
+                self._notice = notice   # a dropped press: "Still working on the last dictation"
         elif status == "empty":
             with self._lock:
                 self._no_speech = True

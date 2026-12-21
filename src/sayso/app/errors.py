@@ -7,9 +7,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .. import status
+
 # Kinds. The menu offers a fix button for the kinds that have an action.
 MIC_MISSING = "mic_missing"            # no microphone is connected or selected
 MIC_PERMISSION = "mic_permission"      # a microphone exists but gives us nothing
+MIC_NO_SOUND = "mic_no_sound"          # allowed, but this press heard nothing (waking headset)
 HOTKEY_PERMISSION = "hotkey_permission"  # Accessibility or Input Monitoring is missing
 MODEL_MISSING = "model_missing"
 OUT_OF_MEMORY = "out_of_memory"
@@ -46,6 +49,10 @@ _MESSAGES = {
                      "Turn on Sayso in System Settings > Privacy & Security > Microphone. "
                      "If it is already on, check that the microphone is not muted.",
                      ACTION_OPEN_GUIDE, "Open Setup Guide"),
+    MIC_NO_SOUND: ("No sound from the microphone",
+                   status.TEXT[status.MIC_NO_SOUND] + " If it keeps happening, check the input "
+                   "in System Settings > Sound.",
+                   ACTION_CHECK_SETUP, "Check Setup…"),
     HOTKEY_PERMISSION: ("Sayso cannot detect your shortcut",
                         "Turn on Sayso in System Settings > Privacy & Security > Accessibility "
                         "and Input Monitoring, then choose Try Again. If it still does not work, "
@@ -79,6 +86,8 @@ def _kind_of(name: str, text: str) -> str:
     if name in ("MemoryError", "OutOfMemoryError") or "out of memory" in low or "low memory" in low \
             or "free ram" in low or "refusing to start" in low:
         return OUT_OF_MEMORY
+    if "microphone sent no sound" in low:
+        return MIC_NO_SOUND   # allowed but silent: never sent to the permission settings
     if name == "MicStalled" or "no audio from the microphone" in low:
         return MIC_PERMISSION
     if name == "HotkeyPermissionError" or "hotkey never armed" in low:
@@ -104,3 +113,28 @@ def friendly_error(problem: BaseException | str) -> FriendlyError:
         name, text = "", str(problem)
     # Only the exception class, never the message: a message can quote what someone said.
     return make_error(_kind_of(name, text), name)
+
+
+# Record codes (see sayso.status) that name their own kind, so the record's text is not guessed at.
+_CODE_KINDS = {status.MIC_NO_SOUND: MIC_NO_SOUND, status.MIC_PERMISSION: MIC_PERMISSION}
+
+
+def record_error(rec: dict) -> FriendlyError:
+    """The FriendlyError for a history record with status "error": by its code when it has one,
+    else from its error text."""
+    kind = _CODE_KINDS.get(rec.get("code"))
+    if kind is not None:
+        return make_error(kind)
+    return friendly_error(str(rec.get("error") or "dictation failed"))
+
+
+def record_notice(rec: dict) -> str | None:
+    """A line for the status bar that is not an error: a press dropped because the last
+    dictation is still being transcribed, or a dictation left on the clipboard because no text
+    field had the focus."""
+    code = rec.get("code")
+    if rec.get("status") == "busy" or code == status.BUSY:
+        return status.TEXT[status.BUSY]
+    if rec.get("status") == "ok" and code == status.COPIED_NO_FIELD:
+        return status.TEXT[status.COPIED_NO_FIELD]
+    return None
