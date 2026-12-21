@@ -603,6 +603,7 @@ class AppKitShell:
         self._ticks = 0
         self.bar = None   # the recording bar (bar.py), when its setting is not Off
         self._bar_failed = False
+        self._home_failed = False   # the Sayso window failed to draw once: said on stderr
 
     def bind(self, controller: AppController) -> None:
         self.controller = controller
@@ -633,8 +634,18 @@ class AppKitShell:
             self.controller.guide.poll()
             self._guide.reload()
         if self._home is not None and self._ticks % GUIDE_POLL_EVERY == 0:
-            self._home.poll()
+            self.poll_home()
         self.sync_bar()
+
+    def poll_home(self) -> None:
+        """Refresh the Sayso window. A page that fails to draw says so once on stderr and the
+        tick goes on, so the recording bar after it still follows its setting."""
+        try:
+            self._home.poll()
+        except Exception as exc:  # noqa: BLE001 - the window must never stop the menu's tick
+            if not self._home_failed:
+                self._home_failed = True
+                print(f"sayso window: {type(exc).__name__}", file=sys.stderr, flush=True)
 
     def sync_bar(self) -> None:
         """Build, change or remove the recording bar to match the setting. Off means no bar at

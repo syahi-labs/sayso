@@ -418,7 +418,7 @@ class Home:
         if script not in HINDI_SCRIPTS:
             return False
         if script != self.cfg.refine.hindi_script:
-            self.app._save_hindi_script(script)   # the same writer as the guide's step
+            self.app.save_hindi_script(script)   # the guide's writer; the session follows it
 
     def _styles_strength(self, strength: str):
         """Off runs no clean-up (refine.strength = "off"), with the tier kept for when it comes

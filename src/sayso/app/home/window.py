@@ -61,6 +61,35 @@ class _HomeFlipped(NSView):
         return True
 
 
+class _HomePane(NSView):
+    """The History page's backing view: the text background colour, worked out again whenever
+    the appearance changes (Light, Dark, or Auto at sunset). A layer colour is fixed when it is
+    made, so it is set here each time rather than once."""
+
+    def isFlipped(self):
+        return True
+
+    def wantsUpdateLayer(self):
+        return True
+
+    def updateLayer(self):
+        self.paint()
+
+    def viewDidChangeEffectiveAppearance(self):
+        objc.super(_HomePane, self).viewDidChangeEffectiveAppearance()
+        self.paint()
+        self.setNeedsDisplay_(True)
+
+    def paint(self):
+        layer = self.layer()
+        if layer is None:
+            return
+        colour = []
+        self.effectiveAppearance().performAsCurrentDrawingAppearance_(
+            lambda: colour.append(NSColor.textBackgroundColor().CGColor()))
+        layer.setBackgroundColor_(colour[0])
+
+
 class _HomeWrapLabel(NSTextField):
     """A wrapping label that wraps to whatever width the layout gives it."""
 
@@ -338,9 +367,9 @@ class HomeWindow:
     def _build_history(self, root, side) -> None:
         """History: a fixed header (title, search, the three numbers, a notice) over a list whose
         rows are reused (history_list), so a change redraws only the rows that changed."""
-        pane = _HomeFlipped.alloc().initWithFrame_(NSMakeRect(0, 0, WIDTH - SIDEBAR_WIDTH, HEIGHT))
+        pane = _HomePane.alloc().initWithFrame_(NSMakeRect(0, 0, WIDTH - SIDEBAR_WIDTH, HEIGHT))
         pane.setWantsLayer_(True)
-        pane.layer().setBackgroundColor_(NSColor.textBackgroundColor().CGColor())
+        pane.paint()
         self._beside(root, side, pane)
         self.history_pane = pane
 
@@ -355,7 +384,11 @@ class HomeWindow:
         words = _stack([title], spacing=4)
         _fill(words, self.history_subtitle)
         top = _stack([words, self.search], vertical=False, spacing=16, align=4)  # bottoms line up
-        words.setContentHuggingPriority_forOrientation_(1, 0)
+        # Fill: the words take every point the search field does not, and the field sits at the
+        # right edge of the page at any width.
+        top.setDistribution_(0)
+        words.setHuggingPriority_forOrientation_(1, 0)
+        self.search.setContentHuggingPriority_forOrientation_(750, 0)
         self.stats_row = _stack(vertical=False, spacing=14)
         self.stats_row.setDistribution_(1)   # fill equally
         self.history_notice = _label("", 13, secondary=True, wrap=True)
@@ -559,7 +592,11 @@ class HomeWindow:
         remove = self._button(t.REMOVE, lambda: self._act(m.A_REMOVE, word.word),
                               label=f"{t.REMOVE} {word.word}")
         remove.setContentCompressionResistancePriority_forOrientation_(750, 0)
+        remove.setContentHuggingPriority_forOrientation_(750, 0)   # Remove keeps its own width
         row = _stack([left, origin, remove], vertical=False, spacing=16)
+        # Fill, not the stack's default gravity: every row is as wide as the card, so the origin
+        # column and Remove line up whether or not a row has a "heard as" line.
+        row.setDistribution_(0)
         box = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, 100, 40))
         box.addSubview_(row)
         _pin(row, box, 12, 18, 12, 18)

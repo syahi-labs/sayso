@@ -1247,6 +1247,7 @@ class _TickProbe:
             tick=lambda: None,
             cfg=SimpleNamespace(recording_bar=SimpleNamespace(show=show)))
         self._ticks, self._guide, self.bar, self._bar_failed = 0, None, None, False
+        self._home_failed = False
         self.polls = 0
         self._home = SimpleNamespace(poll=self._poll)
         self.bar_fails = bar_fails
@@ -1256,6 +1257,11 @@ class _TickProbe:
 
     def update_icon(self):
         pass
+
+    def poll_home(self):
+        from sayso.app import ui
+
+        return ui.AppKitShell.poll_home(self)
 
     def sync_bar(self):
         from sayso.app import ui
@@ -1279,3 +1285,22 @@ def test_the_sayso_window_keeps_refreshing_whatever_the_bar_does(show, bar_fails
     for _ in range(ui.GUIDE_POLL_EVERY * 3):
         ui.AppKitShell.tick(probe)
     assert probe.polls == 3 and probe.bar is None
+
+
+def test_a_window_poll_that_raises_never_stops_the_bar_following_its_setting(capsys):
+    pytest.importorskip("AppKit")
+    from sayso.app import ui
+
+    probe = _TickProbe("always")
+    synced = []
+    probe._sync_bar = lambda: synced.append(probe.controller.cfg.recording_bar.show)
+
+    def boom():
+        probe.polls += 1
+        raise ValueError("a bad record")
+
+    probe._home.poll = boom
+    for _ in range(ui.GUIDE_POLL_EVERY * 3):
+        ui.AppKitShell.tick(probe)   # does not raise into the timer
+    assert probe.polls == 3 and len(synced) == ui.GUIDE_POLL_EVERY * 3
+    assert capsys.readouterr().err.count("sayso window: ValueError") == 1

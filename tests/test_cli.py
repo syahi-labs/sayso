@@ -1588,3 +1588,14 @@ def test_a_voice_detection_warm_up_that_fails_is_one_line_and_never_stops_run(mo
     monkeypatch.setitem(sys.modules, "faster_whisper.vad", None)
     assert cli.warm_voice_detection(_NamedT("whispercpp")) >= 0.0
     assert "voice detection warm-up skipped" in capsys.readouterr().err
+
+
+def test_the_ready_line_says_clean_up_is_off_when_the_window_turned_it_off():
+    from dataclasses import replace
+
+    cfg = _cfg()
+    off = replace(cfg, refine=replace(cfg.refine, backend="smart", strength="off"))
+    line = cli.format_ready_line(off, version="9.9")
+    assert "refine=off" in line and "smart" not in line
+    none = replace(cfg, refine=replace(cfg.refine, backend="none"))
+    assert "refine=none/clean" in cli.format_ready_line(none, version="9.9")

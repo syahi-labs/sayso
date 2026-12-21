@@ -558,3 +558,20 @@ def test_the_mic_probe_names_a_hung_open_as_the_stall_hint(monkeypatch):
     assert str(info.value) == MIC_STALL_HINT.format(seconds=doctor.MIC_PROBE_STALL_S)
     assert made[0]["open_timeout"] == doctor.MIC_PROBE_STALL_S
     assert doctor.MIC_PROBE_TIMEOUT_S > doctor.MIC_PROBE_STALL_S + 2.0
+
+
+@pytest.mark.parametrize("backend", ["openai", "ollama", "smart"])
+def test_clean_up_off_asks_no_clean_up_server_and_checks_no_smart_model(backend):
+    """refine.strength = "off" runs no clean-up, so the checks leave every clean-up server and
+    the Smart model alone, whatever tier is kept for later."""
+    def never(*a):
+        raise AssertionError("a clean-up server was asked")
+
+    cfg = load_config(None, {"refine.backend": backend, "refine.strength": "off",
+                             "refine.base_url": "https://llm.kavyalabs.example/v1",
+                             "refine.model": "kavya-small"})
+    c = by_name(run_checks(cfg, probes(ollama_models=never, openai_models=never,
+                                       smart_present=never)))
+    assert not {"ollama", "ollama_model", "refiner_server", "refiner_model", "smart_model",
+                "smart_runtime"} & set(c)
+    assert all(x.ok for x in c.values())

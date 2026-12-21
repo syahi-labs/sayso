@@ -16,6 +16,7 @@ from test_home_actions import NOW, make, paths, write_history  # noqa: E402,F401
 from sayso.app.home import model as m, text as t  # noqa: E402
 from sayso.app.home import window as w  # noqa: E402
 
+LIMIT_S = 0.4
 LONG = ("Kavya Labs ka quarterly review Friday ko hai, Meera Iyer slides bhejegi aur hum budget, "
         "hiring plan, Koramangala office ka lease aur naya onboarding flow sab ek saath dekhenge.")
 
@@ -107,14 +108,113 @@ def test_a_long_word_ends_in_an_ellipsis_with_the_whole_word_in_its_tooltip(path
     assert label.frame().size.width >= w.WORD_MIN_WIDTH - 1
 
 
-def test_a_widget_shows_the_applied_value_after_a_refused_change(paths):
+def controls(view, kind):
+    out = []
+    for sub in view.subviews():
+        if sub.isHiddenOrHasHiddenAncestor():
+            continue
+        if isinstance(sub, kind):
+            out.append(sub)
+        out.extend(controls(sub, kind))
+    return out
+
+
+def login_switch(window):
+    (switch,) = [x for x in controls(window.window.contentView(), AppKit.NSSwitch)
+                 if x.accessibilityLabel() == t.LOGIN]
+    return switch
+
+
+def speech_popup(window):
+    (popup,) = [x for x in controls(window.window.contentView(), AppKit.NSPopUpButton)
+                if x.accessibilityLabel() == t.SPEECH]
+    return popup
+
+
+def test_a_switch_that_failed_goes_back_to_what_applies(paths):
+    from sayso.app.permissions import LoginResult
+
+    home, app, shell, _ = make(paths)
+    app.login.result = LoginResult(False, "Open at Login needs a signed copy of Sayso.")
+    window = build(home, app)
+    window.show_tab(t.TAB_SETTINGS)
+    for _ in range(2):   # twice: the second failure changes nothing on the page at all
+        switch = login_switch(window)
+        switch.setState_(1)               # what a click does before the action runs
+        window._set(m.A_LOGIN, True)
+        assert login_switch(window).state() == 0
+    assert app.login.calls == [True, True]
+
+
+def test_a_refused_server_address_puts_the_pop_up_back_on_this_mac(paths):
     home, app, _, _ = make(paths)
     window = build(home, app)
     window.show_tab(t.TAB_SETTINGS)
+    for _ in range(2):   # the same refusal twice: the notice does not change the second time
+        popup = speech_popup(window)
+        popup.selectItemAtIndex_(1)       # Your Server…, then an address that is refused
+        window._set(m.A_SERVER, "speech.kavyalabs.example")
+        assert speech_popup(window).titleOfSelectedItem() == t.SPEECH_LOCAL
+    assert home.notices[t.TAB_SETTINGS] == t.SERVER_BAD
+
+
+def components(cg):
+    colour = AppKit.NSColor.colorWithCGColor_(cg).colorUsingColorSpace_(
+        AppKit.NSColorSpace.sRGBColorSpace())
+    return round(colour.redComponent(), 3), round(colour.alphaComponent(), 3)
+
+
+def expected(window, appearance):
+    out = []
+    appearance.performAsCurrentDrawingAppearance_(lambda: out.append(
+        AppKit.NSColor.textBackgroundColor().CGColor()))
+    return components(out[0])
+
+
+def test_the_history_background_follows_light_and_dark_after_the_window_is_built(paths):
+    home, app, _, _ = make(paths)
+    light = AppKit.NSAppearance.appearanceNamed_("NSAppearanceNameAqua")
+    dark = AppKit.NSAppearance.appearanceNamed_("NSAppearanceNameDarkAqua")
+    window = build(home, app)
+    window.window.setAppearance_(light)
+    window.show_tab(t.TAB_HISTORY)
     settle(window)
-    app.login.status = lambda: "unavailable"   # a switch that cannot change
-    window._set(m.A_LOGIN, True)
-    assert window._drawn is not None   # redrawn from what applies, not left where it was dragged
+    pane = window.history_pane
+    assert components(pane.layer().backgroundColor()) == expected(window, light)
+    for appearance in (dark, light, dark):   # Auto at sunset, and back
+        window.window.setAppearance_(appearance)
+        settle(window)
+        assert components(pane.layer().backgroundColor()) == expected(window, appearance)
+    assert expected(window, light) != expected(window, dark)
+
+
+def right_edge(view, root):
+    frame = view.convertRect_toView_(view.bounds(), root)
+    return round(frame.origin.x + frame.size.width)
+
+
+@pytest.mark.parametrize("width", [w.MIN_WIDTH, 1400])
+def test_right_edges_line_up_at_any_width(paths, width):
+    cfg, _ = long_everything(paths)
+    paths["vocab"].write_text(
+        "@Meera Iyer = meera, mira\nKoramangala\n@Kavya Labs = kavya lab\nIndiranagar\n",
+        encoding="utf-8")
+    home, app, _, _ = make(paths, cfg=cfg)
+    home.refresh()
+    window = build(home, app, width=width)
+    root = window.window.contentView()
+    window.show_tab(t.TAB_DICTIONARY)
+    settle(window)
+    removes = [x for x in controls(root, AppKit.NSButton) if x.title() == t.REMOVE]
+    assert len(removes) == 4
+    assert len({right_edge(x, root) for x in removes}) == 1   # with and without "heard as"
+    page_right = right_edge(window.add_button, root)
+    assert abs(right_edge(removes[0], root) - page_right) <= 40   # at the card's right edge
+    window.show_tab(t.TAB_HISTORY)
+    settle(window)
+    assert right_edge(window.search, root) == right_edge(window.stats_row, root)
+    assert window.history_subtitle.frame().size.width >= (
+        window.stats_row.frame().size.width - window.search.frame().size.width - 17)
 
 
 def history_lines(path, count):
@@ -133,7 +233,9 @@ def timed(window, fn):
     return time.perf_counter() - start
 
 
-def test_history_updates_in_well_under_100_ms_with_hundreds_of_rows(paths):
+def test_history_updates_fast_with_hundreds_of_rows(paths):
+    """Each step takes a few to a few tens of ms here; the old full rebuild took 1.3 to 2.2 s.
+    The limit leaves room for a slow or busy machine and still catches that."""
     history_lines(paths["history"], 250)
     home, app, _, _ = make(paths)
     home.refresh()
@@ -160,7 +262,7 @@ def test_history_updates_in_well_under_100_ms_with_hundreds_of_rows(paths):
         "resize": lambda: window.window.setContentSize_((w.MIN_WIDTH, w.MIN_HEIGHT)),
     }
     slow = {name: round(took * 1000) for name, fn in steps.items()
-            if (took := timed(window, fn)) >= 0.1}
+            if (took := timed(window, fn)) >= LIMIT_S}
     assert slow == {}
     assert len(home._dictations) == 250   # one deleted, one new
 

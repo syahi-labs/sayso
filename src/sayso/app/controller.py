@@ -30,10 +30,11 @@ STILL_STOPPING = "Sayso is still stopping. Wait a moment, then choose Try Again.
 MIC_IN_USE = "Sayso is using the microphone. To test it, hold your shortcut and say something."
 NOTHING_TO_PASTE = "There is no dictation to paste yet."
 NOTHING_TO_COPY = "There is no dictation to copy yet."
-PASTE_FAILED = ("Sayso could not paste. Click where the text should go, then choose Paste Last "
-                "Transcript again.")
-PASTE_BUSY_TEXT = ("A dictation is in progress, so Sayso did not paste. When it finishes, choose "
-                   "Paste Last Transcript again.")
+# These two follow Paste Last Transcript in the menu and Paste on a History row in the Sayso
+# window alike, so they say what to do without naming either.
+PASTE_FAILED = "Sayso could not paste. Click where the text should go, then try again."
+PASTE_BUSY_TEXT = ("A dictation is in progress, so Sayso did not paste. Try again when it "
+                   "finishes.")
 PASTE_STOPPING = "Sayso is stopping, so it did not paste."
 # No text field had the focus: the transcript is on the clipboard, as after a dictation.
 PASTE_COPIED_TEXT = status.TEXT[status.COPIED_NO_FIELD]
@@ -143,16 +144,19 @@ class AppController:
                      hotkey_mode=self.cfg.hotkey.mode, uses_fn=chord_has_fn(self.cfg.hotkey.chord),
                      engine_running=lambda: self.engine.running and self.state.snapshot().phase == "ready",
                      dictation_count=self.state.dictation_count,
-                     script=self.cfg.refine.hindi_script, save_script=self._save_hindi_script,
+                     script=self.cfg.refine.hindi_script, save_script=self.save_hindi_script,
                      store=self._guide_store)
 
-    def _save_hindi_script(self, script: str) -> None:
-        """The guide's Hindi words step: write the choice to config.toml for the output to follow."""
+    def save_hindi_script(self, script: str) -> None:
+        """How Hindi words are written, from the guide's Hindi words step or the Sayso window's
+        Styles page: write the choice to config.toml and give it to the running session, which
+        takes the `refine` settings live, so the next dictation follows it with no restart."""
         settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "hindi_script",
                                   script)
         # Not re-read from disk, for the same reason as a tier switch.
         self.cfg = dataclasses.replace(self.cfg, refine=dataclasses.replace(
             self.cfg.refine, hindi_script=script))
+        self.engine.apply_refine_backend(self.cfg)
 
     def launch(self) -> None:
         """Called once when the app is up. Starts listening when setup is done, and shows the

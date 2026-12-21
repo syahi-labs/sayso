@@ -238,6 +238,9 @@ def test_paste_says_why_when_it_could_not(paths, outcome, text):
     engine.session.outcome = outcome
     home.act(m.A_PASTE, ids[0])
     assert shell.events == [("alert", "Sayso", text)]
+    # The same message follows a History row's Paste and the menu's Paste Last Transcript, so it
+    # names neither.
+    assert "Paste Last Transcript" not in text and "menu" not in text
 
 
 def test_paste_while_sayso_is_not_running_says_so_and_pastes_nothing(paths):
@@ -394,9 +397,11 @@ def test_once_the_guide_step_is_on_the_choice_writes_refine_hindi_script(paths, 
     from sayso.app import guide
 
     monkeypatch.setattr(guide, "HINDI_SCRIPT_STEP", True)
-    home, app, _, _ = make(paths)
+    home, app, _, engine = make(paths)
     assert home.act(m.A_SCRIPT, "roman")
     assert saved()["refine"]["hindi_script"] == "roman" and app.cfg.refine.hindi_script == "roman"
+    assert engine.session.cfg.refine.hindi_script == "roman"   # the running session follows
+    assert engine.cfg.refine.hindi_script == "roman"
     assert home.act(m.A_SCRIPT, "klingon") is False
 
 

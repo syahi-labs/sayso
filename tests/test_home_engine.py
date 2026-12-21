@@ -103,3 +103,15 @@ def test_history_off_in_the_window_stops_the_running_session_saving(running):
     assert engine.session.history is not None
     assert getattr(engine.session.history, "enabled", None) is False
     assert rows(home)["history"].note == ""
+
+
+def test_a_styles_hindi_choice_reaches_the_running_session(running, monkeypatch):
+    from sayso.app import guide
+
+    monkeypatch.setattr(guide, "HINDI_SCRIPT_STEP", True)
+    home, app, engine = running(Config())
+    assert home.styles_page().script_supported
+    home.act(m.A_SCRIPT, "roman")
+    assert engine.session.cfg.refine.hindi_script == "roman"
+    assert engine.cfg.refine.hindi_script == "roman"
+    assert rows(home)["speech"].note == ""   # nothing else moved with it

@@ -204,3 +204,20 @@ def test_one_verb_for_the_missing_microphone_everywhere():
 
     assert report._BAD["microphone"][1].startswith("No microphone found. Connect one,")
     assert errors_mod._MESSAGES[errors_mod.MIC_MISSING][1].startswith("Connect a microphone")
+
+
+def test_clean_up_off_shows_no_clean_up_line_and_nothing_needs_attention():
+    cfg, probes = checks_for(openai_models=lambda *a: (_ for _ in ()).throw(AssertionError("asked")))
+    off = dataclasses.replace(cfg, refine=dataclasses.replace(
+        cfg.refine, backend="openai", strength="off", base_url="https://llm.kavyalabs.example/v1"))
+    lines = report.format_report(doctor.run_checks(off, {**probes, "mic_rms": report._skip_mic}), off)
+    assert not any("Clean-up" in l.label or "Custom server" in l.label for l in lines)
+    assert all(l.status != report.ATTENTION for l in lines)
+    # Clean-up checks made while it was on (a report built from older checks) are left out too.
+    stale = [doctor.Check("refiner_server", False, "unreachable: x", "start the server"),
+             doctor.Check("refiner_model", False, "skipped", ""),
+             doctor.Check("ollama", False, "unreachable: x", "start it with: ollama serve"),
+             doctor.Check("smart_model", False, "missing", "download it")]
+    for backend in ("openai", "ollama", "smart"):
+        kept = dataclasses.replace(off, refine=dataclasses.replace(off.refine, backend=backend))
+        assert report.format_report(stale, kept) == []
