@@ -98,7 +98,7 @@ def test_mic_capture_error_is_a_failed_check_not_a_crash():
 
 
 def test_low_ram_fails():
-    c = by_name(run_checks(Config(), probes(free_ram_gb=lambda: 2.0)))
+    c = by_name(run_checks(Config(), probes(free_ram_gb=lambda: 0.8)))
     assert not c["ram"].ok
 
 

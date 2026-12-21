@@ -13,10 +13,10 @@ def test_defaults_when_no_file(tmp_path):
     assert cfg.hotkey.release_grace_ms == 50
     assert cfg.hotkey.double_tap_ms == 500
     assert cfg.hotkey.combo_window_ms == 150
-    assert cfg.audio.post_release_ms == 0
+    assert cfg.audio.post_release_ms == 150
     assert cfg.audio.sample_rate == 16000
     assert cfg.audio.max_seconds == 120.0
-    assert cfg.audio.stall_seconds == 5.0
+    assert cfg.audio.stall_seconds == 3.0
     assert cfg.audio.cap_warning_s == 10.0
     assert cfg.history.keep_audio_days == 3
     assert cfg.stt.backend == "auto"
@@ -40,10 +40,12 @@ def test_defaults_when_no_file(tmp_path):
     assert cfg.refine.refiner_vram_gb_default == 20.0
     assert cfg.refine.ollama_num_parallel == 1
     assert cfg.refine.num_ctx == 4096
-    assert cfg.inject.restore_clipboard is False
+    assert cfg.inject.restore_clipboard is True
+    assert cfg.inject.paste_delay_ms == 750
+    assert cfg.inject.detect_text_field is True
     assert cfg.history.enabled is True
     assert cfg.history.path == Path("~/.local/share/sayso/history.jsonl").expanduser()
-    assert cfg.safety.min_free_ram_gb == 3.0
+    assert cfg.safety.min_free_ram_gb == 1.0
 
 
 def test_file_values_override_defaults(tmp_path):
@@ -144,9 +146,13 @@ def test_bool_rejected_for_int_and_float_fields(tmp_path):
         load_config(tmp_path / "missing.toml", overrides={"stt.beam_size": False})
 
 
-def test_the_post_release_buffer_defaults_to_off(tmp_path):
+def test_the_post_release_buffer_defaults_to_150_ms(tmp_path):
+    """A release lands a little before the last word ends. 150 ms on top of the 50 ms release
+    grace keeps about 200 ms after the key comes up."""
     cfg = load_config(tmp_path / "missing.toml")
-    assert cfg.audio.post_release_ms == 0 and isinstance(cfg.audio.post_release_ms, int)
+    assert cfg.audio.post_release_ms == 150 and isinstance(cfg.audio.post_release_ms, int)
+    assert load_config(tmp_path / "missing.toml",
+                       overrides={"audio.post_release_ms": 0}).audio.post_release_ms == 0
     assert load_config(tmp_path / "missing.toml",
                        overrides={"audio.post_release_ms": "250"}).audio.post_release_ms == 250
 

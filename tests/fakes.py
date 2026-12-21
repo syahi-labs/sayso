@@ -17,7 +17,7 @@ from sayso.stt.base import Transcript
 class FakeRecorder:
     def __init__(self, audio, start_exc=None, ready=True):
         self.audio, self.started, self.stopped = audio, 0, 0
-        self.opened = self.closed = 0
+        self.prepared = self.closed = 0
         self.start_exc = start_exc
         self.ready = ready            # does a block land after arming?
         self.ready_waits = []
@@ -26,8 +26,8 @@ class FakeRecorder:
     def mark_stale(self):
         self.stale_marks += 1
 
-    def open(self):
-        self.opened += 1
+    def prepare(self):
+        self.prepared += 1
 
     def start(self):
         if self.start_exc:
@@ -129,6 +129,9 @@ class FakeHistory:
 class FakeSounds:
     def __init__(self):
         self.events = []
+
+    def busy(self):
+        self.events.append("busy")
 
     def start(self):
         self.events.append("start")

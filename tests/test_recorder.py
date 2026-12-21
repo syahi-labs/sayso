@@ -4,7 +4,8 @@ import time
 import numpy as np
 import pytest
 
-from sayso.recorder import MicStalled, Recorder
+from sayso.recorder import Recorder
+from sayso.recorder import mic_authorization as real_mic_authorization  # conftest stubs the module's
 
 # One 10 ms block, delivered by the fake device as soon as the stream starts, the way a real
 # one does: it arrives while nothing is armed yet, so it is proof of life and nothing else.
@@ -85,52 +86,61 @@ def make_factory(holder, autofeed=IDLE_BLOCK):
     return factory
 
 
-def make_recorder(streams, max_seconds=10, sample_rate=16000, stall_seconds=5.0, autofeed=IDLE_BLOCK):
-    return Recorder(sample_rate, max_seconds, stall_seconds=stall_seconds,
-                    stream_factory=make_factory(streams, autofeed=autofeed))
+def make_recorder(streams, max_seconds=10, sample_rate=16000, autofeed=0, **kw):
+    return Recorder(sample_rate, max_seconds, stream_factory=make_factory(streams, autofeed=autofeed),
+                    **kw)
 
 
-# ---- the stream: opened once, kept open ------------------------------------------------------
+def released(stream):
+    """stop() closes the stream on a daemon thread; wait for it."""
+    return wait_until(lambda: stream.closed)
 
-def test_open_starts_the_stream_and_close_gives_it_back():
+
+# ---- the microphone is open only while a dictation records ------------------------------------
+
+def test_no_stream_exists_until_a_dictation_starts():
     streams = []
     r = make_recorder(streams)
-    assert not r.is_open
-    r.open()
-    assert r.is_open and streams[0].started and not streams[0].closed
-    r.close()
-    assert not r.is_open and streams[0].stop_calls == 1 and streams[0].closed
+    assert not r.is_open and streams == []
+    r.prepare()                         # loads the audio library; still no stream
+    assert not r.is_open and streams == []
 
 
-def test_open_is_idempotent_and_close_is_safe_twice_and_before_any_open():
+def test_start_opens_a_stream_and_stop_closes_it():
     streams = []
     r = make_recorder(streams)
-    r.close()               # never opened: nothing to give back, and no stream is created
-    assert streams == []
-    r.open()
-    r.open()
-    assert len(streams) == 1
-    r.close()
-    r.close()
-    assert streams[0].stop_calls == 1
-
-
-def test_start_stop_returns_concatenated_mono_float32_and_leaves_the_stream_open():
-    streams = []
-    r = make_recorder(streams)
-    r.open()
     r.start()
-    assert r.is_recording
+    assert r.is_open and r.is_recording and streams[0].started
     streams[0].feed(1600)
-    streams[0].feed(1600, value=-0.25)
     audio = r.stop()
-    assert not r.is_recording
-    # The whole point: stopping a dictation does not touch the device.
-    assert r.is_open and streams[0].started
-    assert streams[0].stop_calls == 0 and not streams[0].closed
-    assert audio.dtype == np.float32
-    assert audio.shape == (3200,)
-    assert audio[0] == 0.5 and audio[-1] == -0.25
+    assert audio.shape == (1600,) and audio.dtype == np.float32
+    assert not r.is_open and not r.is_recording
+    assert released(streams[0]) and streams[0].stop_calls == 1
+
+
+def test_every_dictation_gets_its_own_stream_and_none_is_left_between_them():
+    streams = []
+    r = make_recorder(streams)
+    for n in range(3):
+        r.start()
+        streams[n].feed(320)
+        assert r.stop().shape == (320,)
+        assert not r.is_open
+        assert released(streams[n])
+    assert len(streams) == 3
+
+
+def test_the_first_block_the_device_delivers_is_kept():
+    """Armed before the stream starts: the block a device hands over the instant it starts is
+    the start of the first word, and it lands in the recording."""
+    streams = []
+    r = make_recorder(streams, autofeed=IDLE_BLOCK)   # a block arrives from inside stream.start()
+    r.start()
+    assert r.wait_ready(0.0) is True
+    streams[0].feed(800, value=0.5)
+    audio = r.stop()
+    assert audio.shape == (IDLE_BLOCK + 800,)
+    assert audio[0] == 0.0 and audio[-1] == 0.5
 
 
 def test_stop_without_start_returns_empty_and_opens_nothing():
@@ -140,78 +150,35 @@ def test_stop_without_start_returns_empty_and_opens_nothing():
     assert streams == []
 
 
-def test_start_opens_the_stream_lazily_when_nobody_called_open():
-    """`once`-style callers, doctor's probe and record-fixture never call open() themselves."""
+def test_blocks_from_a_stream_already_let_go_never_land_anywhere():
     streams = []
     r = make_recorder(streams)
-    r.start()
-    assert r.is_open and len(streams) == 1
-    streams[0].feed(800)
-    assert r.stop().shape == (800,)
-    r.close()
-
-
-# ---- arming ----------------------------------------------------------------------------------
-
-def test_arming_is_instant_and_does_not_touch_the_factory_when_the_stream_is_open():
-    """The reason for all of this: opening a stream took seconds under memory pressure, and the
-    user is already speaking by the time the first block lands."""
-    streams = []
-    r = make_recorder(streams)
-    r.open()
-    for _ in range(5):
-        t0 = time.monotonic()
-        r.start()
-        assert time.monotonic() - t0 < 0.05
-        r.stop()
-    assert len(streams) == 1  # one stream for five dictations
-
-
-def test_frames_before_arming_are_discarded():
-    streams = []
-    r = make_recorder(streams)
-    r.open()
-    streams[0].feed(4800, value=0.9)   # the user has not pressed anything yet
-    assert r.seconds_recorded == 0
-    r.start()
-    streams[0].feed(1600)
-    audio = r.stop()
-    assert audio.shape == (1600,)
-    assert float(audio.max()) == 0.5   # none of the 0.9 block leaked in
-
-
-def test_frames_after_disarming_are_discarded():
-    streams = []
-    r = make_recorder(streams)
-    r.open()
     r.start()
     streams[0].feed(1600)
     assert r.stop().shape == (1600,)
-    streams[0].feed(4800, value=0.9)   # the stream is still running between dictations
+    streams[0].feed(4800, value=0.9)    # a late block from the closed stream
     r.start()
-    streams[0].feed(320)
-    assert r.stop().shape == (320,)
+    assert r.wait_ready(0.0) is False   # and it is not proof of life for the new one
+    streams[1].feed(320, value=0.1)
+    audio = r.stop()
+    assert audio.shape == (320,) and float(audio.max()) == pytest.approx(0.1)
 
 
-def test_wait_ready_flips_on_the_first_armed_frame_only():
+def test_wait_ready_flips_on_the_first_block_and_clears_on_the_next_start():
     streams = []
     r = make_recorder(streams)
-    r.open()
-    streams[0].feed(160)               # unarmed: proof the device works, not that we are taping
-    assert r.wait_ready(0.0) is False
     r.start()
     assert r.wait_ready(0.0) is False
     streams[0].feed(160)
     assert r.wait_ready(0.0) is True
     r.stop()
     r.start()
-    assert r.wait_ready(0.0) is False  # cleared by the next arming
+    assert r.wait_ready(0.0) is False
 
 
 def test_wait_ready_unblocks_a_waiting_thread_when_the_block_lands():
     streams = []
     r = make_recorder(streams)
-    r.open()
     r.start()
     ready = []
     t = threading.Thread(target=lambda: ready.append(r.wait_ready(2.0)), daemon=True)
@@ -223,52 +190,116 @@ def test_wait_ready_unblocks_a_waiting_thread_when_the_block_lands():
     assert ready == [True]
 
 
-# ---- the duration cap --------------------------------------------------------------------------
-
-def test_cap_runs_on_limit_on_another_thread_and_leaves_the_stream_open():
-    streams = []
-    r = make_recorder(streams, max_seconds=0.1)
-    fired = threading.Event()
-    seen = {}
-
-    def on_limit():
-        seen["thread"] = threading.get_ident()
-        fired.set()
-
-    r.on_limit = on_limit
-    r.open()
+def test_seconds_recorded_and_elapsed():
+    streams, now = [], [100.0]
+    r = make_recorder(streams, clock=lambda: now[0])
+    assert r.elapsed_seconds == 0.0
     r.start()
-    streams[0].feed(800)
-    assert not fired.is_set()
-    streams[0].feed(800)  # reaches 1600 frames = 0.1 s exactly
-    assert fired.wait(1.0), "on_limit did not run within 1 s"
-    assert seen["thread"] != threading.get_ident()
-    assert streams[0].stop_calls == 0 and not streams[0].closed  # the cap never ends the stream
-    assert not r.is_recording
-    streams[0].feed(800)  # a late block after the cap must be dropped
+    streams[0].feed(8000)
+    now[0] = 100.75
+    assert abs(r.seconds_recorded - 0.5) < 1e-6
+    assert r.elapsed_seconds == pytest.approx(0.75)
+    r.stop()
+    assert r.elapsed_seconds == 0.0
+
+
+# ---- start-up timing, measured with a stub device -----------------------------------------------
+
+class SlowDevice(FakeStream):
+    """A device that takes `open_s` to start and `first_s` more to deliver its first block,
+    on a fake clock: a waking Bluetooth headset, without any real waiting."""
+
+    def __init__(self, callback, now, open_s, first_s):
+        super().__init__(callback, autofeed=0)
+        self.now, self.open_s, self.first_s = now, open_s, first_s
+
+    def start(self):
+        self.now[0] += self.open_s
+        super().start()
+
+    def first_block(self, n=1600):
+        self.now[0] += self.first_s
+        self.feed(n)
+
+
+def slow_recorder(streams, now, open_s, first_s):
+    def factory(sample_rate, callback):
+        s = SlowDevice(callback, now, open_s, first_s)
+        streams.append(s)
+        return s
+    return Recorder(16000, 10, stream_factory=factory, clock=lambda: now[0])
+
+
+def test_the_open_and_first_block_times_are_measured_from_the_press():
+    streams, now = [], [10.0]
+    r = slow_recorder(streams, now, open_s=0.040, first_s=0.080)
+    r.start()
+    assert r.last_open_ms == pytest.approx(40.0)
+    assert r.last_first_frame_ms is None
+    streams[0].first_block()
+    assert r.last_first_frame_ms == pytest.approx(120.0)
     assert r.stop().shape == (1600,)
-    assert r.is_open
+    r.start()                           # reset for the next dictation
+    assert r.last_first_frame_ms is None
 
 
-def test_on_limit_fires_once():
+def test_a_bluetooth_style_slow_start_loses_nothing_that_arrives():
+    """A 1.2 s profile switch delays the first block, but every block that does arrive is kept,
+    from the first one on, and the measurements say how long it took."""
+    streams, now = [], [0.0]
+    r = slow_recorder(streams, now, open_s=0.3, first_s=1.2)
+    r.start()
+    assert r.wait_ready(0.0) is False
+    streams[0].first_block(320)
+    streams[0].feed(1600)
+    assert r.wait_ready(0.0) is True
+    assert r.last_open_ms == pytest.approx(300.0)
+    assert r.last_first_frame_ms == pytest.approx(1500.0)
+    assert r.stop().shape == (1920,)
+
+
+def test_arming_happens_before_the_stream_starts():
+    order = []
+    streams = []
+
+    class Watching(FakeStream):
+        def start(self):
+            order.append(("armed at start", self.callback.recorder.is_recording))
+            super().start()
+
+    def factory(sample_rate, callback):
+        s = Watching(callback, autofeed=0)
+        streams.append(s)
+        return s
+
+    r = Recorder(16000, 10, stream_factory=factory)
+    r.start()
+    assert order == [("armed at start", True)]
+
+
+# ---- the duration cap ---------------------------------------------------------------------------
+
+def test_cap_runs_on_limit_once_on_another_thread():
     streams, hits = [], []
     fired = threading.Event()
     r = make_recorder(streams, max_seconds=0.1)
-    r.on_limit = lambda: (hits.append(1), fired.set())
-    r.open()
+    r.on_limit = lambda: (hits.append(threading.get_ident()), fired.set())
     r.start()
-    streams[0].feed(1600)
     streams[0].feed(800)
-    streams[0].feed(800)
+    assert not fired.is_set()
+    streams[0].feed(800)                # 1600 frames = 0.1 s exactly
+    streams[0].feed(800)                # late: dropped, and no second on_limit
     assert fired.wait(1.0)
-    assert hits == [1]
+    assert hits == [hits[0]] and hits[0] != threading.get_ident()
+    assert not r.is_recording
+    assert streams[0].stop_calls == 0   # the callback never touches the stream
+    assert r.stop().shape == (1600,)
+    assert released(streams[0])
 
 
 def test_cap_without_on_limit_just_stops_appending():
     streams = []
     r = make_recorder(streams, max_seconds=0.05)
-    assert r.on_limit is None
-    r.open()
     r.start()
     streams[0].feed(800)
     streams[0].feed(800)
@@ -276,63 +307,67 @@ def test_cap_without_on_limit_just_stops_appending():
     assert r.stop().shape == (800,)
 
 
-def test_the_callback_never_raises_now_that_the_stream_stays_open():
-    """It used to raise sounddevice.CallbackStop to make PortAudio finish the stream. With one
-    stream for the whole session there is nothing to finish, and a raise would end it for good."""
-    streams = []
-    r = Recorder(16000, max_seconds=0.01, stall_seconds=0, stream_factory=make_factory(streams))
-    r.open()
-    r.start()
-    streams[0].callback(np.zeros((160, 1), dtype=np.float32), 160, None, None)
-    streams[0].callback(np.zeros((160, 1), dtype=np.float32), 160, None, None)
-    assert streams[0].started and not streams[0].closed
-    r.close()
-
-
 def test_a_new_recording_after_the_cap_records_again():
     streams = []
     r = make_recorder(streams, max_seconds=0.1)
-    r.open()
     r.start()
     streams[0].feed(1600)
     assert r.stop().shape == (1600,)
     r.start()
     assert r.is_recording
-    streams[0].feed(320)
+    streams[1].feed(320)
     assert r.stop().shape == (320,)
+
+
+def warning_recorder(streams, max_seconds=0.2, warn_seconds=0.1):
+    return Recorder(16000, max_seconds, warn_seconds=warn_seconds,
+                    stream_factory=make_factory(streams, autofeed=0))
+
+
+def test_on_warn_fires_once_ahead_of_the_cap_on_another_thread():
+    streams = []
+    r = warning_recorder(streams)
+    warned, limit = threading.Event(), threading.Event()
+    hits = []
+    r.on_warn = lambda: (hits.append(threading.get_ident()), warned.set())
+    r.on_limit = limit.set
+    r.start()
+    streams[0].feed(1000)
+    assert not warned.is_set()
+    streams[0].feed(1000)
+    assert warned.wait(1.0) and not limit.is_set()
+    streams[0].feed(1200)
+    assert limit.wait(1.0)
+    assert len(hits) == 1 and hits[0] != threading.get_ident()
+
+
+def test_the_warning_rearms_for_the_next_recording():
+    streams = []
+    r = warning_recorder(streams)
+    count = []
+    r.on_warn = lambda: count.append(1)
+    for n in range(2):
+        r.start()
+        streams[n].feed(1700)
+        r.stop()
+    assert wait_until(lambda: len(count) == 2)
+
+
+@pytest.mark.parametrize("warn_seconds", [0, -1, 0.2, 5])
+def test_no_warning_when_off_or_not_shorter_than_the_cap(warn_seconds):
+    streams = []
+    r = warning_recorder(streams, warn_seconds=warn_seconds)
+    count = []
+    r.on_warn = lambda: count.append(1)
+    r.start()
+    streams[0].feed(3200)
+    time.sleep(0.05)
+    assert count == []
 
 
 # ---- failure paths ------------------------------------------------------------------------------
 
-def test_close_tolerates_a_stream_that_already_completed():
-    class DeadStream(FakeStream):
-        def stop(self):
-            self._assert_lock_free("stop")
-            raise RuntimeError("PortAudio: stream is not active")
-
-        def close(self):
-            self._assert_lock_free("close")
-            raise RuntimeError("PortAudio: stream already closed")
-
-    streams = []
-
-    def factory(sample_rate, callback):
-        s = DeadStream(callback)
-        streams.append(s)
-        return s
-
-    r = Recorder(16000, 10, stream_factory=factory)
-    r.open()
-    r.start()
-    streams[0].feed(100)
-    assert r.stop().shape == (100,)
-    r.close()
-    assert not r.is_open and not r.is_recording
-
-
-def test_open_failure_drops_the_stream_so_the_next_open_makes_a_new_one():
-    """A stream assigned before start() succeeded stayed assigned on failure: is_open reported
-    True forever and every later open() returned silently."""
+def test_a_stream_that_fails_to_start_is_closed_and_the_recording_disarmed():
     streams = []
 
     class BadStart(FakeStream):
@@ -340,152 +375,114 @@ def test_open_failure_drops_the_stream_so_the_next_open_makes_a_new_one():
             raise RuntimeError("PortAudio: device unavailable")
 
     def factory(sample_rate, callback):
-        cls = BadStart if not streams else FakeStream
-        s = cls(callback)
+        s = (BadStart if not streams else FakeStream)(callback, autofeed=0)
         streams.append(s)
         return s
 
     r = Recorder(16000, 10, stream_factory=factory)
     with pytest.raises(RuntimeError, match="device unavailable"):
-        r.open()
-    assert not r.is_open
-    assert streams[0].closed  # the half-open stream is released, not leaked
-    r.open()
-    assert len(streams) == 2 and streams[1].started and r.is_open
-    r.start()
+        r.start()
+    assert not r.is_open and not r.is_recording and r.elapsed_seconds == 0.0
+    assert streams[0].closed            # released, not leaked
+    r.start()                           # the next press opens a fresh stream
     streams[1].feed(1600)
     assert r.stop().shape == (1600,)
 
 
-def test_seconds_recorded():
-    streams = []
-    r = make_recorder(streams)
-    r.start()
-    streams[0].feed(8000)
-    assert abs(r.seconds_recorded - 0.5) < 1e-6
+def test_a_factory_that_raises_leaves_the_recorder_idle():
+    def factory(sample_rate, callback):
+        raise OSError("no default input device")
 
-
-# ---- the open-time stall check -------------------------------------------------------------------
-
-def stalling_recorder(streams, stall_seconds=0.3):
-    return make_recorder(streams, stall_seconds=stall_seconds, autofeed=0)
-
-
-def test_open_raises_mic_stalled_when_the_stream_never_delivers_a_frame():
-    """Pa_OpenStream succeeds without the Microphone grant and the callback is never called, so
-    the frame-counting cap can never fire. `run` turns this into one line before the banner."""
-    streams = []
-    r = stalling_recorder(streams)
-    t0 = time.monotonic()
-    with pytest.raises(MicStalled) as e:
-        r.open()
-    assert 0.3 <= time.monotonic() - t0 < 2.0
-    assert str(e.value) == ("no audio from the microphone in 0.3s: "
-                            "System Settings > Privacy & Security > Microphone, "
-                            "add your terminal app")
-    assert r.stalled is True
-    assert not r.is_open
-    assert wait_until(lambda: streams[0].closed), "the dead stream was leaked"
-    assert streams[0].stop_calls == 1
-
-
-def test_a_stall_propagates_out_of_a_lazy_start_too():
-    streams = []
-    r = stalling_recorder(streams)
-    with pytest.raises(MicStalled):
+    r = Recorder(16000, 10, stream_factory=factory)
+    with pytest.raises(OSError):
         r.start()
     assert not r.is_recording and not r.is_open
 
 
-def test_open_returns_as_soon_as_the_first_frame_lands():
-    streams = []
-    r = make_recorder(streams, stall_seconds=5.0)  # autofeeds one block from stream.start()
-    t0 = time.monotonic()
-    r.open()
-    assert time.monotonic() - t0 < 0.5
-    assert r.is_open and r.stalled is False
-    r.close()
+def test_stop_returns_at_once_even_when_closing_the_stream_blocks():
+    """Pa_StopStream on a wedged device can hang. stop() runs under the session's lock, on the
+    dispatcher, so it must never wait for it."""
+    gate, streams = threading.Event(), []
 
-
-def test_open_waits_for_a_frame_that_arrives_late():
-    streams = []
-    r = stalling_recorder(streams, stall_seconds=2.0)
-
-    def late():
-        time.sleep(0.2)
-        streams[0].feed(160)
-
-    threading.Thread(target=late, daemon=True).start()
-    r.open()
-    assert r.is_open and r.stalled is False
-    r.close()
-
-
-def test_stall_seconds_zero_disables_the_open_check():
-    streams = []
-    r = stalling_recorder(streams, stall_seconds=0)
-    r.open()  # returns at once even though nothing will ever be delivered
-    assert r.is_open and r.stalled is False
-    r.close()
-
-
-def test_a_reopen_after_a_stall_clears_the_flag():
-    streams = []
-
-    def factory(sample_rate, callback):
-        s = FakeStream(callback, autofeed=0 if not streams else IDLE_BLOCK)
-        streams.append(s)
-        return s
-
-    r = Recorder(16000, 10, stall_seconds=0.3, stream_factory=factory)
-    with pytest.raises(MicStalled):
-        r.open()
-    assert r.stalled is True
-    r.open()
-    assert r.stalled is False and r.is_open
-    r.close()
-
-
-# ---- the stall path must not be able to wedge its caller ------------------------------------------
-
-def test_a_stall_raises_at_once_even_when_stopping_the_dead_stream_blocks():
-    """Pa_StopStream on a device that never delivered a frame is the call that hangs, and open()
-    runs on the main thread at start-up where Ctrl+C is gone. It must not run there."""
-    released = threading.Event()
-    wedged = threading.Event()
-    streams = []
-
-    class WedgedStream(FakeStream):
+    class Wedged(FakeStream):
         def stop(self):
             self._assert_not_from_callback("stop")
             self._assert_lock_free("stop")
-            wedged.set()
-            released.wait(5.0)          # stands in for a blocking Pa_StopStream
-            self.stop_calls += 1
+            gate.wait(5.0)
+            super().stop()
 
     def factory(sample_rate, callback):
-        s = WedgedStream(callback, autofeed=0)
+        s = Wedged(callback, autofeed=0)
         streams.append(s)
         return s
 
-    r = Recorder(16000, 10, stall_seconds=0.2, stream_factory=factory)
+    r = Recorder(16000, 10, stream_factory=factory)
+    r.start()
+    streams[0].feed(160)
     t0 = time.monotonic()
-    with pytest.raises(MicStalled):
-        r.open()
-    assert time.monotonic() - t0 < 1.0   # not waiting on the wedged stop
-    assert wedged.wait(2.0), "the dead stream was never handed to anyone to close"
-    assert not r.is_open
-    released.set()
-    assert wait_until(lambda: streams[0].closed)
+    assert r.stop().shape == (160,)
+    assert time.monotonic() - t0 < 0.5
+    gate.set()
+    assert released(streams[0])
+
+
+def test_close_gives_the_device_back_now_and_is_safe_twice():
+    streams = []
+    r = make_recorder(streams)
+    r.close()                           # never opened: nothing to do
+    r.start()
+    r.close()
+    assert streams[0].closed and streams[0].stop_calls == 1   # synchronous, not on a thread
+    assert not r.is_recording
+    r.close()
+
+
+def test_close_tolerates_a_stream_that_already_completed():
+    class DeadStream(FakeStream):
+        def stop(self):
+            raise RuntimeError("PortAudio: stream is not active")
+
+        def close(self):
+            raise RuntimeError("PortAudio: stream already closed")
+
+    r = Recorder(16000, 10, stream_factory=lambda sr, cb: DeadStream(cb, autofeed=0))
+    r.start()
+    r.close()
+    assert not r.is_open and not r.is_recording
+
+
+def test_the_callback_never_raises():
+    streams = []
+    r = Recorder(16000, max_seconds=0.01, stream_factory=make_factory(streams, autofeed=0))
+    r.start()
+    streams[0].callback(np.zeros((160, 1), dtype=np.float32), 160, None, None)
+    streams[0].callback(np.zeros((160, 1), dtype=np.float32), 160, None, None)
+    r.close()
+
+
+# ---- prepare --------------------------------------------------------------------------------------
+
+def test_prepare_loads_the_audio_library_and_notes_the_device_without_a_stream():
+    streams, inits = [], []
+    r = Recorder(16000, 10, stream_factory=make_factory(streams), device_probe=lambda: 41,
+                 audio_init=lambda: inits.append(1))
+    r.prepare()
+    assert inits == [1] and streams == [] and r._last_device == 41
+
+
+def test_a_failing_prepare_is_a_note_not_an_error(capsys):
+    def boom():
+        raise OSError("PortAudio library not found")
+
+    r = Recorder(16000, 10, stream_factory=make_factory([]), audio_init=boom)
+    r.prepare()
+    assert "could not load the audio library yet (OSError)" in capsys.readouterr().err
 
 
 # ---- a block in flight belongs to the dictation it was read for ------------------------------------
 
 class InterleavingLock:
-    """The recorder's real lock with a one-shot hook that runs just before a waiter is let in.
-
-    Lets a test drop a stop()+start() into the window between the callback's lock-free reads and
-    its acquire, which is the only way that race is reachable on purpose."""
+    """The recorder's real lock with a one-shot hook that runs just before a waiter is let in."""
 
     def __init__(self, lock):
         self._lock = lock
@@ -513,263 +510,95 @@ class InterleavingLock:
 def test_a_block_in_flight_from_the_previous_dictation_never_lands_in_the_next():
     streams = []
     r = make_recorder(streams)
-    r._lock = InterleavingLock(r._lock)
-    r.open()
     r.start()
+    real_lock = r._lock
+    r._lock = InterleavingLock(real_lock)
+    for s in streams:
+        s._lock = real_lock
     streams[0].feed(1600)
-    # This block was read while take 1 was armed; the user stops and presses again before the
-    # callback gets the lock. It belongs to take 1, which is over, so it belongs nowhere.
+    # Read while take 1 was armed; the user stops and presses again before the callback gets
+    # the lock. It belongs to take 1, which is over.
     r._lock.arm(lambda: (r.stop(), r.start()))
     streams[0].feed(4800, value=0.9)
-    assert r.wait_ready(0.0) is False      # and it does not get to announce take 2 as ready
-    streams[0].feed(320)
+    assert r.wait_ready(0.0) is False
+    streams[1].feed(320)
     assert r.wait_ready(0.0) is True
     audio = r.stop()
-    assert audio.shape == (320,)
-    assert float(audio.max()) == 0.5       # none of the 0.9 block leaked into take 2
-
-
-# ---- the warning before the cap ----------------------------------------------------------------
-
-def warning_recorder(streams, max_seconds=0.2, warn_seconds=0.1):
-    return Recorder(16000, max_seconds, stall_seconds=5.0, warn_seconds=warn_seconds,
-                    stream_factory=make_factory(streams))
-
-
-def test_on_warn_fires_once_ahead_of_the_cap_on_another_thread():
-    streams = []
-    r = warning_recorder(streams)
-    warned, limit = threading.Event(), threading.Event()
-    hits = []
-    r.on_warn = lambda: (hits.append(threading.get_ident()), warned.set())
-    r.on_limit = limit.set
-    r.open()
-    r.start()
-    streams[0].feed(1000)
-    assert not warned.is_set()
-    streams[0].feed(1000)  # 2000 frames, past the warning point (1600 of the 3200-frame cap)
-    assert warned.wait(1.0) and not limit.is_set()
-    streams[0].feed(1200)  # reaches the cap; the warning must not repeat
-    assert limit.wait(1.0)
-    assert len(hits) == 1 and hits[0] != threading.get_ident()
-
-
-def test_the_warning_rearms_for_the_next_recording():
-    streams = []
-    r = warning_recorder(streams)
-    count = []
-    r.on_warn = lambda: count.append(1)
-    r.open()
-    for _ in range(2):
-        r.start()
-        streams[0].feed(1700)
-        r.stop()
-    assert wait_until(lambda: len(count) == 2)
-
-
-@pytest.mark.parametrize("warn_seconds", [0, -1, 0.2, 5])
-def test_no_warning_when_off_or_not_shorter_than_the_cap(warn_seconds):
-    streams = []
-    r = warning_recorder(streams, warn_seconds=warn_seconds)
-    count = []
-    r.on_warn = lambda: count.append(1)
-    r.open()
-    r.start()
-    streams[0].feed(3200)
-    time.sleep(0.05)
-    assert count == []
+    assert audio.shape == (320,) and float(audio.max()) == 0.5
 
 
 # ---- the default input device changes between dictations ---------------------------------------
 
 class Device:
-    """A fake default input device: `.id` is what the probe reports."""
-
     def __init__(self, ident):
         self.id = ident
 
 
-def device_recorder(streams, device, refreshes=None):
-    return Recorder(16000, 10, stall_seconds=5.0, stream_factory=make_factory(streams),
-                    device_probe=lambda: device.id,
-                    refresh_devices=lambda: (refreshes if refreshes is not None else []).append(1))
+def device_recorder(streams, device, refreshes):
+    return Recorder(16000, 10, stream_factory=make_factory(streams, autofeed=0),
+                    device_probe=lambda: device.id, refresh_devices=lambda: refreshes.append(1))
 
 
-def test_an_unchanged_default_device_keeps_the_same_stream():
-    streams, dev = [], Device(41)
-    r = device_recorder(streams, dev)
-    r.open()
-    r.start()
-    r.stop()
-    r.start()
-    assert len(streams) == 1 and not streams[0].closed
-
-
-def test_a_new_default_device_reopens_the_stream_before_the_next_dictation():
+def test_an_unchanged_device_opens_without_re_enumerating():
     streams, refreshes, dev = [], [], Device(41)
     r = device_recorder(streams, dev, refreshes)
-    r.open()
-    dev.id = 77                      # AirPods connected between two dictations
-    r.start()
-    assert len(streams) == 2
-    assert streams[0].closed and streams[0].stop_calls == 1
-    assert refreshes == [1]          # devices re-enumerated after the old stream let go
-    streams[1].feed(1600)
-    assert r.wait_ready(0.0) is True
-    assert r.stop().shape == (1600,)
-    dev.id = 41                      # and back again
-    r.start()
-    assert len(streams) == 3
+    r.prepare()
+    for _ in range(2):
+        r.start()
+        r.stop()
+    assert refreshes == [] and len(streams) == 2
 
 
-def test_a_device_that_cannot_be_probed_never_forces_a_reopen():
-    streams = []
+def test_a_new_default_device_is_picked_up_on_the_next_press():
+    streams, refreshes, dev = [], [], Device(41)
+    r = device_recorder(streams, dev, refreshes)
+    r.prepare()
+    r.start()
+    r.stop()
+    dev.id = 77                         # AirPods connected between two dictations
+    r.start()
+    assert refreshes == [1]             # PortAudio re-enumerated before the open
+    r.stop()
+    r.start()
+    assert refreshes == [1]             # and only once
+
+
+def test_a_device_change_since_start_up_is_seen_on_the_first_press():
+    streams, refreshes, dev = [], [], Device(41)
+    r = device_recorder(streams, dev, refreshes)
+    r.prepare()
+    dev.id = 77
+    r.start()
+    assert refreshes == [1]
+
+
+def test_a_device_that_cannot_be_probed_never_forces_a_refresh():
+    streams, refreshes = [], []
 
     def broken():
         raise OSError("no CoreAudio")
 
     r = Recorder(16000, 10, stream_factory=make_factory(streams), device_probe=broken,
-                 refresh_devices=lambda: None)
-    r.open()
+                 refresh_devices=lambda: refreshes.append(1))
+    r.prepare()
     r.start()
     r.stop()
     r.start()
-    assert len(streams) == 1
+    assert refreshes == []
 
 
-def test_a_stream_marked_stale_is_reopened_on_the_next_start():
-    streams, dev = [], Device(41)
-    r = device_recorder(streams, dev)
-    r.open()
+def test_a_stale_mark_re_enumerates_on_the_next_press_only():
+    streams, refreshes, dev = [], [], Device(41)
+    r = device_recorder(streams, dev, refreshes)
     r.mark_stale()
     r.start()
-    assert len(streams) == 2 and streams[0].closed
+    assert refreshes == [1]
     r.stop()
     r.start()
-    assert len(streams) == 2         # stale clears once a fresh stream is open
+    assert refreshes == [1]
 
 
-def test_a_stream_that_went_inactive_is_reopened():
-    streams, dev = [], Device(41)
-    r = device_recorder(streams, dev)
-    r.open()
-    streams[0].active = False        # PortAudio reports a device that vanished
-    r.start()
-    assert len(streams) == 2
-
-
-def test_a_reopen_on_a_dead_new_device_raises_mic_stalled_and_recovers_later():
-    streams, dev = [], Device(41)
-    r = Recorder(16000, 10, stall_seconds=0.05, stream_factory=lambda sr, cb: (
-        streams.append(FakeStream(cb, autofeed=IDLE_BLOCK if len(streams) == 0 else 0))
-        or streams[-1]), device_probe=lambda: dev.id, refresh_devices=lambda: None)
-    r.open()
-    dev.id = 77
-    with pytest.raises(MicStalled):
-        r.start()
-    assert r.stalled and not r.is_open
-    dev.id = 41
-    streams_before = len(streams)
-    # the next press opens a fresh stream (this fake feeds nothing again, so it stalls again,
-    # but it must have tried rather than stayed wedged on the dead one)
-    with pytest.raises(MicStalled):
-        r.start()
-    assert len(streams) == streams_before + 1
-
-
-# ---- a stream we let go of must not speak for the new one --------------------------------------
-
-class SlowStopStream(FakeStream):
-    """Its stop() hangs until released, the way Pa_StopStream on a vanished device can."""
-
-    def __init__(self, callback, gate, autofeed=IDLE_BLOCK):
-        super().__init__(callback, autofeed=autofeed)
-        self.gate = gate
-
-    def stop(self):
-        self.gate.wait(5)
-        super().stop()
-
-
-def slow_first_factory(streams, gate, new_autofeed):
-    def factory(sample_rate, callback):
-        s = (SlowStopStream(callback, gate) if not streams
-             else FakeStream(callback, autofeed=new_autofeed))
-        streams.append(s)
-        return s
-    return factory
-
-
-def test_an_old_stream_still_closing_cannot_speak_for_the_new_one(monkeypatch, capsys):
-    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.05)
-    streams, refreshes, dev, gate = [], [], Device(41), threading.Event()
-    r = Recorder(16000, 10, stall_seconds=5.0, device_probe=lambda: dev.id,
-                 refresh_devices=lambda: refreshes.append(1),
-                 stream_factory=slow_first_factory(streams, gate, new_autofeed=IDLE_BLOCK))
-    r.open()
-    dev.id = 77
-    r.start()                          # the old stop() outlives the join; the new stream is live
-    assert refreshes == []             # the join timed out, so no re-enumeration under it
-    assert "old stream still closing" in capsys.readouterr().err
-    streams[0].feed(1600, value=0.9)   # the old stream keeps talking
-    assert r.wait_ready(0.0) is False
-    streams[1].feed(320, value=0.1)
-    assert r.wait_ready(0.0) is True
-    audio = r.stop()
-    assert audio.shape == (320,) and float(audio.max()) == pytest.approx(0.1)
-    gate.set()
-
-
-def test_a_dead_new_stream_still_stalls_while_the_old_one_keeps_feeding(monkeypatch):
-    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.05)
-    streams, dev, gate = [], Device(41), threading.Event()
-    r = Recorder(16000, 10, stall_seconds=0.2, device_probe=lambda: dev.id,
-                 refresh_devices=lambda: None,
-                 stream_factory=slow_first_factory(streams, gate, new_autofeed=0))
-    r.open()
-    dev.id = 77
-    stop = threading.Event()
-
-    def chatter():
-        while not stop.is_set():
-            streams[0].feed(160, value=0.9)
-            time.sleep(0.005)
-
-    t = threading.Thread(target=chatter, daemon=True)
-    t.start()
-    try:
-        with pytest.raises(MicStalled):
-            r.start()
-    finally:
-        stop.set()
-        t.join(2)
-        gate.set()
-    assert r.stalled
-
-
-def test_the_refresh_waits_for_a_stalled_opens_release_too(monkeypatch):
-    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.05)
-    refreshes, gate, streams = [], threading.Event(), []
-    made = []
-
-    def factory(sample_rate, callback):
-        s = SlowStopStream(callback, gate, autofeed=0) if not made else FakeStream(callback)
-        made.append(s)
-        streams.append(s)
-        return s
-
-    r = Recorder(16000, 10, stall_seconds=0.05, stream_factory=factory,
-                 device_probe=lambda: 1, refresh_devices=lambda: refreshes.append(1))
-    with pytest.raises(MicStalled):
-        r.open()                       # its stuck release is still running in the background
-    r.open()                           # healthy stream now
-    r.mark_stale()
-    r.start()
-    assert refreshes == []             # the first release is alive, so no refresh
-    gate.set()
-
-
-def test_a_failing_refresh_is_reported_once_and_the_reopen_still_happens(capsys):
+def test_a_failing_refresh_is_reported_and_the_open_still_happens(capsys):
     streams, dev = [], Device(41)
 
     def boom():
@@ -777,47 +606,63 @@ def test_a_failing_refresh_is_reported_once_and_the_reopen_still_happens(capsys)
 
     r = Recorder(16000, 10, stream_factory=make_factory(streams), device_probe=lambda: dev.id,
                  refresh_devices=boom)
-    r.open()
+    r.prepare()
     dev.id = 77
     r.start()
-    assert len(streams) == 2
+    assert r.is_open
     assert "could not refresh the device list (RuntimeError)" in capsys.readouterr().err
 
 
-def test_a_stream_whose_active_property_raises_is_treated_as_dead():
-    class Exploding(FakeStream):
-        @property
-        def active(self):
-            raise RuntimeError("PortAudio not initialized")
+def test_no_refresh_while_an_old_stream_is_still_closing(monkeypatch, capsys):
+    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.05)
+    gate, streams, refreshes, dev = threading.Event(), [], [], Device(41)
 
-    streams = []
+    class SlowStop(FakeStream):
+        def stop(self):
+            gate.wait(5)
+            super().stop()
 
     def factory(sample_rate, callback):
-        s = Exploding(callback) if not streams else FakeStream(callback)
+        s = (SlowStop if not streams else FakeStream)(callback, autofeed=0)
         streams.append(s)
         return s
 
-    r = Recorder(16000, 10, stream_factory=factory, device_probe=lambda: 1,
-                 refresh_devices=lambda: None)
-    r.open()
+    r = Recorder(16000, 10, stream_factory=factory, device_probe=lambda: dev.id,
+                 refresh_devices=lambda: refreshes.append(1))
+    r.prepare()
     r.start()
-    assert len(streams) == 2
+    r.stop()                            # its close hangs in the background
+    dev.id = 77
+    t0 = time.monotonic()
+    r.start()                           # waits only briefly, then opens anyway
+    assert time.monotonic() - t0 < 1.0
+    assert refreshes == [] and r.is_open
+    assert "old stream still closing" in capsys.readouterr().err
+    streams[0].feed(1600, value=0.9)    # the old stream keeps talking: not ours
+    streams[1].feed(320, value=0.1)
+    audio = r.stop()
+    assert audio.shape == (320,)
+    gate.set()
 
 
-def test_a_probe_that_failed_at_open_adopts_the_first_answer_as_the_baseline():
-    streams, answers = [], [None, 41, 77]
+# ---- the microphone grant ---------------------------------------------------------------------------
 
-    def probe():
-        v = answers.pop(0) if answers else 77
-        if v is None:
-            raise OSError("CoreAudio busy")
-        return v
+@pytest.mark.parametrize("code,word", [(3, "granted"), (2, "denied"), (1, "restricted"),
+                                       (0, "undetermined")])
+def test_mic_authorization_maps_the_avfoundation_status(monkeypatch, code, word):
+    import sys
+    import types
 
-    r = Recorder(16000, 10, stream_factory=make_factory(streams), device_probe=probe,
-                 refresh_devices=lambda: None)
-    r.open()                           # probe failed here: baseline unknown
-    r.start()                          # probe says 41: adopted, no reopen
-    r.stop()
-    assert len(streams) == 1
-    r.start()                          # probe says 77: a real change
-    assert len(streams) == 2
+    fake = types.ModuleType("AVFoundation")
+    fake.AVMediaTypeAudio = "soun"
+    fake.AVCaptureDevice = type("D", (), {
+        "authorizationStatusForMediaType_": staticmethod(lambda media: code)})
+    monkeypatch.setitem(sys.modules, "AVFoundation", fake)
+    assert real_mic_authorization() == word
+
+
+def test_mic_authorization_is_none_when_it_cannot_be_read(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "AVFoundation", None)   # import fails
+    assert real_mic_authorization() is None

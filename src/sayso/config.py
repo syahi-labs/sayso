@@ -69,11 +69,18 @@ class AudioCfg:
     # sentence in half. 0 turns the warning off; one not shorter than the cap is ignored.
     cap_warning_s: float = 10.0
     min_seconds: float = 0.4
-    stall_seconds: float = 5.0  # no frames at all for this long means the mic never opened
+    # The microphone opens on the press. A press that has heard nothing for this long is a dead
+    # mic: the start cue is skipped and the error says why. Long enough for a Bluetooth headset,
+    # which can take a second or two to switch to its microphone profile; audio that arrives
+    # within this time is kept, so a slow start costs no words, only a later start cue.
+    stall_seconds: float = 3.0
     # Keep capturing for this long after a push-to-talk release (hotkey.mode auto holding the
     # chord, or mode hold), because a release lands a little before the last word is finished.
-    # 0 (the default) keeps the old behaviour. Esc inside the buffer still cancels.
-    post_release_ms: int = 0
+    # On top of hotkey.release_grace_ms (50), during which the recording also keeps running, so
+    # the default keeps about 200 ms after the key comes up: enough for the end of a final
+    # syllable, and the only cost is that much later text on a hold. Toggle, a tap-to-stop and Esc
+    # never wait. 0 turns it off. Esc inside the buffer still cancels.
+    post_release_ms: int = 150
     # The soft start and stop cues, and the warning and error cues. Played at the Mac's alert
     # volume. false turns every cue off; the menu bar app's Sound Effects item writes this.
     sound_effects: bool = True
@@ -247,8 +254,17 @@ class RefineCfg:
 
 @dataclass(frozen=True)
 class InjectCfg:
-    restore_clipboard: bool = False
-    paste_delay_ms: int = 300
+    # Put back what was on the clipboard after the paste, every type (text, images, files). The
+    # dictation is marked so clipboard managers skip it. See inject.py.
+    restore_clipboard: bool = True
+    # How long after Cmd+V the old clipboard goes back. Runs on a timer, so no dictation waits for
+    # it; it only has to outlast a slow app reading the paste. Skipped when something else was
+    # copied in the meantime.
+    paste_delay_ms: int = 750
+    # Ask Accessibility whether a text field has the keyboard focus before pasting. With none, the
+    # dictation stays on the clipboard (and the app says "Copied. Press Command-V to paste").
+    # false always restores, as if a field had focus.
+    detect_text_field: bool = True
 
 
 @dataclass(frozen=True)
@@ -270,7 +286,14 @@ class HistoryCfg:
 
 @dataclass(frozen=True)
 class SafetyCfg:
-    min_free_ram_gb: float = 3.0
+    # Refuse to start below this much available memory (psutil's `available`, which on macOS is
+    # free plus inactive pages and leaves out what macOS can still free by compressing idle apps).
+    # Sayso itself needs an estimated 1.3 to 1.6 GB with Basic (the 574 MB speech model, its
+    # buffers and the runtime), of which a few hundred MB is already in use when this is checked.
+    # 1.0 GB still covers loading the model without heavy swapping; the old 3.0 refused to start
+    # on many 8 GB Macs with a browser open. Smart adds about 0.6 GB and falls back to Basic if it
+    # cannot load.
+    min_free_ram_gb: float = 1.0
 
 
 @dataclass(frozen=True)

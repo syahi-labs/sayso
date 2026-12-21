@@ -495,7 +495,7 @@ def test_the_low_memory_notice_names_ollama_only_for_the_ollama_backend(monkeypa
     from test_cli import FakeR, StubSession
 
     def run(backend_args):
-        frees = iter([8.0, 1.2])
+        frees = iter([8.0, 0.6])
         monkeypatch.setattr(cli, "free_ram_gb", lambda: next(frees))
         monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession(refiner=FakeR()))
         monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)

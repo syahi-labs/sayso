@@ -2,6 +2,7 @@ import threading
 import time
 
 import numpy as np
+import pytest
 from fakes import (
     FakeHistory,
     FakeInjector,
@@ -12,12 +13,15 @@ from fakes import (
     StalledRecorder,
     YieldingRefiner,
     build,
+    with_ollama_refiner,
 )
 
 from sayso.config import Config, load_config
 from sayso.recorder import Recorder
-from sayso.session import MIC_READY_SECONDS, MIC_STALL_HINT, Session
+from sayso.session import MIC_NO_SOUND_HINT, MIC_STALL_HINT, Session
 from sayso.stt.base import Transcript
+
+READY_S = Config().audio.stall_seconds   # how long a press waits for the first block
 
 
 def test_two_toggles_run_the_pipeline_and_paste_normalised_text():
@@ -235,7 +239,7 @@ def test_skip_short_words_zero_always_calls_the_refiner(tmp_path):
     assert "refine_skipped" not in p["history"].records[0]
 
 
-def test_toggle_during_processing_is_ignored_and_logged():
+def test_toggle_during_processing_is_dropped_as_busy():
     calls = []
 
     def deferred(fn):
@@ -247,7 +251,9 @@ def test_toggle_during_processing_is_ignored_and_logged():
     assert s.state == "PROCESSING"
     s.toggle()
     assert s.state == "PROCESSING"
-    assert p["history"].records[-1]["status"] == "ignored_toggle"
+    assert p["history"].records[-1] == {"status": "busy", "code": "busy"}
+    assert p["sounds"].events[-1] == "busy"
+    assert p["recorder"].started == 1          # nothing new was recorded
     calls[0]()
     assert s.state == "IDLE"
 
@@ -331,8 +337,8 @@ def test_on_record_sees_every_record_and_may_fail():
     s.toggle(); s.toggle()
     s.run_async = lambda fn: None
     s.toggle(); s.toggle(); s.toggle()
-    assert seen == ["ok", "ignored_toggle"]
-    assert [r["status"] for r in p["history"].records] == ["ok", "ignored_toggle"]
+    assert seen == ["ok", "busy"]
+    assert [r["status"] for r in p["history"].records] == ["ok", "busy"]
 
 
 def arm(session, recorder):
@@ -360,7 +366,6 @@ def test_real_recorder_cap_drives_the_pipeline_end_to_end():
     parts = dict(recorder=recorder, transcriber=FakeTranscriber(), refiner=FakeRefiner(),
                  injector=FakeInjector(), history=FakeHistory(), sounds=FakeSounds())
     s = Session(Config(), on_record=lambda rec: finished.set(), **parts)
-    recorder.open()
     starting = arm(s, recorder)
     streams[0].feed(8000)  # the block start_recording is waiting on
     starting.join(2.0)
@@ -372,13 +377,16 @@ def test_real_recorder_cap_drives_the_pipeline_end_to_end():
     while s.state != "IDLE" and time.monotonic() < deadline:
         time.sleep(0.01)
     assert s.state == "IDLE"
-    assert streams[0].stop_calls == 0 and not streams[0].closed  # the device is still ours
+    assert not recorder.is_open                 # the cap's stop let the microphone go
+    deadline = time.monotonic() + 2.0
+    while not streams[0].closed and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert streams[0].closed and streams[0].stop_calls == 1
     assert parts["injector"].texts == ["Hello there."]
     rec = parts["history"].records[0]
     assert rec["status"] == "ok" and rec["audio_s"] == 1.0
     assert parts["sounds"].events == ["start", "stop", "done"]
     s.close()
-    assert streams[0].stop_calls == 1 and streams[0].closed
 
 
 class DeadStopCue(FakeSounds):
@@ -483,7 +491,7 @@ def test_toggle_during_processing_with_broken_history_keeps_processing():
     s.run_async = calls.append
     s.toggle(); s.toggle()
     assert s.state == "PROCESSING"
-    s.toggle()  # ignored_toggle, and its history write fails
+    s.toggle()  # busy, and its history write fails
     assert s.state == "PROCESSING"  # the worker still owns the state
     calls[0]()
     assert s.state == "IDLE"
@@ -518,7 +526,7 @@ def test_a_microphone_that_never_delivered_a_frame_reads_as_a_permission_error()
     assert s.state == "IDLE"
     rec = p["history"].records[0]
     assert rec["status"] == "error"
-    assert rec["error"] == ("no audio from the microphone in 5.0s: "
+    assert rec["error"] == ("no audio from the microphone in 3.0s: "
                             "System Settings > Privacy & Security > Microphone, "
                             "add your terminal app")
     assert p["sounds"].events == ["start", "error"]
@@ -564,53 +572,47 @@ def test_an_empty_recording_from_a_healthy_mic_is_still_just_empty():
     assert p["history"].records[0]["status"] == "empty"
 
 
-def test_real_recorder_that_goes_quiet_after_opening_reports_the_grant_end_to_end(monkeypatch):
-    """The mirror of the cap test: a real Recorder whose device delivered the opening block and
-    then nothing. Arming succeeds, no frame follows, and the press itself reports the grant."""
-    from test_recorder import make_factory
-    from sayso import session as session_module
+def test_real_recorder_whose_stream_stays_silent_reports_the_grant_end_to_end():
+    """A real Recorder whose device opens and never delivers a block. The press itself reports
+    the grant, and the stream it opened is let go again."""
+    from test_recorder import make_factory, released
 
-    monkeypatch.setattr(session_module, "MIC_READY_SECONDS", 0.3)
     streams = []
-    recorder = Recorder(16000, max_seconds=60.0, stream_factory=make_factory(streams))
+    recorder = Recorder(16000, max_seconds=60.0, stream_factory=make_factory(streams, autofeed=0))
     parts = dict(recorder=recorder, transcriber=FakeTranscriber(), refiner=FakeRefiner(),
                  injector=FakeInjector(), history=FakeHistory(), sounds=FakeSounds())
-    s = Session(Config(), **parts)
-    recorder.open()          # the device answered once, so open() itself was happy
-    s.start_recording()      # and then nothing came
+    cfg = load_config(None, overrides={"audio.stall_seconds": 0.2})
+    s = Session(cfg, **parts)
+    s.start_recording()
     assert s.state == "IDLE"
     rec = parts["history"].records[0]
-    assert rec["status"] == "error"
-    assert rec["error"] == MIC_STALL_HINT.format(seconds=0.3)
+    assert rec["status"] == "error" and rec["code"] == "mic_permission"
+    assert rec["error"] == MIC_STALL_HINT.format(seconds=0.2)
     assert parts["sounds"].events == ["error"]    # no start cue: it would have been a lie
-    assert parts["injector"].texts == []          # nothing transcribed, nothing pasted
-    assert not recorder.is_recording
-    assert recorder.is_open                       # a quiet mic is not a reason to drop the device
-    s.close()
-    assert streams[0].stop_calls == 1 and streams[0].closed
+    assert parts["injector"].texts == []
+    assert not recorder.is_recording and not recorder.is_open
+    assert released(streams[0])
 
 
-def test_a_mic_stalled_at_open_time_surfaces_as_an_error_record():
-    """A press before the stream was ever opened: start() opens it lazily and MicStalled comes
-    back through the guard rather than out of the hotkey listener."""
-    from test_recorder import make_factory
+def test_real_recorder_opens_on_the_press_and_closes_after_the_dictation():
+    """The microphone is open only while a dictation records: nothing before the press,
+    nothing after the stop."""
+    from test_recorder import make_factory, released
 
     streams = []
-    recorder = Recorder(16000, max_seconds=60.0, stall_seconds=0.2,
-                        stream_factory=make_factory(streams, autofeed=0))
+    recorder = Recorder(16000, max_seconds=60.0, stream_factory=make_factory(streams, autofeed=160))
     parts = dict(recorder=recorder, transcriber=FakeTranscriber(), refiner=FakeRefiner(),
                  injector=FakeInjector(), history=FakeHistory(), sounds=FakeSounds())
-    s = Session(Config(), **parts)
-    s.start_recording()   # must not raise into the listener
-    assert s.state == "IDLE"
+    s = Session(with_ollama_refiner(Config()), run_async=lambda fn: fn(), **parts)
+    assert streams == []
+    s.start_recording()
+    assert recorder.is_open and parts["sounds"].events == ["start"]
+    streams[0].feed(16000)
+    s.stop_recording()
+    assert not recorder.is_open and released(streams[0])
     rec = parts["history"].records[0]
-    assert rec["status"] == "error" and "no audio from the microphone in 0.2s" in rec["error"]
-    assert parts["sounds"].events == ["error"]
-    # The dead stream is closed off-thread, so open() cannot be wedged by Pa_StopStream.
-    deadline = time.monotonic() + 2.0
-    while not streams[0].closed and time.monotonic() < deadline:
-        time.sleep(0.005)
-    assert streams[0].closed
+    assert rec["status"] == "ok" and rec["audio_s"] == pytest.approx(1.01)
+    assert set(rec["latency_ms"]) >= {"mic_open", "mic_first_frame", "stt", "total"}
 
 
 # ---- the start cue means frames are flowing ----------------------------------------------------
@@ -621,12 +623,14 @@ def test_the_start_cue_waits_for_the_first_frame():
     as `प्लान है` -- the first three words were spoken into a stream with nothing in it yet."""
     s, p = build()
     s.start_recording()
-    assert p["recorder"].ready_waits == [MIC_READY_SECONDS]
+    assert p["recorder"].ready_waits == [READY_S]
     assert p["sounds"].events == ["start"]
 
 
-def test_the_ready_timeout_is_one_second():
-    assert MIC_READY_SECONDS == 1.0
+def test_the_ready_timeout_allows_a_bluetooth_headset_to_wake():
+    """The stream opens on the press now, so the grace covers a device starting, not one
+    buffer: a Bluetooth headset can take a second or two to switch profile."""
+    assert READY_S == 3.0
 
 
 def test_an_armed_recording_that_never_gets_a_frame_reports_the_grant_and_goes_idle():
@@ -636,9 +640,43 @@ def test_an_armed_recording_that_never_gets_a_frame_reports_the_grant_and_goes_i
     assert p["recorder"].stopped == 1          # disarmed, not left taping into the void
     assert p["sounds"].events == ["error"]     # and no start cue: it would have been a lie
     rec = p["history"].records[0]
-    assert rec["status"] == "error"
-    assert rec["error"] == MIC_STALL_HINT.format(seconds=MIC_READY_SECONDS)
+    assert rec["status"] == "error" and rec["code"] == "mic_permission"
+    assert rec["error"] == MIC_STALL_HINT.format(seconds=READY_S)
     assert p["injector"].texts == []
+
+
+def test_a_silent_press_on_an_allowed_microphone_is_not_called_a_permission_problem():
+    """macOS says the microphone is allowed, so a press that heard nothing is a device that has
+    not woken up yet (or is muted), and the text says so instead of sending the user to the
+    privacy settings."""
+    s, p = build(recorder=FakeRecorder(np.zeros(16000, dtype=np.float32), ready=False))
+    s.mic_status = lambda: "granted"
+    s.start_recording()
+    rec = p["history"].records[0]
+    assert rec["status"] == "error" and rec["code"] == "mic_no_sound"
+    assert rec["error"] == MIC_NO_SOUND_HINT.format(seconds=READY_S)
+    assert "Privacy" not in rec["error"] and "no audio from the microphone" not in rec["error"]
+    from sayso.app import errors
+    assert errors.friendly_error(rec["error"]).kind != errors.MIC_PERMISSION
+
+
+@pytest.mark.parametrize("grant", ["denied", "undetermined", "restricted", None])
+def test_a_silent_press_without_a_known_grant_keeps_the_permission_hint(grant):
+    s, p = build(recorder=FakeRecorder(np.zeros(16000, dtype=np.float32), ready=False))
+    s.mic_status = lambda: grant
+    s.start_recording()
+    assert p["history"].records[0]["code"] == "mic_permission"
+
+
+def test_a_grant_reader_that_raises_counts_as_unknown():
+    s, p = build(recorder=FakeRecorder(np.zeros(16000, dtype=np.float32), ready=False))
+
+    def boom():
+        raise RuntimeError("AVFoundation")
+
+    s.mic_status = boom
+    s.start_recording()
+    assert p["history"].records[0]["code"] == "mic_permission"
 
 
 def test_a_dead_press_leaves_the_session_usable():
@@ -1401,3 +1439,80 @@ def test_a_release_time_silent_stop_also_marks_the_recorder_stale():
     s.stop_recording()
     assert p["history"].records[0]["status"] == "error"
     assert rec.stale_marks == 1
+
+
+# ---- P3: busy presses, microphone timings, the clipboard outcome -------------------------------
+
+
+def test_busy_press_cues_and_records_without_touching_the_recorder():
+    s, p = build()
+    s.busy_press()
+    assert p["sounds"].events == ["busy"]
+    assert p["history"].records == [{"status": "busy", "code": "busy"}]
+    assert p["recorder"].started == 0 and s.state == "IDLE"
+
+
+def test_busy_press_falls_back_to_the_warning_cue_when_there_is_no_busy_one():
+    class OldSounds(FakeSounds):
+        busy = None
+
+        def warn(self):
+            self.events.append("warn")
+
+    s, p = build(sounds=OldSounds())
+    s.busy_press()
+    assert p["sounds"].events == ["warn"]
+
+
+def test_the_microphone_start_up_timings_go_into_latency():
+    rec_ = FakeRecorder(np.zeros(32000, dtype=np.float32))
+    rec_.last_open_ms, rec_.last_first_frame_ms = 42, 87
+    s, p = build(recorder=rec_)
+    s.toggle(); s.toggle()
+    lat = p["history"].records[0]["latency_ms"]
+    assert lat["mic_open"] == 42 and lat["mic_first_frame"] == 87
+
+
+def test_unknown_microphone_timings_are_left_out_not_written_as_null():
+    s, p = build()
+    s.toggle(); s.toggle()
+    assert "mic_open" not in p["history"].records[0]["latency_ms"]
+
+
+def test_a_dictation_with_no_text_field_is_ok_with_the_copied_code():
+    class NoField(FakeInjector):
+        def inject(self, text):
+            super().inject(text)
+            return "copied_no_field"
+
+    s, p = build(injector=NoField())
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert rec["status"] == "ok" and rec["code"] == "copied_no_field"
+
+
+def test_an_ordinary_paste_carries_no_code():
+    s, p = build()
+    s.toggle(); s.toggle()
+    assert "code" not in p["history"].records[0]
+
+
+def test_close_puts_a_waiting_clipboard_restore_back():
+    class Flushing(FakeInjector):
+        flushed = 0
+
+        def flush(self):
+            self.flushed += 1
+
+    s, p = build(injector=Flushing())
+    s.close()
+    assert p["injector"].flushed == 1
+
+
+def test_every_code_with_words_has_honest_words():
+    from sayso import status
+
+    assert set(status.TEXT) <= set(status.CODES)
+    assert "Command-V" in status.TEXT[status.COPIED_NO_FIELD]
+    assert "Privacy" not in status.TEXT[status.MIC_NO_SOUND]
+    assert "Privacy" in status.TEXT[status.MIC_PERMISSION]

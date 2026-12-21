@@ -291,6 +291,9 @@ class AutoSessionSpy:
         self.calls.append("cancel")
         self.state = "IDLE"
 
+    def busy_press(self):
+        self.calls.append("busy")
+
     def finish(self):
         """What the real Session's worker does in its finally: back to IDLE, then on_idle."""
         self.state = "IDLE"
@@ -340,12 +343,15 @@ class FakeClock:
 
 
 def auto_cfg(**audio):
+    """Config defaults, except no post-release buffer unless asked: these timelines read the
+    stop call itself. The shipped default buffer has its own test."""
     from dataclasses import replace
 
     from sayso.config import Config
 
     cfg = Config()
-    return replace(cfg, audio=replace(cfg.audio, **audio)) if audio else cfg
+    audio.setdefault("post_release_ms", 0)
+    return replace(cfg, audio=replace(cfg.audio, **audio))
 
 
 def auto_setup(dispatcher_cls=InlineDispatcher, cfg=None, **kw):
@@ -408,7 +414,9 @@ def test_a_regrab_inside_the_grace_does_not_end_the_sentence():
     assert s.calls == ["start", ("stop", 0)]
 
 
-def test_a_press_during_processing_is_replayed_when_the_session_goes_idle():
+def test_a_press_during_processing_is_dropped_with_a_busy_cue():
+    """The old design remembered it and replayed it once the dictation landed, so a whole
+    hold-to-talk made during a long transcription came back as a locked recording."""
     b, s, clock, _ = auto_setup()
     chord_down(b, clock, 0)
     chord_up(b, clock, 400)
@@ -416,14 +424,41 @@ def test_a_press_during_processing_is_replayed_when_the_session_goes_idle():
     b.tick()
     assert s.state == "PROCESSING" and s.calls == ["start", ("stop", 0)]
     chord_down(b, clock, 800)                # the user starts the next sentence straight away
-    chord_up(b, clock, 900)
-    assert s.calls == ["start", ("stop", 0)]  # not applied on top of the in-flight dictation
-    clock.at_ms(2000)
+    clock.at_ms(1500)
+    b.tick()
+    chord_up(b, clock, 2500)                 # a whole hold, made while it was transcribing
+    clock.at_ms(2600)
+    b.tick()
+    assert s.calls == ["start", ("stop", 0), "busy"]   # said busy once, started nothing
+    assert b.machine.state == "IDLE"
     s.finish()                               # the worker is done: Session.on_idle fires
-    assert s.calls == ["start", ("stop", 0), "start"]
-    assert s.state == "RECORDING"
-    chord_down(b, clock, 3000)               # released before the replay, so it locked
-    assert s.calls[-1] == ("stop", 0)
+    assert s.calls == ["start", ("stop", 0), "busy"]   # nothing replayed
+    assert s.state == "IDLE"
+    chord_down(b, clock, 3000)               # the next press is an ordinary start
+    assert s.calls[-1] == "start"
+
+
+def test_a_tap_during_processing_never_becomes_a_hands_free_recording():
+    b, s, clock, _ = auto_setup()
+    chord_down(b, clock, 0)
+    chord_up(b, clock, 400)
+    clock.at_ms(460)
+    b.tick()
+    chord_down(b, clock, 800)
+    chord_up(b, clock, 860)                  # a tap, which would lock
+    s.finish()
+    assert s.calls == ["start", ("stop", 0), "busy"] and s.state == "IDLE"
+
+
+def test_the_default_config_buffers_a_hold_release_by_150_ms():
+    from sayso.config import Config
+
+    b, s, clock, _ = auto_setup(cfg=Config())
+    chord_down(b, clock, 0)
+    chord_up(b, clock, 400)
+    clock.at_ms(460)
+    b.tick()
+    assert s.calls == ["start", ("stop", 150)]
 
 
 def test_esc_cancels_and_resets_the_machine():
@@ -588,7 +623,8 @@ class BufferingSessionSpy(AutoSessionSpy):
 
 def test_a_chord_press_during_the_buffer_cannot_start_a_recording_out_of_order():
     """Everything the binding does runs on the one worker, so a press that lands inside the
-    buffer waits its turn and is then read against a session that is already PROCESSING."""
+    buffer waits its turn and is then read against a session that is already PROCESSING, which
+    drops it as busy."""
     import time
 
     session = BufferingSessionSpy()
@@ -606,9 +642,12 @@ def test_a_chord_press_during_the_buffer_cannot_start_a_recording_out_of_order()
         binding.on_release(Key.space)
         assert wait_until(lambda: "stop-end" in session.calls)
         time.sleep(0.05)
-        assert session.calls == ["start", "stop-begin", "stop-end"]  # no second start
-        session.finish()                      # the dictation lands; the press was remembered
-        assert wait_until(lambda: session.calls[-1] == "start")
+        # No second start: the press waited its turn, found the dictation PROCESSING, and was
+        # dropped as busy.
+        assert session.calls == ["start", "stop-begin", "stop-end", "busy"]
+        session.finish()                      # the dictation lands; nothing is replayed
+        time.sleep(0.05)
+        assert session.calls[-1] == "busy"
     finally:
         binding.close()
         dispatcher.close()
@@ -1165,9 +1204,9 @@ def test_the_combo_guard_decides_on_the_dispatcher_not_the_listener_thread():
     assert s.calls == ["start", "discard"] and b.machine.state == "IDLE"
 
 
-def test_a_combo_during_processing_forgets_the_remembered_press():
-    """A press remembered during PROCESSING would start a recording once the dictation lands.
-    Under a combo it was never a dictation, so it is forgotten instead."""
+def test_a_combo_during_processing_starts_nothing_later():
+    """Fn+arrow while a dictation is still being transcribed: the Fn press is dropped as busy,
+    the combo finds nothing to discard, and nothing starts once the dictation lands."""
     b, s, clock, _ = fn_setup()
     key_down(b, clock, 0, FN)
     key_up(b, clock, 400, FN)
@@ -1175,13 +1214,13 @@ def test_a_combo_during_processing_forgets_the_remembered_press():
     b.tick()
     assert s.state == "PROCESSING"
     key_down(b, clock, 800, FN)
-    assert b.machine.state == "PENDING_PRESS"
+    assert b.machine.state == "IDLE"
     key_down(b, clock, 850, Key.right)
     assert b.machine.state == "IDLE"
     key_up(b, clock, 900, Key.right)
     key_up(b, clock, 950, FN)
     s.finish()
-    assert s.calls == ["start", ("stop", 0)]   # no replayed start
+    assert s.calls == ["start", ("stop", 0), "busy"]   # no start
 
 
 # ---- silent combo, stop window, toggle sides, Fn parity ------------------------

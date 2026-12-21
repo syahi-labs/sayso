@@ -96,7 +96,7 @@ class _Warm:
 
 
 class _Recorder:
-    def open(self):
+    def prepare(self):
         pass
 
 

@@ -1,0 +1,38 @@
+"""Status codes a dictation reports, for the menu bar app and the recording bar to show.
+
+A history record carries one in its `code` field when there is something to say beyond `status`.
+The codes are stable identifiers, never text for a person: the app turns each into its own words.
+No dictated text, app name or device name is ever part of a code."""
+from __future__ import annotations
+
+# A press while the last dictation is still being transcribed. The press is dropped (nothing is
+# recorded) and the record has status "busy".
+BUSY = "busy"
+
+# A press heard nothing and macOS has not allowed the microphone (or the grant could not be read).
+MIC_PERMISSION = "mic_permission"
+
+# A press heard nothing although the microphone is allowed: a Bluetooth headset still waking up,
+# a muted or unplugged input, or a device another app holds. Not a permission problem.
+MIC_NO_SOUND = "mic_no_sound"
+
+# The text was pasted and the clipboard is (or will shortly be) back to what it held before.
+PASTED = "pasted"
+
+# No text field had the keyboard focus, so the dictation was left on the clipboard. The app shows
+# "Copied. Press Command-V to paste".
+COPIED_NO_FIELD = "copied_no_field"
+
+CODES = (BUSY, MIC_PERMISSION, MIC_NO_SOUND, PASTED, COPIED_NO_FIELD)
+
+# Plain words for each code that has something to tell the user, for whichever surface shows it
+# (the menu, the recording bar, the terminal). Honest about the cause: a silent microphone that is
+# allowed is never called a permission problem.
+TEXT = {
+    BUSY: "Still working on the last dictation. Try again in a moment.",
+    MIC_PERMISSION: ("Sayso can't hear the microphone. Allow it in System Settings > "
+                     "Privacy & Security > Microphone."),
+    MIC_NO_SOUND: ("The microphone sent no sound. A Bluetooth headset can take a moment to wake "
+                   "up, so try again."),
+    COPIED_NO_FIELD: "Copied. Press Command-V to paste.",
+}

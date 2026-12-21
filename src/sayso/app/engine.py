@@ -2,8 +2,9 @@
 menu bar app. It never touches AppKit. It reports to an `AppState`, and every blocking call (model
 load, microphone open, the hotkey listener) happens on its own thread, never the main one.
 
-`start()` runs: check memory, load the settings, build the session, load the models, open the
-microphone, then block in the hotkey loop until it ends. Any failure becomes a friendly error on
+`start()` runs: check memory, load the settings, build the session, load the models (speech,
+voice detection, and the clean-up model with a dry run), prepare the audio library, then block in
+the hotkey loop until it ends. The microphone itself is opened only while a dictation records. Any failure becomes a friendly error on
 the state, and `start()` can be called again (the menu's Try again)."""
 from __future__ import annotations
 
@@ -102,8 +103,9 @@ class Engine:
             if close is not None:
                 self._run_async(close)   # Smart holds a model; it may wait on a generation
         if getattr(session.refiner, "name", "") == "smart":
-            # Load the model now, off the main thread (the first load can take a while), so the
-            # first dictation after the switch does not pay for it.
+            # Load the model now, off the main thread (the first load can take a while), with a
+            # dry run, so the first dictation after the switch does not pay for it. A dictation
+            # made while it loads does not wait: it gets Basic, recorded with reason "loading".
             self._run_async(session.refiner.warmup)
 
     def stop(self) -> None:
@@ -167,7 +169,8 @@ class Engine:
             self.state.observe_record, enabled=cfg.history.enabled))
         self.session = session
         session.transcriber.warmup()
-        session.refiner.warmup()
+        cli.warm_voice_detection(session.transcriber)   # the speech warm-up skips the VAD
+        session.refiner.warmup()                         # Smart: load plus a dry run
         if cfg.refine.apps:   # the first lookup imports AppKit and Quartz: not on the first press
             session.styles.warmup()
         try:
@@ -176,7 +179,9 @@ class Engine:
             pass
         stop_pruning = cli.start_prune_loop(session.history.prune)
         try:
-            session.recorder.open()
+            # The microphone opens on each press and closes after it; this only loads the audio
+            # library and reads the device list, so the first press pays for its stream alone.
+            session.recorder.prepare()
             self.state.ready()
             (self._run_hotkey_loop or cli.run_hotkey_loop)(cfg.hotkey.chord, cfg.hotkey.mode, session)
         finally:

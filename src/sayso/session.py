@@ -16,7 +16,8 @@ import numpy as np
 from .config import Config
 from .names import NameCorrector
 from .pipeline import finalize
-from .recorder import MIC_STALL_HINT
+from . import status
+from .recorder import MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT
 from .stt.remote import FALLBACK_NAME
 from .styles import StyleResolver
 from .textnorm import normalize
@@ -27,16 +28,11 @@ IDLE, RECORDING, PROCESSING = "IDLE", "RECORDING", "PROCESSING"
 PASTED, PASTE_BLANK, PASTE_CLOSING, PASTE_BUSY, PASTE_NOT_PASTED = (
     "pasted", "blank", "closing", "busy", "not_pasted")
 
-__all__ = ["IDLE", "MIC_STALL_HINT", "PROCESSING", "RECORDING", "Session"]
+__all__ = ["IDLE", "MIC_NO_SOUND_HINT", "MIC_STALL_HINT", "PROCESSING", "RECORDING", "Session"]
 
 # How long a stream has to have been open before delivering nothing counts as broken rather
 # than as a press too quick to catch anything.
 MIN_MIC_OPEN_SECONDS = 0.5
-
-# How long arming may take to produce its first block before the press is called a dead mic.
-# The stream is already open and running by then, so this is a grace period for one buffer,
-# not for a device to spin up.
-MIC_READY_SECONDS = 1.0
 
 # The post-release buffer is waited out in slices this long, so an Esc during the buffer is
 # acted on within 25 ms instead of at the end of it.
@@ -55,8 +51,12 @@ class Session:
                  on_idle: Callable[[], None] | None = None,
                  sleep: Callable[[float], None] = time.sleep,
                  names: NameCorrector | None = None,
-                 styles: StyleResolver | None = None) -> None:
+                 styles: StyleResolver | None = None,
+                 mic_status: Callable[[], str | None] | None = None) -> None:
         self.cfg = cfg
+        # What macOS says about the microphone grant (recorder.mic_authorization), asked only
+        # when a press heard nothing, to tell a missing grant from a silent device. None: unknown.
+        self.mic_status = mic_status
         # Picks the clean-up mode from the frontmost app, once per recording, at its start.
         self.styles = styles or StyleResolver(cfg.refine.apps, cfg.refine.mode)
         # The mode captured when the current recording started; read when it stops. Never the
@@ -136,6 +136,12 @@ class Session:
         have to run on."""
         self._guarded(lambda: self._stop_recording(post_release_ms, should_abort))
 
+    def busy_press(self) -> None:
+        """A press that arrived while the last dictation is still being transcribed. Nothing is
+        recorded: the press is dropped, with a short cue and a `busy` record so the app can say
+        why. The auto hotkey binding calls this instead of starting anything."""
+        self._guarded(self._report_busy)
+
     def cancel(self) -> None:
         self._guarded(self._cancel)
 
@@ -160,6 +166,12 @@ class Session:
             self.recorder.close()
         except Exception:  # noqa: BLE001 - shutdown must not raise; the force-exit is the guarantee
             pass
+        flush = getattr(self.injector, "flush", None)   # a clipboard restore still waiting
+        if flush is not None:
+            try:
+                flush()
+            except Exception:  # noqa: BLE001
+                pass
 
     def paste_text(self, text: str) -> str:
         """Paste `text` again (the menu's Paste Last Transcript), by the same rules as a
@@ -192,8 +204,11 @@ class Session:
             return self._lock.wait_for(lambda: self.state != PROCESSING, timeout=timeout)
 
     def process_audio(self, audio: np.ndarray, save_audio: bool = True,
-                      mode: str | None = None) -> dict:
-        """`mode` is the clean-up mode captured when recording started; None means refine.mode."""
+                      mode: str | None = None, mic_ms: dict | None = None) -> dict:
+        """`mode` is the clean-up mode captured when recording started; None means refine.mode.
+        `mic_ms` holds the microphone's start-up timings for this recording (`mic_open`, from the
+        press to the stream running, and `mic_first_frame`, to its first block); they go in
+        `latency_ms` beside the others, numbers only."""
         t0 = self.clock()
         sr = self.cfg.audio.sample_rate
         audio_s = round(len(audio) / sr, 3)
@@ -203,7 +218,7 @@ class Session:
         rec: dict = {"audio_s": audio_s, "mode": mode,
                      "stt_backend": getattr(self.transcriber, "name", "?"),
                      "refine_backend": getattr(self.refiner, "name", "?"),
-                     "latency_ms": {}}
+                     "latency_ms": {k: v for k, v in (mic_ms or {}).items() if v is not None}}
         if save_audio:
             self._keep_audio(rec, audio, sr)
         try:
@@ -341,9 +356,13 @@ class Session:
                     rec["injected"] = False
                 else:
                     t = self.clock()
-                    self.injector.inject(final)
+                    outcome = self.injector.inject(final)
                     rec["latency_ms"]["inject"] = int((self.clock() - t) * 1000)
                     rec["injected"] = True
+                    if outcome == status.COPIED_NO_FIELD:
+                        # Cmd+V went out, but no text field had focus: the text is on the
+                        # clipboard for the user to paste.
+                        rec["code"] = status.COPIED_NO_FIELD
             return self._finish(rec, "ok", t0)
         except Exception as e:  # noqa: BLE001 - must return to IDLE no matter what
             rec["error"] = f"{type(e).__name__}: {e}"
@@ -363,8 +382,8 @@ class Session:
                 if recovered:
                     self.state = IDLE
             if recovered:
-                # Same rule as every other way back to IDLE: say so, or a press remembered
-                # during this dictation would sit unreplayed until the user pressed again.
+                # Same rule as every other way back to IDLE: say so, or the hotkey layer would go
+                # on believing in a recording that is over and need an extra press.
                 self._went_idle()
             try:
                 self.sounds.error()
@@ -396,23 +415,46 @@ class Session:
         elif state == RECORDING:
             self._stop_recording()
         else:
-            self._record({"status": "ignored_toggle"})
+            self._report_busy()
+
+    def _report_busy(self) -> None:
+        """Say that a press was dropped because a dictation is still being transcribed. Never
+        starts anything, so it can never become a recording nobody stops."""
+        busy = getattr(self.sounds, "busy", None) or getattr(self.sounds, "warn", None)
+        if busy is not None:
+            try:
+                busy()
+            except Exception:  # noqa: BLE001 - a missing cue is cosmetic
+                pass
+        self._record({"status": "busy", "code": status.BUSY})
 
     def _start_recording(self, quiet_if: Callable[[], bool] | None = None,
                          defer_cue: bool = False) -> None:
         with self._lock:
-            if self.state != IDLE:
-                return
-        # Read before the recorder arms, while the app the user is dictating into is still in
-        # front (the paste happens later), and outside the lock: the first lookup can take a
-        # moment, and the recorder must not be kept waiting for it.
+            state = self.state
+            if state == IDLE:
+                self.state = RECORDING   # claimed before the slow part, released if it fails
+                self._record_mode = None
+        if state == PROCESSING:
+            self._report_busy()   # hold and toggle modes land here; auto mode calls busy_press
+            return
+        if state != IDLE:
+            return
+        # The microphone opens here, first thing, and outside the lock: opening a waking
+        # Bluetooth headset can take a while, and every millisecond before the device runs is
+        # speech that is not recorded.
+        try:
+            self.recorder.start()
+        except BaseException:
+            with self._lock:
+                self.state = IDLE   # no mode is kept; _guarded reports the failure
+            raise
+        # The front app is read after the open, while it is still the app the user is
+        # dictating into (the paste happens later).
         mode = self.styles.mode_now()
         with self._lock:
-            if self.state != IDLE:
-                return
-            self.recorder.start()  # if this raises, state stays IDLE and no mode is kept
-            self._record_mode = mode
-            self.state = RECORDING
+            if self.state == RECORDING:
+                self._record_mode = mode
         # The stream is already open and running, but arming is not the same as capturing: the
         # cue has to wait for a block to actually land, or it says "go" while the buffer is
         # still empty and the first words of the sentence are lost. Off the listener thread by
@@ -456,7 +498,8 @@ class Session:
         the Microphone grant nine times out of ten. It just arrives on the press now, instead of
         after the user has finished a sentence into a dead stream."""
         wait_ready = getattr(self.recorder, "wait_ready", None)
-        if wait_ready is None or wait_ready(MIC_READY_SECONDS):
+        grace = self.cfg.audio.stall_seconds
+        if wait_ready is None or wait_ready(grace):
             return True
         with self._lock:
             if self.state != RECORDING:
@@ -471,9 +514,23 @@ class Session:
             self.sounds.error()
         except Exception:  # noqa: BLE001 - a dead cue must not cost the diagnosis
             pass
-        self._record({"status": "error", "error": MIC_STALL_HINT.format(seconds=MIC_READY_SECONDS)})
+        self._record(self._mic_failure(grace))
         self._went_idle()  # a press died here: whoever waits on IDLE must hear about it
         return False
+
+    def _mic_failure(self, seconds: float) -> dict:
+        """The record for a press that heard nothing. Only a microphone macOS says is allowed
+        gets the "no sound" text; a refused, undecided or unreadable grant keeps the permission
+        hint, which is what a dead press has almost always meant."""
+        try:
+            grant = self.mic_status() if self.mic_status is not None else None
+        except Exception:  # noqa: BLE001 - unknown
+            grant = None
+        if grant == MIC_GRANTED:
+            return {"status": "error", "code": status.MIC_NO_SOUND,
+                    "error": MIC_NO_SOUND_HINT.format(seconds=seconds)}
+        return {"status": "error", "code": status.MIC_PERMISSION,
+                "error": MIC_STALL_HINT.format(seconds=seconds)}
 
     def _mark_mic_stale(self) -> None:
         """A press that heard nothing: have the recorder reopen its stream on the current
@@ -535,6 +592,8 @@ class Session:
             # Read before stop(): stopping clears the recorder's clock. Whisper would only
             # report an empty transcript here, which reads like a bad take, not a missing grant.
             silent_for = self._silent_for()
+            mic_ms = {"mic_open": getattr(self.recorder, "last_open_ms", None),
+                      "mic_first_frame": getattr(self.recorder, "last_first_frame_ms", None)}
             audio = self.recorder.stop()
             if len(audio):
                 silent_for = None  # frames arrived after all
@@ -546,7 +605,7 @@ class Session:
                 self.sounds.error()
             except Exception:  # noqa: BLE001 - a dead cue must not cost the diagnosis
                 pass
-            self._record({"status": "error", "error": MIC_STALL_HINT.format(seconds=silent_for)})
+            self._record(self._mic_failure(silent_for))
             self._went_idle()  # no worker will run, so this is the only exit back to IDLE
             return
 
@@ -559,7 +618,7 @@ class Session:
                     self.sounds.stop()
                 except Exception:  # noqa: BLE001 - a dead cue must not cost the dictation
                     pass
-                self.process_audio(audio, mode=mode)
+                self.process_audio(audio, mode=mode, mic_ms=mic_ms)
             except Exception:  # noqa: BLE001 - best effort: never reach threading.excepthook
                 pass
             finally:

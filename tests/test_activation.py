@@ -11,7 +11,6 @@ from sayso.activation import (
     HOLDING,
     IDLE,
     LOCKED,
-    PENDING_PRESS,
     RELEASE_PENDING,
     ActivationMachine,
     Effect,
@@ -98,39 +97,28 @@ def test_zero_grace_stops_on_the_first_tick_after_the_release():
     assert m.tick(400) is Effect.STOP
 
 
-def test_a_press_during_processing_is_replayed_when_the_session_goes_idle():
-    """A press that arrives while the session is busy is queued: dropping it desyncs the parity, and the next edge would
-    start a recording nobody ever stops."""
+def test_a_press_during_processing_is_dropped_and_leaves_the_machine_idle():
+    """The session is still transcribing. The press is reported busy and dropped: the machine
+    stays IDLE, so its key-up does nothing and nothing is started later."""
     m = machine()
     m.press(0)
     m.release(400)
     assert m.tick(460) is Effect.STOP           # recording over, session now PROCESSING
-    assert m.pending_press(2000) is Effect.NONE
-    assert m.state == PENDING_PRESS
-    assert m.tick(2100) is Effect.NONE          # nothing happens until the session frees up
-    assert m.session_idle(3000) is Effect.START
-    assert m.state == HELD                      # still held, so the hold rule applies from here
-    assert m.release(3400) is Effect.NONE
-    assert m.tick(3460) is Effect.STOP
+    assert m.busy_press(2000) is True           # worth a busy cue
+    assert m.state == IDLE
+    assert m.release(2900) is Effect.NONE       # a whole hold made during the transcription
+    assert m.tick(3000) is Effect.NONE
+    assert m.session_idle(3500) is Effect.NONE  # the session came back: nothing is replayed
+    assert m.state == IDLE
+    assert m.press(4000) is Effect.START        # the next press is an ordinary start
 
 
-def test_a_press_and_release_during_processing_is_replayed_as_a_tap():
+def test_a_tap_during_processing_never_becomes_a_locked_recording():
     m = machine()
-    m.pending_press(2000)
-    assert m.release(2100) is Effect.NONE       # let go before the session came back
-    assert m.state == PENDING_PRESS
-    assert m.session_idle(3000) is Effect.START
-    assert m.state == LOCKED                    # a tap locks; the next press is the stop
-    assert m.press(4000) is Effect.STOP
-
-
-def test_a_pending_press_taken_down_again_replays_as_a_hold():
-    m = machine()
-    m.pending_press(2000)
-    m.release(2100)
-    assert m.press(2200) is Effect.NONE         # down again before the replay
-    assert m.session_idle(3000) is Effect.START
-    assert m.state == HELD
+    assert m.busy_press(2000) is True
+    assert m.release(2080) is Effect.NONE       # a tap, which would have locked
+    assert m.session_idle(3000) is Effect.NONE
+    assert m.state == IDLE
 
 
 def test_session_idle_drops_any_belief_that_a_recording_is_running():
@@ -164,7 +152,6 @@ def test_esc_resets_the_machine_from_every_state():
         lambda m: (m.press(0), m.release(100)),                    # LOCKED
         lambda m: (m.press(0), m.release(400)),                    # RELEASE_PENDING
         lambda m: (m.press(0), m.release(400), m.press(410)),      # HOLDING (a regrab)
-        lambda m: m.pending_press(0),                              # PENDING_PRESS
     ):
         m = machine()
         setup(m)
@@ -268,24 +255,26 @@ def test_a_double_press_that_stops_does_not_start_the_next_recording():
     assert m.state == HELD
 
 
-def test_the_stop_window_also_absorbs_a_press_during_processing():
+def test_the_stop_window_silences_the_busy_cue_for_a_double_press():
+    """The second half of the double-press that stopped the recording now being transcribed is
+    not a press the user expects to be told about."""
     m = double_tap_machine()
     m.press(0)
     m.release(80)
     assert m.press(3000) is Effect.STOP
-    assert m.pending_press(3150) is Effect.NONE
-    assert m.state == IDLE                    # not remembered, so nothing to replay
+    assert m.busy_press(3150) is False
+    assert m.state == IDLE
     assert m.session_idle(4000) is Effect.NONE
     assert m.state == IDLE
 
 
-def test_a_press_during_processing_outside_the_stop_window_is_remembered():
+def test_a_busy_press_outside_the_stop_window_gets_the_cue():
     m = double_tap_machine()
     m.press(0)
     m.release(80)
     m.press(3000)
-    assert m.pending_press(3600) is Effect.NONE
-    assert m.state == PENDING_PRESS
+    assert m.busy_press(3600) is True
+    assert m.state == IDLE
 
 
 def test_only_a_locked_stop_opens_the_stop_window():
