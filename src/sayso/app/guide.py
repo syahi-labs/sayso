@@ -7,10 +7,13 @@ One step at a time, each with one default button:
 Welcome, Microphone, Accessibility (to paste), Input Monitoring (for the shortcut), Speech model,
 Globe key, Hindi words (Roman script or Devanagari), Try it, Ready.
 
+The Hindi words step is built but off (`HINDI_SCRIPT_STEP`) until the dictation output follows
+`refine.hindi_script`; the change that makes it do so turns the step on.
+
 The permission, model and Globe key steps finish by themselves when macOS or the disk says so.
-`refresh()` re-reads the three permissions and is cheap enough for the app's own timer; `poll()`
-also reads the Globe key settings and looks for the Try it dictation, and only the visible window
-calls it, about once a second. Nothing here prompts until the user presses that step's button, the
+`refresh()` re-reads the three permissions and is cheap enough for the app's own timer. The Globe
+key settings are read only by `resume()` (the window opening) and `poll()` (the visible window,
+about once a second), which also looks for the Try it dictation; never at app start. Nothing here prompts until the user presses that step's button, the
 model never downloads until its button is pressed, and the Globe key settings are only read, never
 changed: the buttons open Keyboard settings and the person changes them there.
 
@@ -42,6 +45,11 @@ REQUIRED = (MICROPHONE, ACCESSIBILITY, INPUT_MONITORING, MODEL)
 SKIPPABLE = (GLOBE_KEY, TRY_IT)
 
 TODO, DONE, SKIPPED = "todo", "done", "skipped"
+
+# The Hindi words step asks Roman script or Devanagari and saves `refine.hindi_script`. It stays
+# off until the dictation output follows that setting, so the guide never offers a choice that
+# does nothing. The change that makes the output follow it turns this on.
+HINDI_SCRIPT_STEP = False
 
 # The short names in the step list beside the step.
 TITLES = {
@@ -198,12 +206,15 @@ class Guide:
                  dictation_count: Callable[[], int] = lambda: 0,
                  script: str = HINDI_SCRIPT_DEVANAGARI,
                  save_script: Callable[[str], None] = lambda _script: None,
-                 store: GuideStore | None = None) -> None:
+                 store: GuideStore | None = None,
+                 script_step: bool | None = None) -> None:
         self.permissions = permissions
         self.download = download           # None when no local model is needed
         self.hotkey_words = hotkey_words
         self.hotkey_mode = hotkey_mode
         self.uses_fn = uses_fn              # the Globe key step only applies to a chord with Fn
+        # The Hindi words step: HINDI_SCRIPT_STEP unless a test asks for it either way.
+        self.script_step = HINDI_SCRIPT_STEP if script_step is None else script_step
         self._engine_running = engine_running
         self._dictation_count = dictation_count
         self._save_script = save_script
@@ -219,7 +230,10 @@ class Guide:
         self._baseline = 0                   # the dictation count when Try it came on show
         self._problem = ""                   # a failed save on the Hindi words step
         self.step = WELCOME
-        self.resume()
+        # No Globe key read here: the guide is built at app start, and those settings are read
+        # only when the window opens (`resume()`) and while it is on screen (`poll()`).
+        self.refresh()
+        self._go(self.current_step())
 
     # ---- the store ---------------------------------------------------------------------------
 
@@ -285,12 +299,14 @@ class Guide:
             self._mark("tried")
 
     def applies(self, step: str) -> bool:
-        """False for a step that has nothing to do on this Mac: no local model to fetch, or a
-        shortcut without Fn."""
+        """False for a step that has nothing to do on this Mac: no local model to fetch, a
+        shortcut without Fn, or the Hindi words step while it is off."""
         if step == MODEL:
             return self.download is not None
         if step == GLOBE_KEY:
             return self.uses_fn
+        if step == SCRIPT:
+            return self.script_step
         return True
 
     def steps(self) -> list[str]:
@@ -541,7 +557,7 @@ class Guide:
             if view.state in (dl.FAILED, dl.CANCELLED):
                 return StepView(**base, message=view.caption, primary="Try Again", progress=view)
             # Downloading: Continue moves on to the steps that do not need the model.
-            return StepView(**base, message=f"{view.caption} {WHILE_DOWNLOADING}",
+            return StepView(**base, message=view.caption, detail=WHILE_DOWNLOADING,
                             primary_enabled=self._next_step() != MODEL,
                             can_cancel=view.can_cancel, progress=view)
         if step == GLOBE_KEY:

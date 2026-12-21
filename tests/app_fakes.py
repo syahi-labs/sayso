@@ -16,7 +16,8 @@ class FakePermissions:
     def __init__(self, mic=MIC_UNDETERMINED, ax=False, im=False, globe=0, dictation=False):
         self.mic, self.ax, self.im, self.globe, self.dictation = mic, ax, im, globe, dictation
         self.calls: list[str] = []
-        self.globe_reads = 0   # how often the Globe key settings were read
+        self.globe_reads = 0       # how often "Press Globe key to" was read
+        self.dictation_reads = 0   # how often the macOS Dictation setting was read
 
     def mic_status(self):
         return self.mic
@@ -46,6 +47,7 @@ class FakePermissions:
 
     def dictation_enabled(self):
         """`dictation` is True, False or an exception to raise."""
+        self.dictation_reads += 1
         if isinstance(self.dictation, BaseException):
             raise self.dictation
         return self.dictation

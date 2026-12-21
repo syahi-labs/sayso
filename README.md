@@ -23,7 +23,7 @@ Open the dmg and drag Sayso to Applications. The app needs macOS 13 or later. Th
 
 Apple has not checked Sayso (it is not "notarised" yet), so macOS blocks it the first time. You allow it once in System Settings > Privacy & Security with the Open Anyway button. [docs/install.md](docs/install.md) shows each step.
 
-After that, a short guide opens. It asks for the three things macOS wants you to allow (Microphone, Accessibility, Input Monitoring), downloads the speech model if it is not already there, and lets you try a dictation.
+After that, a short guide opens. It asks for the three things macOS wants you to allow (Microphone, Accessibility, Input Monitoring), downloads the speech model if it is not already there, checks that macOS does not use the Fn (Globe) key for something else, and lets you try a dictation.
 
 ## Use it
 
@@ -172,8 +172,6 @@ After speech becomes text, Sayso cleans it up. There are three tiers, picked wit
   - **Ollama.** `refine.backend = "ollama"`. If you run [Ollama](https://ollama.com), pick a model with `refine.model`.
   - **Any OpenAI-compatible server.** `refine.backend = "openai"`. Works with [LM Studio](https://lmstudio.ai) (start its local server, default `http://localhost:1234/v1`), a llama.cpp server, vLLM, or a hosted API: anything that answers `POST {base_url}/chat/completions`. Set `refine.base_url` and `refine.model` to the model id the server lists; Sayso refuses to start while `refine.model` is still the Ollama default tag. There is no default address. A server on this Mac may use `http://`; any other host must use `https://`, and Sayso refuses to start with `http://` to a host that is not on this Mac. **This sends the text you dictate to that server.** If it needs a key, put it in the `SAYSO_REFINE_API_KEY` environment variable (or name another variable in `refine.api_key_env`; set it to `""` to never use a key). The key is never read from the config file, never printed, and never written to history. A local server needs no key. Proxy settings are ignored. A request that has not finished within `refine.timeout_s` is dropped and the plain text is pasted. `sayso doctor` lists the server's models to check it is up, without sending any dictation text.
 - **Off.** `refine.backend = "none"` pastes what the speech model wrote, plus spacing fixes and the repetition trim.
-
-How Hindi words are written: `refine.hindi_script = "devanagari"` (the default, "कल मिलते हैं") or `"roman"` ("kal milte hain"). English words stay in Latin letters either way. The setup guide asks once and writes this setting; it applies to new dictations.
 
 The settings for Basic, in `~/.config/sayso/config.toml`:
 

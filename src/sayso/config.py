@@ -197,9 +197,9 @@ class RefineCfg:
     # transcript, "raw" pastes it as it arrived. Not used by the basic and none backends.
     # (smart uses `timeout_s` and `strict_word_guard` too, and only does `mode = clean`.)
     fallback: str = "basic"
-    # devanagari | roman. How the Hindi words of new dictations are written: "कल मिलते हैं" or
-    # "kal milte hain". English words stay in Latin letters either way. The app's setup guide
-    # asks once and writes it here.
+    # devanagari | roman. Reserved for how the Hindi words of a dictation are written. Nothing
+    # reads it yet, so it has no effect: Hindi words come out in Devanagari. The setup guide
+    # step that asks for it is off until the output follows it.
     hindi_script: str = HINDI_SCRIPT_DEVANAGARI
     # Basic tier only. Extra standalone filler tokens to remove, on top of the built-in list
     # (um, uh, hmm, अं, हम्म ...). Whole tokens only, case-insensitive, one word each.

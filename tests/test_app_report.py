@@ -152,6 +152,15 @@ def test_no_line_names_a_model_library_key_code_or_setting():
     assert by["Speech engine"].text == "Installed"
 
 
+def test_macos_dictation_on_is_a_plain_note_in_check_setup():
+    cfg, probes = checks_for(dictation_enabled=lambda: True)
+    checks = doctor.run_checks(cfg, {**probes, "mic_rms": report._skip_mic})
+    by = {l.label: l for l in report.format_report(checks, cfg)}
+    line = by["macOS Dictation"]
+    assert line.status == report.NOTE
+    assert '"Press Globe key twice"' in line.text and "Fix:" not in line.text
+
+
 def test_problems_come_first_then_notes_then_what_is_fine():
     cfg, probes = checks_for(input_devices=lambda: [], globe_key_usage=lambda: 1)
     checks = doctor.run_checks(cfg, {**probes, "mic_rms": report._skip_mic})

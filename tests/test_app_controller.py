@@ -90,10 +90,23 @@ def test_a_first_launch_with_everything_granted_still_shows_the_guide_once_and_l
 def test_a_first_launch_with_a_finished_guide_shows_nothing():
     from sayso.app import guide as g
 
-    store = g.MemoryStore({"welcomed": True, "script_chosen": True, "tried": True})
+    # The Globe key is not read at start-up, so a finished guide is one with it skipped.
+    store = g.MemoryStore({"welcomed": True, "tried": True, "skipped": ["globe_key"]})
     c, shell, engine, state, marks = make(granted(), guide_store=store)
     c.launch()
     assert engine.starts == 1 and shell.events == [] and marks == []
+
+
+def test_app_start_and_try_again_read_no_globe_or_dictation_setting():
+    """Only the guide window, when it opens and while it is on screen, reads them."""
+    perms = granted()
+    c, shell, engine, state, _ = make(perms, seen=True)
+    c.launch()
+    c.tick()
+    c.menu()
+    c.handle("retry")
+    c.tick()
+    assert perms.globe_reads == 0 and perms.dictation_reads == 0
 
 
 def test_launch_makes_no_permission_request():
@@ -668,6 +681,7 @@ def test_the_guides_hindi_words_choice_is_written_to_the_settings_file():
 
     c, *_ = make(granted(), load_cfg=lambda: config.load_config(config.DEFAULT_CONFIG_PATH),
                  guide_store=g.MemoryStore())
+    c.guide.script_step = True   # off as shipped; the wiring is ready for when it is on
     c.guide.go_to(g.SCRIPT)
     c.guide.choose_script("roman")
     c.guide.primary()

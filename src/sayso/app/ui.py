@@ -286,7 +286,11 @@ class GuideWindow:
         self.back.setKeyEquivalent_("[")
         self.back.setKeyEquivalentModifierMask_(NSEventModifierFlagCommand)   # Command-[
         self.skip = self._button(guide_mod.SKIP, self._skip)
+        # Under the Dictation line, link-style, like Learn More: the bottom row keeps at most
+        # three buttons, so it always fits.
         self.other = self._button(guide_mod.OPEN_DICTATION_SETTINGS, self._secondary)
+        self.other.setBordered_(False)
+        self.other.setContentTintColor_(NSColor.linkColor())
         self.cancel = self._button(guide_mod.CANCEL, self._cancel)
         self.cancel.setKeyEquivalent_("\x1b")             # Esc
         self.primary = self._button(guide_mod.CONTINUE, self._primary)
@@ -295,7 +299,7 @@ class GuideWindow:
         buttons.setOrientation_(0)
         buttons.setSpacing_(8)
         buttons.addView_inGravity_(self.back, NSStackViewGravityLeading)
-        for button in (self.skip, self.other, self.cancel, self.primary):
+        for button in (self.skip, self.cancel, self.primary):
             buttons.addView_inGravity_(button, NSStackViewGravityTrailing)
         buttons.widthAnchor().constraintEqualToConstant_(CONTENT_WIDTH).setActive_(True)
         # A fixed height, or the row loses it when Back is hidden and drifts up the window.
@@ -304,7 +308,7 @@ class GuideWindow:
         # The step's views hang from the top, the buttons sit on the bottom edge. Pinned with
         # constraints, not stack gravity, so a short step never floats.
         top = _stack([self.counter, heading_row, self.message, self.choices, self.box, self.bar,
-                      self.detail, self.link], spacing=12)
+                      self.detail, self.other, self.link], spacing=12)
         content = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, CONTENT_WIDTH, 300))
         content.setTranslatesAutoresizingMaskIntoConstraints_(False)
         for view in (top, buttons):
@@ -317,6 +321,7 @@ class GuideWindow:
         content.heightAnchor().constraintEqualToConstant_(
             GUIDE_HEIGHT - GUIDE_INSETS[0] - GUIDE_INSETS[2]).setActive_(True)
         self.content = content
+        self.row = buttons
 
         root = NSStackView.alloc().initWithFrame_(NSMakeRect(0, 0, GUIDE_WIDTH, GUIDE_HEIGHT))
         root.setOrientation_(0)
@@ -754,6 +759,31 @@ def framework_problems() -> list[str]:
     return problems
 
 
+def _row_width(row) -> float:
+    """The width the bottom row's visible buttons need at their natural size, with the row's
+    spacing between them and at least that much between Back and the rest."""
+    shown = [v for v in row.arrangedSubviews() if not v.isHidden()]
+    return sum(v.fittingSize().width for v in shown) + row.spacing() * max(0, len(shown) - 1)
+
+
+class _BusiestGlobe:
+    """Read-only permissions for the self-test's second pass: what the real Mac says, except
+    that the Globe key and macOS Dictation read as in the way, so the Globe key step shows all
+    its text and buttons. Never prompts, never writes."""
+
+    def __init__(self, real) -> None:
+        self._real = real
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def globe_key_usage(self) -> int:
+        return 2
+
+    def dictation_enabled(self) -> bool:
+        return True
+
+
 def _check_guide_window(window: GuideWindow) -> list[str]:
     """Draw every step of the guide in the hidden window, and check each has a heading and a
     default button. Moves the guide only (`go_to`), so nothing is asked, saved or downloaded."""
@@ -768,6 +798,10 @@ def _check_guide_window(window: GuideWindow) -> list[str]:
             problems.append(f"the guide's {step} step has no default button")
         if window.content.alphaValue() != 1.0:
             problems.append(f"the guide's {step} step is not fully visible")
+        need = _row_width(window.row)
+        if need > CONTENT_WIDTH:
+            problems.append(f"the guide's {step} buttons need {need:.0f} pt, more than "
+                            f"{CONTENT_WIDTH:.0f}")
     if window.window.isVisible():
         problems.append("the guide window was shown")
     return problems
@@ -801,6 +835,16 @@ def build_for_selftest() -> list[str]:
             if menu.numberOfItems() < 8:
                 problems.append("the menu came out too short")
             problems += _check_guide_window(GuideWindow(controller))
+            # Once more with every step on, Fn in the way and macOS Dictation on: the fullest
+            # text and the most buttons each step can show.
+            busiest = AppController(_QuietShell(), load_cfg=lambda: Config(),
+                                    permissions=_BusiestGlobe(permissions), login=MacLoginItem(),
+                                    guide_seen=lambda: True, mark_guide_seen=lambda: None,
+                                    guide_store=guide_mod.MemoryStore())
+            busiest.guide.script_step = True
+            window = GuideWindow(busiest)
+            busiest.guide.resume()
+            problems += _check_guide_window(window)
             ReportWindow(controller)
             from .bar import build_for_selftest as build_bar
 

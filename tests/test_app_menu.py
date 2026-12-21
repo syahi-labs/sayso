@@ -102,7 +102,7 @@ def test_smart_says_download_when_absent_and_plain_when_present():
 
 def test_a_smart_download_shows_its_progress_in_a_few_words():
     from sayso.app.download import DownloadView
-    view = DownloadView("downloading", 0.53, "Downloading... 212 MB of 397 MB (53%)", True, False)
+    view = DownloadView("downloading", 0.53, "Downloading… 212 MB of 397 MB (53%).", True, False)
     items = mm.build_menu(AppState("Fn").snapshot(), Config(), smart_present=False,
                           login_status=mm.LOGIN_OFF, setup_complete=True, smart_view=view)
     assert "Downloading Smart… 53%" in titles(items) and "Cancel Smart Download" in titles(items)

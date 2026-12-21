@@ -233,4 +233,15 @@ def test_the_dictation_count_counts_good_dictations_with_text_and_keeps_no_text(
     state.observe_record({"status": "empty"})
     state.observe_record({"status": "cancelled"})
     state.observe_record({"status": "error", "error": "boom"})
+    state.observe_record({"status": "busy", "code": "busy"})
     assert state.dictation_count() == 2
+
+
+def test_a_dictation_left_on_the_clipboard_is_not_counted_as_landed():
+    """The Try it box lost the focus: the words were copied, not pasted, so it is not a try."""
+    state = AppState()
+    state.observe_record({"status": "ok", "refined": "kal milte hain", "code": "copied_no_field"})
+    assert state.dictation_count() == 0
+    assert state.snapshot().last_text == "kal milte hain"   # still offered by Paste Last
+    state.observe_record({"status": "ok", "refined": "kal milte hain", "code": "pasted"})
+    assert state.dictation_count() == 1

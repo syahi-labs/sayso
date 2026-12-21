@@ -147,7 +147,7 @@ def menu(view=None, present=False):
 
 
 def test_while_downloading_the_smart_row_shows_progress_and_a_cancel_row_appears():
-    view = dl.DownloadView(dl.DOWNLOADING, 0.4, "Downloading... 160 MB of 397 MB (40%)", True, False)
+    view = dl.DownloadView(dl.DOWNLOADING, 0.4, "Downloading… 160 MB of 397 MB (40%).", True, False)
     items = menu(view)
     smart = next(i for i in items if i.action == "tier:smart")
     assert smart.title == "Downloading Smart… 40%" and smart.enabled is False

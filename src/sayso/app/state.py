@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from ..session import IDLE, PROCESSING, RECORDING
+from ..status import COPIED_NO_FIELD
 from .errors import FriendlyError, friendly_error, record_error, record_notice
 
 ICON_IDLE, ICON_LISTENING, ICON_WORKING, ICON_SETUP, ICON_ERROR = (
@@ -119,11 +120,12 @@ class AppState:
         self._clock = clock
         self._transient = ""
         self._transient_until = 0.0
-        self._dictations = 0   # good dictations this run: a count only, for the guide's Try it
+        self._dictations = 0   # pasted dictations this run: a count only, for the guide's Try it
 
     def dictation_count(self) -> int:
-        """How many dictations with text have landed since the app started. No text is kept
-        for it; the setup guide's Try it step only compares two counts."""
+        """How many dictations with text were pasted since the app started. One left on the
+        clipboard because no text field had the focus does not count: it did not land. No text
+        is kept for it; the setup guide's Try it step only compares two counts."""
         with self._lock:
             return self._dictations
 
@@ -215,7 +217,8 @@ class AppState:
                 self._notice = notice or ""   # "Copied. Press Command-V to paste", or nothing
                 if isinstance(text, str) and text.strip():
                     self._last_text = text
-                    self._dictations += 1
+                    if rec.get("code") != COPIED_NO_FIELD:
+                        self._dictations += 1
         elif status == "empty":
             with self._lock:
                 self._no_speech = True

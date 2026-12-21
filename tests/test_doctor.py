@@ -15,7 +15,7 @@ def probes(**over):
                 mic_rms=lambda: 0.02, accessibility_trusted=lambda: True,
                 paste_keycode=lambda: KeycodeResolution("ABC - India", 9, False),
                 input_monitoring=lambda: True, secure_input_pid=lambda: None,
-                globe_key_usage=lambda: 0,
+                globe_key_usage=lambda: 0, dictation_enabled=lambda: False,
                 backend_choice=lambda cfg: ("whisper" if cfg.stt.backend == "auto"
                                             else cfg.stt.backend, ""))
     base.update(over)
@@ -384,6 +384,31 @@ def test_globe_key_is_not_checked_or_probed_for_a_chord_without_fn(tmp_path):
     cfg = load_config(tmp_path / "none.toml", overrides={"hotkey.chord": "<ctrl>+<shift>+<space>"})
     c = by_name(run_checks(cfg, probes(globe_key_usage=must_not_probe)))
     assert "globe_key" not in c
+
+
+def test_macos_dictation_on_is_a_warning_with_what_to_check():
+    c = by_name(run_checks(Config(), probes(dictation_enabled=lambda: True)))["dictation_shortcut"]
+    assert not c.ok and c.fix == ""          # a warning: dictation still works
+    assert '"Press Globe key twice"' in c.detail and "Keyboard > Dictation" in c.detail
+
+
+def test_macos_dictation_off_adds_no_line():
+    assert "dictation_shortcut" not in by_name(run_checks(Config(), probes()))
+
+
+def test_macos_dictation_probe_error_is_a_warning_not_a_crash():
+    c = by_name(run_checks(Config(), probes(
+        dictation_enabled=lambda: (_ for _ in ()).throw(ValueError("bad")))))["dictation_shortcut"]
+    assert not c.ok and c.detail.startswith("check failed")
+
+
+def test_macos_dictation_is_not_probed_for_a_chord_without_fn(tmp_path):
+    cfg = load_config(tmp_path / "none.toml", overrides={"hotkey.chord": "<ctrl>+<shift>+<space>"})
+
+    def must_not_probe():
+        raise AssertionError("probed")
+
+    assert "dictation_shortcut" not in by_name(run_checks(cfg, probes(dictation_enabled=must_not_probe)))
 
 
 def test_the_default_globe_probe_reads_hitoolbox_and_maps_unset_to_none(monkeypatch):

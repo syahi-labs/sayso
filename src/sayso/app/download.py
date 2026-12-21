@@ -230,7 +230,7 @@ class ModelDownload:
             frac = min(1.0, done / total) if total else 0.0
             return DownloadView(state, frac,
                                 f"Downloading… {format_bytes(done)} of {format_bytes(total)} "
-                                f"({round(frac * 100)}%)", True, False)
+                                f"({round(frac * 100)}%).", True, False)
         if state == VERIFYING:
             # The bytes are all here; the bar stays full while the file is checked.
             return DownloadView(state, 1.0, "Verifying download…", False, False)

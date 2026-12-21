@@ -44,7 +44,7 @@ def test_progress_is_reported_as_a_fraction_and_words():
     d = make(FakeSource(script=script))
     assert d.start() is True
     assert [round(v.fraction, 2) for v in seen] == [0.25, 0.5, 1.0]
-    assert seen[1].caption == "Downloading… 0 MB of 0 MB (50%)"
+    assert seen[1].caption == "Downloading… 0 MB of 0 MB (50%)."
     assert seen[1].can_cancel and not seen[1].can_retry
     assert d.state == dl.DONE and d.view().fraction == 1.0
 

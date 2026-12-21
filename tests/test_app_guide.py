@@ -22,15 +22,21 @@ from sayso.app.permissions import (MIC_DENIED, MIC_GRANTED, MIC_RESTRICTED, MIC_
 EM_DASH = "\N{EM DASH}"
 
 
-def make(perms=None, source="absent", running=False, store=None, **kw):
+def make(perms=None, source="absent", running=False, store=None, opened=True, **kw):
+    """A guide as the window shows it: built, then opened (`resume()`, which reads the Globe key
+    settings). The Hindi words step is on here so its code stays covered; the tests that pin the
+    shipped default pass `script_step=None`."""
     perms = perms or FakePermissions()
     if source is None:
         download = None
     else:
         download = dl.ModelDownload(FakeSource(present=(source == "present")), run_async=run_now,
                                     free_bytes=lambda _p: 10 ** 12)
+    kw.setdefault("script_step", True)
     guide = g.Guide(perms, download, hotkey_words="Fn", engine_running=lambda: running,
                     store=store, **kw)
+    if opened:
+        guide.resume()
     return guide, perms, download
 
 
@@ -49,6 +55,54 @@ def every_view(guide):
 
 def view_text(view):
     return " ".join([view.heading, view.message, view.detail, view.primary])
+
+
+# ---- the Hindi words step is off until the output follows it ---------------------------------
+
+def test_the_hindi_words_step_is_off_as_shipped():
+    """Until the dictation output follows refine.hindi_script, the guide never offers the choice.
+    The change that makes the output follow it turns HINDI_SCRIPT_STEP on, and this test with it."""
+    assert g.HINDI_SCRIPT_STEP is False
+    perms = FakePermissions()
+    perms.grant_all()
+    guide, _, _ = make(perms, source="present", script_step=None,
+                       store=g.MemoryStore({"welcomed": True, "tried": True}))
+    assert g.SCRIPT not in guide.steps() and g.SCRIPT not in [r.step for r in guide.rows()]
+    assert guide.status(g.SCRIPT) == "skipped"
+    assert guide.finished() and guide.step == g.FINISHED   # nothing left to ask
+    guide.go_to(g.SCRIPT)
+    assert guide.step == g.FINISHED                         # cannot be shown at all
+
+
+def test_with_the_hindi_words_step_off_globe_key_goes_straight_to_try_it():
+    perms = FakePermissions(globe=2)
+    perms.grant_all()
+    perms.globe = 2
+    guide, _, _ = make(perms, source="present", script_step=None,
+                       store=g.MemoryStore({"welcomed": True}))
+    assert guide.step == g.GLOBE_KEY
+    guide.skip()
+    assert guide.step == g.TRY_IT
+    assert guide.view().total == len(g.STEPS) - 1
+
+
+def test_the_hindi_words_step_and_its_setting_stay_ready_for_the_output_change():
+    assert ("refine", "hindi_script") in config.CHOICE_KEYS
+    guide, _, _ = make(script_step=True)
+    assert g.SCRIPT in guide.steps()
+
+
+# ---- reading the Globe key settings ------------------------------------------------------------
+
+def test_building_the_guide_reads_no_globe_or_dictation_setting():
+    """The app builds the guide at start-up and again on Try Again; neither reads them."""
+    perms = FakePermissions(globe=2, dictation=True)
+    guide, _, _ = make(perms, opened=False)
+    guide.refresh()
+    guide.rows()
+    assert perms.globe_reads == 0 and perms.dictation_reads == 0
+    guide.resume()                          # the window opens
+    assert perms.globe_reads == 1 and perms.dictation_reads == 1
 
 
 # ---- one step at a time ------------------------------------------------------------------------
@@ -276,12 +330,14 @@ def test_the_model_button_downloads_and_the_step_finishes():
 def test_while_downloading_continue_moves_on_and_cancel_is_offered():
     download = dl.ModelDownload(FakeSource(), run_async=lambda fn: None,
                                 free_bytes=lambda _p: 10 ** 12)
-    guide = g.Guide(FakePermissions(), download, hotkey_words="Fn")
+    guide = g.Guide(FakePermissions(), download, hotkey_words="Fn", script_step=True)
+    guide.resume()
     guide.go_to(g.MODEL)
     guide.primary()
     view = guide.view()
     assert view.primary == "Continue" and view.primary_enabled and view.can_cancel
-    assert view.progress.state == "downloading" and g.WHILE_DOWNLOADING in view.message
+    assert view.progress.state == "downloading" and view.message == download.view().caption
+    assert view.message.endswith("%).") and view.detail == g.WHILE_DOWNLOADING
     guide.primary()   # Continue: on to the next open step, no second download
     assert guide.step == g.SCRIPT and download.source.fetches == 0
     assert guide.status(g.MODEL) == "todo"
@@ -295,7 +351,8 @@ def test_try_it_waits_for_the_download_so_continue_skips_past_it():
     perms.grant_all()
     download = dl.ModelDownload(FakeSource(), run_async=lambda fn: None,
                                 free_bytes=lambda _p: 10 ** 12)
-    guide = g.Guide(perms, download, hotkey_words="Fn")
+    guide = g.Guide(perms, download, hotkey_words="Fn", script_step=True)
+    guide.resume()
     guide.go_to(g.MODEL)
     guide.primary()                        # start the download
     guide.go_to(g.SCRIPT)
@@ -309,7 +366,9 @@ def test_while_downloading_with_nothing_else_open_continue_is_off():
     store = g.MemoryStore({"welcomed": True, "script_chosen": True, "skipped": ["try_it"]})
     download = dl.ModelDownload(FakeSource(), run_async=lambda fn: None,
                                 free_bytes=lambda _p: 10 ** 12)
-    guide = g.Guide(perms, download, hotkey_words="Fn", store=store)
+    guide = g.Guide(perms, download, hotkey_words="Fn", store=store,
+                    script_step=True)
+    guide.resume()
     assert guide.step == g.MODEL
     guide.primary()
     assert not guide.view().primary_enabled and guide.view().can_cancel
@@ -620,7 +679,8 @@ def try_guide(running=True, mode="auto", words="Fn or right Option", saved=None)
     download = dl.ModelDownload(FakeSource(present=True), run_async=run_now)
     guide = g.Guide(perms, download, hotkey_words=words, hotkey_mode=mode,
                     engine_running=lambda: running, dictation_count=lambda: count["n"],
-                    store=store)
+                    store=store, script_step=True)
+    guide.resume()                         # the window opens
     return guide, count, store
 
 

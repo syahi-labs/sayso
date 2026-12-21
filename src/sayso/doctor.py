@@ -27,6 +27,8 @@ INPUT_MONITORING_FIX = ("System Settings > Privacy & Security > Input Monitoring
 MIC_FIX = "System Settings > Privacy & Security > Microphone: allow your terminal app."
 SECURE_INPUT_FIX = "Turn off Secure Keyboard Entry in Terminal/iTerm, close password prompts"
 GLOBE_KEY_FIX = 'System Settings > Keyboard > "Press Globe key to" > Do Nothing'
+DICTATION_FIX = ('System Settings > Keyboard > Dictation: choose a shortcut other than "Press Globe '
+                 'key twice", or turn Dictation off')
 # com.apple.HIToolbox AppleFnUsageType: what macOS does on its own when Fn (Globe) is pressed.
 # One table for doctor, Check Setup and the setup guide (see globe.py).
 GLOBE_KEY_ACTIONS = globe.ACTIONS
@@ -213,6 +215,11 @@ def _globe_key_usage() -> int | None:
     return globe.read_usage()
 
 
+def _dictation_enabled() -> bool:
+    """Whether macOS Dictation is on. Raises when it cannot be read: the setup guide's reader."""
+    return globe.read_dictation_enabled()
+
+
 def _secure_input_pid() -> int | None:
     out = subprocess.run(["ioreg", "-l", "-w", "0"], capture_output=True, text=True, check=False).stdout
     m = re.search(r'"kCGSSessionSecureInputPID"\s*=\s*(\d+)', out)
@@ -253,6 +260,7 @@ DEFAULT_PROBES = {
     "input_monitoring": _input_monitoring,
     "secure_input_pid": _secure_input_pid,
     "globe_key_usage": _globe_key_usage,
+    "dictation_enabled": _dictation_enabled,
 }
 
 
@@ -596,5 +604,17 @@ def _finish_checks(cfg: Config, p: dict, out: list[Check]) -> list[Check]:
                                  f"press that starts a dictation. Fix: {GLOBE_KEY_FIX}", ""))
         except Exception as e:  # noqa: BLE001 - a failed probe is a finding, not a crash
             out.append(Check("globe_key", False, f"check failed: {type(e).__name__}: {e}", ""))
+        # macOS Dictation's own shortcut can be "Press Globe key twice": two Fn taps, which is
+        # how hands-free mode starts and ends. Sayso can read whether Dictation is on, not which
+        # shortcut it has, so the line says what to check. Nothing when Dictation is off.
+        try:
+            if p["dictation_enabled"]():
+                out.append(Check("dictation_shortcut", False,
+                                 'macOS Dictation is on. If its shortcut is "Press Globe key '
+                                 'twice", two taps of Fn start macOS Dictation as well. Fix: '
+                                 f"{DICTATION_FIX}", ""))
+        except Exception as e:  # noqa: BLE001
+            out.append(Check("dictation_shortcut", False,
+                             f"check failed: {type(e).__name__}: {e}", ""))
     out.append(Check("privacy", True, privacy_detail(cfg), ""))
     return out
