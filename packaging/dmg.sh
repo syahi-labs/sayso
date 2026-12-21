@@ -15,7 +15,7 @@ make_dmg() (  # a subshell, so its EXIT trap and variables stay its own
   app="$1"
   out="$2"
   # Empty until made, and the trap set before the first mktemp, so a failure at any point
-  # (even creating the second folder) still removes what exists. rm -rf "" does nothing.
+  # (even creating the second folder) still removes what exists. Cleanup skips empty paths.
   stage=""
   scratch=""
   mnt=""
@@ -32,7 +32,9 @@ make_dmg() (  # a subshell, so its EXIT trap and variables stay its own
     if [ -n "$mounted" ]; then
       detach || echo "make_dmg: could not detach $mnt" >&2
     fi
-    rm -rf "$stage" "$scratch"
+    for dir in "$stage" "$scratch"; do
+      if [ -n "$dir" ]; then rm -rf -- "$dir"; fi
+    done
     if [ "$status" -ne 0 ]; then
       rm -f "$out"
     fi
