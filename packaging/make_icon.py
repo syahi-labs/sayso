@@ -50,8 +50,16 @@ BUBBLE_SHADOW = ("#0B0F33", 0.35, 2.5)          # colour, opacity, offset down
 INK = "#232C86"
 SAFFRON = "#F59E0B"
 HEADER = ((25.0, 39.5), (58.0, 39.5), 3.2)      # the shirorekha: from, to, stroke width
-BARS = ((29.0, 47.5), (36.0, 56.5), (43.0, 51.5), (50.0, 45.5))  # x, bottom; they hang from it
+BARS = ((29.0, 47.5), (36.0, 56.5), (43.0, 51.5), (50.0, 45.5))  # x, where the round end starts
 BAR_WIDTH = 4.0
+
+
+def bar_path(x: float, end: float) -> str:
+    """One hanging bar: flat on top at the header line's centre, so it hangs from the line and
+    nothing pokes above it, and a round bottom (a semicircle below `end`, as a round cap would be)."""
+    r = BAR_WIDTH / 2
+    top = HEADER[0][1]
+    return f"M{x - r} {top}V{end}a{r} {r} 0 0 0 {2 * r} 0V{top}z"
 CURSOR = ((63.5, 32.0), (63.5, 58.0), 3.6)
 
 # ---- Apple's macOS icon grid, on a 1024 px canvas ----------------------------------------------
@@ -339,8 +347,10 @@ def render(size: int):
     if small is None:
         start, end, width = HEADER
         _stroke(Q, ctx, start, end, width, INK)
-        for x, bottom_y in BARS:
-            _stroke(Q, ctx, (x, HEADER[0][1]), (x, bottom_y), BAR_WIDTH, INK)
+        Q.CGContextSetFillColorWithColor(ctx, _colour(Q, INK))
+        for x, end in BARS:
+            _add_path(Q, ctx, parse_path(bar_path(x, end)))
+            Q.CGContextFillPath(ctx)
         start, end, width = CURSOR
         _stroke(Q, ctx, start, end, width, SAFFRON)
         Q.CGContextRestoreGState(ctx)

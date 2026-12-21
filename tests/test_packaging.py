@@ -721,6 +721,28 @@ def test_an_arc_is_a_quarter_circle_of_curves(icon):
     assert c1 == pytest.approx((k, 0)) and c2 == pytest.approx((10, 10 - k))
 
 
+def test_the_bars_hang_flat_from_the_header_line_with_round_bottoms(icon):
+    line_y = icon.HEADER[0][1]
+    for x, end in icon.BARS:
+        segments = icon.parse_path(icon.bar_path(x, end))
+        left, top, right, bottom = icon.path_bounds(segments)
+        assert (left, right) == pytest.approx((x - 2, x + 2))
+        assert top == pytest.approx(line_y)       # flat top, inside the line: nothing above it
+        assert bottom == pytest.approx(end + 2)   # a semicircle below the end, as a round cap
+        flat = [seg[1] for seg in segments if seg[0] in ("M", "L") and seg[1][1] == pytest.approx(line_y)]
+        assert len(flat) == 2
+
+
+@pytest.mark.parametrize("size", [16, 32])
+def test_the_small_bars_hang_from_the_header_line(icon, size):
+    (colour, (hx, hy, hw, hh)), *rest = icon.SMALL[size]
+    assert colour == icon.INK and hh == 1
+    bars = [rect for colour, rect in rest if colour == icon.INK]
+    assert len(bars) == (4 if size == 32 else 3)
+    for x, y, w, h in bars:
+        assert y == hy + hh and hx <= x and x + w <= hx + hw  # hangs right under it, no pixel above
+
+
 @pytest.mark.parametrize("size", [16, 32])
 def test_the_small_sizes_stay_inside_the_bubble(icon, size):
     left, top, right, _ = icon.path_bounds(icon.parse_path(icon.BUBBLE))
