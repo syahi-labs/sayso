@@ -21,6 +21,10 @@ from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from .state import NEEDS_SETUP, AppState
 
 
+RESET_BUSY = ("Could not reset the counts. Another Sayso process is writing them. Try again in a "
+              "moment.")
+
+
 class Shell(Protocol):
     """What the controller needs from the window system."""
 
@@ -138,6 +142,22 @@ class AppController:
         except Exception:  # noqa: BLE001
             return None
 
+    def _reset_fix_counts(self) -> None:
+        """On a worker: the reset may wait up to fixcounts.RESET_LOCK_WAIT_S for another Sayso
+        process, and the menu bar must not freeze meanwhile."""
+        counts = self._fix_counts(self.cfg)
+
+        def work() -> None:
+            try:
+                counts.reset()
+            except OSError:   # TimeoutError included: another process held the lock
+                self.shell.on_main(lambda: self.shell.alert("Sayso", RESET_BUSY))
+            except Exception as exc:  # noqa: BLE001 - a worker must end in a message
+                help_text = errors.friendly_error(exc).help
+                self.shell.on_main(lambda: self.shell.alert("Sayso", help_text))
+
+        self._run_async(work)
+
     def handle(self, action: str) -> None:
         try:
             self._handle(action)
@@ -150,7 +170,7 @@ class AppController:
         elif action == mm.ACT_SMART_CANCEL:
             self.smart.cancel()
         elif action == mm.ACT_RESET_FIX_COUNTS:
-            self._fix_counts(self.cfg).reset()
+            self._reset_fix_counts()
         elif action == mm.ACT_LOGIN:
             self._toggle_login()
         elif action == mm.ACT_CHECK_SETUP:

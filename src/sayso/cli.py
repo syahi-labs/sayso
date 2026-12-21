@@ -397,7 +397,8 @@ def cmd_run(args) -> int:
         print(f"vocabulary: {vocab_problems} {problem_word} in {cfg.stt.vocabulary_path}; "
               f"run `sayso vocab --check`", file=sys.stderr, flush=True)
     try:
-        session = build_session(cfg, on_record=fixcounts.for_config(cfg).chain(print_record))
+        session = build_session(cfg, on_record=fixcounts.for_config(cfg).chain(
+            print_record, enabled=cfg.history.enabled))
         stt_s = session.transcriber.warmup()
         refine_s = session.refiner.warmup()
         if cfg.refine.apps:   # the first lookup imports AppKit and Quartz: not on the first press
@@ -567,7 +568,7 @@ def cmd_stats(args) -> int:
             return 1
         print(f"counts reset in {counts.path}")
         return 0
-    for line in fixcounts.report(counts):
+    for line in fixcounts.report(counts, enabled=cfg.history.enabled):
         print(line)
     return 0
 

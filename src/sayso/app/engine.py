@@ -161,7 +161,10 @@ class Engine:
             raise MemoryError(f"{free:.1f} GB free, need {cfg.safety.min_free_ram_gb:.1f} GB")
         seed_vocabulary(cfg.stt.vocabulary_path)
         build = self._build_session or cli.build_session
-        session = build(cfg, on_record=fixcounts.for_config(cfg).chain(self.state.observe_record))
+        # Decided per start from this run's settings, so Try again after turning history off
+        # stops counting at once.
+        session = build(cfg, on_record=fixcounts.for_config(cfg).chain(
+            self.state.observe_record, enabled=cfg.history.enabled))
         self.session = session
         session.transcriber.warmup()
         session.refiner.warmup()

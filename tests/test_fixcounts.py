@@ -160,6 +160,8 @@ def test_counts_survive_a_restart_and_the_file_is_private(tmp_path):
     assert stat.S_IMODE(os.stat(c.path).st_mode) == 0o600
     # no temp file left; the lock file stays, as history.jsonl.lock does
     assert sorted(p.name for p in tmp_path.iterdir()) == ["fix-counts.json", "fix-counts.json.lock"]
+    lock = os.stat(tmp_path / "fix-counts.json.lock")
+    assert stat.S_IMODE(lock.st_mode) == 0o600 and lock.st_size == 0
 
 
 def test_a_restart_starts_a_fresh_window(tmp_path):
@@ -465,13 +467,26 @@ def test_week_keys_are_ascii_and_in_range():
     assert not any(fixcounts._valid_week(k) for k in bad)
 
 
-def test_a_week_dated_in_the_future_is_dropped_on_the_next_write(tmp_path):
+def test_a_week_dated_far_in_the_future_is_dropped_on_the_next_write(tmp_path):
     c = counter(tmp_path)
     data = fixcounts.empty()
-    data["weeks"]["2031-W10"] = {"pasted": 9, "fixed": 0, "tiers": {}, "backends": {}}
+    for key in ("2031-W10", "2027-W02"):   # two weeks or more ahead of 2026-W52
+        data["weeks"][key] = {"pasted": 9, "fixed": 0, "tiers": {}, "backends": {}}
     c.path.write_text(json.dumps(data), encoding="utf-8")
     c.observe(pasted())
     assert set(c.load()["weeks"]) == {"2026-W52"}
+
+
+def test_a_clock_set_back_a_few_days_keeps_the_real_current_week(tmp_path):
+    """The clock reads 2026-W51 but the file already has 2026-W52: one week ahead is kept."""
+    c = counter(tmp_path, day=date(2026, 12, 18))   # Friday, 2026-W51
+    data = fixcounts.empty()
+    data["weeks"]["2026-W52"] = {"pasted": 5, "fixed": 1, "tiers": {}, "backends": {}}
+    c.path.write_text(json.dumps(data), encoding="utf-8")
+    c.observe(pasted())
+    weeks = c.load()["weeks"]
+    assert set(weeks) == {"2026-W51", "2026-W52"}
+    assert weeks["2026-W52"]["pasted"] == 5
 
 
 def test_processes_writing_at_once_lose_no_counts(tmp_path):
@@ -535,9 +550,84 @@ def test_the_menu_still_opens_when_the_counts_cannot_be_read(tmp_path):
     assert "Quit Sayso" in titles and not any(t.startswith("Said again") for t in titles)
 
 
-def test_opening_the_menu_does_not_change_whether_the_counter_counts(tmp_path):
-    on = cfg_at(tmp_path)
-    counts = fixcounts.for_config(on)
-    assert counts.enabled is True
-    assert fixcounts.for_config(cfg_at(tmp_path, enabled=False)) is counts
-    assert counts.enabled is True   # set once, when the counter was made
+def test_history_on_then_off_writes_nothing_more(tmp_path):
+    counts = fixcounts.for_config(cfg_at(tmp_path))
+    counts.chain(None, enabled=True)(pasted())
+    counts.chain(None, enabled=False)(pasted())
+    assert counts.this_week()["pasted"] == 1
+
+
+def test_history_off_then_on_counts_again(tmp_path):
+    counts = fixcounts.for_config(cfg_at(tmp_path))
+    seen = []
+    counts.chain(seen.append, enabled=False)(pasted())
+    assert not counts.path.exists() and len(seen) == 1   # the record is still handed on
+    counts.chain(seen.append, enabled=True)(pasted())
+    assert counts.this_week()["pasted"] == 1 and len(seen) == 2
+
+
+def run_engine(cfg):
+    """One start of a real Engine whose session pastes one dictation."""
+    from test_app_engine import FakeSession
+
+    from sayso.app import engine as eng
+
+    def loop(chord, mode, session):
+        session.on_record(pasted())
+
+    engine = eng.Engine(AppState(), load_cfg=lambda: cfg,
+                        build_session=lambda c, on_record=None: FakeSession(c, on_record),
+                        run_hotkey_loop=loop, free_ram_gb=lambda: 8.0, run_async=run_now)
+    engine.start()
+
+
+def test_an_engine_restarted_with_history_off_stops_counting_and_on_again_resumes(tmp_path):
+    counts = fixcounts.for_config(cfg_at(tmp_path))
+    run_engine(cfg_at(tmp_path))
+    assert counts.this_week()["pasted"] == 1
+    run_engine(cfg_at(tmp_path, enabled=False))   # Try again after turning history off
+    assert counts.this_week()["pasted"] == 1
+    run_engine(cfg_at(tmp_path))
+    assert counts.this_week()["pasted"] == 2
+
+
+def test_opening_the_menu_does_not_change_whether_the_engine_counts(tmp_path):
+    controller(cfg_at(tmp_path, enabled=False)).menu()   # a menu read with history off
+    run_engine(cfg_at(tmp_path))
+    assert fixcounts.for_config(cfg_at(tmp_path)).this_week()["pasted"] == 1
+    controller(cfg_at(tmp_path)).menu()                  # and one with history on
+    run_engine(cfg_at(tmp_path, enabled=False))
+    assert fixcounts.for_config(cfg_at(tmp_path)).this_week()["pasted"] == 1
+
+
+def test_a_busy_reset_runs_off_the_main_thread_and_says_what_happened(tmp_path, monkeypatch):
+    import fcntl
+
+    from test_app_controller import FakeEngine, granted
+
+    cfg = cfg_at(tmp_path)
+    counts = fixcounts.for_config(cfg)
+    counts.observe(pasted())
+    monkeypatch.setattr(fixcounts, "RESET_LOCK_WAIT_S", 0.1)
+    queued = []
+    shell, state = FakeShell(), AppState()
+    c = ctl.AppController(shell, state=state, engine=FakeEngine(state), permissions=granted(),
+                          login=FakeLogin(), load_cfg=lambda: cfg, run_async=queued.append,
+                          guide_seen=lambda: True, mark_guide_seen=lambda: None,
+                          model_source=lambda c: FakeSource(present=True))
+    fd = os.open(tmp_path / "fix-counts.json.lock", os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX)   # another Sayso process is writing
+    try:
+        c.handle(mm.ACT_RESET_FIX_COUNTS)
+        assert len(queued) == 1 and counts.this_week()["pasted"] == 1   # handed to a worker
+        queued.pop()()
+    finally:
+        os.close(fd)
+    alerts = [e for e in shell.events if e[0] == "alert"]
+    assert alerts == [("alert", "Sayso", ctl.RESET_BUSY)]
+    assert counts.this_week()["pasted"] == 1   # nothing was zeroed
+    # with the lock free, the same click resets and says nothing
+    c.handle(mm.ACT_RESET_FIX_COUNTS)
+    queued.pop()()
+    assert counts.load() == fixcounts.empty()
+    assert [e for e in shell.events if e[0] == "alert"] == alerts

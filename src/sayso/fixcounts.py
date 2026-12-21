@@ -12,7 +12,8 @@ The file is `fix-counts.json` beside `history.jsonl`, mode 0600, written whole t
 file, an fsync and a rename, under an exclusive flock on `fix-counts.json.lock` so two Sayso
 processes never lose each other's counts. A file that cannot be read or does not look right is
 treated as empty and is replaced on the next write. Counting follows `history.enabled`: with
-history off nothing is written here either."""
+history off nothing is written here either. The code that writes counts decides that, each time
+it starts a session (`chain(..., enabled=)`); reading the counts never changes it."""
 from __future__ import annotations
 
 import contextlib
@@ -23,7 +24,7 @@ import re
 import tempfile
 import threading
 import time
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -250,10 +251,11 @@ class FixCounts:
 
     def _write(self, data: dict) -> None:
         weeks = data["weeks"]
-        current = self.current_week()
-        # A week later than this one can only come from a clock that was set ahead. It would
-        # sort last and never age out, so it is dropped here.
-        for key in [k for k in weeks if k > current]:
+        # A week more than one week ahead can only come from a clock that was set ahead. It would
+        # sort last and never age out, so it is dropped here. One week of slack, so a clock set
+        # back by a few days does not throw away the real current week.
+        latest = week_key(self._today() + timedelta(days=7))
+        for key in [k for k in weeks if k > latest]:
             del weeks[key]
         for old in sorted(weeks)[:-KEEP_WEEKS]:
             del weeks[old]
@@ -274,10 +276,13 @@ class FixCounts:
                 pass
             raise
 
-    def chain(self, on_record: Callable[[dict], None] | None) -> Callable[[dict], None]:
-        """An on_record that counts first, then hands the record on."""
+    def chain(self, on_record: Callable[[dict], None] | None,
+              enabled: bool = True) -> Callable[[dict], None]:
+        """An on_record that counts first (only when `enabled`, which callers take from
+        cfg.history.enabled for this session), then hands the record on."""
         def record(rec: dict) -> None:
-            self.observe(rec)
+            if enabled:
+                self.observe(rec)
             if on_record is not None:
                 on_record(rec)
         return record
@@ -289,13 +294,13 @@ _shared_lock = threading.Lock()
 
 def for_config(cfg: Config) -> FixCounts:
     """One counter per file in this process, so a reset from the menu also forgets the paste
-    the running session would otherwise count as fixed after it. `enabled` is set once, when the
-    counter is made; later callers (the menu, on every open) do not change it."""
+    the running session would otherwise count as fixed after it. Whether a session counts is
+    not decided here but by `chain(..., enabled=)`, so a menu open can never change it."""
     path = path_for(cfg)
     with _shared_lock:
         counts = _shared.get(path)
         if counts is None:
-            counts = _shared[path] = FixCounts(path, enabled=cfg.history.enabled)
+            counts = _shared[path] = FixCounts(path)
         return counts
 
 
@@ -312,7 +317,7 @@ def _rate(pair: dict[str, int]) -> str:
     return f"{pair['fixed']} of {pair['pasted']} ({100 * pair['fixed'] / pair['pasted']:.0f}%)"
 
 
-def report(counts: FixCounts) -> list[str]:
+def report(counts: FixCounts, enabled: bool = True) -> list[str]:
     """The lines `sayso stats` prints."""
     data = counts.load()
     key = counts.current_week()
@@ -324,7 +329,7 @@ def report(counts: FixCounts) -> list[str]:
         parts = [f"{label} {_rate(pair)}" for label, pair in sorted(week.get(group, {}).items())]
         if parts:
             lines.append(f"{title} this week: " + ", ".join(parts))
-    if not counts.enabled:
+    if not enabled:
         lines.append("counting is off because history.enabled is false")
     lines.append(f"file: {counts.path}")
     return lines
