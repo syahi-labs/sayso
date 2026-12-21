@@ -12,7 +12,7 @@ ALLOWED = {
     ROOT / "src" / "sayso" / "textnorm.py",
     ROOT / "tests" / "test_textnorm.py",
 }
-SCAN = ["src", "tests", "docs", "scripts", "packaging", "README.md", "CONTRIBUTING.md", "PRIVACY.md", "NOTICE",
+SCAN = ["src", "tests", "docs", "scripts", "packaging", "README.md", "AGENTS.md", "CONTRIBUTING.md", "PRIVACY.md", "NOTICE",
         "THIRD_PARTY_NOTICES.md", "pyproject.toml", ".github"]
 EM_DASH = chr(0x2014)
 SUFFIXES = {".py", ".md", ".toml", ".txt", ".yml", ".yaml", ".sh"}

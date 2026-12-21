@@ -214,8 +214,9 @@ Short version. The full text is in [PRIVACY.md](PRIVACY.md).
     HOME=$(mktemp -d) uv run pytest -q
     uv run python scripts/check_emdash.py
     uv run python scripts/check_private.py
+    uv run python scripts/check_private.py --log
 
-Always run the tests with `HOME` pointing at a temp folder, so they never touch your real settings or history. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Always run the tests with `HOME` pointing at a temp folder, so they never touch your real settings or history. See [CONTRIBUTING.md](CONTRIBUTING.md) for the rules, [AGENTS.md](AGENTS.md) for a short orientation, and [docs/maintainers.md](docs/maintainers.md) for merging and releases.
 
 ## Licence
 
