@@ -338,6 +338,7 @@ class AppKitShell:
         self._report: ReportWindow | None = None
         self._last_icon = None
         self._ticks = 0
+        self.bar = None   # the recording bar (bar.py), when its setting is not Off
 
     def bind(self, controller: AppController) -> None:
         self.controller = controller
@@ -363,10 +364,27 @@ class AppKitShell:
     def tick(self) -> None:
         self.controller.tick()
         self.update_icon()
+        self.sync_bar()
         self._ticks += 1
         if self._guide is not None and self._ticks % GUIDE_POLL_EVERY == 0 and self._guide.window.isVisible():
             self.controller.guide.refresh()
             self._guide.reload()
+
+    def sync_bar(self) -> None:
+        """Build, change or remove the recording bar to match the setting. Off means no bar at
+        all: no panel, no timer, no level meter on the microphone."""
+        cfg = self.controller.cfg.recording_bar
+        if cfg.show == "off":
+            if self.bar is not None:
+                self.bar.close()
+                self.bar = None
+            return
+        if self.bar is None:
+            from .bar import RecordingBar
+
+            self.bar = RecordingBar(self.controller)
+            self.bar.start()
+        self.bar.sync(cfg)
 
     # ---- Shell -------------------------------------------------------------------------------
 
@@ -440,6 +458,7 @@ def run_app() -> int:
     shell.install_status_item()
     controller.launch()
     shell.update_icon()
+    shell.sync_bar()
     # Added to the common modes, or the icon freezes while a menu is open.
     timer = NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(
         TICK_SECONDS, shell.delegate, "tick:", None, True)
@@ -500,8 +519,8 @@ def framework_problems() -> list[str]:
 
 
 def build_for_selftest() -> list[str]:
-    """Make the menu, the icons and both windows without showing any of them, and read the
-    permission statuses (which never prompt). Returns problems; empty means fine."""
+    """Make the menu, the icons, both windows and the recording bar without showing any of them,
+    and read the permission statuses (which never prompt). Returns problems; empty means fine."""
     from ..config import Config
     from .permissions import MacLoginItem, MacPermissions
 
@@ -527,6 +546,9 @@ def build_for_selftest() -> list[str]:
                 problems.append("the menu came out too short")
             GuideWindow(controller)
             ReportWindow(controller)
+            from .bar import build_for_selftest as build_bar
+
+            problems += build_bar(controller)
         except Exception as exc:  # noqa: BLE001 - the check must name the failure, not crash
             problems.append(f"{type(exc).__name__}: {exc}")
     return problems

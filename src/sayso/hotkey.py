@@ -779,6 +779,114 @@ class AutoBinding:
         self._closed.set()
         self._pending.set()  # wake the ticker so it can see that it is over
 
+    # ---- the recording bar: the same gestures, from a click ---------------------------------
+    #
+    # Called on the main thread by the bar. Each one only queues, like a key edge, so the click
+    # never waits for the microphone and the machine always knows what is recording.
+
+    def bar_start(self) -> None:
+        """A click on the resting bar: hands-free mode, exactly as a tap on the chord."""
+        from .activation import IDLE as GESTURE_IDLE
+
+        t = self._now_ms()
+
+        def job() -> None:
+            if getattr(self.session, "state", None) in (RECORDING, PROCESSING):
+                return  # the chord got there first, or a dictation is still being written
+            if self.machine.state != GESTURE_IDLE:
+                return
+            self._drive(self.machine.press, t)
+            self._drive(self.machine.release, t)  # inside the threshold: a tap, so LOCKED
+
+        self.dispatcher.submit(job)
+
+    def bar_finish(self) -> None:
+        """Done: stop now and transcribe, as the second tap of hands-free mode does."""
+        def job() -> None:
+            if getattr(self.session, "state", None) != RECORDING:
+                return
+            self.machine.reset()  # the click ended it; no gesture may go on believing otherwise
+            self._sync_ticker()
+            self.session.stop_recording(post_release_ms=0)
+
+        self.dispatcher.submit(job)
+
+    def bar_cancel(self) -> None:
+        """The bar's cancel button: the same path as Esc, counted now and acted on in order."""
+        self._cancels.request()
+        self.dispatcher.submit(self._cancel)
+
+    def bar_hands_free(self) -> bool:
+        """Whether the recording is in hands-free mode (a tap locked it). A plain read."""
+        from .activation import LOCKED
+
+        return self.machine.state == LOCKED
+
+
+class HotkeyRemote:
+    """What the recording bar may ask of the hotkey layer: start hands-free mode, finish, cancel,
+    and whether the recording is hands-free. `run_hotkey_loop` hangs one on the session as
+    `hotkey_remote` while the listener runs.
+
+    Every call goes through the dispatcher, like a key, so the main thread never waits for the
+    microphone. In mode auto the binding's own gesture machine takes the calls, so a click and a
+    tap on the chord can never disagree about what is recording. Modes toggle and hold have no
+    machine: a recording started from the bar is hands-free there too, and ends with Done, Esc
+    or the shortcut."""
+
+    def __init__(self, mode: str, session, dispatcher, binding: "AutoBinding | None" = None) -> None:
+        self.mode, self.session, self.dispatcher, self.binding = mode, session, dispatcher, binding
+        self._bar_started = False  # hold mode: this recording came from a click
+
+    def start_hands_free(self) -> None:
+        if self.binding is not None:
+            self.binding.bar_start()
+            return
+
+        def job() -> None:
+            if getattr(self.session, "state", None) in (RECORDING, PROCESSING):
+                return
+            self.session.start_recording()
+            self._bar_started = getattr(self.session, "state", None) == RECORDING
+
+        self.dispatcher.submit(job)
+
+    def finish(self) -> None:
+        if self.binding is not None:
+            self.binding.bar_finish()
+            return
+
+        def job() -> None:
+            self._bar_started = False
+            if getattr(self.session, "state", None) == RECORDING:
+                self.session.stop_recording()
+
+        self.dispatcher.submit(job)
+
+    def cancel(self) -> None:
+        if self.binding is not None:
+            self.binding.bar_cancel()
+            return
+        self._bar_started = False
+        self.dispatcher.cancel()
+
+    def hands_free(self) -> bool:
+        """Read on the main thread, often: plain attribute reads, no lock, no queue."""
+        recording = getattr(self.session, "state", None) == RECORDING
+        if not recording:
+            self._bar_started = False  # whatever ended it, the next recording starts fresh
+            return False
+        if self.binding is not None:
+            return self.binding.bar_hands_free()
+        return self.mode == "toggle" or self._bar_started
+
+
+def _publish_remote(session, remote: HotkeyRemote | None) -> None:
+    try:
+        session.hotkey_remote = remote
+    except Exception:  # noqa: BLE001 - a session that takes no attributes simply has no bar
+        pass
+
 
 def _timer(seconds: float, fn: Callable[[], None]) -> None:
     timer = threading.Timer(seconds, fn)
@@ -842,8 +950,11 @@ def run_hotkey_loop(chord: str, mode: str, session) -> None:
     try:
         listener = build_listener(chord, mode, dispatcher, session=session,
                                   cfg=getattr(session, "cfg", None))
+        _publish_remote(session, HotkeyRemote(mode, session, dispatcher,
+                                              getattr(listener, "auto_binding", None)))
         _listen(listener)
     finally:
+        _publish_remote(session, None)
         binding = getattr(listener, "auto_binding", None)
         if binding is not None:
             binding.close()

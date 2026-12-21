@@ -22,7 +22,9 @@ RETENTION_KEYS = ("recordings_days", "history_days")
 POSITIVE_INT_KEYS = (("refine", "num_ctx"),)
 # (section, key) -> the only values it accepts
 CHOICE_KEYS = {("refine", "fallback"): ("basic", "raw"),
-               ("stt", "whispercpp_model"): MODEL_NAMES}
+               ("stt", "whispercpp_model"): MODEL_NAMES,
+               ("recording_bar", "show"): ("always", "while_dictating", "off"),
+               ("recording_bar", "position"): ("bottom", "left", "right")}
 
 SEED_CONFIG = """# sayso starter config, privacy retention defaults.
 # 0 for either value below keeps everything forever.
@@ -287,6 +289,19 @@ class HistoryCfg:
 
 
 @dataclass(frozen=True)
+class RecordingBarCfg:
+    # The small dark bar at the bottom of the screen in the menu bar app. always: a resting bar
+    # that grows while you dictate; while_dictating: only while you dictate and just after;
+    # off: never (the app does no work for it at all). The menu writes this.
+    show: str = "always"
+    # Where it sits at the bottom of the screen the pointer is on: bottom (the centre), left or
+    # right. Dragging the bar writes this.
+    position: str = "bottom"
+    # Leave the bar out of screen sharing and screen recordings.
+    hide_from_screen_sharing: bool = False
+
+
+@dataclass(frozen=True)
 class SafetyCfg:
     # Refuse to start below this much available memory (psutil's `available`, which on macOS is
     # free plus inactive pages and leaves out what macOS can still free by compressing idle apps).
@@ -308,6 +323,7 @@ class Config:
     inject: InjectCfg = field(default_factory=InjectCfg)
     history: HistoryCfg = field(default_factory=HistoryCfg)
     safety: SafetyCfg = field(default_factory=SafetyCfg)
+    recording_bar: RecordingBarCfg = field(default_factory=RecordingBarCfg)
 
 
 def _type_name(ftype: Any) -> str:

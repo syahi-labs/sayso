@@ -12,7 +12,7 @@ from typing import Callable, Protocol
 
 from .. import config as config_module
 from ..config import Config
-from . import errors, menu_model as mm, report, settings
+from . import bar_model, errors, menu_model as mm, report, settings
 from .download import ModelDownload, source_for
 from .engine import Engine, prepare_config
 from .guide import Guide
@@ -298,6 +298,30 @@ class AppController:
         if set_enabled is not None:
             set_enabled(on)   # the running session follows at once; the next start reads cfg
 
+    # ---- the recording bar --------------------------------------------------------------------
+    #
+    # The controller only keeps the setting; the shell reads `self.cfg.recording_bar` on its tick
+    # and builds, changes or removes the bar to match.
+
+    def _set_bar_value(self, key: str, value: str) -> None:
+        settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "recording_bar", key, value)
+        # Not re-read from disk, for the same reason as a tier switch.
+        self.cfg = dataclasses.replace(self.cfg, recording_bar=dataclasses.replace(
+            self.cfg.recording_bar, **{key: value}))
+
+    def _choose_bar(self, show: str) -> None:
+        if show in bar_model.SHOW_CHOICES and show != self.cfg.recording_bar.show:
+            self._set_bar_value("show", show)
+
+    def set_bar_position(self, edge: str) -> None:
+        """The bar was dragged to an edge (main thread). Remembered in config.toml."""
+        if edge not in bar_model.EDGES or edge == self.cfg.recording_bar.position:
+            return
+        try:
+            self._set_bar_value("position", edge)
+        except OSError:
+            pass   # an unwritable settings folder: the bar still moves, for this run
+
     def handle(self, action: str) -> None:
         try:
             self._handle(action)
@@ -315,6 +339,8 @@ class AppController:
             self._paste_last()
         elif action == mm.ACT_SOUNDS:
             self._toggle_sounds()
+        elif action.startswith(mm.ACT_BAR):
+            self._choose_bar(action[len(mm.ACT_BAR):])
         elif action == mm.ACT_LOGIN:
             self._toggle_login()
         elif action == mm.ACT_CHECK_SETUP:
