@@ -53,15 +53,15 @@ Run all of these before you push. CI runs the same steps (see `.github/workflows
 - **No em dash** (U+2014) anywhere: code, comments, docs, commit messages, PR text. Use a comma, a colon or " - ".
 - **No trailer** and no "generated with" line in commits, PR descriptions or merge messages. No tool or assistant credit anywhere.
 - **No private data.** Never put a real dictation, a voice recording of a real person, a real person's or company's name, an address, an email, a key, an internal host name or a personal path in code, tests, docs, commit messages or GitHub text. Use made-up examples such as "Meera Iyer" or "Kavya Labs". Make test audio with the macOS `say` command.
-- **Do not start the app on a machine where nobody wants it listening.** `sayso run`, `sayso app` and opening `Sayso.app` open the microphone and install a global key listener. Headless checks are `sayso --help`, `sayso doctor` and `sayso selftest`, always with `HOME` in a temp folder.
+- **Do not start the app on a machine where nobody wants it listening.** `sayso run`, `sayso app` and opening `Sayso.app` open the microphone and install a global key listener. Headless checks are `sayso --help` and `sayso selftest`, always with `HOME` in a temp folder. `sayso doctor` is not one of them: it records 0.5 s from the microphone, which can raise the macOS microphone prompt, so run it only on a machine whose owner expects that.
 - **Never read or change the real `~/.config/sayso/` or `~/.local/share/sayso/`** of the machine you run on.
 - **Licences.** Every dependency and model must be open and free for commercial use. A new one is named in `THIRD_PARTY_NOTICES.md` (and its licence text added under `licenses/` if the package ships none) in the same PR.
 - **Heavy model work** (training, large benchmarks) does not belong on a laptop or in the test suite. Benchmarks that download models are manual workflows or `slow` tests.
-- **Do not merge your own PR**, and do not tag or publish a release. CONTRIBUTING.md says who does.
+- **Never merge from the context that wrote the PR.** The merge is done by a separate maintainer or a separate merging agent, never by the author's own working context. Do not tag or publish a release either. CONTRIBUTING.md says who does.
 
 ## How work flows
 
-1. Pick an [open issue](https://github.com/syahi-labs/sayso/issues), or open one first for anything larger than a small fix.
+1. Pick an [open issue](https://github.com/syahi-labs/sayso/issues), or open one first for anything larger than a small fix. During the beta, outside pull requests are closed: outside contributors open issues only, until CONTRIBUTING.md says pull requests are open.
 2. Branch from `main` as `<type>/<short-topic>`. If you are an agent working in a shared clone, use a git worktree under `.worktrees/`.
 3. Make the change with tests. Run the gates.
 4. Open a PR against `main`. Its title is the future commit subject, in the commit format.

@@ -119,3 +119,6 @@ def test_the_process_needs_no_particular_tool_or_assistant():
         text = read(name).lower()
         for needle in ("/pr-loop", "slash command", "subagent", "plugin"):
             assert needle not in text, (name, needle)
+        # Whole words, any case: "claude", and "skill" or "skills".
+        for word in (r"claude", r"skills?"):
+            assert not re.search(rf"\b{word}\b", text, re.IGNORECASE), (name, word)

@@ -12,9 +12,9 @@ How changes are merged, how a release is built, checked and published, and where
 
 The full steps are in [CONTRIBUTING.md, Merge mechanics](../CONTRIBUTING.md#merge-mechanics). The short version and the reasons:
 
-- **Squash, locally, as Syahi Labs.** GitHub's merge button and `gh pr merge` record the merger's personal GitHub identity in the public history. So every commit on `main` is authored and committed by `Syahi Labs <noreply@syahi.sh>`, set as the repo-local git identity. `scripts/check_private.py --log` fails CI on any other author or committer email, and it reads the whole history, so one slip blocks every later run until it is rewritten.
+- **Squash, locally, as Syahi Labs.** GitHub's merge button and `gh pr merge` record the merger's personal GitHub identity in the public history. So every commit on `main` is authored and committed by `Syahi Labs <noreply@syahi.sh>`, set as the repo-local git identity. `scripts/check_private.py --log` fails CI on any other author or committer email (it also allows `example.com` addresses and skips merge commits), and it reads the whole history, so one slip blocks every later run until it is rewritten.
 - **Only the reviewed commit.** Fetch `pull/<n>/head`, check its sha equals the sha both clean reviews name, squash it, and check that the squashed tree equals the PR's tree. A mismatch means a later push or a stale branch: stop.
-- **Close, do not merge, on GitHub.** After pushing `main`, close the PR with a comment `Merged as <sha>.` and delete the branch. The PR then shows as closed, not merged; the comment and the `(#<n>)` in the commit subject link the two.
+- **Close, do not merge, on GitHub.** After pushing `main`, close the PR with a comment `Merged as <sha>.` and delete the branch. The PR then shows as closed, not merged; the comment and the `(#<n>)` in the commit subject link the two. When CI could not run, the comment also says the merge was made on local gates.
 - **Gates on the squash.** Run the four local gates on the squashed commit before pushing, and watch the `tests` run on `main` afterwards.
 - **Stacked PRs.** Retarget a child PR to `main` before deleting its merged base branch, or GitHub closes the child.
 - **No personal text in GitHub.** The squash message, the close comment, review comments and the PR text are public. Keep them free of personal names, emails, internal host names and paths.
@@ -24,7 +24,7 @@ The full steps are in [CONTRIBUTING.md, Merge mechanics](../CONTRIBUTING.md#merg
 Two checks keep private details out of the public repository.
 
 1. **`scripts/check_private.py`** scans every tracked and untracked (not ignored) file for private-network host suffixes, private and carrier-grade NAT IP addresses, home-folder paths, email addresses other than the allowed ones, and API-key-like tokens. CI runs it on every PR. Add a documentation address to its allow lists only when it is clearly a placeholder.
-2. **`scripts/check_private.py --log`** checks the author and committer email of every commit reachable from `HEAD`. Only `noreply@syahi.sh` passes.
+2. **`scripts/check_private.py --log`** checks the author and committer email of every non-merge commit reachable from `HEAD`. It allows `noreply@syahi.sh` and any address at `example.com`, and skips merge commits.
 
 Neither check reads issue, PR or review text on GitHub, so keep that text to the same standard by hand.
 
@@ -33,7 +33,7 @@ Neither check reads issue, PR or review text on GitHub, so keep that text to the
 `stt.backend = "remote"` sends each dictation to a speech server instead of the local model. This is the contract the client in `src/sayso/stt/remote.py` speaks:
 
 - The address is `stt.remote_url`. It is empty by default; with no address the backend refuses to start. The repository names no server.
-- Each dictation is one HTTPS request: `POST {remote_url}/v1/audio/transcriptions`, multipart, with the WAV file and the fields `model` (default `syahi-hinglish`), `language`, `response_format=verbose_json`, `prompt` (built from the user's vocabulary), `mode` (the clean-up mode, per-app styles included) and `refine`. The answer is the finished text.
+- Each dictation is one HTTP(S) request: `POST {remote_url}/v1/audio/transcriptions`, multipart, with the WAV file and the fields `model` (default `syahi-hinglish`), `language`, `response_format=verbose_json`, `prompt` (built from the user's vocabulary), `mode` (the clean-up mode, per-app styles included) and `refine`. The answer is the finished text.
 - `GET {remote_url}/health` says whether the server is ready. `sayso doctor` uses it.
 - The error replies the client understands, and what it does with each, are documented in `remote.py`. Anything it does not understand falls back to the local model (`stt.remote_fallback`).
 - The Syahi API is one compatible server, invite-only. A PR that changes the request fields or the response handling changes this contract: say so in the PR description, and a maintainer merges it.
@@ -47,7 +47,7 @@ A release is two DMGs on a GitHub release page: `Sayso.dmg` (the app downloads i
 
 - `main` is green and every PR meant for the release is merged.
 - Open issues are triaged: each is fixed, or moved past the release on purpose.
-- The Smart clean-up model is on its host at the size and SHA256 pinned in `src/sayso/refine/smart_model.py`, and `smart_model.DOWNLOAD_ENABLED` is on. The tag build checks both and fails otherwise.
+- The Smart clean-up model is on its host at the size and SHA256 pinned in `src/sayso/refine/smart_model.py`, and `smart_model.DOWNLOAD_ENABLED` is on. The tag build checks that `DOWNLOAD_ENABLED` is on and that a HEAD request to the file answers 200 with a `Content-Length` equal to the pinned size. It does not check the SHA256: download the file and compare it with `shasum -a 256` before tagging.
 - The llama-cpp-python wheel check in [packaging/README.md](../packaging/README.md#the-llama-cpp-python-wheel-where-it-comes-from-and-what-to-check-at-a-release) is done.
 
 ### 2. Version bump
@@ -90,7 +90,7 @@ For a long clip (the network checks need a process that lives over a minute), jo
 | No connections in local mode | Run `Sayso once` on a long clip under `sandbox-exec -p '(version 1)(allow default)(allow network-outbound (with report))'`, then read the sandbox reports with `log show --last 10m --predicate 'sender == "Sandbox"'` | No outbound connection, and no `Library/Application Support/Microsoft` folder in the temp `HOME` |
 | First run connections | First run of `Sayso.app` in a fresh temp `HOME`, with reporting on as above | Only the speech model host (Hugging Face and the storage host it redirects to). The Smart model, when chosen, comes only from `models.syahi.sh`. Nothing else |
 | Files on disk | After a dictation in the temp `HOME` | `history.jsonl` is mode 0600 |
-| Private details | Both checks of the gate above, plus a scan of the whole git history for keys and tokens | 0 hits |
+| Private details | Both checks of the gate above. Then a scan of every past commit for keys and tokens: the repository has no tool for this yet (`check_private.py` reads only the working tree and commit emails, and CI runs nothing more), so it is a manual pre-release step with a secret scanner of the maintainer's choice | 0 hits |
 | Licence notices | Compare the runtime packages in `uv.lock` (with the `whispercpp` and `smart` extras) and the models with `THIRD_PARTY_NOTICES.md` | Every bundled package and model named, with its licence text in `licenses/` where it ships none |
 | Real Mac | The checklist at the end of [packaging/README.md](../packaging/README.md#release-checklist-real-mac), on the draft release's DMGs, not a local build | Every item done |
 | Fresh Mac | Someone who has not used Sayso installs it from the draft release by following docs/install.md alone | They dictate into two apps without help; anything they got stuck on is fixed or written into docs/install.md |
@@ -102,10 +102,12 @@ Write the results (pass or fail, with numbers) into the release PR or a release-
 With the founder's OK, on the merged version-bump commit:
 
 ```
-git checkout main && git pull --ff-only
-git tag -a v<version> -m "Sayso v<version>"
+git fetch origin
+git tag -a v<version> <version-bump commit sha> -m "Sayso v<version>"
 git push origin v<version>
 ```
+
+Naming the commit means no checkout is needed, so this also works in a worktree while `main` is checked out elsewhere (where `git checkout main` would fail). Check first that the sha is on `origin/main` (`git branch -r --contains <sha>`).
 
 The tag is annotated, so its tagger is the repo-local Syahi Labs identity. The push starts `build.yml`: it checks the Smart model, builds both DMGs fresh (no caches), runs the bundle check and the selftests, checks that the tag equals the `pyproject.toml` version, and creates a draft release with both DMGs.
 
