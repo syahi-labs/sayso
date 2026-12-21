@@ -4,7 +4,9 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import os
+import plistlib
 import shutil
+import struct
 import sys
 from pathlib import Path
 
@@ -80,10 +82,17 @@ def _add_notices(app: Path) -> None:
     shutil.copytree(ROOT / "licenses", resources / "licenses")
 
 
+def _add_icon(app: Path) -> None:
+    shutil.copyfile(PACKAGING / "Sayso.icns", app / "Contents" / "Resources" / "Sayso.icns")
+    (app / "Contents" / "Info.plist").write_bytes(
+        plistlib.dumps({"CFBundleIdentifier": "sh.syahi.sayso", "CFBundleIconFile": "Sayso.icns"}))
+
+
 def _make_app(tmp_path: Path, with_stub: bool = True) -> Path:
     app = tmp_path / "Sayso.app"
     (app / "Contents" / "Resources").mkdir(parents=True)
     _add_notices(app)
+    _add_icon(app)
     if with_stub:
         av = app / "Contents" / "Resources" / "av"
         av.mkdir()
@@ -608,6 +617,148 @@ def test_the_spec_ships_the_licence_texts_and_drops_direct_url():
         assert f'"{name}"' in spec
     assert '(str(ROOT / "licenses"), "licenses")' in spec
     assert '!= "direct_url.json"' in spec
+
+
+# ---- the app icon --------------------------------------------------------------------------------
+
+ICNS = PACKAGING / "Sayso.icns"
+README_PNG = ROOT / "docs" / "images" / "icon-1024.png"
+# What iconutil writes for each slot of a full iconset, and that slot's size in pixels. The 16
+# and 32 px slots are ARGB run-length data; every other slot is a PNG.
+ICNS_SLOTS = {"ic04": 16, "ic11": 32, "ic05": 32, "ic12": 64, "ic07": 128, "ic13": 256,
+              "ic08": 256, "ic14": 512, "ic09": 512, "ic10": 1024}
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+@pytest.fixture(scope="module")
+def icon():
+    return _load("sayso_make_icon", PACKAGING / "make_icon.py")
+
+
+def _icns_chunks(data: bytes) -> dict[str, bytes]:
+    assert data[:4] == b"icns" and struct.unpack(">I", data[4:8])[0] == len(data)
+    chunks, at = {}, 8
+    while at < len(data):
+        kind, size = struct.unpack(">4sI", data[at:at + 8])
+        chunks[kind.decode("ascii")] = data[at + 8:at + size]
+        at += size
+    return chunks
+
+
+def _png_size(data: bytes) -> tuple[int, int]:
+    assert data[:8] == PNG_MAGIC and data[12:16] == b"IHDR"
+    return struct.unpack(">II", data[16:24])
+
+
+def test_the_committed_icns_has_every_slot_at_its_size():
+    chunks = _icns_chunks(ICNS.read_bytes())
+    assert set(ICNS_SLOTS) <= set(chunks)
+    for kind, size in ICNS_SLOTS.items():
+        if chunks[kind][:4] == b"ARGB":
+            assert size <= 32, kind
+        else:
+            assert _png_size(chunks[kind]) == (size, size), kind
+
+
+def test_the_readme_png_is_the_1024_slot():
+    assert _png_size(README_PNG.read_bytes()) == (1024, 1024)
+    assert README_PNG.read_bytes() == _icns_chunks(ICNS.read_bytes())["ic10"]
+    assert "docs/images/icon-1024.png" in (ROOT / "README.md").read_text(encoding="utf-8")
+
+
+def test_the_spec_and_the_dmg_use_the_icon():
+    spec = (PACKAGING / "sayso.spec").read_text(encoding="utf-8")
+    assert 'icon=str(HERE / "Sayso.icns")' in spec and "icon=None" not in spec
+    build = (PACKAGING / "build_dmg.sh").read_text(encoding="utf-8")
+    assert 'ICON="$ROOT/packaging/Sayso.icns"' in build
+    assert '"$stage/.VolumeIcon.icns"' in build and "com.apple.FinderInfo" in build
+
+
+def test_a_bundle_without_the_icon_fails(check, tmp_path):
+    app = _make_app(tmp_path)
+    (app / "Contents" / "Resources" / "Sayso.icns").unlink()
+    assert check.problems(app) == ["app icon missing from the bundle: Contents/Resources/Sayso.icns"]
+
+
+def test_a_changed_icon_fails(check, tmp_path):
+    app = _make_app(tmp_path)
+    (app / "Contents" / "Resources" / "Sayso.icns").write_bytes(b"icns")
+    assert check.problems(app) == ["app icon differs from the repository: Contents/Resources/Sayso.icns"]
+
+
+@pytest.mark.parametrize("plist,message", [
+    ({"CFBundleIconFile": "icon-windowed.icns"}, "CFBundleIconFile is 'icon-windowed.icns'"),
+    ({}, "CFBundleIconFile is None"),
+    (None, "cannot read Contents/Info.plist"),
+])
+def test_an_info_plist_that_does_not_name_the_icon_fails(check, tmp_path, plist, message):
+    app = _make_app(tmp_path)
+    info = app / "Contents" / "Info.plist"
+    if plist is None:
+        info.unlink()
+    else:
+        info.write_bytes(plistlib.dumps(plist))
+    found = check.problems(app)
+    assert len(found) == 1 and message in found[0]
+
+
+def test_the_bubble_path_parses_to_the_drawn_outline(icon):
+    segments = icon.parse_path(icon.BUBBLE)
+    assert segments[0] == ("M", (29.0, 25.0)) and segments[-1] == ("Z",)
+    left, top, right, bottom = icon.path_bounds(segments)
+    assert (round(left, 3), round(top, 3), round(right, 3)) == (16.0, 25.0, 84.0)
+    assert 81 < bottom < 82  # the tip of the tail
+    # every arc ends where the path says it does
+    ends = [seg[-1] for seg in segments if seg[0] == "C"]
+    for point in [(84.0, 38.0), (71.0, 69.0), (16.0, 56.0), (29.0, 25.0)]:
+        assert any(abs(x - point[0]) < 1e-9 and abs(y - point[1]) < 1e-9 for x, y in ends), point
+
+
+def test_an_arc_is_a_quarter_circle_of_curves(icon):
+    (c1, c2, end), = icon._arc_to_cubics(0, 0, 10, 10, 0, 0, 1, 10, 10)
+    assert end == pytest.approx((10, 10))
+    k = 4 / 3 * (2 ** 0.5 - 1) * 10  # the standard control distance for a quarter circle
+    assert c1 == pytest.approx((k, 0)) and c2 == pytest.approx((10, 10 - k))
+
+
+@pytest.mark.parametrize("size", [16, 32])
+def test_the_small_sizes_stay_inside_the_bubble(icon, size):
+    left, top, right, _ = icon.path_bounds(icon.parse_path(icon.BUBBLE))
+
+    def to_px(u):
+        return (icon.BODY_ORIGIN + (u - 6) * icon.ART_SCALE) * size / icon.CANVAS
+
+    for colour, (x, y, w, h) in icon.SMALL[size]:
+        assert colour in (icon.INK, icon.SAFFRON)
+        assert to_px(left) < x and x + w < to_px(right)
+        assert to_px(top) < y and y + h < to_px(69)  # 69: the bottom of the bubble's body
+
+
+def _differences(a: bytes, b: bytes) -> tuple[float, int]:
+    """(mean difference per channel, number of pixels with any channel off by more than 24)."""
+    import numpy as np
+    assert len(a) == len(b)
+    diff = np.abs(np.frombuffer(a, np.uint8).astype(int) - np.frombuffer(b, np.uint8).astype(int))
+    return float(diff.mean()), int((diff.reshape(-1, 4).max(axis=1) > 24).sum())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="drawing needs CoreGraphics")
+def test_the_committed_icon_is_what_the_script_draws(icon):
+    """A change to make_icon.py must come with a regenerated Sayso.icns (and README PNG). Every
+    image in the icns, read the way macOS reads it, is compared with a fresh drawing. A few
+    levels of difference on edges are allowed, as anti-aliasing may differ a little between
+    macOS versions; a moved or resized shape is not (at 1024 px, one art unit is 9 px)."""
+    quartz = pytest.importorskip("Quartz")
+    source = quartz.CGImageSourceCreateWithData(ICNS.read_bytes(), None)
+    images = [quartz.CGImageSourceCreateImageAtIndex(source, i, None)
+              for i in range(quartz.CGImageSourceGetCount(source))]
+    sizes = sorted(quartz.CGImageGetWidth(image) for image in images)
+    assert sizes == sorted(size for _, size in icon.ICONSET)
+    for image in images:
+        size = quartz.CGImageGetWidth(image)
+        assert quartz.CGImageGetHeight(image) == size
+        mean, changed = _differences(icon.pixels(image), icon.pixels(icon.render(size)))
+        assert mean < 0.5 and changed <= max(1, size * size // 20000), (size, mean, changed)
 
 
 # ---- onnxruntime telemetry ------------------------------------------------------------------------

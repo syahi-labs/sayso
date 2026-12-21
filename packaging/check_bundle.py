@@ -17,6 +17,8 @@ It is an allowlist, not a blocklist, so a renamed library cannot slip through:
     libllama and its own ggml CPU, base and Metal libraries inside a `llama_cpp` folder;
   - no real PyAV files (av.libs, av-*.dist-info, compiled av modules, an `av` folder that is
     not our stub), and exactly one stub `av` package;
+  - the app icon is Contents/Resources/Sayso.icns, byte for byte the repository's
+    packaging/Sayso.icns, and Info.plist names it as CFBundleIconFile;
   - the licence texts are in Contents/Resources: LICENSE, NOTICE, THIRD_PARTY_NOTICES.md and
     every file of the repository's licenses/ folder, byte for byte;
   - no direct_url.json (it holds the folder a package was installed from), and no file holds a
@@ -35,6 +37,7 @@ from __future__ import annotations
 import io
 import mmap
 import os
+import plistlib
 import pwd
 import re
 import subprocess
@@ -71,6 +74,9 @@ STUB_MARKER = "audio file decoding is not available in the Sayso app"
 # The licence texts the app must carry, relative to Contents/Resources (see sayso.spec).
 REPO = Path(__file__).resolve().parent.parent
 NOTICE_FILES = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md")
+# The app icon (made by make_icon.py), relative to the repository and to Contents/Resources.
+ICON_SOURCE = "packaging/Sayso.icns"
+ICON_NAME = "Sayso.icns"
 
 
 def is_macho(path: Path) -> bool:
@@ -172,6 +178,28 @@ def notice_problems(app: Path, repo: Path = REPO) -> list[str]:
             found.append(f"licence text missing from the bundle: Contents/Resources/{rel}")
         elif shipped.read_bytes() != source.read_bytes():
             found.append(f"licence text differs from the repository: Contents/Resources/{rel}")
+    return found
+
+
+def icon_problems(app: Path, repo: Path = REPO) -> list[str]:
+    """The app icon is missing, differs from the repository's, or is not the one Info.plist names."""
+    found: list[str] = []
+    source = repo / ICON_SOURCE
+    shipped = app / "Contents" / "Resources" / ICON_NAME
+    if not source.is_file():
+        found.append(f"app icon missing from the repository: {ICON_SOURCE}")
+    if not shipped.is_file():
+        found.append(f"app icon missing from the bundle: Contents/Resources/{ICON_NAME}")
+    elif source.is_file() and shipped.read_bytes() != source.read_bytes():
+        found.append(f"app icon differs from the repository: Contents/Resources/{ICON_NAME}")
+    plist = app / "Contents" / "Info.plist"
+    try:
+        icon_file = plistlib.loads(plist.read_bytes()).get("CFBundleIconFile")
+    except (OSError, plistlib.InvalidFileException, ValueError) as exc:
+        found.append(f"cannot read Contents/Info.plist: {exc}")
+    else:
+        if icon_file not in (ICON_NAME, ICON_NAME.removesuffix(".icns")):
+            found.append(f"Info.plist CFBundleIconFile is {icon_file!r}, not {ICON_NAME!r}")
     return found
 
 
@@ -307,6 +335,7 @@ def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
         return [f"{app} is not a directory"]
     needles = build_paths(repo) if needles is None else needles
     found += notice_problems(app, repo)
+    found += icon_problems(app, repo)
     stubs = 0
     exe_rpaths: list[str] = []
     for exe in sorted((app / "Contents" / "MacOS").glob("*")):
@@ -400,7 +429,7 @@ def main(argv: list[str]) -> int:
             print(f"  {line}")
         return 1
     print("bundle check ok: no PyAV, no unexpected dylib, no codec links or strings, stub av present, "
-          "licence texts present, no build path")
+          "app icon and licence texts present, no build path")
     return 0
 
 
