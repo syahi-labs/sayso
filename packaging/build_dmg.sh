@@ -14,15 +14,8 @@ APP="$DIST/Sayso.app"
 DMG="$DIST/Sayso.dmg"
 OFFLINE_APP="$DIST/offline/Sayso.app"
 OFFLINE_DMG="$DIST/Sayso-offline.dmg"
-
-make_dmg() {  # make_dmg <app> <dmg>
-  local stage
-  stage="$(mktemp -d)"
-  cp -R "$1" "$stage/Sayso.app"
-  ln -s /Applications "$stage/Applications"
-  hdiutil create -volname "Sayso" -srcfolder "$stage" -ov -format UDZO "$2"
-  rm -rf "$stage"
-}
+# make_dmg <app> <dmg>: the disk image, with Sayso's icon as its volume icon.
+source "$ROOT/packaging/dmg.sh"
 
 sign() {  # sign <app>
   # --deep is deprecated by Apple for signing but is the simplest way to sign every nested

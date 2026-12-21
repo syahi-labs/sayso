@@ -8,7 +8,7 @@ Sayso ships as a one-folder PyInstaller app, `Sayso.app`, inside `Sayso.dmg` (mo
 ./packaging/build_dmg.sh
 ```
 
-It needs `uv` and the Xcode command line tools. It builds with PyInstaller (the `build` dependency group plus the `whispercpp` extra), runs the bundle check, signs ad hoc, makes `dist/Sayso.dmg` with an Applications shortcut, and prints the sizes. Build outputs go to `dist/` and `build/`, both gitignored.
+It needs `uv` and the Xcode command line tools. It builds with PyInstaller (the `build` dependency group plus the `whispercpp` extra), runs the bundle check, signs ad hoc, makes `dist/Sayso.dmg` with an Applications shortcut and the app icon as its volume icon, and prints the sizes. Build outputs go to `dist/` and `build/`, both gitignored.
 
 Smoke test the result without touching your real config:
 
@@ -29,7 +29,31 @@ It builds the menu, the four icons, the setup guide window and the Check setup w
 
 ## The menu bar app in the bundle
 
-The icons are drawn in code (`src/sayso/app/icons.py`), so there are no image assets to bundle. The Info.plist has `NSMicrophoneUsageDescription` (the only usage string macOS reads for what Sayso does: Accessibility and Input Monitoring have none), `LSUIElement`, and `NSSupportsAutomaticTermination` and `NSSupportsSuddenTermination` set to false so macOS does not quit an idle menu bar app. Start at login uses `SMAppService.mainAppService`, which an ad-hoc signed build may be refused; the app says so and points to System Settings > General > Login Items. An offline build that ships its speech model puts it in a `models` folder inside the bundle (`faster-whisper-<size>/model.bin` or the `ggml-*.bin` file) and the guide then skips the download step.
+The menu bar icons are drawn in code at run time (`src/sayso/app/icons.py`). The Info.plist has `NSMicrophoneUsageDescription` (the only usage string macOS reads for what Sayso does: Accessibility and Input Monitoring have none), `LSUIElement`, and `NSSupportsAutomaticTermination` and `NSSupportsSuddenTermination` set to false so macOS does not quit an idle menu bar app. Start at login uses `SMAppService.mainAppService`, which an ad-hoc signed build may be refused; the app says so and points to System Settings > General > Login Items. An offline build that ships its speech model puts it in a `models` folder inside the bundle (`faster-whisper-<size>/model.bin` or the `ggml-*.bin` file) and the guide then skips the download step.
+
+## The app icon
+
+`packaging/Sayso.icns` is the icon Finder, the DMG window and volume, the first-launch "cannot be verified" dialog, the Privacy & Security lists and the About box show. It is our own art, under the same Apache-2.0 licence as the code: a speech bubble whose voice wave hangs from a Devanagari-style header line (the shirorekha) and ends in a saffron text cursor, on an ink-blue tile. The bars are flat on top, where they join the line, and round only at the bottom, so they read as letters hanging from a shirorekha and nothing pokes above it. No third-party artwork or Apple symbol is used.
+
+It is drawn in code by `packaging/make_icon.py` with CoreGraphics (PyObjC's Quartz, already a dependency of the menu bar app), at every size of a macOS iconset (16, 32, 64, 128, 256, 512 and 1024 px, as the ten `icon_<n>x<n>[@2x].png` slots), and packed with `iconutil`. The tile follows Apple's macOS icon grid: on the 1024 px canvas it is the 824 px rounded square at a 100 px margin, corner radius 185.4 px, with a soft drop shadow (black at 30%, 10 px down, 20 px blur). At 32 px and below the drop shadow and the bubble's shadow copy are left out and the header line, bars and cursor are whole-pixel rectangles laid out by hand (four bars at 32 px, three at 16 px), so they stay sharp. The 1024 px image is also `docs/images/icon-1024.png`, shown at the top of the README.
+
+Both files are committed, so a build needs no drawing step. After changing the art, regenerate them and commit the result:
+
+```
+uv run python packaging/make_icon.py                       # writes Sayso.icns and docs/images/icon-1024.png
+uv run python packaging/make_icon.py --iconset /tmp/icons  # also keeps every size as a PNG to look at
+```
+
+`tests/test_packaging.py` checks that the icns has all ten slots at the right sizes, and on a Mac that every slot matches what the script draws now:
+
+- The images are compared as averages over 8 x 8 pixel blocks, and no block may differ by 16 levels (of 255) or more. Single pixels are not compared, because anti-aliasing may differ between macOS versions. As a stand-in for another version, the tests draw each slot 4x finer and shrink it back; its worst block is 9 levels (at 128 px). A shape changed by one art unit is far over the limit at 1024 px: 243 for the cursor moved, 179 for a bar lengthened, 54 for the header line widened from 3.2 to 3.6 units. Every shape is drawn by the same code at every size, so a moved, resized or reshaped part fails at 1024 even where a smaller slot is too coarse to show it.
+- At 16 and 32 px the hand-laid line, bars and cursor have no anti-aliasing, so they are checked pixel for pixel against the `SMALL` table in the script: one pixel added to a bar or the cursor fails. They are left out of the block comparison, which then covers only the tile and the bubble.
+- All ten slots are compared one by one, including the two slots that share a size (16@2x and 32, 128@2x and 256, 256@2x and 512), and a wrong image in any one slot fails.
+- Not caught: a colour change of under about 16 levels (for example a lighter bubble shadow or a slightly different gradient stop), and leaving out or putting back the two shadows at 16 and 32 px, which is too faint for the block comparison. So regenerate the icon after any edit to `make_icon.py`, whatever the test says.
+
+When the check fails, the message says to run `make_icon.py` and commit both files.
+
+`sayso.spec` passes the icon to PyInstaller, which copies it to `Contents/Resources/Sayso.icns` and names it in `CFBundleIconFile`; `check_bundle.py` fails if the built app does not carry that exact file, or if `Info.plist` is missing, unreadable or does not name it. `build_dmg.sh` also makes it the DMG's volume icon, with `make_dmg` from `packaging/dmg.sh`: `.VolumeIcon.icns` plus the volume's custom-icon flag, set on a briefly mounted writable copy of the image before it is compressed. Whatever fails, `make_dmg` detaches that copy (retrying, then forcing it) and removes its temp folders and any half-written DMG. Three slow, Mac-only tests run it on a stand-in folder: one checks the icon and flag on the result, and two check that a failed step (the flag, or the second temp folder) leaves nothing behind: `HOME=$(mktemp -d) uv run pytest -q -m slow -k dmg tests/test_packaging.py`.
 
 ## Why there is an `av` stand-in
 

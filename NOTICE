@@ -4,4 +4,8 @@ Copyright 2026 Syahi Technologies LLP
 This product includes software developed by Syahi Technologies LLP.
 It is licensed under the Apache License, Version 2.0 (see LICENSE).
 
+The Sayso app icon (packaging/Sayso.icns, docs/images/icon-1024.png) is original artwork
+by Syahi Technologies LLP, drawn in code by packaging/make_icon.py, under the same licence.
+It contains no third-party artwork.
+
 Third-party components keep their own licences. See THIRD_PARTY_NOTICES.md.

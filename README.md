@@ -1,5 +1,7 @@
 # Syahi Sayso
 
+<img src="docs/images/icon-1024.png" alt="The Sayso app icon: a white speech bubble on an ink-blue tile, with a voice wave hanging from a Devanagari-style header line and a saffron text cursor" width="128">
+
 Hold a key, speak in English, Hindi or a mix of both, and your words appear at the cursor in any Mac app.
 
 Hindi comes out in Devanagari. English stays in Latin letters. By default your voice never leaves your Mac.
