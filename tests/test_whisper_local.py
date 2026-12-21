@@ -1168,14 +1168,19 @@ def test_the_5_percent_boundary_on_a_5_s_clip():
 
 @pytest.mark.parametrize("seconds, frames", [(3.5, 10), (4.0, 12), (6.5, 20)])
 def test_a_confident_thank_you_alone_in_a_hold_over_3_s_is_blanked(seconds, frames):
-    """ACCEPTED LIMIT (guards.py, RESCUE_MAX_S comment): a clearly spoken, confident "Thank you."
-    alone in a key hold longer than 3 s, the rest silent (8.6% to 9.2% voiced), is blanked. It
-    pasted before the 3 s cap; blanking is the safe side. Over 10% voiced it is not mostly silent,
-    so it pastes whatever the length."""
+    """ACCEPTED LIMIT (guards.py, RESCUE_MAX_S comment): a short, confident "Thank you." alone
+    in a key hold longer than 3 s, under 10% of it voiced (8.6% to 9.2% here), is blanked. It
+    pasted before the 3 s cap; blanking is the safe side."""
     t, tr = _run([_stock(" Thank you.", -0.3, 1e-9, seconds)], _quiet_voiced(seconds, frames))
     assert t.text == "" and tr.last_reason == "silence_phrase"
-    loud = _quiet_voiced(3.5, 12)                       # 10.3% voiced
-    assert _run([_stock(" Thank you.", -0.3, 1e-9, 3.5)], loud)[0].text == "Thank you."
+
+
+@pytest.mark.parametrize("seconds, frames", [(3.5, 12), (6.5, 22)])
+def test_a_thank_you_over_10_percent_voiced_pastes_whatever_the_hold_length(seconds, frames):
+    """Just over 10% voiced (10.3% and 10.2%) the clip is not mostly silent, so the silence rule
+    never applies and the rescue is not needed: "Thank you." pastes, even past the 3 s cap."""
+    t, tr = _run([_stock(" Thank you.", -0.3, 1e-9, seconds)], _quiet_voiced(seconds, frames))
+    assert t.text == "Thank you." and tr.last_reason == ""
 
 
 def test_an_edge_outro_that_starts_inside_the_last_word_is_dropped():

@@ -458,8 +458,8 @@ def test_three_copies_collapse_to_one():
 
 
 def test_the_second_copy_may_differ_in_case_punctuation_and_whitespace():
-    out, _ = trim_fast("Send the file to Rahul today!  send the FILE to rahul, today")
-    assert out == "Send the file to Rahul today!"
+    out, _ = trim_fast("Send the file to Meera today!  send the FILE to meera, today")
+    assert out == "Send the file to Meera today!"
 
 
 def test_a_joining_comma_is_replaced_by_the_texts_own_closing_punctuation():
@@ -540,7 +540,7 @@ def test_a_loop_inside_each_copy_and_the_duplicate_both_collapse():
 
 
 def test_an_ordinary_sentence_with_no_repetition_is_byte_identical():
-    text = "  Please send the quarterly report to Rahul by Friday evening.\n"
+    text = "  Please send the quarterly report to Meera by Friday evening.\n"
     assert trim_fast(text) == (text, [])
 
 

@@ -132,10 +132,13 @@ DICTATED_PHRASES = frozenset(unicodedata.normalize("NFC", p) for p in (
 # - a real closing "Thank you." whose segment the model stretches over a pause, so that the
 #   segment is longer than 3 s, is dropped from the end of the dictation
 #   (`test_a_closing_thank_you_stretched_over_a_long_pause_is_dropped`);
-# - a clearly spoken, confident "Thank you." alone in a key hold longer than 3 s is blanked when
-#   the clip is mostly silent (measured: 3.5 s at 8.6% voiced, 4.0 s at 9.0%, 6.5 s at 9.2% all
-#   blank; before this rule they pasted). Pinned by
-#   `test_a_confident_thank_you_alone_in_a_hold_over_3_s_is_blanked`.
+# - a short, confident "Thank you." alone in a key hold longer than 3 s is blanked when under
+#   10% of the hold is voiced, so the clip is mostly silent (for example 0.3 s of voice in a
+#   3.5 s hold, or 0.6 s in a 6.5 s hold; before this rule they pasted). Pinned at 3.5 s, 4.0 s
+#   and 6.5 s (8.6% to 9.2% voiced) by
+#   `test_a_confident_thank_you_alone_in_a_hold_over_3_s_is_blanked`. A normal "Thank you."
+#   (about 0.5 to 0.6 s voiced, 14 to 17% of a 3.5 s hold) is not mostly silent and pastes
+#   (`test_a_thank_you_over_10_percent_voiced_pastes_whatever_the_hold_length`).
 RESCUE_MAX_S = 3.0
 RESCUE_MIN_VOICED_FRACTION = 0.05
 # Slack for the voiced-share compare: 0.15 / 3.0 lands just under 0.05 in floating point, and
