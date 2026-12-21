@@ -37,7 +37,8 @@ def test_two_toggles_run_the_pipeline_and_paste_normalised_text():
     assert rec["raw"] == "um hello there" and rec["refined"] == "Hello there."
     assert rec["stt_backend"] == "fake-stt" and rec["refine_backend"] == "fake-ref"
     assert rec["status"] == "ok" and rec["audio_s"] == 2.0
-    assert set(rec["latency_ms"]) == {"stt", "refine", "inject", "total"}
+    assert set(rec["latency_ms"]) == {"stt", "refine", "inject", "total", "keyup_to_paste"}
+    assert "live" not in rec   # transcribe while talking is off by default
     assert "avg_logprob" not in rec and "no_speech_prob" not in rec
     assert rec["injected"] is True
 

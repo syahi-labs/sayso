@@ -578,6 +578,17 @@ class Recorder:
             return np.zeros((0,), dtype=np.float32)
         return np.concatenate(chunks).astype(np.float32, copy=False)
 
+    def blocks_since(self, index: int) -> tuple[int, list[np.ndarray]]:
+        """`(take, blocks)`: this dictation's blocks from number `index` on, for a reader on
+        another thread (transcribe-while-talking, `sayso.live`). `take` names the dictation, so a
+        reader can tell when a new one has started.
+
+        The lock is held only to copy a list of references: the callback appends a fresh array
+        per block and never changes one after, so the reader joins them outside the lock and the
+        audio thread never waits on it for longer than that copy."""
+        with self._lock:
+            return self._take, self._chunks[max(0, index):]
+
     def close(self) -> None:
         """Give the device back now. Best effort, and safe to call twice or on a never-opened one.
 

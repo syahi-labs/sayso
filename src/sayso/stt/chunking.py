@@ -135,12 +135,78 @@ def get_chunks(audio16: np.ndarray, sample_rate: int = 16000) -> list[Chunk]:
     the VAD from reporting anything shorter than `MIN_SPEECH_MS` in the first place, and merging
     only ever grows a span, so a leftover filter at this end of the pipeline could never fire.
     """
+    return _merge_spans(speech_spans(audio16, sample_rate), sample_rate)
+
+
+def speech_spans(audio16: np.ndarray, sample_rate: int = 16000) -> list[dict]:
+    """The VAD spans `get_chunks` merges: `{"start", "end"}` sample indices, time-ordered, found
+    with the tuned options above. `settled_chunks` reads the same spans on a growing recording."""
     from faster_whisper.vad import VadOptions, get_speech_timestamps
 
     opts = VadOptions(max_speech_duration_s=MAX_CHUNK_S, min_silence_duration_ms=MIN_SILENCE_MS,
                       min_speech_duration_ms=MIN_SPEECH_MS, speech_pad_ms=SPEECH_PAD_MS)
-    timestamps = get_speech_timestamps(audio16, opts, sampling_rate=sample_rate)
-    return _merge_spans(timestamps, sample_rate)
+    return get_speech_timestamps(audio16, opts, sampling_rate=sample_rate)
+
+
+# The silero VAD judges 512-sample windows, and pads the last, partial one with zeros, so the
+# newest window of a recording that is still growing can read differently once more audio
+# arrives. A decision counts as made only when it was made this many samples before the end.
+VAD_WINDOW = 512
+SETTLE_GUARD = 2 * VAD_WINDOW
+
+
+def settled_chunks(audio16: np.ndarray, sample_rate: int = 16000) -> list[Chunk]:
+    """The chunks of a recording that is still growing whose boundaries more audio cannot move.
+
+    For transcribe-while-talking (`sayso.live`): a chunk listed here may be decoded before the
+    key comes up. This is a prediction only. At key-up `get_chunks` runs on the whole clip and
+    a piece decoded early is used only where its boundaries, and its audio, match exactly; a
+    wrong prediction costs background work, never text.
+
+    The VAD's speech probability for a window depends only on the audio up to it, and the merge
+    in `_merge_spans` is greedy and in time order, so a chunk is fixed once the span after it is
+    fixed, or once no later span can ever merge into it. Two cases count:
+
+    - Another span follows the chunk and was decided well before the end: either it is closed
+      (its end, and so the merge decision, cannot change), or it started more than
+      `MAX_MERGE_GAP_S` after the chunk (no merge whatever its end).
+    - The chunk is the last one, its last span is closed, and the recording has run on for more
+      than `MAX_MERGE_GAP_S` since, plus the padding, plus `MIN_SPEECH_MS` (speech that has only
+      just begun is not reported as a span yet), plus the guard: any later speech starts too far
+      away to merge.
+    """
+    return _settled(speech_spans(audio16, sample_rate), len(audio16), sample_rate)
+
+
+def _settled(timestamps: list[dict], length: int, sample_rate: int) -> list[Chunk]:
+    chunks = _merge_spans(timestamps, sample_rate)
+    if not chunks:
+        return []
+    pad = int(SPEECH_PAD_MS * sample_rate / 1000)
+    unreported = int(MIN_SPEECH_MS * sample_rate / 1000)
+    # A span is closed by MIN_SILENCE_MS of quiet after its speech ends, and its end is that
+    # point plus the padding, so the closing decision was taken this long after its end.
+    closed_after = int((MIN_SILENCE_MS - SPEECH_PAD_MS) * sample_rate / 1000)
+    max_gap = int(MAX_MERGE_GAP_S * sample_rate)
+    starts = {int(ts["start"]): ts for ts in timestamps}
+    settled: list[Chunk] = []
+    for i, chunk in enumerate(chunks):
+        if i + 1 < len(chunks):
+            nxt = starts.get(chunks[i + 1].start)
+            if nxt is None:
+                break
+            n_start, n_end = int(nxt["start"]), int(nxt["end"])
+            closed = n_end < length and n_end + closed_after + SETTLE_GUARD <= length
+            far = (n_start - chunk.end > max_gap
+                   and n_start + pad + SETTLE_GUARD <= length)
+            if not (closed or far):
+                break
+        else:
+            quiet = length - chunk.end
+            if chunk.end >= length or quiet <= max_gap + pad + unreported + SETTLE_GUARD:
+                break
+        settled.append(chunk)
+    return settled
 
 
 def majority_language(weighted: Sequence[tuple[str | None, float]]) -> str | None:

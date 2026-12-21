@@ -141,6 +141,12 @@ class SttCfg:
     chunk_language: str = "auto"  # auto | configured
     initial_prompt: str = HINGLISH_PROMPT
     beam_size: int = 5
+    # Decode the finished pieces of a long dictation (20 s or more, Hindi or auto, on the Mac GPU)
+    # while the key is still held, so the wait after key-up is mostly the last piece. A piece is
+    # used at key-up only where it matches the final split exactly, so the text is the same as
+    # with this off. Off until `scripts/live_parity.py` passes on a real model: see
+    # docs/maintainers.md. Local backends only; the remote backend ignores it.
+    transcribe_while_talking: bool = False
     # backend = "whispercpp" only. Which ggml model: large-v3-turbo-q5_0 (the default, 574 MB),
     # large-v3-turbo (16-bit, 1.6 GB) or medium-q5_0 (539 MB). Downloaded from the official
     # whisper.cpp repository on first use and checked against a pinned SHA256.

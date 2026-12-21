@@ -121,6 +121,22 @@ The tag is annotated, so its tagger is the repo-local Syahi Labs identity. The p
 
 If a published release turns out broken, do not delete it silently. Mark it in its notes, fix forward with a new patch version, and say what happened in the new notes.
 
+## Transcribe while talking: the check before it goes on
+
+`stt.transcribe_while_talking` (src/sayso/live.py) is off by default. The suite proves, with a fake model, that a piece decoded early is used only where it matches the final split and that the text then equals the full decode, and that the audio and key threads do not wait on the background thread. Two things only a real model can show: that whisper.cpp gives a piece the same text whenever it is decoded, and that a background decode does not hold Python's GIL long enough to stall the audio callback. Before a PR turns the default on, run on an Apple Silicon Mac that is otherwise quiet:
+
+```
+uv sync --extra whispercpp
+uv run python scripts/live_parity.py --make-clips /tmp/live-clips
+uv run python scripts/live_parity.py /tmp/live-clips --repeats 2 --out live-parity.json
+```
+
+`--make-clips` writes made-up long dictations with `say` (install a Hindi voice first under System Settings > Accessibility > Spoken Content > System Voice, for example Lekha; without one only an English clip is written). A public set works too: put 16-bit WAV clips of 30 to 60 s in one folder. Each clip is played into the background decoder in real time, so a run takes about three times the clips' total length. `--set KEY=VALUE` changes a speech setting; the real config and vocabulary are not read.
+
+Pass, all of: `identical` on every clip and repeat, no errors, and a worst stall at or under `--max-stall-ms` (50 by default). The script prints a table and exits 0 on a pass. Paste the table and the JSON summary into the PR that changes the default, with the median key-up times of both paths. A clip whose `baseline_stable` is false means the model itself gave two texts for the same audio; look at that before anything else.
+
+Known going in: pywhispercpp 1.5.1 releases the GIL around the decode (`whisper_full`) but, read from the compiled module, not around `whisper_pcm_to_mel` and `whisper_lang_auto_detect`, the language detection `stt.chunk_language = "auto"` runs once per piece. So the background thread never detects a language: it decodes a piece as Hindi, and key-up runs the detection on every chunk as today and uses a background piece only when the detection agrees. An English piece is decoded again at key-up. The stall check confirms that nothing else in the background holds the GIL for long; after a pywhispercpp upgrade, run it again.
+
 ## Where the work is
 
 - **The backlog is the [GitHub issues](https://github.com/syahi-labs/sayso/issues).** Bugs, guard gaps, wrong words and ideas all go there. A new contributor starts from an open issue; the `good first issue` label marks small, self-contained ones.
