@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 from typing import Callable, Protocol
 
-from .. import config as config_module
+from .. import config as config_module, fixcounts
 from ..config import Config
 from . import errors, menu_model as mm, report, settings
 from .download import ModelDownload, source_for
@@ -19,6 +19,10 @@ from .guide import Guide
 from .permissions import LoginItem, MacLoginItem, MacPermissions, Permissions
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from .state import NEEDS_SETUP, AppState
+
+
+RESET_BUSY = ("Could not reset the counts. Another Sayso process is writing them. Try again in a "
+              "moment.")
 
 
 class Shell(Protocol):
@@ -47,7 +51,8 @@ class AppController:
                  guide_seen: Callable[[], bool] = settings.guide_seen,
                  mark_guide_seen: Callable[[], None] = settings.mark_guide_seen,
                  check_runner=report.run_setup_checks, mic_tester=report.test_microphone,
-                 model_source: Callable[[Config], object] = source_for) -> None:
+                 model_source: Callable[[Config], object] = source_for,
+                 fix_counts: Callable[[Config], fixcounts.FixCounts] = fixcounts.for_config) -> None:
         self.shell = shell
         self.state = state or AppState()
         self._load_cfg = load_cfg
@@ -59,6 +64,7 @@ class AppController:
         self._guide_seen, self._mark_guide_seen = guide_seen, mark_guide_seen
         self._check_runner, self._mic_tester = check_runner, mic_tester
         self._model_source = model_source
+        self._fix_counts = fix_counts
         self.cfg = self._read_cfg()
         # After the settings are read: the Smart hook finds its folder from them.
         self.smart = smart or self._default_smart()
@@ -124,7 +130,36 @@ class AppController:
         return mm.build_menu(self.state.snapshot(), self.cfg, smart_present=self.smart.present(),
                              login_status=self.login.status(),
                              setup_complete=self.guide.setup_complete(),
-                             smart_view=self.smart.view())
+                             smart_view=self.smart.view(), fix_line=self._fix_line())
+
+    def _fix_line(self) -> str | None:
+        """Read on each menu open: a small file, and the engine may have counted since. Any
+        problem reading it hides the line; the menu must always open."""
+        if not self.cfg.history.enabled:
+            return None
+        try:
+            return fixcounts.week_line(self._fix_counts(self.cfg).this_week())
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _reset_fix_counts(self) -> None:
+        """On a worker: the reset may wait up to fixcounts.RESET_LOCK_WAIT_S for another Sayso
+        process, and the menu bar must not freeze meanwhile."""
+        counts = self._fix_counts(self.cfg)
+
+        def work() -> None:
+            try:
+                counts.reset()
+            except TimeoutError:   # another Sayso process held the lock
+                self.shell.on_main(lambda: self.shell.alert("Sayso", RESET_BUSY))
+            except OSError as exc:   # a disk problem: say what it was
+                text = f"Could not reset the counts: {exc.strerror or exc}"
+                self.shell.on_main(lambda: self.shell.alert("Sayso", text))
+            except Exception as exc:  # noqa: BLE001 - a worker must end in a message
+                help_text = errors.friendly_error(exc).help
+                self.shell.on_main(lambda: self.shell.alert("Sayso", help_text))
+
+        self._run_async(work)
 
     def handle(self, action: str) -> None:
         try:
@@ -137,6 +172,8 @@ class AppController:
             self._choose_tier(action[len(mm.ACT_TIER):])
         elif action == mm.ACT_SMART_CANCEL:
             self.smart.cancel()
+        elif action == mm.ACT_RESET_FIX_COUNTS:
+            self._reset_fix_counts()
         elif action == mm.ACT_LOGIN:
             self._toggle_login()
         elif action == mm.ACT_CHECK_SETUP:

@@ -23,6 +23,12 @@ Turn it off with `history.enabled = false`, or run with `--no-history`.
 
 To save no audio at all, set `keep_audio_days = 0` under `[history]`.
 
+### Fix counts
+
+`~/.local/share/sayso/fix-counts.json` sits beside the history file, with mode 0600, and a small `fix-counts.json.lock` beside it stops two Sayso processes from writing at once. The file holds numbers only: per week, how many dictations were pasted and how many of them you said again, split by clean-up tier (for example `smart`) and speech engine (for example `whispercpp`). A dictation counts as said again when you start another one within 30 seconds of its paste. Sayso tells this from timings alone and never reads your text to decide. The file holds no transcript, no pasted text, no app name and no audio, and nothing sends it anywhere. The menu bar app shows this week's line, and `sayso stats` prints the detail. It keeps the last 26 weeks and a running total.
+
+With `history.enabled = false` or `--no-history`, nothing is counted. Zero the counts with `sayso stats --reset` or Reset these counts in the menu.
+
 ### Vocabulary
 
 `~/.config/sayso/vocabulary.txt` holds the words you add. Nothing deletes it.
@@ -96,7 +102,7 @@ Sayso has no default server. If `stt.remote_url` is empty, the remote backend re
 
 ## 4. Deleting it
 
-`sayso wipe` deletes the history file and every recording that carries a name the recorder wrote. It asks first. Use `--yes` to skip the question. It prints only counts. It does not touch your config or vocabulary. Stop `sayso run` first.
+`sayso wipe` deletes the history file and every recording that carries a name the recorder wrote. It asks first. Use `--yes` to skip the question. It prints only counts. It does not touch your config, vocabulary or the said-again counts. Stop `sayso run` first. `sayso stats --reset` zeroes those counts.
 
 To keep less to begin with: set `history.enabled = false`, use `--no-history`, set `keep_audio_days = 0`, or lower `recordings_days` and `history_days`.
 

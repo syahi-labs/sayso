@@ -95,7 +95,7 @@ The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-
 
 ## The menu bar app
 
-You can also start it from a terminal with `uv run sayso app`. The menu shows the clean-up tier (Basic, Smart or Power), which speech model is in use, Start at login, Check setup (it does not touch the microphone unless you press Test microphone), the Setup guide, the settings folder, About and Quit. When something goes wrong the menu says so in plain words and offers the fix.
+You can also start it from a terminal with `uv run sayso app`. The menu shows the clean-up tier (Basic, Smart or Power), which speech model is in use, how many of this week's dictations you said again within 30 seconds (with a reset), Start at login, Check setup (it does not touch the microphone unless you press Test microphone), the Setup guide, the settings folder, About and Quit. When something goes wrong the menu says so in plain words and offers the fix.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-problems-dark.png">
@@ -116,6 +116,7 @@ Commands:
     uv run sayso once --file clip.wav --print    # transcribe a file, no microphone, no paste
     uv run sayso vocab                           # show your vocabulary and the prompt built from it
     uv run sayso wipe                            # delete your history and recordings
+    uv run sayso stats                           # how often you said a dictation again within 30 s; --reset zeroes it
     uv run sayso run --no-history                # write nothing to disk this session
     uv run sayso styles                          # list per-app styles and the app in front now
 
@@ -203,6 +204,7 @@ Short version. The full text is in [PRIVACY.md](PRIVACY.md).
 - In local mode, your audio stays on this Mac.
 - No analytics, no crash reports, no update check.
 - `~/.local/share/sayso/history.jsonl` holds your dictated text, with file mode 0600. Turn it off with `history.enabled = false`. Wipe it with `sayso wipe`.
+- `~/.local/share/sayso/fix-counts.json` holds counts only: how many dictations were pasted and how many you said again within 30 seconds. No text. Zero it with `sayso stats --reset`.
 - Recordings are kept for 3 days and history for 90 days on a new config. Change `recordings_days` and `history_days`, or set `keep_audio_days = 0` to save no audio.
 - `sayso doctor` prints a `privacy` line that names every machine your dictation can be sent to.
 

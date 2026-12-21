@@ -13,7 +13,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import __version__, config as config_module
+from . import __version__, config as config_module, fixcounts
 from .config import Config, load_config, seed_config
 from .factories import make_local_transcriber, make_refiner, make_transcriber  # noqa: F401  (re-exported: tests and doctor patch them here)
 from .history import History, WipeLockError, start_prune_loop, retention_warning
@@ -397,7 +397,8 @@ def cmd_run(args) -> int:
         print(f"vocabulary: {vocab_problems} {problem_word} in {cfg.stt.vocabulary_path}; "
               f"run `sayso vocab --check`", file=sys.stderr, flush=True)
     try:
-        session = build_session(cfg, on_record=print_record)
+        session = build_session(cfg, on_record=fixcounts.for_config(cfg).chain(
+            print_record, enabled=cfg.history.enabled))
         stt_s = session.transcriber.warmup()
         refine_s = session.refiner.warmup()
         if cfg.refine.apps:   # the first lookup imports AppKit and Quartz: not on the first press
@@ -551,6 +552,24 @@ def cmd_last(args) -> int:
         return 1
     MacClipboard().write(rec["refined"])
     print(rec["refined"])
+    return 0
+
+
+def cmd_stats(args) -> int:
+    """Print how often a dictation was said again within 30 s of a paste, or reset the counts.
+    Counts only: the file holds no text."""
+    cfg = _cfg_from_args(args)
+    counts = fixcounts.for_config(cfg)
+    if args.reset:
+        try:
+            counts.reset()
+        except OSError as e:
+            print(f"could not reset {counts.path}: {e.strerror or e}", file=sys.stderr)
+            return 1
+        print(f"counts reset in {counts.path}")
+        return 0
+    for line in fixcounts.report(counts, enabled=cfg.history.enabled):
+        print(line)
     return 0
 
 
@@ -875,6 +894,11 @@ def build_parser() -> argparse.ArgumentParser:
     sty.add_argument("--wait", type=float, default=0.0, metavar="SECONDS",
                      help="wait this long before reading the front app, to switch to it first")
     sty.set_defaults(fn=cmd_styles)
+    sts = sub.add_parser("stats", help="how often you said a dictation again within 30 s "
+                                       "(counts only, no text)")
+    common(sts)
+    sts.add_argument("--reset", action="store_true", help="set these counts back to zero")
+    sts.set_defaults(fn=cmd_stats)
     f = sub.add_parser("record-fixture", help="record a test clip into tests/fixtures")
     f.add_argument("name"); f.add_argument("--seconds", type=float, default=10.0)
     f.add_argument("--dir", default="tests/fixtures"); f.set_defaults(fn=cmd_record_fixture)
