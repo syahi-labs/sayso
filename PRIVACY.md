@@ -35,7 +35,7 @@ With `history.enabled = false` or `--no-history`, nothing is counted. Zero the c
 
 ### Setup guide
 
-`~/Library/Application Support/Sayso/guide-seen` and `guide-state.json` record only that the setup guide was opened and which of its steps you finished or skipped. They hold no text and no audio. The Try it step only counts dictations, in memory, to tell that one landed; it never looks at or keeps their text. While the guide window is open it reads two macOS settings, the "Press Globe key to" setting and whether macOS Dictation is on, to say whether they get in the way of the Fn key. It never changes them.
+`~/Library/Application Support/Sayso/guide-seen` and `guide-state.json` record only that the setup guide was opened and which of its steps you finished or skipped. They hold no text and no audio. The Try it step only counts dictations, in memory, to tell that one landed; it never looks at or keeps their text. While the guide window is open it reads two macOS settings, the "Press Globe key to" setting and whether macOS Dictation is on, to say whether they get in the way of the Fn key. Check Setup and `sayso doctor` read the same two when you run them, and only when your shortcut uses Fn. Nothing reads them when Sayso starts, and nothing ever changes them.
 
 ### Per-app styles
 
