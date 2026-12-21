@@ -261,6 +261,17 @@ def parse_vocabulary(path: Path) -> Vocabulary:
     return Vocabulary(tuple(merged.values()), tuple(problems))
 
 
+def line_canonical(line: str) -> str | None:
+    """The canonical spelling one line of the file declares, exactly as `parse_vocabulary` reads
+    it, or None for a blank, a comment or a line it would ignore. The Sayso window uses it to find
+    every line that belongs to a word it removes."""
+    line = unicodedata.normalize("NFC", line).strip()
+    if not line or line.startswith("#"):
+        return None
+    entry = _parse_line(line, 0, [])
+    return entry.canonical if entry is not None else None
+
+
 def load_vocabulary(path: Path) -> list[str]:
     """The prompt terms of the vocabulary file, in priority order.
 

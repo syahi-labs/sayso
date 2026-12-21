@@ -31,7 +31,11 @@ With `history.enabled = false` or `--no-history`, nothing is counted. Zero the c
 
 ### Vocabulary
 
-`~/.config/sayso/vocabulary.txt` holds the words you add. Nothing deletes it.
+`~/.config/sayso/vocabulary.txt` holds the words you add. Nothing deletes it. A word added from the Dictionary page of the Sayso window gets a comment line above it with the date it was added (for example `# sayso: added by you 2026-12-21`), in the same file and nowhere else. Removing a word there deletes its line and that comment.
+
+### The Sayso window
+
+The window shows your history and Dictionary from the files above; it reads them on your Mac and keeps nothing of its own. Its numbers (words this week, time saved, dictations) are counted from `history.jsonl` each time and never stored. macOS keeps the window's size and place in Sayso's own preferences (`~/Library/Preferences/sh.syahi.sayso.plist`, under the name "Sayso Home"): numbers only, no text. The settings it changes are written to `~/.config/sayso/config.toml`, as the menu does.
 
 ### Setup guide
 
@@ -126,6 +130,8 @@ Sayso has no default server. If `stt.remote_url` is empty, the remote backend re
 `sayso doctor` prints a `privacy` line that names every machine your dictation can be sent to. In local mode with no Ollama or OpenAI-compatible server on another machine it says `none: local only`.
 
 ## 4. Deleting it
+
+In the Sayso window, Delete on one dictation removes that one line from `history.jsonl` (the file is rewritten with mode 0600 and every other line kept as it was) and the recording it names, if that recording is in the `recordings/` folder. Delete All History… in its Settings page does what `sayso wipe` does, after asking.
 
 `sayso wipe` deletes the history file and every recording that carries a name the recorder wrote. It asks first. Use `--yes` to skip the question. It prints only counts. It does not touch your config, vocabulary or the said-again counts. Stop `sayso run` first. `sayso stats --reset` zeroes those counts.
 

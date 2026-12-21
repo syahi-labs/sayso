@@ -716,8 +716,8 @@ def _selftest_ui() -> int:
     if problems:
         print("selftest ui FAILED: " + "; ".join(problems), file=sys.stderr)
         return 1
-    print("selftest ui ok: menu, icons, guide and report windows and the recording bar built, "
-          "nothing shown")
+    print("selftest ui ok: menu, icons, guide, report and Sayso windows and the recording bar "
+          "built, nothing shown")
     return 0
 
 

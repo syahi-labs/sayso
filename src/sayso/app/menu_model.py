@@ -31,6 +31,7 @@ ACT_SOUNDS = "sounds"
 ACT_BAR = "bar:"              # + a recording_bar.show value
 ACT_CHECK_SETUP = "check_setup"
 ACT_OPEN_SETTINGS = "open_settings"
+ACT_HOME = "home"             # the Sayso window
 ACT_ABOUT = "about"
 ACT_GUIDE = "guide"
 ACT_QUIT = "quit"
@@ -150,9 +151,9 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
     items.append(separator())
     items.append(MenuItem(title="Check Setup…", action=ACT_CHECK_SETUP))
     items.append(MenuItem(title="Setup Guide…", action=ACT_GUIDE))
-    # Until a settings window ships, the honest name for what this opens. It keeps the key that
-    # Settings… will have.
-    items.append(MenuItem(title="Open Settings Folder", action=ACT_OPEN_SETTINGS, key=","))
+    # The Sayso window (History, Dictionary, Styles, Settings). The settings folder is a button in
+    # its Settings page.
+    items.append(MenuItem(title="Settings…", action=ACT_HOME, key=","))
     items.append(separator())
     items.append(MenuItem(title="About Sayso", action=ACT_ABOUT))
     items.append(MenuItem(title="Quit Sayso", action=ACT_QUIT, key="q"))

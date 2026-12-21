@@ -59,6 +59,9 @@ class Shell(Protocol):
         action was chosen; without it, a plain OK and False."""
         ...
     def open_folder(self, path: Path) -> None: ...
+    def show_home(self) -> None:
+        """Show the Sayso window (History, Dictionary, Styles, Settings)."""
+        ...
     def copy_text(self, text: str) -> None:
         """Put `text` on the clipboard."""
         ...
@@ -371,6 +374,8 @@ class AppController:
             folder = settings.settings_dir()
             folder.mkdir(parents=True, exist_ok=True)
             self.shell.open_folder(folder)
+        elif action == mm.ACT_HOME:
+            self.shell.show_home()
         elif action == mm.ACT_ABOUT:
             self.shell.show_about(mm.about_version(), mm.about_credits())
         elif action == mm.ACT_GUIDE or action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_GUIDE:

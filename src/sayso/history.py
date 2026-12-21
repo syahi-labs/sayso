@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -505,6 +506,80 @@ class History:
 
             return entries, recordings, left_alone
 
+    def remove(self, wanted: str) -> bool:
+        """Delete one dictation, found by the `line_id` of its line, and the recording it names.
+
+        For the Sayso window's Delete. The first line whose id matches goes; every other line is
+        kept byte-identical. The file is replaced atomically with a 0600 temp file, under the same
+        lock as a prune or a wipe. Only a regular history file is touched, and only a recording
+        that `save_audio` could have written, inside the recordings folder. False when nothing
+        matched or the file could not be rewritten (the history is then unchanged)."""
+        with self._locked() as held:
+            if not held:
+                return False
+            try:
+                st = self.path.lstat()
+                if not stat.S_ISREG(st.st_mode):
+                    return False
+                raw = self.path.read_bytes()
+            except OSError:
+                return False
+            lines = raw.split(b"\n")
+            for index, line in enumerate(lines):
+                if line.strip() and line_id(line) == wanted:
+                    break
+            else:
+                return False
+            audio = None
+            try:
+                rec = json.loads(lines[index].decode("utf-8"))
+                audio = rec.get("audio_path") if isinstance(rec, dict) else None
+            except ValueError:
+                pass
+            del lines[index]
+            try:
+                self._replace(b"\n".join(lines))
+            except OSError:
+                return False
+            self._remove_recording(audio)
+            return True
+
+    def _remove_recording(self, rel: object) -> None:
+        """Delete `recordings/<name>.wav` named by a history line, if it is one of ours."""
+        if not isinstance(rel, str):
+            return
+        folder, _, name = rel.partition("/")
+        if folder != AUDIO_DIR_NAME or not REC_RE.fullmatch(name) or not self._is_real_audio_dir():
+            return
+        target = self.audio_dir / name
+        try:
+            if stat.S_ISREG(target.lstat().st_mode):
+                target.unlink()
+        except OSError:
+            pass
+
+    def _replace(self, data: bytes) -> None:
+        """Replace the history file with `data`: a 0600 temp file beside it, flushed, renamed."""
+        fd, tmp_path = tempfile.mkstemp(prefix=self.path.name + ".prune-tmp", dir=self.path.parent)
+        try:
+            os.fchmod(fd, 0o600)
+            _write_all(fd, data)
+            _fsync(fd)
+            os.close(fd)
+            fd = -1
+            os.replace(tmp_path, self.path)
+        except BaseException:
+            if fd != -1:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+
     def last_ok(self, with_text: bool = False) -> dict | None:
         """The newest ok record. `with_text` skips one whose pasted text is blank (a dictation
         that was all fillers), as Copy and Paste Last Transcript need."""
@@ -525,6 +600,12 @@ class History:
                     continue
                 return rec
         return None
+
+
+def line_id(line: bytes) -> str:
+    """A stable name for one history line: the SHA-256 of its bytes, as the window holds it to
+    delete that line later. Two identical lines share it, and either is the same dictation."""
+    return hashlib.sha256(line.strip()).hexdigest()
 
 
 def start_prune_loop(prune, interval_s: float = PRUNE_INTERVAL_S) -> threading.Event:

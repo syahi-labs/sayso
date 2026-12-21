@@ -107,6 +107,9 @@ class FakeShell:
     def copy_text(self, text):
         self.events.append(("copy", text))
 
+    def show_home(self):
+        self.events.append("home")
+
     def quit(self):
         self.events.append("quit")
 
