@@ -11,6 +11,8 @@ import subprocess
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
+from .. import globe
+
 # Status words for the microphone.
 MIC_GRANTED, MIC_DENIED, MIC_UNDETERMINED, MIC_RESTRICTED = "granted", "denied", "undetermined", "restricted"
 
@@ -19,17 +21,17 @@ PANE_ACCESSIBILITY = "Privacy_Accessibility"
 PANE_INPUT_MONITORING = "Privacy_ListenEvent"
 PANE_LOGIN_ITEMS = "LoginItems"
 PANE_KEYBOARD = "Keyboard"
+PANE_DICTATION = "Dictation"
 
 SETTINGS_URL = "x-apple.systempreferences:com.apple.preference.security?{pane}"
 LOGIN_ITEMS_URL = "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
-# System Settings > Keyboard, where "Press Globe key to" (or "Press fn key to") lives.
+# System Settings > Keyboard, where "Press Globe key to" (or "Press fn key to") lives, and its
+# Dictation section, where macOS Dictation's own shortcut is chosen.
 KEYBOARD_URL = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
+DICTATION_URL = KEYBOARD_URL + "?Dictation"
 
-# The macOS preference behind "Press Globe key to": com.apple.HIToolbox AppleFnUsageType.
-# 0 Do Nothing, 1 Change Input Source, 2 Show Emoji & Symbols, 3 Start Dictation; unset means the
-# macOS default, which is not Do Nothing.
-GLOBE_DOMAIN, GLOBE_KEY = "com.apple.HIToolbox", "AppleFnUsageType"
-GLOBE_DO_NOTHING = 0
+# The Globe key settings are read in sayso.globe, the one reader doctor shares.
+GLOBE_DO_NOTHING = globe.DO_NOTHING
 
 
 def pane_url(pane: str) -> str:
@@ -37,17 +39,9 @@ def pane_url(pane: str) -> str:
         return LOGIN_ITEMS_URL
     if pane == PANE_KEYBOARD:
         return KEYBOARD_URL
+    if pane == PANE_DICTATION:
+        return DICTATION_URL
     return SETTINGS_URL.format(pane=pane)
-
-
-def parse_globe_usage(value: object) -> int | None:
-    """AppleFnUsageType as read from the preference: None when it was never set. Anything that is
-    not a whole number raises ValueError, which the guide shows as "could not read"."""
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        raise ValueError(f"unexpected {GLOBE_KEY}: {value!r}")
-    return int(str(value).strip())
 
 
 class Permissions(Protocol):
@@ -62,6 +56,9 @@ class Permissions(Protocol):
     def globe_key_usage(self) -> int | None:
         """What macOS does when Fn (Globe) is pressed: AppleFnUsageType, None when never set.
         Raises when the setting cannot be read. Only reads; never changes it."""
+        ...
+    def dictation_enabled(self) -> bool:
+        """Whether macOS Dictation is on. Raises when it cannot be read. Only reads."""
         ...
     def open_pane(self, pane: str) -> None: ...
 
@@ -104,12 +101,10 @@ class MacPermissions:
         return bool(CGRequestListenEventAccess())
 
     def globe_key_usage(self) -> int | None:
-        from CoreFoundation import CFPreferencesAppSynchronize, CFPreferencesCopyAppValue
+        return globe.read_usage()
 
-        # Synchronize first, so a change just made in System Settings is seen by the next poll
-        # rather than this process's cached copy.
-        CFPreferencesAppSynchronize(GLOBE_DOMAIN)
-        return parse_globe_usage(CFPreferencesCopyAppValue(GLOBE_KEY, GLOBE_DOMAIN))
+    def dictation_enabled(self) -> bool:
+        return globe.read_dictation_enabled()
 
     def open_pane(self, pane: str) -> None:
         self._opener(["open", pane_url(pane)])

@@ -19,11 +19,12 @@ import objc
 from AppKit import (NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion,
                     NSAboutPanelOptionCredits, NSAboutPanelOptionVersion,
                     NSAccessibilityAnnouncementKey, NSAccessibilityAnnouncementRequestedNotification,
-                    NSAccessibilityPostNotificationWithUserInfo, NSAccessibilityPriorityHigh,
-                    NSAccessibilityPriorityKey, NSAlert, NSAlertFirstButtonReturn,
-                    NSAnimationContext, NSApplication, NSApplicationActivationPolicyAccessory,
-                    NSBackingStoreBuffered, NSBezierPath, NSBitmapImageRep, NSBox, NSButton,
-                    NSColor, NSFont, NSGraphicsContext, NSImage, NSImageView, NSMakeRect, NSMenu,
+                    NSAccessibilityGroupRole, NSAccessibilityPostNotificationWithUserInfo,
+                    NSAccessibilityPriorityHigh, NSAccessibilityPriorityKey, NSAlert,
+                    NSAlertFirstButtonReturn, NSAnimationContext, NSApplication,
+                    NSApplicationActivationPolicyAccessory, NSBackingStoreBuffered, NSBezierPath,
+                    NSBitmapImageRep, NSBox, NSBoxSeparator, NSButton, NSColor,
+                    NSEventModifierFlagCommand, NSFont, NSGraphicsContext, NSImage, NSImageView, NSMakeRect, NSMenu,
                     NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSProgressIndicator,
                     NSScrollView, NSStackView, NSStackViewGravityLeading,
                     NSStackViewGravityTrailing, NSStatusBar, NSTextField, NSTextView, NSTimer,
@@ -194,6 +195,7 @@ class GuideWindow:
         self._keep: list = []
         self._step_rows: dict[str, tuple] = {}
         self._shown_step: str | None = None
+        self._shown_status: str | None = None
         self.window = _window("Set Up Sayso", GUIDE_WIDTH, GUIDE_HEIGHT)
         self.window.setAutorecalculatesKeyViewLoop_(True)
         self._build()
@@ -217,10 +219,12 @@ class GuideWindow:
             self._step_rows[step] = (row, mark, name)
         sidebar = _stack(side, spacing=10)
         sidebar.widthAnchor().constraintEqualToConstant_(SIDEBAR_WIDTH).setActive_(True)
+        sidebar.setAccessibilityElement_(True)   # a stack view is not one by default
+        sidebar.setAccessibilityRole_(NSAccessibilityGroupRole)
         sidebar.setAccessibilityLabel_("Setup steps")
 
         line = NSBox.alloc().initWithFrame_(NSMakeRect(0, 0, 1, 100))
-        line.setBoxType_(2)   # separator
+        line.setBoxType_(NSBoxSeparator)
         line.widthAnchor().constraintEqualToConstant_(1).setActive_(True)
         line.heightAnchor().constraintEqualToConstant_(
             GUIDE_HEIGHT - GUIDE_INSETS[0] - GUIDE_INSETS[2]).setActive_(True)
@@ -240,22 +244,26 @@ class GuideWindow:
         self.link.setBordered_(False)
         self.link.setContentTintColor_(NSColor.linkColor())
 
+        # Both radio buttons share one superview and one action, so AppKit treats them as one
+        # group: arrow keys move between them and VoiceOver says "1 of 2".
         self.radios: dict[str, "NSButton"] = {}
+        pick = _Action.alloc().initWithFn_(
+            lambda sender: self._choose(guide_mod.SCRIPT_CHOICES[int(sender.tag())]))
+        self._keep.append(pick)
         choices = []
-        for script in guide_mod.SCRIPT_CHOICES:
-            target = _Action.alloc().initWithFn_(lambda _s, script=script: self._choose(script))
-            self._keep.append(target)
+        for index, script in enumerate(guide_mod.SCRIPT_CHOICES):
             radio = NSButton.radioButtonWithTitle_target_action_(
-                guide_mod.SCRIPT_LABELS[script], target, "fire:")
+                guide_mod.SCRIPT_LABELS[script], pick, "fire:")
+            radio.setTag_(index)
             radio.setAccessibilityLabel_(f"{guide_mod.SCRIPT_LABELS[script]}, for example "
                                          f"{guide_mod.SCRIPT_EXAMPLES[script]}")
             example = _label(guide_mod.SCRIPT_EXAMPLES[script], size=17, wrap=False)
             example.setAccessibilityElement_(False)   # the radio button already says it
             indented = _stack([example], vertical=False)
-            indented.setEdgeInsets_((0, 22, 0, 0))
-            choices.append(_stack([radio, indented], spacing=2))
+            indented.setEdgeInsets_((0, 22, 8, 0))
+            choices += [radio, indented]
             self.radios[script] = radio
-        self.choices = _stack(choices, spacing=12)
+        self.choices = _stack(choices, spacing=2)
 
         self.box = NSTextField.alloc().initWithFrame_(NSMakeRect(0, 0, CONTENT_WIDTH, 64))
         self.box.setPlaceholderString_("Your words appear here")
@@ -276,8 +284,9 @@ class GuideWindow:
 
         self.back = self._button(guide_mod.BACK, self._back)
         self.back.setKeyEquivalent_("[")
-        self.back.setKeyEquivalentModifierMask_(1 << 20)   # Command-[
+        self.back.setKeyEquivalentModifierMask_(NSEventModifierFlagCommand)   # Command-[
         self.skip = self._button(guide_mod.SKIP, self._skip)
+        self.other = self._button(guide_mod.OPEN_DICTATION_SETTINGS, self._secondary)
         self.cancel = self._button(guide_mod.CANCEL, self._cancel)
         self.cancel.setKeyEquivalent_("\x1b")             # Esc
         self.primary = self._button(guide_mod.CONTINUE, self._primary)
@@ -286,7 +295,7 @@ class GuideWindow:
         buttons.setOrientation_(0)
         buttons.setSpacing_(8)
         buttons.addView_inGravity_(self.back, NSStackViewGravityLeading)
-        for button in (self.skip, self.cancel, self.primary):
+        for button in (self.skip, self.other, self.cancel, self.primary):
             buttons.addView_inGravity_(button, NSStackViewGravityTrailing)
         buttons.widthAnchor().constraintEqualToConstant_(CONTENT_WIDTH).setActive_(True)
         # A fixed height, or the row loses it when Back is hidden and drifts up the window.
@@ -331,6 +340,10 @@ class GuideWindow:
 
     def _back(self) -> None:
         self.controller.guide.back()
+        self.reload()
+
+    def _secondary(self) -> None:
+        self.controller.guide.secondary()
         self.reload()
 
     def _skip(self) -> None:
@@ -389,19 +402,28 @@ class GuideWindow:
             self.bar.setDoubleValue_(view.progress.fraction)
         self.back.setHidden_(not view.can_back)
         self.skip.setHidden_(not view.can_skip)
+        self.other.setHidden_(not view.secondary)
+        if view.secondary:
+            self.other.setTitle_(view.secondary)
         self.cancel.setHidden_(not view.can_cancel)
         self.primary.setTitle_(view.primary)
         self.primary.setEnabled_(view.primary_enabled)
 
         if view.step != self._shown_step:
             first = self._shown_step is None
-            self._shown_step = view.step
+            self._shown_step, self._shown_status = view.step, view.status
             self._step_changed(view, animate=not first)
+        elif view.status != self._shown_status:
+            self._shown_status = view.status
+            if view.status == "done" and self.window.isVisible():
+                # The step finished by itself (a grant, the download, the Try it dictation).
+                _announce(self.window, f"{view.heading}, done")
 
     def _step_changed(self, view, *, animate: bool) -> None:
         """A new step came on show: fade it in (not with Reduce Motion), tell VoiceOver, and put
         the keyboard where the step needs it."""
-        if animate and not _reduce_motion():
+        # Only on screen: an animation started in a hidden window can leave the pane blank.
+        if animate and self.window.isVisible() and not _reduce_motion():
             self.content.setAlphaValue_(0.0)
             NSAnimationContext.beginGrouping()
             NSAnimationContext.currentContext().setDuration_(FADE_SECONDS)
@@ -563,7 +585,7 @@ class AppKitShell:
         self.update_icon()
         self._ticks += 1
         if self._guide is not None and self._ticks % GUIDE_POLL_EVERY == 0 and self._guide.window.isVisible():
-            self.controller.guide.refresh()
+            self.controller.guide.poll()
             self._guide.reload()
         self.sync_bar()
 
@@ -707,7 +729,8 @@ def window_server_available() -> bool:
     return CGSessionCopyCurrentDictionary() is not None
 
 
-FRAMEWORKS = ("AppKit", "AVFoundation", "ServiceManagement", "Quartz", "ApplicationServices")
+FRAMEWORKS = ("AppKit", "AVFoundation", "ServiceManagement", "Quartz", "ApplicationServices",
+              "CoreFoundation")
 
 
 def framework_problems() -> list[str]:
@@ -743,6 +766,8 @@ def _check_guide_window(window: GuideWindow) -> list[str]:
             problems.append(f"the guide's {step} step came out empty")
         if window.primary.keyEquivalent() != "\r":
             problems.append(f"the guide's {step} step has no default button")
+        if window.content.alphaValue() != 1.0:
+            problems.append(f"the guide's {step} step is not fully visible")
     if window.window.isVisible():
         problems.append("the guide window was shown")
     return problems

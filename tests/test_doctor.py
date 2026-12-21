@@ -387,27 +387,22 @@ def test_globe_key_is_not_checked_or_probed_for_a_chord_without_fn(tmp_path):
 
 
 def test_the_default_globe_probe_reads_hitoolbox_and_maps_unset_to_none(monkeypatch):
-    """The real probe, with `defaults` itself faked: no test reads the developer's own Mac."""
-    import subprocess
+    """The real probe, with CoreFoundation itself faked: no test reads the developer's own Mac.
+    It is the same reader the setup guide uses (globe.py)."""
+    import sys
+    import types
 
     from sayso import doctor
 
-    seen = []
-
-    class Done:
-        def __init__(self, returncode, stdout):
-            self.returncode, self.stdout = returncode, stdout
-
-    answers = iter([Done(0, "2\n"), Done(1, "")])
-
-    def fake_run(argv, **kw):
-        seen.append(argv)
-        return next(answers)
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    seen, answers = [], iter([2, None])
+    fake = types.ModuleType("CoreFoundation")
+    fake.CFPreferencesAppSynchronize = lambda domain: seen.append(("sync", domain))
+    fake.CFPreferencesCopyAppValue = lambda key, domain: seen.append((key, domain)) or next(answers)
+    monkeypatch.setitem(sys.modules, "CoreFoundation", fake)
     assert doctor._globe_key_usage() == 2
-    assert doctor._globe_key_usage() is None   # "does not exist": never set
-    assert seen[0] == ["defaults", "read", "com.apple.HIToolbox", "AppleFnUsageType"]
+    assert doctor._globe_key_usage() is None   # never set
+    assert seen[:2] == [("sync", "com.apple.HIToolbox"), ("AppleFnUsageType", "com.apple.HIToolbox")]
+    assert doctor.GLOBE_KEY_ACTIONS[2] == "Show Emoji & Symbols"
 
 
 # ---- the whisper.cpp backend ----------------------------------------------------------------

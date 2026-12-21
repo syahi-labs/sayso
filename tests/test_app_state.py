@@ -222,3 +222,15 @@ def test_a_silent_allowed_microphone_shows_its_own_error():
     snap = st.snapshot()
     assert snap.error.kind == errors.MIC_NO_SOUND and snap.icon == ICON_ERROR
     assert snap.status_line == "No sound from the microphone"
+
+
+def test_the_dictation_count_counts_good_dictations_with_text_and_keeps_no_text():
+    state = AppState()
+    assert state.dictation_count() == 0
+    state.observe_record({"status": "ok", "refined": "kal milte hain"})
+    state.observe_record({"status": "ok", "refined": "kal milte hain"})   # the same words again
+    state.observe_record({"status": "ok", "refined": "   "})
+    state.observe_record({"status": "empty"})
+    state.observe_record({"status": "cancelled"})
+    state.observe_record({"status": "error", "error": "boom"})
+    assert state.dictation_count() == 2

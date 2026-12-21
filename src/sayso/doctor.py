@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
+from . import globe
 from .config import Config
 from .history import describe_retention
 from .keylayout import resolve_paste_keycode
@@ -27,8 +28,8 @@ MIC_FIX = "System Settings > Privacy & Security > Microphone: allow your termina
 SECURE_INPUT_FIX = "Turn off Secure Keyboard Entry in Terminal/iTerm, close password prompts"
 GLOBE_KEY_FIX = 'System Settings > Keyboard > "Press Globe key to" > Do Nothing'
 # com.apple.HIToolbox AppleFnUsageType: what macOS does on its own when Fn (Globe) is pressed.
-GLOBE_KEY_ACTIONS = {0: "Do Nothing", 1: "Change Input Source", 2: "Show Emoji & Symbols",
-                     3: "Start Dictation"}
+# One table for doctor, Check Setup and the setup guide (see globe.py).
+GLOBE_KEY_ACTIONS = globe.ACTIONS
 WHISPERCPP_INSTALL_FIX = "uv sync --extra whispercpp (Apple Silicon, Python 3.11 or 3.12)"
 # The packaged app carries pywhispercpp, so a failure to import it is a damaged install, and there
 # is nothing to `uv sync` in it.
@@ -208,12 +209,8 @@ def _input_monitoring() -> bool:
 
 def _globe_key_usage() -> int | None:
     """AppleFnUsageType, or None when it was never set (macOS then uses its own default, which
-    is not Do Nothing)."""
-    out = subprocess.run(["defaults", "read", "com.apple.HIToolbox", "AppleFnUsageType"],
-                         capture_output=True, text=True, check=False, timeout=5)
-    if out.returncode != 0:
-        return None
-    return int(out.stdout.strip())
+    is not Do Nothing). Raises when it cannot be read: the same reader as the setup guide."""
+    return globe.read_usage()
 
 
 def _secure_input_pid() -> int | None:

@@ -10,11 +10,13 @@ from sayso.app.permissions import (MIC_GRANTED, MIC_UNDETERMINED, LoginResult)
 class FakePermissions:
     """`globe` is what the Globe key setting reads as: 0 (Do Nothing, the default here, so a test
     that is not about it never meets the Globe key step as open), another number, None (never
-    set) or an exception to raise (the setting cannot be read)."""
+    set) or an exception to raise (the setting cannot be read). `dictation` is whether macOS
+    Dictation is on (off by default), or an exception."""
 
-    def __init__(self, mic=MIC_UNDETERMINED, ax=False, im=False, globe=0):
-        self.mic, self.ax, self.im, self.globe = mic, ax, im, globe
+    def __init__(self, mic=MIC_UNDETERMINED, ax=False, im=False, globe=0, dictation=False):
+        self.mic, self.ax, self.im, self.globe, self.dictation = mic, ax, im, globe, dictation
         self.calls: list[str] = []
+        self.globe_reads = 0   # how often the Globe key settings were read
 
     def mic_status(self):
         return self.mic
@@ -37,9 +39,16 @@ class FakePermissions:
         return self.im
 
     def globe_key_usage(self):
+        self.globe_reads += 1
         if isinstance(self.globe, BaseException):
             raise self.globe
         return self.globe
+
+    def dictation_enabled(self):
+        """`dictation` is True, False or an exception to raise."""
+        if isinstance(self.dictation, BaseException):
+            raise self.dictation
+        return self.dictation
 
     def open_pane(self, pane):
         self.calls.append(f"open:{pane}")

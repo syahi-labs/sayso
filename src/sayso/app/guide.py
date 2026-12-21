@@ -1,16 +1,18 @@
 """The setup guide as a state machine. No AppKit: the window in `ui.py` draws `view()` and
-`rows()`, and forwards clicks to `primary()`, `back()`, `skip()`, `choose_script()` and
-`cancel_download()`.
+`rows()`, and forwards clicks to `primary()`, `secondary()`, `back()`, `skip()`,
+`choose_script()` and `cancel_download()`.
 
 One step at a time, each with one default button:
 
 Welcome, Microphone, Accessibility (to paste), Input Monitoring (for the shortcut), Speech model,
 Globe key, Hindi words (Roman script or Devanagari), Try it, Ready.
 
-The permission, model and Globe key steps finish by themselves when macOS or the disk says so; the
-window polls `refresh()` about once a second. Nothing here prompts until the user presses that
-step's button, the model never downloads until its button is pressed, and the Globe key setting is
-only read, never changed: the button opens Keyboard settings and the person changes it there.
+The permission, model and Globe key steps finish by themselves when macOS or the disk says so.
+`refresh()` re-reads the three permissions and is cheap enough for the app's own timer; `poll()`
+also reads the Globe key settings and looks for the Try it dictation, and only the visible window
+calls it, about once a second. Nothing here prompts until the user presses that step's button, the
+model never downloads until its button is pressed, and the Globe key settings are only read, never
+changed: the buttons open Keyboard settings and the person changes them there.
 
 What the person did (welcomed, chose a script, tried a dictation, skipped a step) is kept in a
 small store, so a guide closed halfway opens again where it stopped."""
@@ -26,8 +28,8 @@ from ..config import HINDI_SCRIPT_DEVANAGARI, HINDI_SCRIPT_ROMAN, HINDI_SCRIPTS
 from . import download as dl
 from .menu_model import PRIVACY_LINE
 from .permissions import (GLOBE_DO_NOTHING, MIC_DENIED, MIC_GRANTED, MIC_RESTRICTED,
-                          MIC_UNDETERMINED, PANE_ACCESSIBILITY, PANE_INPUT_MONITORING,
-                          PANE_KEYBOARD, PANE_MICROPHONE, Permissions)
+                          MIC_UNDETERMINED, PANE_ACCESSIBILITY, PANE_DICTATION,
+                          PANE_INPUT_MONITORING, PANE_KEYBOARD, PANE_MICROPHONE, Permissions)
 
 WELCOME, MICROPHONE, ACCESSIBILITY, INPUT_MONITORING, MODEL, GLOBE_KEY, SCRIPT, TRY_IT, FINISHED = (
     "welcome", "microphone", "accessibility", "input_monitoring", "model", "globe_key", "script",
@@ -78,6 +80,7 @@ LEARN_MORE = "Learn More"
 CONTINUE, DONE_BUTTON, SKIP, BACK, CANCEL = "Continue", "Done", "Skip", "Back", "Cancel"
 OPEN_SYSTEM_SETTINGS = "Open System Settings"
 OPEN_KEYBOARD_SETTINGS = "Open Keyboard Settings"
+OPEN_DICTATION_SETTINGS = "Open Dictation Settings"
 
 # The two ways to write the Hindi words of a dictation, in the order they are offered. The value
 # goes to `refine.hindi_script` in config.toml.
@@ -87,16 +90,26 @@ SCRIPT_LABELS = {HINDI_SCRIPT_DEVANAGARI: "Devanagari",
 SCRIPT_EXAMPLES = {HINDI_SCRIPT_DEVANAGARI: "कल मिलते हैं",
                    HINDI_SCRIPT_ROMAN: "kal milte hain"}
 SCRIPT_MESSAGE = ("Choose how Sayso writes the Hindi words you say. English words stay in English "
-                  "letters. You can change this later.")
+                  "letters. Your choice applies to new dictations.")
 SCRIPT_NOT_SAVED = ("Sayso could not save your choice. Check that your settings folder can be "
                     "written to, then click Continue again.")
 
 # What macOS does with the Globe key, for each AppleFnUsageType, in the guide's words.
 GLOBE_EFFECTS = {1: "changes the input source", 2: "opens emoji", 3: "starts macOS Dictation"}
-GLOBE_HOW = ("Set Press Globe key to Do Nothing so Sayso can use it. On some keyboards the "
-             "setting is called Press fn key to. Sayso does not change it for you.")
-GLOBE_UNREADABLE = ("Sayso could not read this setting. If the Globe key opens emoji or changes "
-                    "the input source, set Press Globe key to Do Nothing in Keyboard settings.")
+GLOBE_HOW = ('Set "Press Globe key to" to Do Nothing so Sayso can use it. On some keyboards the '
+             'setting is called "Press fn key to". Sayso does not change it for you.')
+GLOBE_UNREADABLE = ('Sayso could not read this setting. If the Globe key opens emoji or changes '
+                    'the input source, set "Press Globe key to" to Do Nothing in Keyboard settings.')
+# macOS Dictation has its own shortcut, which can be two Fn presses: the same two taps that start
+# and finish a hands-free dictation. Sayso can tell whether Dictation is on, not which shortcut it
+# has, so it says what to check.
+DICTATION_ON = ('macOS Dictation is on. If its shortcut is "Press Globe key twice" (or "Press fn '
+                'key twice"), two taps of Fn start macOS Dictation as well. In Keyboard settings, '
+                'under Dictation, choose another shortcut or turn Dictation off.')
+DICTATION_UNREADABLE = ('Also check Keyboard settings, under Dictation: if macOS Dictation is on, '
+                        'give it a shortcut other than "Press Globe key twice".')
+# What the person can do while the speech model downloads.
+WHILE_DOWNLOADING = "You can go on to the next steps while it downloads."
 
 
 class GuideStore(Protocol):
@@ -135,13 +148,16 @@ class FileStore:
         return data if isinstance(data, dict) else {}
 
     def save(self, data: dict) -> None:
+        tmp = self.path.with_name(self.path.name + ".tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_name(self.path.name + ".tmp")
             tmp.write_text(json.dumps(data, sort_keys=True) + "\n", encoding="utf-8")
             os.replace(tmp, self.path)
         except OSError:
-            pass
+            try:
+                tmp.unlink(missing_ok=True)   # never leave a half-written copy behind
+            except OSError:
+                pass
 
 
 @dataclass(frozen=True)
@@ -170,6 +186,7 @@ class StepView:
     can_cancel: bool = False
     progress: dl.DownloadView | None = None
     link: tuple[str, str] | None = None        # (title, url) of a quiet link button
+    secondary: str = ""                        # a second, plain button ("" for none)
     script_choice: str | None = None           # set on the Hindi words step only
     shows_try_box: bool = False                # the text box the Try it dictation lands in
 
@@ -178,7 +195,7 @@ class Guide:
     def __init__(self, permissions: Permissions, download: dl.ModelDownload | None, *,
                  hotkey_words: str, hotkey_mode: str = "auto", uses_fn: bool = True,
                  engine_running: Callable[[], bool] = lambda: False,
-                 last_dictation: Callable[[], str] = lambda: "",
+                 dictation_count: Callable[[], int] = lambda: 0,
                  script: str = HINDI_SCRIPT_DEVANAGARI,
                  save_script: Callable[[str], None] = lambda _script: None,
                  store: GuideStore | None = None) -> None:
@@ -188,19 +205,20 @@ class Guide:
         self.hotkey_mode = hotkey_mode
         self.uses_fn = uses_fn              # the Globe key step only applies to a chord with Fn
         self._engine_running = engine_running
-        self._last_dictation = last_dictation
+        self._dictation_count = dictation_count
         self._save_script = save_script
         self.store = store or MemoryStore()
         self.script_choice = script if script in HINDI_SCRIPTS else HINDI_SCRIPT_DEVANAGARI
         self._saved = self._read_store()
         self._mic = MIC_UNDETERMINED
         self._ax = self._im = False
-        self._globe: int | None | str = None
+        self._globe: int | None = None       # AppleFnUsageType; None is "never set"
+        self._globe_unreadable = False
+        self._dictation: bool | None = False  # macOS Dictation on; None when it cannot be read
         self._requested: set[str] = set()   # steps whose system prompt was already shown once
-        self._baseline = ""                  # the last dictation when Try it came on show
+        self._baseline = 0                   # the dictation count when Try it came on show
         self._problem = ""                   # a failed save on the Hindi words step
         self.step = WELCOME
-        self.refresh()
         self.resume()
 
     # ---- the store ---------------------------------------------------------------------------
@@ -210,12 +228,14 @@ class Guide:
             raw = self.store.load()
         except Exception:  # noqa: BLE001 - a broken store is an empty one
             raw = {}
-        skipped = raw.get("skipped") if isinstance(raw, dict) else None
+        if not isinstance(raw, dict):
+            raw = {}
+        skipped = raw.get("skipped")
         return {
             "welcomed": raw.get("welcomed") is True,
             "script_chosen": raw.get("script_chosen") is True,
             "tried": raw.get("tried") is True,
-            "skipped": sorted(s for s in skipped if s in SKIPPABLE)
+            "skipped": sorted(s for s in skipped if isinstance(s, str) and s in SKIPPABLE)
             if isinstance(skipped, list) else [],
         }
 
@@ -233,19 +253,36 @@ class Guide:
     # ---- polling -----------------------------------------------------------------------------
 
     def refresh(self) -> None:
-        """Re-read every status. Cheap and prompt-free; the window calls it once a second."""
+        """Re-read the three permissions. Cheap and prompt-free: the app's timer and the menu
+        call it to know when setup is complete. Reads nothing else."""
         self._mic = self.permissions.mic_status()
         self._ax = self.permissions.accessibility_trusted()
         self._im = self.permissions.input_monitoring_granted()
-        if self.uses_fn:
-            try:
-                self._globe = self.permissions.globe_key_usage()
-            except Exception:  # noqa: BLE001 - an unreadable setting is a finding, not a crash
-                self._globe = "unreadable"
-        if self.step == TRY_IT and not self._saved["tried"] and self._engine_running():
-            text = self._last_dictation() or ""
-            if text.strip() and text != self._baseline:
-                self._mark("tried")
+
+    def _read_globe(self) -> None:
+        """The two Globe key settings, read only. Not on the app's timer: only when the guide
+        opens and from the visible window's poll."""
+        if not self.uses_fn:
+            return
+        try:
+            self._globe, self._globe_unreadable = self.permissions.globe_key_usage(), False
+        except Exception:  # noqa: BLE001 - an unreadable setting is a finding, not a crash
+            self._globe, self._globe_unreadable = None, True
+        try:
+            self._dictation = bool(self.permissions.dictation_enabled())
+        except Exception:  # noqa: BLE001
+            self._dictation = None
+
+    def poll(self) -> None:
+        """The visible window's once-a-second poll: the permissions, the Globe key settings, and
+        whether a dictation landed on Try it. Only the window calls it, and only while it is on
+        screen, so only a dictation that finished while the window showed Try it counts (the
+        starting count is taken again every time the step comes on show)."""
+        self.refresh()
+        self._read_globe()
+        if self.step == TRY_IT and not self._saved["tried"] and self._engine_running() \
+                and self._dictation_count() > self._baseline:
+            self._mark("tried")
 
     def applies(self, step: str) -> bool:
         """False for a step that has nothing to do on this Mac: no local model to fetch, or a
@@ -273,7 +310,7 @@ class Guide:
         if step == MODEL:
             return DONE if self.download.state == dl.DONE else TODO
         if step == GLOBE_KEY:
-            if self._globe == GLOBE_DO_NOTHING:
+            if not self._globe_unreadable and self._globe == GLOBE_DO_NOTHING:
                 return DONE
             return SKIPPED if GLOBE_KEY in self._saved["skipped"] else TODO
         if step == SCRIPT:
@@ -303,9 +340,9 @@ class Guide:
     # ---- moving between steps ----------------------------------------------------------------
 
     def _go(self, step: str) -> None:
-        if step == TRY_IT and self.step != TRY_IT:
-            # Only a dictation made from here on counts as the try.
-            self._baseline = self._last_dictation() or ""
+        if step == TRY_IT:
+            # Only a dictation made from here on counts as the try, every time the step shows.
+            self._baseline = self._dictation_count()
         self.step = step
         self._problem = ""
 
@@ -319,17 +356,24 @@ class Guide:
         """Show the first step that still needs the person. Called when the window opens, so a
         guide closed halfway, or opened again from Check Setup, carries on from there."""
         self.refresh()
+        self._read_globe()
         self._go(self.current_step())
 
-    def _advance(self) -> None:
-        """To the next step after this one that still needs the person; Ready when none does."""
+    def _next_step(self) -> str:
+        """Where Continue goes: the next step after this one that still needs the person. Try it
+        waits for the required steps, so while they are open Continue goes back to the first of
+        them. Ready when nothing is open."""
         order = self.steps()
         for step in order[order.index(self.step) + 1:]:
-            if step != FINISHED and self.status(step) == TODO:
-                self._go(step)
-                return
-        # Nothing after this one: go back to anything earlier still open, else Ready.
-        self._go(self.current_step())
+            if step == FINISHED or self.status(step) != TODO:
+                continue
+            if step == TRY_IT and not self.setup_complete():
+                continue
+            return step
+        return self.current_step()
+
+    def _advance(self) -> None:
+        self._go(self._next_step())
 
     def can_back(self) -> bool:
         return self.steps().index(self.step) > 0
@@ -351,6 +395,9 @@ class Guide:
     def choose_script(self, script: str) -> None:
         if script in HINDI_SCRIPTS:
             self.script_choice = script
+
+    def _downloading(self) -> bool:
+        return self.download is not None and self.download.state in (dl.DOWNLOADING, dl.VERIFYING)
 
     def primary(self) -> bool:
         """The default button of the step on show. Returns True when the window should close.
@@ -378,13 +425,19 @@ class Guide:
         elif step in (MICROPHONE, ACCESSIBILITY, INPUT_MONITORING):
             self._request(step)
         elif step == MODEL:
-            view = self.download.view()
-            if view.state in (dl.IDLE, dl.FAILED, dl.CANCELLED):
+            if self._downloading():
+                self._advance()   # the download carries on; the step stays open in the list
+            elif self.download.view().state in (dl.IDLE, dl.FAILED, dl.CANCELLED):
                 self.download.start()
         elif step == GLOBE_KEY:
             self.permissions.open_pane(PANE_KEYBOARD)
         self.refresh()
         return False
+
+    def secondary(self) -> None:
+        """The plain second button: on the Globe key step, open the Dictation settings."""
+        if self.step == GLOBE_KEY and self._dictation is not False:
+            self.permissions.open_pane(PANE_DICTATION)
 
     def _request(self, step: str) -> None:
         if step == MICROPHONE:
@@ -487,18 +540,24 @@ class Guide:
                                                 f"say is sent.", primary="Download")
             if view.state in (dl.FAILED, dl.CANCELLED):
                 return StepView(**base, message=view.caption, primary="Try Again", progress=view)
-            return StepView(**base, message=view.caption, primary="Download",
-                            primary_enabled=False, can_cancel=view.can_cancel, progress=view)
+            # Downloading: Continue moves on to the steps that do not need the model.
+            return StepView(**base, message=f"{view.caption} {WHILE_DOWNLOADING}",
+                            primary_enabled=self._next_step() != MODEL,
+                            can_cancel=view.can_cancel, progress=view)
         if step == GLOBE_KEY:
+            dictation = dict(detail={True: DICTATION_ON, None: DICTATION_UNREADABLE}
+                             .get(self._dictation, ""),
+                             secondary="" if self._dictation is False else OPEN_DICTATION_SETTINGS)
             if status == DONE:
-                return StepView(**base, message="Set to Do Nothing.", **done_continue)
-            if self._globe == "unreadable":
+                return StepView(**base, message='"Press Globe key to" is set to Do Nothing.',
+                                **dictation, **done_continue)
+            if self._globe_unreadable:
                 message = GLOBE_UNREADABLE
             else:
                 effect = GLOBE_EFFECTS.get(self._globe, "may open emoji or change the input "
                                                         "source")
                 message = f"Your Globe key {effect}. {GLOBE_HOW}"
-            return StepView(**base, message=message, primary=OPEN_KEYBOARD_SETTINGS)
+            return StepView(**base, message=message, primary=OPEN_KEYBOARD_SETTINGS, **dictation)
         if step == SCRIPT:
             return StepView(**base, message=SCRIPT_MESSAGE, detail=self._problem,
                             script_choice=self.script_choice)

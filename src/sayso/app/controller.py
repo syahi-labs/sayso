@@ -132,7 +132,7 @@ class AppController:
         return Guide(self.permissions, download, hotkey_words=describe_chord(self.cfg.hotkey.chord),
                      hotkey_mode=self.cfg.hotkey.mode, uses_fn=chord_has_fn(self.cfg.hotkey.chord),
                      engine_running=lambda: self.engine.running and self.state.snapshot().phase == "ready",
-                     last_dictation=lambda: self.state.snapshot().last_text,
+                     dictation_count=self.state.dictation_count,
                      script=self.cfg.refine.hindi_script, save_script=self._save_hindi_script,
                      store=self._guide_store)
 
@@ -145,13 +145,15 @@ class AppController:
             self.cfg.refine, hindi_script=script))
 
     def launch(self) -> None:
-        """Called once when the app is up. Starts listening when setup is done, otherwise shows the
-        guide the first time and waits."""
+        """Called once when the app is up. Starts listening when setup is done, and shows the
+        guide on the first launch until it is finished."""
         if self.state.snapshot().error is None and self.guide.setup_complete():
             self.engine.start()
         elif self.state.snapshot().error is None:
             self.state.needs_setup()
-        if not self._guide_seen() and not self.guide.setup_complete():
+        # Once, on the first launch, even when macOS kept every permission (a reinstall): the
+        # guide still has the Hindi words question and Try it to offer.
+        if not self._guide_seen() and not self.guide.finished():
             self._mark_guide_seen()
             self.shell.show_guide()
 

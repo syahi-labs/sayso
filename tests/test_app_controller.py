@@ -71,9 +71,29 @@ def test_a_second_launch_with_setup_missing_stays_quiet_in_the_menu():
 
 
 def test_launch_with_everything_granted_starts_listening_and_shows_nothing():
-    c, shell, engine, state, _ = make(granted())
+    c, shell, engine, state, _ = make(granted(), seen=True)
     c.launch()
     assert engine.starts == 1 and shell.events == []
+
+
+def test_a_first_launch_with_everything_granted_still_shows_the_guide_once_and_listens():
+    """A reinstall where macOS kept the permissions: the guide still offers the Hindi words
+    choice and Try it, once, and the engine starts anyway."""
+    from sayso.app import guide as g
+
+    c, shell, engine, state, marks = make(granted(), guide_store=g.MemoryStore())
+    c.launch()
+    assert engine.starts == 1 and shell.events == ["guide"] and marks == [1]
+    assert c.guide.setup_complete() and not c.guide.finished()
+
+
+def test_a_first_launch_with_a_finished_guide_shows_nothing():
+    from sayso.app import guide as g
+
+    store = g.MemoryStore({"welcomed": True, "script_chosen": True, "tried": True})
+    c, shell, engine, state, marks = make(granted(), guide_store=store)
+    c.launch()
+    assert engine.starts == 1 and shell.events == [] and marks == []
 
 
 def test_launch_makes_no_permission_request():
@@ -547,7 +567,7 @@ def test_a_wiped_history_turns_the_items_off(tmp_path):
 def test_paste_last_transcript_goes_through_the_sessions_paste_path(tmp_path):
     cfg = history_cfg(tmp_path)
     write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})
-    c, shell, engine, state, _ = make(granted(), cfg=cfg)
+    c, shell, engine, state, _ = make(granted(), cfg=cfg, seen=True)
     assert last_items(c)[mm.ACT_PASTE_LAST].tip == mm.PASTE_NOT_RUNNING_TIP
     c.launch()
     engine.session = SessionWithSounds()
@@ -656,7 +676,7 @@ def test_the_guides_hindi_words_choice_is_written_to_the_settings_file():
     assert c.guide.status(g.SCRIPT) == "done"
 
 
-def test_the_guide_gets_the_shortcut_mode_fn_and_the_last_dictation_from_the_app():
+def test_the_guide_gets_the_shortcut_mode_fn_and_the_dictation_count_from_the_app():
     from sayso.app import guide as g
 
     cfg = dataclasses.replace(Config(), hotkey=dataclasses.replace(
@@ -667,7 +687,9 @@ def test_the_guide_gets_the_shortcut_mode_fn_and_the_last_dictation_from_the_app
     c.launch()
     c.guide.go_to(g.TRY_IT)
     state.observe_record({"status": "ok", "refined": "Kavya Labs ko mail karo."})
-    c.guide.refresh()
+    c.guide.refresh()                      # the app's own timer does not count it
+    assert c.guide.status(g.TRY_IT) == "todo"
+    c.guide.poll()                         # the visible guide window's poll does
     assert c.guide.status(g.TRY_IT) == "done"
 
 

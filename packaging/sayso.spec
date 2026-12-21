@@ -85,7 +85,7 @@ hiddenimports += ["pynput.keyboard._darwin", "pynput.mouse._darwin"]
 # function, so the import scan alone would not see them. `Sayso selftest --ui` proves they are in.
 hiddenimports += ["objc", "AppKit", "Foundation", "PyObjCTools.AppHelper", "AVFoundation",
                   "ServiceManagement", "ApplicationServices", "Quartz", "CoreAudio", "CoreMedia",
-                  "huggingface_hub.utils"]
+                  "CoreFoundation", "huggingface_hub.utils"]
 
 a = Analysis(
     [str(HERE / "entry.py")],

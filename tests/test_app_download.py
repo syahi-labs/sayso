@@ -44,7 +44,7 @@ def test_progress_is_reported_as_a_fraction_and_words():
     d = make(FakeSource(script=script))
     assert d.start() is True
     assert [round(v.fraction, 2) for v in seen] == [0.25, 0.5, 1.0]
-    assert seen[1].caption == "Downloading... 0 MB of 0 MB (50%)"
+    assert seen[1].caption == "Downloading… 0 MB of 0 MB (50%)"
     assert seen[1].can_cancel and not seen[1].can_retry
     assert d.state == dl.DONE and d.view().fraction == 1.0
 
@@ -58,7 +58,7 @@ def test_the_verify_phase_says_so_and_cannot_be_cancelled():
 
     d = make(FakeSource(script=script))
     d.start()
-    assert seen[0].state == dl.VERIFYING and seen[0].caption == "Checking the download..."
+    assert seen[0].state == dl.VERIFYING and seen[0].caption == "Verifying download…"
     assert not seen[0].can_cancel
 
 
@@ -84,7 +84,7 @@ def test_cancel_stops_the_fetch_and_a_retry_runs_again():
     d = make(src)
     d.start()
     assert d.state == dl.CANCELLED and d.view().can_retry
-    assert "carries on" in d.view().caption
+    assert "continue where it stopped" in d.view().caption
     src.script = None
     assert d.start() is True
     assert d.state == dl.DONE and src.fetches == 2

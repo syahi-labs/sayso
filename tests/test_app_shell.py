@@ -164,7 +164,8 @@ def test_the_spec_is_a_menu_bar_app_with_the_usage_strings():
     assert "thrown away, never stored or sent" in spec
     assert "hear your dictation key" not in spec and "so dictation starts the moment" in spec
     assert '"NSSupportsAutomaticTermination": False' in spec
-    for framework in ("AppKit", "AVFoundation", "ServiceManagement", "ApplicationServices", "Quartz"):
+    for framework in ("AppKit", "AVFoundation", "ServiceManagement", "ApplicationServices", "Quartz",
+                      "CoreFoundation"):
         assert f'"{framework}"' in spec
 
 
@@ -201,9 +202,14 @@ def test_the_guide_window_has_a_default_button_voiceover_labels_and_reduce_motio
     guide_window = text[text.index("class GuideWindow"):text.index("class ReportWindow")]
     assert 'self.primary.setKeyEquivalent_("\\r")' in guide_window     # blue, Return
     assert "accessibilityDisplayShouldReduceMotion" in text
-    assert "if animate and not _reduce_motion()" in guide_window
+    assert "if animate and self.window.isVisible() and not _reduce_motion()" in guide_window
     assert guide_window.count("setAccessibilityLabel_") >= 4
     assert "NSAccessibilityAnnouncementRequestedNotification" in text
     assert "makeFirstResponder_(self.box)" in guide_window   # Try it pastes into the box
     assert "_check_guide_window(GuideWindow(controller))" in text
     assert "_fit(" not in guide_window                       # one size: the window never jumps
+    assert "setAccessibilityRole_(NSAccessibilityGroupRole)" in guide_window
+    assert "radio.setTag_(index)" in guide_window            # one radio group, one action
+    assert 'f"{view.heading}, done"' in guide_window          # a step that finishes by itself
+    assert "self.controller.guide.poll()" in text            # the visible window's poll
+    assert "step is not fully visible" in text
