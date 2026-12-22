@@ -196,7 +196,7 @@ def same_words(text: str | None, original: str | None) -> bool:
     their capitals, the sentence marks, quotes and brackets at either end of a word (the end
     mark, a danda or a full stop, a comma, a quote) and extra spaces, the one clean-up puts
     after a comma, a danda or a question mark included. A space missing after a full stop still
-    counts, since "5 p.m." and "example.com" are one word each. A number is a word: its point,
+    counts, since "p.m." and "example.com" are one word each. A number is a word: its point,
     minus and percent sign, and a sign such as ₹ or #, are part of it, and a full stop that
     starts a name (.env, .PDF) is part of the name. The recording bar offers Use Original only
     when the words differ (app/state.py); the shortcut and History use any original that
