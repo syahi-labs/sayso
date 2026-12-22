@@ -577,6 +577,8 @@ def test_same_words_sets_aside_capitals_punctuation_and_spaces_only():
     ("Kal milte hain.", "kal milte hain na"),                     # a word dropped at the end
     ("Every day.", "everyday"),                                   # the space between two words
     ("Example Com kholo.", "Example.Com kholo"),                  # a full stop inside a word
+    ("फाइल देखो। Env में डालो।", "फाइल देखो। .env में डालो"),        # a name's own point
+    ("File PDF me do.", "file .PDF me do"),
 ])
 def test_a_changed_number_sign_or_word_counts(text, original):
     """The bar offers Use Original for each of these. Given texts, not a clean-up tier's output."""
@@ -587,6 +589,7 @@ def test_a_changed_number_sign_or_word_counts(text, original):
     ("Haan, theek hai.", "haan,theek hai"),         # the space clean-up puts after a comma
     ("कल। परसों।", "कल।परसों"),                      # after a danda
     ("Kya? Haan.", "kya?Haan"),                      # after a question mark before a capital
+    ("Ok. Then go.", "ok .Then go"),                 # a full stop that ends a sentence
     ("Kal, parso.", "kal\u2014parso"),               # a dash the tidy-up turns into a comma
     ("Kal chalein.", "“kal” chalein"),               # quotes around a word
     ("Kal parso chalein.", "kal (parso) chalein"),   # brackets around one

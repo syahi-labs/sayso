@@ -197,9 +197,10 @@ def same_words(text: str | None, original: str | None) -> bool:
     mark, a danda or a full stop, a comma, a quote) and extra spaces, the one clean-up puts
     after a comma, a danda or a question mark included. A space missing after a full stop still
     counts, since "5 p.m." and "example.com" are one word each. A number is a word: its point,
-    minus and percent sign, and a sign such as ₹ or #, are part of it. The recording bar offers
-    Use Original only when the words differ (app/state.py); the shortcut and History use any
-    original that `has_original` finds."""
+    minus and percent sign, and a sign such as ₹ or #, are part of it, and a full stop that
+    starts a name (.env, .PDF) is part of the name. The recording bar offers Use Original only
+    when the words differ (app/state.py); the shortcut and History use any original that
+    `has_original` finds."""
     if not isinstance(text, str) or not isinstance(original, str):
         return False
     return _words(text) == _words(original)
@@ -211,17 +212,21 @@ _AROUND = frozenset(".,;:!?\u2026\u0964\u0965\u0970\u2014\"'\u201c\u201d\u2018\u
 # Marks that part two words with no space between them, as clean-up writes them with one: never a
 # comma in a number, and never a full stop, which stays inside "p.m." and "example.com".
 _PARTS = re.compile(r"[;?!\u2026\u0964\u0965\u2014]|,(?!\d)")
+# A full stop that starts a number or a name (.5, .env, .PDF) is part of it. Before a capitalised
+# word (" .Then") it ends the sentence before it.
+_OWN_POINT = re.compile(r"[.](?=\d|[a-z]|[A-Z]{2})")
 
 
 def _words(text: str) -> list[str]:
     """`text` after NFC, cut at spaces and at the marks that part two words, each piece without
-    the sentence marks, quotes and brackets at its ends and in lower case. A full stop right
-    before a digit is the number's own (.5). A piece of such marks only is no word."""
+    the sentence marks, quotes and brackets at its ends and in lower case. A full stop that
+    starts a number or a name is its own (.5, .env, .PDF). A piece of such marks only is no
+    word."""
     words = []
     for token in _PARTS.sub(r"\g<0> ", _nfc(text)).split():
         i, j = 0, len(token)
         while i < j and token[i] in _AROUND:
-            if token[i] == "." and token[i + 1:i + 2].isdigit():
+            if _OWN_POINT.match(token, i):
                 break
             i += 1
         while j > i and token[j - 1] in _AROUND:
