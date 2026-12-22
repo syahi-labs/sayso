@@ -113,6 +113,10 @@ def warm_voice_detection(transcriber) -> float:
         get_vad_model()
         noise = np.random.default_rng(0).normal(0, 0.01, 8000).astype(np.float32)
         get_speech_timestamps(noise, VadOptions(), sampling_rate=16000)
+        # Transcribe while talking starts no background work before this (`sayso.live`).
+        from .stt.chunking import mark_voice_detection_warm
+
+        mark_voice_detection_warm()
     except Exception as e:  # noqa: BLE001 - a missed warm-up costs the first dictation time only
         print(f"voice detection warm-up skipped ({type(e).__name__})", file=sys.stderr, flush=True)
     return time.perf_counter() - t0

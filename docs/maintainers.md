@@ -123,19 +123,37 @@ If a published release turns out broken, do not delete it silently. Mark it in i
 
 ## Transcribe while talking: the check before it goes on
 
-`stt.transcribe_while_talking` (src/sayso/live.py) is off by default. The suite proves, with a fake model, that a piece decoded early is used only where it matches the final split and that the text then equals the full decode, and that the audio and key threads do not wait on the background thread. Two things only a real model can show: that whisper.cpp gives a piece the same text whenever it is decoded, and that a background decode does not hold Python's GIL long enough to stall the audio callback. Before a PR turns the default on, run on an Apple Silicon Mac that is otherwise quiet:
+`stt.transcribe_while_talking` (src/sayso/live.py) is off by default. The suite proves, with a fake model, that a piece decoded early is used only where it matches the final split and that the text then equals the full decode, that the audio and key threads do not wait on the background thread, and that the stall meter below catches a call that holds Python's GIL. Two things only a real model can show: that whisper.cpp gives a piece the same result whenever it is decoded, and that a background decode does not hold the GIL long enough to stall the audio callback. Before a PR turns the default on, run on an Apple Silicon Mac that is otherwise quiet:
 
 ```
 uv sync --extra whispercpp
 uv run python scripts/live_parity.py --make-clips /tmp/live-clips
-uv run python scripts/live_parity.py /tmp/live-clips --repeats 2 --out live-parity.json
+uv run python scripts/live_parity.py --join-clips ~/parity-utterances /tmp/live-real
+uv run python scripts/live_parity.py /tmp/live-clips --real /tmp/live-real --out /tmp/live-parity.json
 ```
 
-`--make-clips` writes made-up long dictations with `say` (install a Hindi voice first under System Settings > Accessibility > Spoken Content > System Voice, for example Lekha; without one only an English clip is written). A public set works too: put 16-bit WAV clips of 30 to 60 s in one folder. Each clip is played into the background decoder in real time, so a run takes about three times the clips' total length. `--set KEY=VALUE` changes a speech setting; the real config and vocabulary are not read.
+The clips:
 
-Pass, all of: `identical` on every clip and repeat, no errors, and a worst stall at or under `--max-stall-ms` (50 by default). The script prints a table and exits 0 on a pass. Paste the table and the JSON summary into the PR that changes the default, with the median key-up times of both paths. A clip whose `baseline_stable` is false means the model itself gave two texts for the same audio; look at that before anything else.
+- `--make-clips` writes made-up long dictations with `say`. Install a Hindi voice first under System Settings > Accessibility > Spoken Content > System Voice (for example Lekha); without one only an English clip is written.
+- Real speech is required for a pass, in its own folder given with `--real`: a public set whose licence allows commercial use, such as the Hindi (`hi_in`) part of FLEURS (google/fleurs on Hugging Face, CC BY 4.0), or your own recordings. Real recordings stay on your Mac, outside the repository: they are never committed or shipped, and the report holds no text. `--join-clips SRC DST` joins short 16-bit PCM WAV utterances into 30 to 60 s dictations, with pauses between them and light noise on every second one (convert other formats first, for example `afconvert -f WAVE -d LEI16@16000 in.wav out.wav`).
 
-Known going in: pywhispercpp 1.5.1 releases the GIL around the decode (`whisper_full`) but, read from the compiled module, not around `whisper_pcm_to_mel` and `whisper_lang_auto_detect`, the language detection `stt.chunk_language = "auto"` runs once per piece. So the background thread never detects a language: it decodes a piece as Hindi, and key-up runs the detection on every chunk as today and uses a background piece only when the detection agrees. An English piece is decoded again at key-up. The stall check confirms that nothing else in the background holds the GIL for long; after a pywhispercpp upgrade, run it again.
+Every clip runs with `stt.language` hi and with auto (`--languages`), `--repeats` times (2 by default). A run plays its clip twice in real time, once with no background decoder (the baseline for the stall check) and once into the background decoder, so the whole check takes about eight times the clips' total length. `--set KEY=VALUE` changes a speech setting as `sayso --set` does; the real config and vocabulary are not read.
+
+Pass, all of:
+
+- No errors, and on every run the transcript with the setting on equals today's, field for field.
+- Today's path gives the same transcript twice in a row (`stable`). If it does not, look at that before anything else.
+- Every piece used from the background, decoded again on its own afterwards, is the same piece (`re-decode`), scores included: the quiet stock-phrase guard reads them.
+- The stall. A ticker thread wakes every 5 ms during both playbacks, as the audio callback would. A run fails when its worst lateness with the decoder is over the larger of `--max-stall-ms` (100) and twice the baseline's, or when it was late by more than `--max-stall-ms` at least twice more often than in the baseline. With no decoder at all, the Mac has woken the ticker up to about 95 ms late, so one worst case is mostly the scheduler; the GIL holds this is for last longer (loading the voice detector cold held it for about 330 ms).
+- Every Hindi run used at least one piece from the background. A Hindi run is one that today's path split into 2 or more chunks and transcribed as Hindi; a clip that comes out English, or in one chunk, has nothing to reuse and does not count. There must be at least one Hindi run, one on real speech and one with `stt.language = auto`.
+
+The script prints a table and exits 0 on a pass. Paste the table and the JSON summary into the PR that changes the default, with the median key-up times of both paths. Outside the pass rule the table also shows:
+
+- `wait ms`: key-up waiting for a background decode still running, which it does only when that piece is one of the final chunks. `unused` marks a wait for a piece that was then not used (for example key-up detected another language in it); that costs at most one piece per dictation.
+- `plan ms max/total`: the background's CPU time finding finished pieces. Each look runs the voice detector only over the audio that is new since the last look.
+- `retries`: Sayso's own repeat retry (a second decode at temperature 0.4). whisper.cpp's own temperature fallback inside one decode (`temperature_inc`) is not visible from Python, so it is not measured; `stable` and `re-decode` are what would show it giving different results.
+
+Known going in: pywhispercpp 1.5.1 releases the GIL around the decode (`whisper_full`) but, read from the compiled module, not around `whisper_pcm_to_mel` and `whisper_lang_auto_detect`, the language detection `stt.chunk_language = "auto"` runs once per piece. So the background thread never detects a language: it decodes a piece as Hindi, and key-up runs the detection on every chunk as today and uses a background piece only when the detection agrees. An English piece is decoded again at key-up. A background decode that can no longer be used (Esc, or key-up has no use for it) is cut short through whisper.cpp's abort callback, after the encoder pass or decoder step it is in; each ask takes the GIL for a moment, which the stall check covers. Loading the voice detector holds the GIL as well, so the background starts nothing until the start-up warm-up (`cli.warm_voice_detection`) or a first voice detection has loaded it. After a pywhispercpp upgrade, run the check again.
 
 ## Where the work is
 

@@ -145,7 +145,8 @@ class SttCfg:
     # while the key is still held, so the wait after key-up is mostly the last piece. A piece is
     # used at key-up only where it matches the final split exactly, so the text is the same as
     # with this off. Off until `scripts/live_parity.py` passes on a real model: see
-    # docs/maintainers.md. Local backends only; the remote backend ignores it.
+    # docs/maintainers.md. Local backends only; the remote backend ignores it, and so does
+    # chunk_language = "configured" with language = "auto" (no fixed language to decode in).
     transcribe_while_talking: bool = False
     # backend = "whispercpp" only. Which ggml model: large-v3-turbo-q5_0 (the default, 574 MB),
     # large-v3-turbo (16-bit, 1.6 GB) or medium-q5_0 (539 MB). Downloaded from the official

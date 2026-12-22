@@ -340,8 +340,10 @@ class Session:
                     transcript = self.transcriber.transcribe(audio, sr, self.cfg.stt.language,
                                                              mode=mode)
                 elif live is not None:
-                    # The take's own language, the one its pieces were decoded with.
-                    transcript, stats = live.finish(audio, sr, self.transcriber)
+                    # The transcriber and language of this moment, as the path without it uses:
+                    # if either changed since the recording started, no background piece is used.
+                    transcript, stats = live.finish(audio, sr, self.transcriber,
+                                                    self.cfg.stt.language)
                     # Counts and short reason words only, never text.
                     rec["live"] = stats.record()
                     rec["latency_ms"]["live_wait"] = stats.wait_ms

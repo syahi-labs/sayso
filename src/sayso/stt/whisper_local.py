@@ -1,6 +1,7 @@
 """faster-whisper, CPU int8 on the Mac and CUDA fp16 on the server. Hinglish bias comes from language='hi' plus a code-switched prompt."""
 from __future__ import annotations
 
+import functools
 import sys
 import threading
 import time
@@ -145,13 +146,25 @@ class Piece:
     echoed: bool = False
 
 
+class DecodeAborted(Exception):
+    """A decode cut short on purpose (`decode_piece(abort=...)`): what it had so far is a fragment,
+    never a result."""
+
+
 class PieceReuse(Protocol):
-    """What `transcribe(reuse=...)` asks, on the chunked path only. `begin` gets the final
-    chunks before any is decoded; `lookup` may hand back a piece decoded earlier for exactly that
+    """What `transcribe(reuse=...)` asks, only when the clip qualifies for the chunked path.
+    `plan` may hand back the chunks already found for exactly this clip (None: find them now);
+    `begin` gets the final chunks before any is decoded (empty: the voice detector found none and
+    the clip is decoded whole); `chunk_language` gives a chunk's language, asking `detect` when
+    it does not know it yet; `lookup` may hand back a piece decoded earlier for exactly that
     chunk, audio and chunk language (None: decode it now); `decoded` is told about every piece
     decoded now."""
 
+    def plan(self, audio16: np.ndarray) -> list[Chunk] | None: ...
+
     def begin(self, chunks: list[Chunk], language: str, prompt: str) -> None: ...
+
+    def chunk_language(self, chunk: Chunk, detect: Callable[[], str | None]) -> str | None: ...
 
     def lookup(self, chunk: Chunk, audio: np.ndarray, chunk_language: str | None) -> Piece | None: ...
 
@@ -233,8 +246,12 @@ class WhisperLocalTranscriber:
         prompt = self.initial_prompt if initial_prompt is None else initial_prompt
         audio16 = to_16k(audio, sample_rate)
         duration = float(len(audio16)) / WHISPER_SR
-        chunks = (get_chunks(audio16, WHISPER_SR)
-                 if should_chunk(duration, vad_filter, language, self._rule_device()) else [])
+        chunks: list = []
+        if should_chunk(duration, vad_filter, language, self._rule_device()):
+            planned = reuse.plan(audio16) if reuse is not None else None
+            chunks = get_chunks(audio16, WHISPER_SR) if planned is None else planned
+            if reuse is not None:
+                reuse.begin(list(chunks), language, prompt)
         repeat_collapsed = lang_retry = False
         if chunks:
             segs, out_language, all_chunks_echoed, pieces, repeat_collapsed, edge_dropped = \
@@ -316,11 +333,13 @@ class WhisperLocalTranscriber:
         return self.device
 
     def _decode(self, audio16: np.ndarray, *, language: str | None, prompt: str | None,
-                vad_filter: bool, chunk: bool = False):
+                vad_filter: bool, chunk: bool = False, abort: Callable[[], bool] | None = None):
         """One decode: `(segments, detected language)`. `language=None` lets the model pick.
         Segments carry `text`, `start`, `end` (seconds on `audio16`'s own timeline) and, when
         the model has them, `avg_logprob` and `no_speech_prob`. `chunk` marks one piece of a
-        chunked dictation, which takes the tighter hallucination thresholds."""
+        chunked dictation, which takes the tighter hallucination thresholds. `abort` is not
+        asked here: faster-whisper decodes a chunk in one window it cannot stop part way, so
+        a piece no longer wanted is decoded to the end and dropped by the caller."""
         kwargs = dict(
             language=language,
             initial_prompt=prompt,
@@ -458,11 +477,13 @@ class WhisperLocalTranscriber:
         weighted_languages: list[tuple[str | None, float]] = []
         any_content = False
         any_survived = False
-        if reuse is not None:
-            reuse.begin(list(chunks), language, prompt)
         for chunk in chunks:
             audio = audio16[chunk.start:chunk.end]
-            chunk_language = self.piece_language(audio, language)
+            if reuse is None:
+                chunk_language = self.piece_language(audio, language)
+            else:
+                chunk_language = reuse.chunk_language(
+                    chunk, functools.partial(self.piece_language, audio, language))
             result = reuse.lookup(chunk, audio, chunk_language) if reuse is not None else None
             if result is None:
                 result = self.decode_piece(audio, chunk_language, prompt)
@@ -501,12 +522,18 @@ class WhisperLocalTranscriber:
             return "hi"
         return None if language == "auto" else language
 
-    def decode_piece(self, piece: np.ndarray, chunk_language: str | None, prompt: str) -> Piece:
+    def decode_piece(self, piece: np.ndarray, chunk_language: str | None, prompt: str,
+                     abort: Callable[[], bool] | None = None) -> Piece:
         """One chunk of a chunked dictation (see `_transcribe_chunked`), decoded in
         `chunk_language` (`piece_language`): the decode, the edge stock-phrase drop, the repeat
         collapse and the echo check, on `piece` alone. transcribe-while-talking calls it on a
         background thread for a chunk that is already finished while the user is still speaking;
-        it touches no state a dictation in flight reads (`last_reason` is left alone)."""
+        it touches no state a dictation in flight reads (`last_reason` is left alone).
+
+        `abort` (that background thread only) says when the piece is no longer wanted. A backend
+        that can stop a decode part way asks it while decoding (whisper.cpp); once it says True
+        the call ends with `DecodeAborted` instead of a piece."""
+        extra = {"abort": abort} if abort is not None else {}
         chunk_segments, info_language = self._decode(
             piece,
             language=chunk_language,
@@ -516,7 +543,10 @@ class WhisperLocalTranscriber:
             # MAX_MERGE_GAP_S apart) would just waste time re-finding what it already knows.
             vad_filter=False,
             chunk=True,
+            **extra,
         )
+        if abort is not None and abort():
+            raise DecodeAborted()
         # Segment times here are relative to this chunk, so judged against `piece`.
         chunk_segs, chunk_edge = drop_edge_stock_phrases(chunk_segments, piece)
         chunk_text = " ".join(s.text.strip() for s in chunk_segs if s.text.strip())

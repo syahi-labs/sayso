@@ -1,14 +1,27 @@
 """Transcribe while talking (sayso/live.py): pieces decoded during the recording are used at key-up
-only where they match exactly, the text never changes, and the audio and key threads never wait on
-the background work. Fake model and fake voice detector only (tests/live_fakes.py)."""
+only where they match exactly, the text never changes, a fallback never costs more key-up work
+than the setting off, and the audio and key threads never wait on the background work. Fake model
+and fake voice detector (tests/live_fakes.py), apart from one `slow` test on the silero model that
+ships inside faster-whisper."""
 import dataclasses
+import gc
+import itertools
 import statistics
 import threading
 import time
+import weakref
 
 import numpy as np
 import pytest
-from fakes import FakeHistory, FakeInjector, FakeRefiner, FakeSounds, FakeTranscriber
+from fakes import (
+    FakeHistory,
+    FakeInjector,
+    FakeRecorder,
+    FakeRefiner,
+    FakeSounds,
+    FakeTranscriber,
+)
+from faster_whisper.vad import SileroVADModel
 from live_fakes import (
     PROMPT,
     SR,
@@ -23,25 +36,40 @@ from sayso.config import Config, load_config
 from sayso.live import (
     BOUNDARY_MOVED,
     GUARD,
-    LANGUAGE_SWITCH,
     NOT_CHUNKED,
+    OTHER_LANGUAGE,
+    SETTING_CHANGED,
     LiveDecoder,
+    LiveStats,
     LiveTake,
     audio_digest,
+    decodes_pieces,
     lower_thread_priority,
     make_live,
 )
 from sayso.recorder import Recorder
 from sayso.session import Session
 from sayso.stt import chunking
-from sayso.stt.chunking import Chunk, _settled, get_chunks, settled_chunks
+from sayso.stt import whisper_local as whisper_local_mod
+from sayso.stt.base import is_prompt_echo
+from sayso.stt.chunking import (
+    Chunk,
+    SpeechTracker,
+    _settled,
+    _timestamps,
+    get_chunks,
+    settled_chunks,
+    speech_spans,
+)
 from sayso.stt.whisper_local import Piece
+from sayso.stt.whispercpp import Seg
 
 BLOCK = SR // 10    # 100 ms, fed by the tests as a device would
 
 
 def _decoder(t, **kw):
     kw.setdefault("low_priority", lambda: None)
+    kw.setdefault("ready", lambda: True)
     return LiveDecoder(t, **kw)
 
 
@@ -52,6 +80,14 @@ def _manual_take(t, language="hi", **kw):
     take = LiveTake(dec, rec.blocks_since, language, t.initial_prompt, rec.take, [],
                     t.live_language(language))
     return dec, rec, take
+
+
+def _feed_all(dec, rec, take, audio, step=SR // 4):
+    """Grow the recording `step` at a time and let the background do all it can after each."""
+    for i in range(0, len(audio), step):
+        rec.add(audio[i:i + step])
+        while dec._step(take):
+            pass
 
 
 def _plain(t, audio, language):
@@ -69,8 +105,70 @@ def _simulate(t, audio, language, rng, *, plan_every_s=0.1, work=0.5):
         while rng.random() < work:
             if not dec._step(take):
                 break
-    tr, stats = take.finish(audio, SR, t)
+    tr, stats = take.finish(audio, SR, t, language)
     return tr, t.last_reason, stats
+
+
+def _prefilled(t, audio, language="hi", upto=None):
+    """A take whose background already holds the true decode of the final chunks [:upto]: all
+    but the last by default, which never settles before the key comes up."""
+    _, _, take = _manual_take(t, language)
+    chunks = get_chunks(audio, SR)
+    for c in chunks[:upto if upto is not None else len(chunks) - 1]:
+        piece_audio = audio[c.start:c.end]
+        lang = t.piece_language(piece_audio, language)
+        piece = t.decode_piece(piece_audio, lang, t.initial_prompt)
+        take.cache.background[(c.start, c.end)] = (audio_digest(piece_audio), lang, piece)
+        take.background += 1
+    return take, chunks
+
+
+def _reset(t):
+    t.decodes.clear()
+    t.detections = 0
+
+
+def _costs(t, passes):
+    """Key-up work so far: (decodes, language detections, voice-detection passes)."""
+    return len(t.decodes), t.detections, passes.n
+
+
+class VadPasses:
+    """Counts whole voice-detection passes (calls of faster-whisper's `get_speech_timestamps`)."""
+
+    def __init__(self, monkeypatch):
+        import faster_whisper.vad as fv
+
+        real = fv.get_speech_timestamps
+        self.n = 0
+
+        def counted(*args, **kwargs):
+            self.n += 1
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(fv, "get_speech_timestamps", counted)
+
+
+class Scripted(PieceTranscriber):
+    """Decodes a chunk whose length (in samples) is in `script` to that one text, "" for none."""
+
+    def __init__(self, script, **kw):
+        super().__init__(**kw)
+        self.script = script
+
+    def _decode(self, audio16, **kw):
+        segs, language = super()._decode(audio16, **kw)
+        text = self.script.get(len(audio16))
+        if text is not None:
+            segs = [Seg(text, 0.0, round(len(audio16) / SR, 2), -0.2, None)] if text else []
+        return segs, language
+
+
+def _wait(cond, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while not cond():
+        assert time.monotonic() < deadline
+        time.sleep(0.002)
 
 
 # ---- which chunks are settled ----------------------------------------------------------------
@@ -126,6 +224,155 @@ def test_get_chunks_still_merges_the_spans_it_is_given(monkeypatch):
     assert get_chunks(np.zeros(10 * SR, dtype=np.float32), SR) == [Chunk(0, 9 * SR)]
 
 
+# ---- the tracker: the same voice detection, run only over the audio that is new ---------------
+
+class StatefulSession:
+    """Stands in for silero's ONNX session: each window's answer depends on the window, its 64
+    samples of context and the state carried over from every window before, as silero's does.
+    `rows` counts the windows it was asked about."""
+
+    def __init__(self):
+        self.rows = 0
+
+    def run(self, _outputs, feeds):
+        rows, h, c = feeds["input"], feeds["h"].copy(), feeds["c"].copy()
+        self.rows += len(rows)
+        out = np.empty(len(rows), dtype=np.float32)
+        for i, row in enumerate(rows):
+            level = (np.float32(np.abs(row[:64]).mean())
+                     + np.float32(2) * np.float32(np.abs(row[64:]).mean()))
+            h = (np.float32(0.9) * h + level).astype(np.float32)
+            c = (c + np.float32(1)).astype(np.float32)
+            out[i] = np.float32(h[0, 0, 0] % np.float32(1))
+        return out, h, c
+
+
+class WholePass:
+    """faster-whisper's own wrapper (`SileroVADModel.__call__`) over a session: a whole pass."""
+    __call__ = SileroVADModel.__call__
+
+    def __init__(self, session):
+        self.session = session
+
+
+def _whole_probs(session, audio):
+    return WholePass(session)(np.pad(audio, (0, 512 - len(audio) % 512))).reshape(-1)
+
+
+@pytest.mark.parametrize("batch", [chunking.VAD_BATCH, 7])
+def test_the_tracker_gives_the_whole_pass_probability_of_every_window(monkeypatch, batch):
+    """Window for window and bit for bit on a growing recording, looked at anywhere (on a window
+    edge, one sample either side, in between), with the state carried across looks and batches."""
+    monkeypatch.setattr(chunking, "VAD_BATCH", batch)
+    session = StatefulSession()
+    audio = dictation(30, 40)
+    ends = [1, 511, 512, 513, 512 * 40, 512 * 40 + 64, 512 * 41 - 1]
+    rng = np.random.default_rng(3)
+    while ends[-1] < len(audio):
+        ends.append(min(len(audio), ends[-1] + int(rng.integers(1, 3 * SR))))
+    tracker = SpeechTracker()
+    for end in ends:
+        got = tracker.probabilities(session, audio[:end])
+        assert got.dtype == np.float32
+        assert np.array_equal(got, _whole_probs(session, audio[:end])), end
+
+
+def test_the_tracker_runs_the_voice_detector_once_over_each_window():
+    """Review S7: a look costs the windows that are new since the last one plus the one padded
+    window at the end, not a pass over the whole recording so far."""
+    session = StatefulSession()
+    tracker = SpeechTracker()
+    audio = dictation(31, 120)
+    looks = 0
+    for end in range(SR, len(audio) + 1, SR):
+        tracker.probabilities(session, audio[:end])
+        looks += 1
+    assert session.rows == len(audio) // 512 + looks
+    whole_passes = sum(end // 512 + 1 for end in range(SR, len(audio) + 1, SR))
+    assert session.rows * 30 < whole_passes
+
+
+def test_the_tracker_finds_the_spans_and_settled_chunks_whole_passes_find(monkeypatch):
+    install_vad(monkeypatch)
+    for seed in range(6):
+        audio = dictation(40 + seed, 70)
+        tracker = SpeechTracker()
+        step = int(SR * (0.37 + 0.29 * seed))
+        for end in range(step, len(audio) + 1, step):
+            prefix = audio[:end]
+            assert tracker.spans(prefix) == speech_spans(prefix), (seed, end)
+            assert tracker(prefix, SR) == settled_chunks(prefix, SR), (seed, end)
+        assert not tracker._whole
+
+
+def test_the_spans_follow_faster_whisper_step_for_step(monkeypatch):
+    """`_timestamps` is faster-whisper's own post-processing. On any probabilities, including
+    speech that runs past the 25 s cap and answers near both thresholds, it must give what
+    `get_speech_timestamps` gives. After a faster-whisper upgrade this says if it still does."""
+    monkeypatch.setattr(chunking, "_VAD_WARM", threading.Event())
+    rng = np.random.default_rng(11)
+    for _ in range(150):
+        length = int(rng.integers(1, 120 * SR))
+        probs = np.empty(length // 512 + 1, dtype=np.float32)
+        i = 0
+        while i < len(probs):
+            run = int(rng.choice([rng.integers(1, 12), rng.integers(12, 120),
+                                  rng.integers(120, 1500)]))
+            n = min(run, len(probs) - i)
+            level = float(rng.choice([0.02, 0.3, 0.36, 0.5, 0.6, 0.97]))
+            probs[i:i + n] = np.clip(level + rng.normal(0, 0.04, n), 0, 1)
+            i += n
+
+        class Fixed:
+            def __call__(self, padded, probs=probs):
+                assert len(padded) // 512 == len(probs)
+                return probs
+
+        monkeypatch.setattr("faster_whisper.vad.get_vad_model", Fixed)
+        want = speech_spans(np.zeros(length, dtype=np.float32), SR)
+        assert _timestamps(probs, length, SR) == want
+
+
+def test_the_tracker_falls_back_to_whole_passes_when_it_cannot_follow_the_detector(monkeypatch):
+    vad = install_vad(monkeypatch)
+
+    class Opaque:   # a voice detector with no ONNX session to feed window by window
+        def __call__(self, padded):
+            return vad(padded)
+
+    monkeypatch.setattr("faster_whisper.vad.get_vad_model", Opaque)
+    tracker = SpeechTracker()
+    audio = dictation(42, 40)
+    assert tracker(audio, SR) == settled_chunks(audio, SR) and tracker._whole
+
+
+def test_the_tracker_refuses_a_recording_that_got_shorter(monkeypatch):
+    install_vad(monkeypatch)
+    tracker = SpeechTracker()
+    audio = dictation(43, 40)
+    tracker.spans(audio)
+    half = audio[:len(audio) // 2]
+    assert tracker.spans(half) == speech_spans(half) and tracker._whole
+
+
+@pytest.mark.slow
+def test_the_tracker_matches_the_silero_model_faster_whisper_ships():
+    """The one check on the real voice detector (bundled with faster-whisper, nothing is
+    downloaded): what a look gives is the whole pass's answer, bit for bit."""
+    from faster_whisper.vad import get_vad_model
+
+    model = get_vad_model()
+    rng = np.random.default_rng(9)
+    audio = dictation(44, 75)
+    tracker = SpeechTracker()
+    end = 0
+    while end < len(audio):
+        end = min(len(audio), end + int(rng.integers(SR // 3, 2 * SR)))
+        got = tracker.probabilities(model.session, audio[:end])
+        want = model(np.pad(audio[:end], (0, 512 - end % 512))).reshape(-1)
+        assert np.array_equal(got, want), end
+
+
 # ---- the reuse path never changes the text ---------------------------------------------------
 
 @pytest.mark.parametrize("language,chunk_language,jitter", [
@@ -141,17 +388,18 @@ def test_reuse_gives_exactly_the_full_path_text(monkeypatch, language, chunk_lan
         audio = dictation(seed, float(rng.uniform(21, 70)))
         t = PieceTranscriber(chunk_language=chunk_language)
         want, want_reason = _plain(t, audio, language)
-        got, got_reason, stats = _simulate(t, audio, language, rng, work=float(rng.uniform(0.2, 0.9)))
+        got, got_reason, stats = _simulate(t, audio, language, rng,
+                                           work=float(rng.uniform(0.2, 0.9)))
         assert got == want, seed
         assert got.text.encode("utf-8") == want.text.encode("utf-8")
         assert got_reason == want_reason
         outcomes.append(stats)
-    # Not vacuous: background pieces were really decoded, and really used or really refused.
+    # Not vacuous: background pieces were really decoded, and really used or really set aside.
     assert any(s.background for s in outcomes)
+    assert any(s.reused for s in outcomes)
     if jitter:
         assert any(s.fallback == BOUNDARY_MOVED for s in outcomes)
     else:
-        assert any(s.reused and not s.fallback for s in outcomes)
         assert any(s.fallback == GUARD for s in outcomes)
 
 
@@ -160,101 +408,170 @@ def test_reuse_saves_decodes_at_key_up(monkeypatch):
     t = PieceTranscriber(odd=False, hindi_share=1.0)
     audio = dictation(3, 60)
     dec, rec, take = _manual_take(t)
-    for i in range(0, len(audio), SR // 4):
-        rec.add(audio[i:i + SR // 4])
-        while dec._step(take):
-            pass
+    _feed_all(dec, rec, take, audio)
     t.decodes.clear()
-    got, stats = take.finish(audio, SR, t)
+    got, stats = take.finish(audio, SR, t, "hi")
     finals = len(get_chunks(audio, SR))
-    assert stats.fallback == "" and stats.reused >= 1
+    assert stats.fallback == "" and stats.reused >= 1 and stats.chunks == finals
     assert stats.decoded == finals - stats.reused == len(t.decodes)
     assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
 
 
-def _prefilled(t, audio, language="hi", upto=None):
-    """A take whose background already holds the true decode of the final chunks [:upto]."""
-    dec, rec, take = _manual_take(t, language)
-    chunks = get_chunks(audio, SR)
-    for c in chunks[:upto if upto is not None else len(chunks) - 1]:
-        lang = t.piece_language(audio[c.start:c.end], language)
-        piece = t.decode_piece(audio[c.start:c.end], lang, t.initial_prompt)
-        take.cache.background[(c.start, c.end)] = (audio_digest(audio[c.start:c.end]), lang, piece)
-        take.background += 1
-    return take, chunks
-
-
-def test_a_moved_boundary_falls_back_to_the_full_decode(monkeypatch):
+def test_a_moved_boundary_costs_only_that_piece(monkeypatch):
     install_vad(monkeypatch)
     t = PieceTranscriber(odd=False, hindi_share=1.0)
-    audio = dictation(5, 50)
+    audio = dictation(5, 60)
     take, chunks = _prefilled(t, audio)
+    assert len(chunks) >= 3
     c = chunks[0]
     entry = take.cache.background.pop((c.start, c.end))
     take.cache.background[(c.start, c.end - 512)] = entry   # the split moved
     want = PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
-    t.decodes.clear()
-    got, stats = take.finish(audio, SR, t)
-    assert got == want and stats.fallback == BOUNDARY_MOVED and stats.reused == 0
-    assert len(t.decodes) == len(chunks) == stats.decoded
+    _reset(t)
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert got == want and stats.fallback == BOUNDARY_MOVED
+    assert stats.reused == len(chunks) - 2 and stats.decoded == len(t.decodes) == 2
 
 
-def test_a_guard_flag_on_a_background_piece_falls_back(monkeypatch):
+def test_a_piece_is_reused_only_for_the_same_audio(monkeypatch):
     install_vad(monkeypatch)
     t = PieceTranscriber(odd=False, hindi_share=1.0)
-    audio = dictation(6, 50)
+    audio = dictation(9, 60)
     take, chunks = _prefilled(t, audio)
+    c = chunks[0]
+    _, lang, piece = take.cache.background[(c.start, c.end)]
+    take.cache.background[(c.start, c.end)] = (b"not the same audio", lang, piece)
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
+    assert stats.reused == len(chunks) - 2 and stats.fallback == BOUNDARY_MOVED
+
+
+# ---- guards (review S2): a flagged background piece costs that piece, nothing more ------------
+
+@pytest.mark.parametrize("flag", ["echoed", "collapsed", "edge_dropped", "foreign"])
+def test_a_flagged_background_piece_is_decoded_again_on_its_own(monkeypatch, flag):
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    audio = dictation(6, 60)
+    take, chunks = _prefilled(t, audio)
+    assert len(chunks) >= 3
     key = (chunks[0].start, chunks[0].end)
     digest, lang, piece = take.cache.background[key]
-    # A background piece the echo guard flagged: never trusted at key-up.
-    take.cache.background[key] = (digest, lang, dataclasses.replace(piece, echoed=True))
+    if flag == "foreign":
+        piece = dataclasses.replace(piece, text=piece.text + " привет")
+    else:
+        piece = dataclasses.replace(piece, **{flag: 1 if flag == "edge_dropped" else True})
+    take.cache.background[key] = (digest, lang, piece)
     want = PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
-    got, stats = take.finish(audio, SR, t)
-    assert got == want and stats.fallback == GUARD and stats.reused == 0
+    _reset(t)
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert got == want and stats.fallback == GUARD
+    # Only the flagged chunk and the last one (never decoded early) are decoded at key-up.
+    assert stats.reused == len(chunks) - 2 and stats.decoded == len(t.decodes) == 2
 
 
-def test_a_guard_on_the_joined_text_redecodes_the_background_pieces_only(monkeypatch):
+@pytest.mark.parametrize("mess", ["doubled", "foreign"])
+def test_a_guard_on_a_piece_decoded_at_key_up_is_handled_as_today(monkeypatch, mess):
+    """Whisper's leftovers on the last chunk, which is always decoded at key-up (a doubled block,
+    a word in a third script): the guards act on it as today, and nothing else is decoded."""
     install_vad(monkeypatch)
-
-    class ForeignTail(PieceTranscriber):
-        def _decode(self, audio16, **kw):
-            segs, lang = super()._decode(audio16, **kw)
-            return segs + [dataclasses.replace(segs[-1], text="привет")], lang
-
-    t = ForeignTail(odd=False)
-    audio = dictation(7, 60)
-    take, chunks = _prefilled(t, audio)
-    assert take.cache.background
-    want = ForeignTail(odd=False).transcribe(audio, SR, "hi")
-    assert want.foreign_dropped   # the joined text did trip a guard
-    t.decodes.clear()
-    got, stats = take.finish(audio, SR, t)
-    assert got == want and stats.fallback == GUARD and stats.reused == 0
-    # The first pass decoded the last chunk; the fallback decoded only the background ones again.
-    assert len(t.decodes) == stats.decoded == len(chunks)
+    audio = dictation(31, 60)
+    chunks = get_chunks(audio, SR)
+    said = "कृपया आज रिपोर्ट भेज दीजिए"
+    script = {chunks[-1].end - chunks[-1].start:
+              f"{said} {said}" if mess == "doubled" else f"{said} привет"}
+    want = Scripted(script, odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
+    assert want.text and (want.repeat_collapsed if mess == "doubled" else want.foreign_dropped)
+    t = Scripted(script, odd=False, hindi_share=1.0)
+    take, _ = _prefilled(t, audio)
+    _reset(t)
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert got == want and stats.fallback == ""
+    assert stats.reused == len(chunks) - 1 and stats.decoded == len(t.decodes) == 1
 
 
-def test_a_language_switch_next_to_a_background_piece_falls_back(monkeypatch):
+def _echo_split_over(audio):
+    """A script that makes the first three chunks say a third of the prompt each: no piece is an
+    echo on its own, the joined text hands the prompt back."""
+    chunks = get_chunks(audio, SR)
+    lengths = [c.end - c.start for c in chunks]
+    assert len(chunks) >= 4 and len(set(lengths)) == len(lengths)
+    words = PROMPT.split()
+    thirds = [" ".join(words[:4]), " ".join(words[4:8]), " ".join(words[8:])]
+    assert not any(is_prompt_echo(PROMPT, third) for third in thirds)
+    return chunks, {lengths[i]: thirds[i] for i in range(3)}
+
+
+def test_a_guard_on_the_joined_text_costs_no_more_than_the_setting_off(monkeypatch):
+    """Review S2: when a guard blanks the joined text and background pieces gave some of it,
+    only those chunks are decoded again. The voice detection, every language detection and the
+    chunks already decoded at key-up are kept, so the key-up work is exactly the setting off's."""
     install_vad(monkeypatch)
+    passes = VadPasses(monkeypatch)
+    audio = dictation(7, 75)
+    chunks, script = _echo_split_over(audio)
+    off = Scripted(script, odd=False, hindi_share=1.0)
+    passes.n = 0
+    want = off.transcribe(audio, SR, "hi")
+    assert want.text == "" and off.last_reason == "prompt_echo"
+    off_costs = _costs(off, passes)
+    assert off_costs == (len(chunks), len(chunks), 1)
+
+    t = Scripted(script, odd=False, hindi_share=1.0)
+    take, _ = _prefilled(t, audio)
+    _reset(t)
+    passes.n = 0
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert got == want and t.last_reason == "prompt_echo"
+    assert stats.fallback == GUARD and stats.reused == 0 and stats.decoded == len(chunks)
+    assert _costs(t, passes) == off_costs
+
+
+def test_a_guard_that_blanks_only_key_up_text_decodes_nothing_again(monkeypatch):
+    """The prompt handed back by the last chunk alone (decoded at key-up), the background pieces
+    saying nothing: the guard blanks the text as today, and no background chunk is redone."""
+    install_vad(monkeypatch)
+    audio = dictation(8, 60)
+    chunks = get_chunks(audio, SR)
+    assert len({c.end - c.start for c in chunks}) == len(chunks)
+    script = {c.end - c.start: "" for c in chunks[:-1]}
+    script[chunks[-1].end - chunks[-1].start] = PROMPT
+    want = Scripted(script, odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
+    assert want.text == ""
+    t = Scripted(script, odd=False, hindi_share=1.0)
+    take, _ = _prefilled(t, audio)
+    _reset(t)
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert got == want and t.last_reason == "prompt_echo"
+    assert stats.fallback == "" and stats.reused == len(chunks) - 1 and len(t.decodes) == 1
+
+
+# ---- languages (review S3) -------------------------------------------------------------------
+
+def test_a_language_change_next_to_a_background_piece_keeps_it(monkeypatch):
+    """Each piece is decoded on its own, with no context from its neighbours, so an English chunk
+    beside a Hindi one changes nothing about either: both are used."""
+    install_vad(monkeypatch)
+    assert not hasattr(live_mod, "LANGUAGE_SWITCH")
 
     class Alternating(PieceTranscriber):
         def _language_probs(self, audio16, vad_filter=False):
-            first = float(audio16[0]) > 0   # a stable, audio-only coin
-            return {"hi": 0.9, "en": 0.1} if first else {"hi": 0.1, "en": 0.9}
+            self.detections += 1
+            return {"hi": 0.9, "en": 0.1} if float(audio16[0]) > 0 else {"hi": 0.1, "en": 0.9}
 
-    for seed in range(20):
+    for seed in range(40):
         t = Alternating(odd=False)
-        audio = dictation(seed, 60)
+        audio = dictation(seed, 70)
         chunks = get_chunks(audio, SR)
-        langs = [t._detect_hi_or_en(audio[c.start:c.end]) for c in chunks]
-        if len(set(langs[-2:])) == 2:
+        langs = [t._detect_hi_or_en(audio[c.start:c.end]) for c in chunks[:-1]]
+        if len(set(langs)) == 2:
             break
     else:
-        pytest.skip("no clip with a language change at the last boundary")
+        pytest.skip("no clip with both languages among the background chunks")
     take, _ = _prefilled(t, audio)
     want = Alternating(odd=False).transcribe(audio, SR, "hi")
-    got, stats = take.finish(audio, SR, t)
-    assert got == want and stats.fallback == LANGUAGE_SWITCH and stats.reused == 0
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert got == want and stats.fallback == "" and stats.reused == len(chunks) - 1
 
 
 def test_a_piece_decoded_as_hindi_is_used_only_when_key_up_detects_hindi(monkeypatch):
@@ -263,16 +580,16 @@ def test_a_piece_decoded_as_hindi_is_used_only_when_key_up_detects_hindi(monkeyp
     audio = dictation(22, 60)
     dec, rec, take = _manual_take(t)
     assert take.piece_language == "hi"
-    for i in range(0, len(audio), SR // 4):
-        rec.add(audio[i:i + SR // 4])
-        while dec._step(take):
-            pass
+    _feed_all(dec, rec, take, audio)
     chunks = get_chunks(audio, SR)
     detected = {(c.start, c.end): t.piece_language(audio[c.start:c.end], "hi") for c in chunks}
     assert "en" in [detected[k] for k in take.cache.background]   # a guess that will miss
-    got, stats = take.finish(audio, SR, t)
+    used = []
+    take.cache.on_reuse = lambda chunk, language, piece: used.append((chunk, language))
+    got, stats = take.finish(audio, SR, t, "hi")
     assert got == PieceTranscriber(odd=False, hindi_share=0.5).transcribe(audio, SR, "hi")
-    assert all(detected[(c.start, c.end)] == "hi" for c, _, bg in take.cache.final if bg)
+    assert used and all(detected[(c.start, c.end)] == "hi" == lang for c, lang in used)
+    assert stats.fallback == OTHER_LANGUAGE and stats.reused == len(used)
 
 
 def test_the_background_never_runs_language_detection(monkeypatch):
@@ -298,6 +615,39 @@ def test_the_background_never_runs_language_detection(monkeypatch):
     dec.close()
 
 
+def test_transcribe_uses_the_chunks_and_languages_reuse_already_knows(monkeypatch):
+    install_vad(monkeypatch)
+    passes = VadPasses(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=0.5)
+    audio = dictation(35, 50)
+    chunks = get_chunks(audio, SR)
+    languages = {(c.start, c.end): t.piece_language(audio[c.start:c.end], "hi") for c in chunks}
+    _reset(t)
+    passes.n = 0
+
+    class Known:
+        def plan(self, audio16):
+            return list(chunks)
+
+        def begin(self, chunks, language, prompt):
+            pass
+
+        def chunk_language(self, chunk, detect):
+            return languages[(chunk.start, chunk.end)]
+
+        def lookup(self, chunk, audio, chunk_language):
+            return None
+
+        def decoded(self, chunk, audio, chunk_language, piece):
+            pass
+
+    got = t.transcribe(audio, SR, "hi", reuse=Known())
+    assert _costs(t, passes) == (len(chunks), 0, 0)
+    assert got == PieceTranscriber(odd=False, hindi_share=0.5).transcribe(audio, SR, "hi")
+
+
+# ---- what the clip is at key-up --------------------------------------------------------------
+
 def test_a_short_clip_is_decoded_whole_as_today(monkeypatch):
     install_vad(monkeypatch)
     t = PieceTranscriber(odd=False, hindi_share=1.0)
@@ -306,53 +656,85 @@ def test_a_short_clip_is_decoded_whole_as_today(monkeypatch):
     for i in range(0, len(audio), SR // 4):
         rec.add(audio[i:i + SR // 4])
         assert not dec._step(take)   # under the chunking threshold: nothing to decode early
-    got, stats = take.finish(audio, SR, t)
+    got, stats = take.finish(audio, SR, t, "hi")
     assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
     assert stats.fallback == NOT_CHUNKED and stats.background == 0 and stats.reused == 0
+    assert stats.chunks == 0
 
 
-def test_a_piece_is_reused_only_for_the_same_audio(monkeypatch):
+def test_a_long_clip_with_no_speech_found_at_key_up_is_decoded_whole_as_today(monkeypatch):
     install_vad(monkeypatch)
     t = PieceTranscriber(odd=False, hindi_share=1.0)
-    audio = dictation(9, 50)
-    take, chunks = _prefilled(t, audio)
-    c = chunks[0]
-    _, lang, piece = take.cache.background[(c.start, c.end)]
-    take.cache.background[(c.start, c.end)] = (b"not the same audio", lang, piece)
-    got, stats = take.finish(audio, SR, t)
-    assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
-    assert stats.reused == len(chunks) - 2
-
-
-def test_a_different_prompt_or_language_uses_nothing(monkeypatch):
-    install_vad(monkeypatch)
-    t = PieceTranscriber(odd=False, hindi_share=1.0)
-    audio = dictation(10, 50)
+    audio = dictation(36, 50)
     take, _ = _prefilled(t, audio)
-    take.cache.prompt = "another prompt"
-    got, stats = take.finish(audio, SR, t)
-    assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
-    assert stats.reused == 0 and stats.fallback == live_mod.SETTING_CHANGED
+    monkeypatch.setattr(whisper_local_mod, "get_chunks", lambda audio16, sr: [])
+    want = PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert got == want and stats.fallback == NOT_CHUNKED and stats.reused == 0
+    assert stats.chunks == 0 and stats.wait_ms == 0
 
+
+# ---- settings of the moment (review S1) ------------------------------------------------------
+
+def test_a_language_change_during_the_recording_uses_nothing(monkeypatch):
+    install_vad(monkeypatch)
+    t = PieceTranscriber(chunk_language="configured", odd=False)
+    audio = dictation(10, 60)
+    take, _ = _prefilled(t, audio)
+    want = PieceTranscriber(chunk_language="configured", odd=False).transcribe(audio, SR, "auto")
+    assert want != PieceTranscriber(chunk_language="configured", odd=False).transcribe(
+        audio, SR, "hi")   # the change matters to the text
+    got, stats = take.finish(audio, SR, t, "auto")
+    assert got == want and stats.fallback == SETTING_CHANGED and stats.reused == 0
+
+
+def test_a_prompt_change_during_the_recording_uses_nothing(monkeypatch):
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    audio = dictation(10, 60)
+    take, _ = _prefilled(t, audio)
+    t.initial_prompt = "Kavya Labs, Meera Iyer: the review."
+    want = PieceTranscriber(odd=False, hindi_share=1.0,
+                            prompt=t.initial_prompt).transcribe(audio, SR, "hi")
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert got == want and stats.fallback == SETTING_CHANGED and stats.reused == 0
+
+
+def test_another_transcriber_at_key_up_uses_nothing(monkeypatch):
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    audio = dictation(10, 60)
+    take, _ = _prefilled(t, audio)
+    other = PieceTranscriber(odd=False, hindi_share=1.0)
+    got, stats = take.finish(audio, SR, other, "hi")
+    assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
+    assert stats.fallback == SETTING_CHANGED and stats.reused == 0 and len(other.decodes) > 0
+    # One that cannot take pieces at all (the remote backend) is called exactly as today.
+    take, _ = _prefilled(t, audio)
+    plain = FakeTranscriber("hello there")
+    got, stats = take.finish(audio, SR, plain, "hi")
+    assert got.text == "hello there" and plain.calls == ["hi"]
+    assert stats.fallback == SETTING_CHANGED
+
+
+# ---- the background's own limits -------------------------------------------------------------
 
 def test_the_background_stops_at_max_pieces(monkeypatch):
     install_vad(monkeypatch)
     t = PieceTranscriber(odd=False, hindi_share=1.0)
     audio = dictation(11, 110)
     dec, rec, take = _manual_take(t, max_pieces=2)
-    for i in range(0, len(audio), SR // 4):
-        rec.add(audio[i:i + SR // 4])
-        while dec._step(take):
-            pass
+    _feed_all(dec, rec, take, audio)
     assert len(get_chunks(audio, SR)) > 3
     assert take.background == 2
-    got, stats = take.finish(audio, SR, t)
-    assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi") and stats.background == 2
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
+    assert stats.background == 2
 
 
 def test_an_empty_recording_is_nothing_to_do():
     # The background thread can look before the first block has landed.
-    dec, rec, take = _manual_take(PieceTranscriber(), start_after_s=0.0)
+    dec, _, take = _manual_take(PieceTranscriber(), start_after_s=0.0)
     assert dec._step(take) is False and take.background == 0
 
 
@@ -363,6 +745,86 @@ def test_a_newer_recording_ends_the_old_take(monkeypatch):
     rec.take = 2   # the recorder has moved on to another dictation
     rec.add(dictation(12, 30))
     assert not dec._step(take) and take.done
+
+
+def test_the_take_keeps_the_recording_in_one_growing_copy(monkeypatch):
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    dec, rec, take = _manual_take(t, start_after_s=1000.0)   # never plans, only reads
+    audio = dictation(37, 70)
+    buffers = set()
+    for i in range(0, len(audio), BLOCK):
+        rec.add(audio[i:i + BLOCK])
+        dec._step(take)
+        buffers.add(id(take._audio))
+    assert take._n == len(audio) and np.array_equal(take._audio[:take._n], audio)
+    assert len(buffers) <= 1 + int(70 // live_mod.GROW_S) + 1
+
+
+def test_the_background_reports_the_cpu_its_looks_took(monkeypatch):
+    """Review S7: the planner's cost is measured per look (CPU time of the background thread),
+    and only numbers reach the record."""
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    looks = []
+
+    def planner():
+        tracker = SpeechTracker()
+
+        def look(audio, sr):
+            looks.append(len(audio))
+            return tracker(audio, sr)
+
+        return look
+
+    ticks = itertools.count(0.0, 0.007)   # every look takes 7 ms of CPU
+    dec, rec, take = _manual_take(t, planner=planner, cpu_clock=lambda: next(ticks))
+    audio = dictation(34, 50)
+    _feed_all(dec, rec, take, audio)
+    _, stats = take.finish(audio, SR, t, "hi")
+    assert len(looks) > 10
+    assert stats.plan_ms_max == 7 and stats.plan_ms_total == 7 * len(looks)
+    rec_fields = stats.record()
+    assert rec_fields["plan_ms_max"] == 7 and rec_fields["plan_ms_total"] == 7 * len(looks)
+
+
+# ---- memory (review N2) ----------------------------------------------------------------------
+
+def test_finish_lets_go_of_every_piece(monkeypatch):
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    audio = dictation(32, 50)
+    take, _ = _prefilled(t, audio)
+    take.finish(audio, SR, t, "hi")
+    cache = take.cache
+    assert cache.background == {} and cache.fresh == {} and cache.final == []
+    assert cache._clip is None and cache._languages == {}
+
+
+def _gone(ref):
+    gc.collect()
+    return ref() is None
+
+
+def test_nothing_of_a_finished_dictation_stays_in_memory(monkeypatch):
+    """The background thread keeps no take, and so no piece text, once the dictation is over,
+    while it waits for the next long one."""
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    rec = GrowingRecording()
+    dec = _decoder(t, plan_every_s=0.005, start_after_s=0.0)
+    take = dec.begin(rec.blocks_since, "hi")
+    audio = dictation(33, 40)
+    for i in range(0, len(audio), SR):
+        rec.add(audio[i:i + SR])
+    _wait(lambda: take.background >= 1)
+    take.finish(audio, SR, t, "hi")
+    _wait(lambda: take.done)
+    ref = weakref.ref(take)
+    take = None
+    _wait(lambda: _gone(ref))
+    assert dec._thread.is_alive()
+    dec.close()
 
 
 # ---- threads: nothing waits on the background ------------------------------------------------
@@ -408,13 +870,6 @@ def _feed_until(stream, audio, event, timeout=10.0):
     return i
 
 
-def _wait(cond, timeout=10.0):
-    deadline = time.monotonic() + timeout
-    while not cond():
-        assert time.monotonic() < deadline
-        time.sleep(0.002)
-
-
 def test_the_audio_callback_keeps_its_timing_while_a_background_decode_is_blocked(monkeypatch):
     install_vad(monkeypatch)
     gate = threading.Event()
@@ -427,7 +882,7 @@ def test_the_audio_callback_keeps_its_timing_while_a_background_decode_is_blocke
     assert take is not None
     audio = dictation(13, 60)
     _feed_until(streams[0], audio, t.entered)
-    assert dec.busy   # the background thread is inside a decode and cannot get out
+    assert dec.busy   # the background thread is inside a decode that is not going anywhere
     # It holds none of the recorder's locks while it decodes.
     assert recorder._lock.acquire(blocking=False)
     recorder._lock.release()
@@ -440,15 +895,17 @@ def test_the_audio_callback_keeps_its_timing_while_a_background_decode_is_blocke
     assert len(times) == 300
     assert max(times) < 0.02 and statistics.median(times) < 0.002
     assert dec.busy
-    # Esc while the decode is stuck: returns at once and throws the work away.
+    # Esc while the decode is stuck: returns at once, and the decode is cut short (whisper.cpp's
+    # abort callback) without the gate ever opening.
     t0 = time.perf_counter()
     take.cancel()
     assert time.perf_counter() - t0 < 0.05
-    gate.set()
     _wait(lambda: not dec.busy)
     _wait(lambda: take.done)
+    assert t.aborted == 1 and not take.failed
     assert take.cache.background == {} and take.background == 0
-    assert take._blocks == []   # its audio let go
+    assert take._n == 0 and len(take._audio) == 0   # its audio let go
+    gate.set()
     recorder.stop()
     dec.close()
 
@@ -485,7 +942,8 @@ def test_the_audio_callback_keeps_its_timing_while_a_decode_holds_the_gil_in_tur
 def test_begin_never_waits_for_a_decode_still_running_from_the_last_take(monkeypatch):
     install_vad(monkeypatch)
     gate = threading.Event()
-    t = PieceTranscriber(odd=False, hindi_share=1.0, gate=gate)
+    # A backend that cannot stop a decode part way (faster-whisper): the old decode runs on.
+    t = PieceTranscriber(odd=False, hindi_share=1.0, gate=gate, abortable=False)
     streams = []
     recorder = _recorder(streams)
     recorder.start()
@@ -519,40 +977,125 @@ def test_finish_waits_for_the_piece_being_decoded_and_uses_it(monkeypatch):
         streams[0].feed(audio[i:i + BLOCK])
     full = recorder.stop()
     threading.Timer(0.15, gate.set).start()
-    got, stats = take.finish(full, SR, t)
+    got, stats = take.finish(full, SR, t, "hi")
     assert stats.wait_ms >= 100 and stats.reused >= 1 and stats.fallback == ""
+    assert not stats.wait_unused
     assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(full, SR, "hi")
     dec.close()
+
+
+def _stuck_take(t, seed, **kw):
+    """A take whose first background decode has started and is held at `t`'s gate."""
+    rec = GrowingRecording()
+    dec = _decoder(t, plan_every_s=0.005, start_after_s=0.0, **kw)
+    take = dec.begin(rec.blocks_since, "hi")
+    audio = dictation(seed, 50)
+    for i in range(0, len(audio), SR):
+        rec.add(audio[i:i + SR])
+    assert t.entered.wait(10.0)
+    return dec, take, audio
 
 
 def test_a_decode_that_outlives_the_key_up_wait_is_not_written_into_the_cache(monkeypatch):
     install_vad(monkeypatch)
     gate = threading.Event()
-    t = PieceTranscriber(odd=False, hindi_share=1.0, gate=gate)
-    rec = GrowingRecording()
-    dec = _decoder(t, plan_every_s=0.005, start_after_s=0.0, finish_wait_s=0.05)
-    take = dec.begin(rec.blocks_since, "hi")
-    audio = dictation(24, 50)
-    for i in range(0, len(audio), SR):
-        rec.add(audio[i:i + SR])
-    assert t.entered.wait(10.0)
+    # faster-whisper: the decode cannot be stopped, so it runs on and its piece is dropped.
+    t = PieceTranscriber(odd=False, hindi_share=1.0, gate=gate, abortable=False)
+    dec, take, audio = _stuck_take(t, 24, finish_wait_s=0.05)
     done = []
-    worker = threading.Thread(target=lambda: done.append(take.finish(audio, SR, t)))
+    worker = threading.Thread(target=lambda: done.append(take.finish(audio, SR, t, "hi")))
     worker.start()
     _wait(lambda: take.sealed)
     gate.set()   # the stuck decode now finishes, while key-up is already transcribing
     worker.join(10.0)
     got, stats = done[0]
     assert stats.background == 0 and stats.reused == 0 and take.cache.background == {}
+    assert stats.wait_unused
     assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
+    dec.close()
+
+
+def test_a_decode_that_outlives_the_key_up_wait_is_cut_short(monkeypatch):
+    install_vad(monkeypatch)
+    gate = threading.Event()   # never opens for the background decode
+    t = PieceTranscriber(odd=False, hindi_share=1.0, gate=gate, background_gate_only=True)
+    dec, take, audio = _stuck_take(t, 24, finish_wait_s=0.05)
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert t.aborted == 1 and stats.background == 0 and stats.reused == 0
+    assert 40 <= stats.wait_ms < 2000 and stats.wait_unused
+    assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
+    dec.close()
+
+
+def test_key_up_cuts_short_a_decode_it_cannot_use_without_waiting(monkeypatch):
+    install_vad(monkeypatch)
+    gate = threading.Event()
+    t = PieceTranscriber(odd=False, hindi_share=1.0, gate=gate, background_gate_only=True)
+    dec, take, audio = _stuck_take(t, 25)
+    got, stats = take.finish(audio, SR, t, "auto")   # the language setting changed meanwhile
+    assert stats.wait_ms == 0 and not stats.wait_unused and t.aborted == 1
+    assert stats.fallback == SETTING_CHANGED and stats.reused == 0
+    assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "auto")
+    dec.close()
+
+
+def test_key_up_does_not_wait_for_a_piece_that_is_not_a_final_chunk(monkeypatch):
+    install_vad(monkeypatch)
+    gate = threading.Event()
+    t = PieceTranscriber(odd=False, hindi_share=1.0, gate=gate, background_gate_only=True)
+    wrong = Chunk(0, 5 * SR)   # a prediction key-up's own chunks will not have
+
+    def planner():
+        return lambda audio, sr: [wrong] if len(audio) > 6 * SR else []
+
+    dec, take, audio = _stuck_take(t, 26, planner=planner)
+    assert wrong not in get_chunks(audio, SR)
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert stats.wait_ms == 0 and t.aborted == 1 and stats.reused == 0
+    assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
+    dec.close()
+
+
+def test_a_background_decode_that_raises_leaves_the_text_alone(monkeypatch):
+    install_vad(monkeypatch)
+
+    class Broken(PieceTranscriber):
+        def decode_piece(self, piece, chunk_language, prompt, abort=None):
+            if abort is not None:
+                raise RuntimeError("the model fell over")
+            return super().decode_piece(piece, chunk_language, prompt)
+
+    t = Broken(odd=False, hindi_share=1.0)
+    audio = dictation(27, 50)
+    dec, rec, take = _manual_take(t)
+    _feed_all(dec, rec, take, audio)
+    assert take.failed and take.done
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert stats.failed and stats.reused == 0
+    assert got == Broken(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
+
+
+# ---- warm-up (validator F3) ------------------------------------------------------------------
+
+def test_no_background_work_starts_before_the_voice_detector_is_warm(monkeypatch):
+    install_vad(monkeypatch)
+    monkeypatch.setattr(chunking, "_VAD_WARM", threading.Event())
+    t = PieceTranscriber()
+    dec = LiveDecoder(t, low_priority=lambda: None)   # the app's own readiness check
+    rec = GrowingRecording()
+    assert dec.begin(rec.blocks_since, "hi") is None and dec._thread is None
+    speech_spans(np.zeros(SR, dtype=np.float32))   # a first pass loads and runs the detector
+    take = dec.begin(rec.blocks_since, "hi")
+    assert take is not None
+    take.cancel()
     dec.close()
 
 
 # ---- the session -----------------------------------------------------------------------------
 
-def _live_cfg(on=True):
+def _live_cfg(on=True, **overrides):
     return load_config(overrides={"stt.transcribe_while_talking": on, "refine.backend": "none",
-                                  "history.enabled": False})
+                                  "history.enabled": False, **overrides})
 
 
 def _session(t, recorder, live, **kw):
@@ -570,6 +1113,7 @@ def test_the_setting_is_off_by_default_and_builds_nothing_when_off():
     on = _live_cfg()
     assert isinstance(make_live(on, PieceTranscriber()), LiveDecoder)
     assert make_live(on, FakeTranscriber()) is None   # cannot decode a piece on its own
+    assert decodes_pieces(PieceTranscriber()) and not decodes_pieces(FakeTranscriber())
 
 
 def test_a_dictation_with_the_setting_on_pastes_the_same_text_and_records_numbers_only(
@@ -599,10 +1143,37 @@ def test_a_dictation_with_the_setting_on_pastes_the_same_text_and_records_number
     full = np.concatenate([np.zeros(160, dtype=np.float32), audio])
     want = PieceTranscriber(odd=False, hindi_share=1.0).transcribe(full, SR, "hi").text
     assert rec["raw"] == want and parts["injector"].texts == [rec["refined"]]
-    assert set(rec["live"]) == {"reused", "decoded", "background", "fallback", "failed"}
+    assert set(rec["live"]) == set(LiveStats().record())
+    assert set(rec["live"]) == {"reused", "decoded", "background", "chunks", "fallback",
+                                "failed", "wait_unused", "plan_ms_max", "plan_ms_total"}
     assert rec["live"]["reused"] >= 1 and rec["live"]["fallback"] == ""
     assert all(isinstance(v, (int, bool)) for k, v in rec["live"].items() if k != "fallback")
     assert {"keyup_to_paste", "live_wait", "stt"} <= set(rec["latency_ms"])
+    s.close()
+
+
+def test_a_config_change_during_the_recording_gives_the_text_of_the_new_setting(monkeypatch):
+    """Review S1: the language of key-up is what counts, as with the setting off."""
+    install_vad(monkeypatch)
+    t = PieceTranscriber(chunk_language="configured", odd=False)
+    streams = []
+    recorder = _recorder(streams)
+    dec = _decoder(t, plan_every_s=0.01, start_after_s=0.0)
+    s, parts = _session(t, recorder, dec)
+    s.start_recording()
+    take = s._live_take
+    audio = dictation(28, 50)
+    for i in range(0, len(audio), BLOCK):
+        streams[0].feed(audio[i:i + BLOCK])
+    _wait(lambda: take.background >= 1)   # pieces decoded in Hindi, the key-down setting
+    s.cfg = _live_cfg(**{"stt.language": "auto"})   # as the app swaps the config of a session
+    s.stop_recording()
+    assert s.wait_idle(10.0)
+    rec = parts["history"].records[-1]
+    full = np.concatenate([np.zeros(160, dtype=np.float32), audio])
+    want = PieceTranscriber(chunk_language="configured", odd=False).transcribe(full, SR, "auto")
+    assert rec["raw"] == want.text
+    assert rec["live"]["fallback"] == SETTING_CHANGED and rec["live"]["reused"] == 0
     s.close()
 
 
@@ -622,30 +1193,113 @@ def test_esc_throws_the_background_work_away_without_waiting(monkeypatch):
     assert time.perf_counter() - t0 < 0.1
     assert s.state == "IDLE" and s._live_take is None and take.cancelled
     assert parts["history"].records[-1]["status"] == "cancelled"
-    # The next press starts at once, with the old decode still stuck.
+    _wait(lambda: not dec.busy)   # the stuck decode was cut short, the gate still shut
+    assert t.aborted == 1 and take.cache.background == {}
+    # The next press starts at once.
     t0 = time.perf_counter()
     s.start_recording()
     assert time.perf_counter() - t0 < 0.2 and s.state == "RECORDING"
     gate.set()
-    _wait(lambda: not dec.busy)
-    assert take.cache.background == {}
     s.cancel()
     s.close()
 
 
-def test_a_discarded_press_and_a_dead_press_cancel_the_take(monkeypatch):
+class LiveRecorder(FakeRecorder):
+    """`FakeRecorder` with the block reader transcribe-while-talking asks for."""
+
+    def blocks_since(self, index):
+        return 1, []
+
+
+def _plain_session(t, recorder, dec):
+    """A session that runs key-up on the calling thread."""
+    parts = dict(refiner=FakeRefiner(), injector=FakeInjector(), history=FakeHistory(),
+                 sounds=FakeSounds())
+    return Session(_live_cfg(), recorder, t, live=dec, run_async=lambda fn: fn(), **parts), parts
+
+
+def _keeping_takes(dec):
+    """Every take `dec.begin` hands out, in order."""
+    takes = []
+    begin = dec.begin
+
+    def keep(*args, **kwargs):
+        take = begin(*args, **kwargs)
+        takes.append(take)
+        return take
+
+    dec.begin = keep
+    return takes
+
+
+@pytest.fixture
+def live_session(monkeypatch):
     install_vad(monkeypatch)
     t = PieceTranscriber(odd=False, hindi_share=1.0)
-    streams = []
-    recorder = _recorder(streams)
-    dec = _decoder(t, plan_every_s=0.01)
-    s, _ = _session(t, recorder, dec)
+    dec = _decoder(t)
+    takes = _keeping_takes(dec)
+
+    def build(audio_s=1.0, ready=True):
+        recorder = LiveRecorder(np.zeros(int(audio_s * SR), dtype=np.float32), ready=ready)
+        return _plain_session(t, recorder, dec) + (takes,)
+
+    yield build
+    dec.close()
+
+
+def test_a_discarded_press_cancels_the_take(live_session):
+    s, _, takes = live_session()
     s.start_recording()
     take = s._live_take
+    assert take is takes[0]
     s.discard()
     assert take.cancelled and s._live_take is None
     s.close()
-    assert dec._closed
+    assert s.live._closed
+
+
+def test_a_dead_press_cancels_the_take(live_session):
+    """No block ever arrives: the first-block wait ends the press."""
+    s, parts, takes = live_session(ready=False)
+    s.start_recording()
+    assert s.state == "IDLE" and s._live_take is None
+    assert len(takes) == 1 and takes[0].cancelled
+    assert parts["history"].records[-1]["status"] == "error"
+
+
+def test_a_failure_while_recording_cancels_the_take(live_session):
+    """`_guarded`'s recovery: a step after the microphone opened raises."""
+    s, _, takes = live_session()
+
+    class BadStyles:
+        def mode_now(self):
+            raise RuntimeError("front app")
+
+    s.styles = BadStyles()
+    s.start_recording()
+    assert s.state == "IDLE" and s._live_take is None
+    assert len(takes) == 1 and takes[0].cancelled
+
+
+def test_a_key_up_that_cannot_start_its_worker_cancels_the_take(live_session):
+    s, _, takes = live_session()
+    s.start_recording()
+
+    def cannot_schedule(fn):
+        raise RuntimeError("can't start new thread")
+
+    s.run_async = cannot_schedule
+    s.stop_recording()
+    assert s.state == "IDLE" and takes[0].cancelled
+
+
+def test_a_press_too_short_to_transcribe_cancels_the_take(live_session):
+    s, parts, takes = live_session(audio_s=0.1)
+    s.start_recording()
+    s.stop_recording()
+    rec = parts["history"].records[-1]
+    assert rec["status"] == "empty" and "live" not in rec
+    assert takes[0].cancelled
 
 
 def test_with_the_setting_on_a_backend_that_cannot_chunk_works_as_today():
@@ -707,7 +1361,7 @@ def test_lower_thread_priority_never_raises():
     def run():
         try:
             lower_thread_priority()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - whatever it raises is the failure
             errors.append(e)
 
     th = threading.Thread(target=run)
@@ -732,6 +1386,9 @@ def test_begin_refuses_what_cannot_pay_off():
     rec = GrowingRecording()
     assert _decoder(t, sample_rate=44100).begin(rec.blocks_since, "hi") is None
     assert _decoder(t).begin(rec.blocks_since, "en") is None   # English is never chunked
+    assert _decoder(t, ready=lambda: False).begin(rec.blocks_since, "hi") is None
+    configured = PieceTranscriber(chunk_language="configured")
+    assert _decoder(configured).begin(rec.blocks_since, "auto") is None   # nothing to guess
     t._model = None
     assert _decoder(t).begin(rec.blocks_since, "hi") is None   # nothing loads in the background
 
@@ -743,8 +1400,14 @@ def test_decode_piece_is_the_chunked_paths_own_per_chunk_work(monkeypatch):
     seen = []
 
     class Spy:
+        def plan(self, audio16):
+            seen.append("plan")   # and no chunks of its own: transcribe finds them
+
         def begin(self, chunks, language, prompt):
             seen.append(("begin", len(chunks), language, prompt))
+
+        def chunk_language(self, chunk, detect):
+            return detect()
 
         def lookup(self, chunk, piece, lang):
             return None
@@ -755,5 +1418,6 @@ def test_decode_piece_is_the_chunked_paths_own_per_chunk_work(monkeypatch):
             assert result == t.decode_piece(piece, lang, PROMPT)
 
     assert t.transcribe(audio, SR, "hi", reuse=Spy()) == PieceTranscriber().transcribe(audio, SR, "hi")
-    assert seen[0] == ("begin", len(get_chunks(audio, SR)), "hi", PROMPT)
-    assert all(isinstance(p, Piece) for p in seen[1:])
+    assert seen[0] == "plan"
+    assert seen[1] == ("begin", len(get_chunks(audio, SR)), "hi", PROMPT)
+    assert all(isinstance(p, Piece) for p in seen[2:])

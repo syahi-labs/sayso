@@ -8,8 +8,11 @@ import threading
 import time
 
 import numpy as np
+from faster_whisper.vad import SileroVADModel
 
-from sayso.stt.whisper_local import WhisperLocalTranscriber
+from sayso.stt import chunking
+from sayso.stt.chunking import VAD_CONTEXT
+from sayso.stt.whisper_local import DecodeAborted, WhisperLocalTranscriber
 from sayso.stt.whispercpp import Seg
 
 SR = 16000
@@ -39,29 +42,46 @@ def dictation(seed: int, seconds: float = 45.0) -> np.ndarray:
     return np.concatenate(parts)[:target]
 
 
-class EnergyVad:
-    """Stands in for the silero model inside faster-whisper's own `get_speech_timestamps`, so
-    the real thresholds, padding and splitting run. Each 512-sample window's probability depends
-    only on that window, as silero's depends only on the audio up to it. `jitter` makes it change
-    its mind with the recording's length, to force boundaries that move."""
+class EnergySession:
+    """Stands in for the silero model's ONNX session: one probability per row (64 samples of
+    context, then the 512-sample window), from the window's loudness alone, and the model state
+    passed through. `jitter` flips some answers, seeded by how many rows came in one call, so a
+    whole pass at key-up and the background's run over new windows disagree now and then: a
+    voice detector that changes its mind, to force boundaries that move."""
 
     def __init__(self, jitter: float = 0.0) -> None:
         self.jitter = jitter
 
-    def __call__(self, padded: np.ndarray) -> np.ndarray:
-        windows = padded.reshape(-1, 512)
+    def run(self, _outputs, feeds):
+        rows = feeds["input"]
+        windows = rows[:, VAD_CONTEXT:]
         rms = np.sqrt((windows.astype(np.float64) ** 2).mean(axis=1))
         probs = np.where(rms > 0.02, 0.95, 0.05)
         if self.jitter:
-            rng = np.random.default_rng(len(padded))
+            rng = np.random.default_rng(len(rows))
             flip = rng.random(len(probs)) < self.jitter
             probs = np.where(flip, 1.0 - probs, probs)
-        return probs.astype(np.float32)
+        return probs.astype(np.float32), feeds["h"], feeds["c"]
+
+
+class EnergyVad:
+    """Stands in for the silero model inside faster-whisper's own `get_speech_timestamps`, so
+    the real thresholds, padding and splitting run, and faster-whisper's own batching
+    (`SileroVADModel.__call__`) feeds the session, as `chunking.SpeechTracker` does."""
+
+    __call__ = SileroVADModel.__call__
+
+    def __init__(self, jitter: float = 0.0) -> None:
+        self.session = EnergySession(jitter)
 
 
 def install_vad(monkeypatch, jitter: float = 0.0) -> EnergyVad:
+    """The fake voice detector, loaded and warm, as after the start-up warm-up."""
     vad = EnergyVad(jitter)
     monkeypatch.setattr("faster_whisper.vad.get_vad_model", lambda: vad)
+    warm = threading.Event()
+    warm.set()
+    monkeypatch.setattr(chunking, "_VAD_WARM", warm)
     return vad
 
 
@@ -105,29 +125,51 @@ class PieceTranscriber(WhisperLocalTranscriber):
     """The real `WhisperLocalTranscriber` (chunking, guards, language vote) over a fake model.
     `gate` (an Event) holds every decode until it is set; `delay` adds seconds to each; `busy_s`
     spins pure Python for that long inside each decode, holding the GIL in turns as a decode that
-    never releases it would."""
+    never releases it would. A decode given `abort` (only the background thread gives one) stops
+    as whisper.cpp's does: it asks while it waits on `gate` or `delay`, and ends with
+    DecodeAborted once told to; with `abortable=False` it cannot stop part way, as
+    faster-whisper's cannot. `background_gate_only` holds only those background decodes at the
+    gate. `detections` counts language detections, `aborted` the decodes cut short."""
     name = "fake-chunked"
 
     def __init__(self, *, chunk_language: str = "auto", prompt: str = PROMPT, odd: bool = True,
                  gate: threading.Event | None = None, delay: float = 0.0,
-                 busy_s: float = 0.0, hindi_share: float = 0.85) -> None:
+                 busy_s: float = 0.0, hindi_share: float = 0.85, abortable: bool = True,
+                 background_gate_only: bool = False) -> None:
         super().__init__("fake", "int8", prompt, 1, model_factory=lambda *a: FakeModel(),
                          device="cuda", chunk_language=chunk_language)
         self._get_model()   # loaded, as after warm-up
         self.odd = odd
         self.hindi_share = hindi_share
         self.gate, self.delay, self.busy_s = gate, delay, busy_s
+        self.abortable, self.background_gate_only = abortable, background_gate_only
         self.decodes: list[int] = []
+        self.detections = 0
+        self.aborted = 0
         self.entered = threading.Event()
         self._model_lock_ = threading.Lock()   # one decode at a time, like whisper.cpp's
 
-    def _decode(self, audio16, *, language, prompt, vad_filter, chunk=False):
+    def _wait(self, abort, gate) -> None:
+        """The gate and the delay, asking `abort` every millisecond or so when there is one."""
+        end = time.perf_counter() + self.delay
+        while True:
+            if abort is not None and abort():
+                self.aborted += 1
+                raise DecodeAborted()
+            gate_open = gate is None or gate.is_set()
+            if gate_open and time.perf_counter() >= end:
+                return
+            if abort is None and not gate_open:
+                gate.wait()
+            else:
+                time.sleep(0.001)
+
+    def _decode(self, audio16, *, language, prompt, vad_filter, chunk=False, abort=None):
+        background = abort is not None
         with self._model_lock_:
             self.entered.set()
-            if self.gate is not None:
-                self.gate.wait()
-            if self.delay:
-                time.sleep(self.delay)
+            self._wait(abort if self.abortable else None,
+                       self.gate if background or not self.background_gate_only else None)
             if self.busy_s:
                 end = time.perf_counter() + self.busy_s
                 while time.perf_counter() < end:
@@ -137,6 +179,7 @@ class PieceTranscriber(WhisperLocalTranscriber):
 
     def _language_probs(self, audio16, vad_filter=False):
         # Mostly Hindi, as Hinglish pieces mostly are, with an English piece now and then.
+        self.detections += 1
         p = (_seed(audio16) % 1000) / 1000.0
         return {"hi": 0.9, "en": 0.1} if p < self.hindi_share else {"hi": 0.1, "en": 0.9}
 

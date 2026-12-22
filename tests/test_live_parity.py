@@ -1,14 +1,20 @@
 """scripts/live_parity.py with a fake model and a fake voice detector: the clips, both paths, the
 pass rule and the report. No model, no `say`, no audio device."""
+import dataclasses
 import json
+import random
 import sys
+import time
 import wave
 from pathlib import Path
 
 import numpy as np
+import pytest
 from live_fakes import SR, PieceTranscriber, dictation, install_vad
 
 from sayso.live import LiveDecoder
+from sayso.stt.chunking import Chunk
+from sayso.stt.whisper_local import Piece
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -16,34 +22,61 @@ import live_parity as lp
 
 
 def _write_wav(path, audio):
-    pcm = (np.clip(audio, -1, 1) * 32767).astype(np.int16)
-    with wave.open(str(path), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(SR)
-        w.writeframes(pcm.tobytes())
+    lp.write_clip(path, audio)
 
 
 def _fast(t):
-    return LiveDecoder(t, plan_every_s=0.002, low_priority=lambda: None)
+    # Looks at the recording from its start, so a fast playback still leaves time for pieces.
+    return LiveDecoder(t, plan_every_s=0.002, start_after_s=0.0, low_priority=lambda: None)
 
 
-def test_identical_text_on_every_clip_is_a_pass(monkeypatch, tmp_path, capsys):
+def _run(**kw):
+    """A run that passes on its own: Hindi, split, reused, on real speech."""
+    fields = dict(clip="a", language="hi", repeat=1, seconds=40.0, real=True, today_s=8.0,
+                  live_s=3.0, identical=True, hindi=True, chunks=3, reused=2, decoded=1,
+                  background=2, redecoded=2, baseline_stall_ms=20.0, max_stall_ms=30.0)
+    fields.update(kw)
+    return lp.Run(**fields)
+
+
+def _evaluate(*runs):
+    return lp.evaluate(lp.Report(runs=list(runs)))
+
+
+# ---- the whole script ---------------------------------------------------------------------------
+
+def test_a_pass_has_reuse_on_every_hindi_run_real_speech_and_an_auto_run(monkeypatch, tmp_path,
+                                                                          capsys):
     install_vad(monkeypatch)
-    for seed in (1, 2):
-        _write_wav(tmp_path / f"clip{seed}.wav", dictation(seed, 30))
+    made, real = tmp_path / "made", tmp_path / "real"
+    made.mkdir()
+    real.mkdir()
+    _write_wav(made / "made1.wav", dictation(1, 30))
+    _write_wav(real / "real1.wav", dictation(2, 30))
     out = tmp_path / "report.json"
     t = PieceTranscriber(odd=False, hindi_share=1.0)
-    code = lp.main([str(tmp_path), "--speed", "100", "--repeats", "1", "--out", str(out)],
+    # The stall rule has its own tests; a busy test machine must not fail this one on it.
+    code = lp.main([str(made), "--real", str(real), "--speed", "30", "--repeats", "1",
+                    "--max-stall-ms", "2000", "--out", str(out)],
                    transcriber=t, decoder_factory=_fast)
     report = json.loads(out.read_text(encoding="utf-8"))
-    assert code == 0 and report["summary"]["passed"] is True
-    assert report["summary"]["identical"] == 2 and report["summary"]["errors"] == 0
-    assert all(r["identical"] and r["baseline_stable"] for r in report["runs"])
+    assert code == 0 and report["summary"]["passed"] is True, report["failures"]
+    runs = report["runs"]
+    assert {(r["clip"], r["language"], r["real"]) for r in runs} == {
+        ("made1", "hi", False), ("made1", "auto", False), ("real1", "hi", True),
+        ("real1", "auto", True)}
+    for r in runs:
+        assert r["identical"] and r["baseline_stable"] and r["hindi"] and r["chunks"] >= 2
+        assert r["reused"] >= 1 and r["redecoded"] == r["reused"]
+        assert r["redecode_mismatches"] == 0 and r["retries"] is None
+    summary = report["summary"]
+    assert summary["hindi_runs"] == summary["hindi_runs_with_reuse"] == 4
+    assert summary["real_hindi_runs"] == summary["auto_hindi_runs"] == 2
     printed = capsys.readouterr().out
-    assert "PASS" in printed
+    assert "PASS" in printed and "plan ms max/total" in printed and "base stall ms" in printed
+    assert "retries are not measured for this backend" in printed
     # Lengths only: the report never carries the text itself.
-    assert all("text" not in key for r in report["runs"] for key in r)
+    assert all("text" not in key for r in runs for key in r)
 
 
 def test_a_different_text_is_a_fail(monkeypatch):
@@ -53,48 +86,42 @@ def test_a_different_text_is_a_fail(monkeypatch):
         """Today's path says one thing; the decoder's finish says another."""
 
         def __init__(self, t):
-            self.t = t
+            self.inner = _fast(t)
 
         def begin(self, source, language):
-            take = _fast(self.t).begin(source, language)
+            take = self.inner.begin(source, language)
 
             class Take:
-                def finish(self, audio, sr, transcriber):
-                    got, stats = take.finish(audio, sr, transcriber)
-                    import dataclasses
+                cache = take.cache
+
+                def finish(self, audio, sr, transcriber, language):
+                    got, stats = take.finish(audio, sr, transcriber, language)
                     return dataclasses.replace(got, text=got.text + " extra"), stats
             return Take()
 
         def close(self):
-            pass
+            self.inner.close()
 
     t = PieceTranscriber(odd=False, hindi_share=1.0)
     run = lp.run_clip("c", dictation(3, 25), t, "hi", 1, speed=100,
                       decoder_factory=lambda tr: Liar(tr))
-    report = lp.evaluate(lp.Report(runs=[run]))
+    report = _evaluate(run, _run(language="auto"))
     assert run.identical is False and report.passed is False
+    assert any("different from today's" in f for f in report.failures)
     assert "NO" in lp.format_table(report) and "FAIL" in lp.format_table(report)
 
 
-def test_a_stall_over_the_limit_is_a_fail():
-    ok = lp.Run(clip="a", repeat=1, seconds=30, today_s=8, live_s=3, identical=True,
-                max_stall_ms=12)
-    slow = lp.Run(clip="b", repeat=1, seconds=30, today_s=8, live_s=3, identical=True,
-                  max_stall_ms=240)
-    assert lp.evaluate(lp.Report(runs=[ok])).passed is True
-    report = lp.evaluate(lp.Report(runs=[ok, slow]))
-    assert report.passed is False and any("GIL" in n for n in report.notes)
-    assert report.summary()["worst_stall_ms"] == 240
-
-
-def test_an_error_on_any_clip_is_a_fail_and_named(monkeypatch):
+def test_an_error_on_any_clip_is_a_fail_and_named():
     class Broken(PieceTranscriber):
         def transcribe(self, *a, **kw):
             raise RuntimeError("no model")
 
     run = lp.run_clip("c", dictation(4, 25), Broken(), "hi", 1, speed=100)
     assert run.error == "RuntimeError: no model"
-    assert lp.evaluate(lp.Report(runs=[run])).passed is False
+    report = _evaluate(run, _run(), _run(language="auto"))
+    assert report.passed is False and any("ended in an error: c hi #1" in f
+                                          for f in report.failures)
+    assert "error: RuntimeError: no model" in lp.format_table(report)
 
 
 def test_a_backend_that_cannot_decode_pieces_is_reported():
@@ -102,6 +129,214 @@ def test_a_backend_that_cannot_decode_pieces_is_reported():
     t.live_ready = lambda language: False
     run = lp.run_clip("c", dictation(5, 25), t, "hi", 1, speed=100)
     assert "would not start" in run.error
+
+
+def test_the_decoder_is_closed_even_when_finish_raises(monkeypatch):
+    install_vad(monkeypatch)
+    closed = []
+
+    class Breaks:
+        def __init__(self, t):
+            self.inner = _fast(t)
+
+        def begin(self, source, language):
+            take = self.inner.begin(source, language)
+
+            class Take:
+                cache = take.cache
+
+                def finish(self, *a):
+                    raise RuntimeError("finish broke")
+            return Take()
+
+        def close(self):
+            closed.append(True)
+            self.inner.close()
+
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    run = lp.run_clip("c", dictation(6, 25), t, "hi", 1, speed=100, decoder_factory=Breaks)
+    assert run.error == "RuntimeError: finish broke" and closed == [True]
+
+
+# ---- the pass rule --------------------------------------------------------------------------------
+
+def test_the_runs_the_rule_needs_pass_together():
+    report = _evaluate(_run(), _run(language="auto", real=False))
+    assert report.passed is True and report.failures == []
+
+
+def test_a_hindi_run_that_reused_nothing_is_a_fail():
+    report = _evaluate(_run(), _run(language="auto", reused=0, redecoded=0,
+                                    fallback="other_language"))
+    assert report.passed is False
+    assert any("used no background piece" in f and "a auto #1" in f for f in report.failures)
+
+
+def test_a_set_with_no_hindi_run_is_a_fail():
+    """An English clip decodes nothing early that key-up can use: it shows nothing about reuse,
+    and a set of only those passes nothing."""
+    report = _evaluate(_run(hindi=False, reused=0, redecoded=0, fallback="other_language"),
+                       _run(language="auto", hindi=False, reused=0, redecoded=0))
+    assert report.passed is False
+    assert any("no Hindi run long enough to split" in f for f in report.failures)
+
+
+def test_a_hindi_clip_of_one_chunk_needs_no_reuse_and_does_not_count():
+    report = _evaluate(_run(), _run(language="auto"), _run(clip="short", chunks=1, reused=0,
+                                                           redecoded=0))
+    assert report.passed is True
+    assert _evaluate(_run(chunks=1, reused=0), _run(language="auto", chunks=1, reused=0)).failures \
+        == ["no Hindi run long enough to split: the set shows nothing about reuse"]
+
+
+def test_real_speech_is_required():
+    report = _evaluate(_run(real=False), _run(language="auto", real=False))
+    assert report.passed is False and any("real speech" in f for f in report.failures)
+
+
+def test_an_auto_run_is_required():
+    report = _evaluate(_run(), _run(repeat=2))
+    assert report.passed is False and any("stt.language = auto" in f for f in report.failures)
+
+
+def test_a_model_that_gives_two_texts_for_one_clip_is_a_fail():
+    report = _evaluate(_run(), _run(language="auto", baseline_stable=False))
+    assert report.passed is False and any("two transcripts" in f for f in report.failures)
+
+
+def test_a_piece_that_decodes_differently_again_is_a_fail():
+    report = _evaluate(_run(), _run(language="auto", redecode_mismatches=1))
+    assert report.passed is False and any("decoded again" in f for f in report.failures)
+    assert "1/2 same" in lp.format_table(report)
+
+
+def test_the_stall_is_judged_against_the_baseline_playback():
+    # A noisy machine: as late with the decoder as twice its own noise allows.
+    assert _evaluate(_run(baseline_stall_ms=90, max_stall_ms=150),
+                     _run(language="auto")).passed is True
+    # A quiet machine held up by the decoder.
+    report = _evaluate(_run(baseline_stall_ms=20, max_stall_ms=150), _run(language="auto"))
+    assert report.passed is False and any("GIL" in f for f in report.failures)
+    # Under the floor whatever the baseline.
+    assert _evaluate(_run(baseline_stall_ms=5, max_stall_ms=95),
+                     _run(language="auto")).passed is True
+    # Late past the floor again and again: a decoder that holds the GIL piece after piece, even
+    # when one noisy moment in the baseline let the worst through.
+    report = _evaluate(_run(baseline_stall_ms=130, baseline_late=1, max_stall_ms=200, late=4),
+                       _run(language="auto"))
+    assert report.passed is False and report.summary()["worst_stall_ms"] == 200
+
+
+# ---- what each run measures -----------------------------------------------------------------------
+
+class GilHolder(PieceTranscriber):
+    """A background decode that makes one long C call holding the GIL, as a binding that does not
+    release it around its work would: `sorted` of a long shuffled list."""
+
+    def __init__(self, items, **kw):
+        super().__init__(**kw)
+        self.items = items
+
+    def _decode(self, audio16, *, language, prompt, vad_filter, chunk=False, abort=None):
+        if abort is not None:
+            sorted(self.items)
+        return super()._decode(audio16, language=language, prompt=prompt,
+                               vad_filter=vad_filter, chunk=chunk, abort=abort)
+
+
+def _gil_hold(ms):
+    """A shuffled list `sorted` takes at least `ms` to sort on this machine, and how long."""
+    n = 1_000_000
+    while True:
+        items = list(range(n))
+        random.Random(7).shuffle(items)
+        t0 = time.perf_counter()
+        sorted(items)
+        took = (time.perf_counter() - t0) * 1000
+        if took >= ms or n >= 8_000_000:
+            return items, took
+        n = int(n * max(1.5, 1.2 * ms / max(took, 1.0)))
+
+
+def test_the_ticker_catches_a_background_decode_that_holds_the_gil(monkeypatch):
+    install_vad(monkeypatch)
+    items, took = _gil_hold(300)
+    t = GilHolder(items, odd=False, hindi_share=1.0)
+    run = lp.run_clip("c", dictation(5, 30), t, "hi", 1, real=True, speed=20,
+                      decoder_factory=_fast)
+    assert not run.error and run.background >= 1
+    assert run.max_stall_ms >= 0.5 * took             # the hold, seen from the ticker
+    assert run.max_stall_ms > max(lp.DEFAULT_MAX_STALL_MS, 2 * run.baseline_stall_ms)
+    report = _evaluate(run, _run(language="auto"))
+    assert report.passed is False and any("GIL" in f for f in report.failures)
+
+
+def test_every_reused_piece_is_decoded_again_and_compared():
+    piece = Piece(segs=(), text="कृपया भेज दीजिए", language="hi")
+    chunk = Chunk(0, SR)
+    audio = np.zeros(2 * SR, dtype=np.float32)
+
+    class Same:
+        def decode_piece(self, audio16, language, prompt):
+            assert len(audio16) == SR and language == "hi" and prompt == "p"
+            return Piece(segs=(), text="कृपया भेज दीजिए", language="hi")
+
+    class Drifts:
+        def decode_piece(self, audio16, language, prompt):
+            return Piece(segs=(), text="कृपया भेज दीजिए", language="hi", edge_dropped=1)
+
+    assert lp.redecode(Same(), audio, [(chunk, "hi", piece)], "p") == (1, 0)
+    assert lp.redecode(Drifts(), audio, [(chunk, "hi", piece)] * 2, "p") == (2, 2)
+    assert lp.redecode(Same(), audio, [], "p") == (0, 0)
+
+
+def test_the_repeat_retry_is_counted_and_the_decode_left_as_it_was():
+    class Backend:
+        def _run(self, engine, audio, params, abort=None):
+            return ("ran", params["temperature"], abort)
+
+    b = Backend()
+    counter = lp.RetryCount(b)
+    with counter:
+        assert b._run("e", "a", {"temperature": 0.0}) == ("ran", 0.0, None)
+        assert b._run("e", "a", {"temperature": 0.4}, "stop") == ("ran", 0.4, "stop")
+    assert counter.count == 1 and "_run" not in vars(b)
+    with lp.RetryCount(PieceTranscriber()) as none:
+        pass
+    assert none.count is None
+
+
+def test_a_run_records_the_numbers_of_both_playbacks_and_the_background(monkeypatch):
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    run = lp.run_clip("c", dictation(8, 30), t, "auto", 1, speed=30, decoder_factory=_fast)
+    assert not run.error and run.language == "auto" and run.hindi and run.chunks >= 2
+    assert run.baseline_stall_ms > 0 and run.max_stall_ms > 0
+    assert run.background >= run.reused >= 1 and run.redecoded == run.reused
+    assert run.plan_ms_total >= run.plan_ms_max >= 0
+
+
+# ---- settings and clips ---------------------------------------------------------------------------
+
+def test_set_is_parsed_as_sayso_parses_it():
+    cfg = lp.load_settings(["stt.beam_size=3", "stt.chunk_language=configured"])
+    assert cfg.stt.beam_size == 3 and cfg.stt.chunk_language == "configured"
+    with pytest.raises(SystemExit, match="key=value"):
+        lp.load_settings(["stt.beam_size"])
+
+
+@pytest.mark.parametrize("languages", ["en", "hi,en", ""])
+def test_languages_that_never_split_are_refused(tmp_path, languages):
+    _write_wav(tmp_path / "c.wav", dictation(9, 1))
+    with pytest.raises(SystemExit) as stop:
+        lp.main([str(tmp_path), "--languages", languages], transcriber=PieceTranscriber())
+    assert stop.value.code == 2
+
+
+def test_no_folder_of_clips_is_refused():
+    with pytest.raises(SystemExit) as stop:
+        lp.main([], transcriber=PieceTranscriber())
+    assert stop.value.code == 2
 
 
 def test_make_clips_uses_say_with_16k_pcm_and_pauses(monkeypatch, tmp_path):
@@ -118,3 +353,42 @@ def test_make_clips_without_a_hindi_voice_writes_english_only(monkeypatch, tmp_p
     monkeypatch.setattr(lp, "_voices", lambda: {"Samantha"})
     written = lp.make_clips(tmp_path, run=lambda cmd, check: None)
     assert [p.name for p in written] == ["en-once.wav"]
+
+
+def _utterances(folder, seconds):
+    folder.mkdir()
+    rng = np.random.default_rng(3)
+    for i, s in enumerate(seconds):
+        _write_wav(folder / f"u{i:03d}.wav", rng.normal(0, 0.2, int(s * SR)).astype(np.float32))
+
+
+def test_join_clips_makes_dictations_of_30_to_60_s_with_pauses(tmp_path, capsys):
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    _utterances(src, [6, 11, 4, 9, 14, 7, 5, 12, 8, 10, 3, 13, 9, 6, 11, 7, 4, 12, 8, 10])
+    (src / "notes.txt").write_text("not audio", encoding="utf-8")
+    with wave.open(str(src / "u999.wav"), "wb") as w:   # 8-bit: skipped, and said why
+        w.setnchannels(1)
+        w.setsampwidth(1)
+        w.setframerate(SR)
+        w.writeframes(b"\x80" * SR)
+    written = lp.join_clips(src, dst, seed=1)
+    assert len(written) >= 3
+    assert "skipped u999.wav" in capsys.readouterr().err
+    for i, path in enumerate(written, 1):
+        audio = lp.load_clip(path)
+        assert lp.JOIN_MIN_S * SR <= len(audio) <= lp.JOIN_MAX_S * SR
+        quiet = np.abs(audio) < 1e-9
+        if i % 2:
+            assert path.name == f"joined-{i:02d}.wav" and quiet.sum() >= 0.4 * SR   # the pauses
+        else:
+            # Noise under everything, the pauses too, about 20 dB under the speech.
+            assert path.name == f"joined-{i:02d}-noise.wav" and quiet.mean() < 0.01
+            windows = audio[:len(audio) // 1600 * 1600].reshape(-1, 1600)
+            quietest = float(np.sqrt((windows ** 2).mean(axis=1)).min())
+            assert 0.01 < quietest < 0.04       # the speech is at 0.2
+
+
+def test_join_clips_leaves_out_a_rest_too_short_to_split(tmp_path):
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    _utterances(src, [8, 9])
+    assert lp.join_clips(src, dst) == []

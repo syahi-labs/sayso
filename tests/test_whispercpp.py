@@ -13,6 +13,7 @@ import pytest
 
 from sayso.stt import whispercpp
 from sayso.stt.guards import NO_SPEECH_PROB_SILENT
+from sayso.stt.whisper_local import DecodeAborted
 from sayso.stt.whispercpp import (MIN_DECODE_S, WhisperCppTranscriber, is_annotation, parse_gpu,
                                   read_load_status, write_load_status)
 
@@ -143,6 +144,47 @@ def test_a_repetitive_decode_is_redone_once_at_a_higher_temperature():
     t = make(e).transcribe(tone(), SR, "en")
     assert [c[1]["temperature"] for c in e.calls] == [0.0, 0.4]
     assert t.text == "a clean sentence about the quarterly report"
+
+
+def test_a_decode_with_no_abort_question_passes_whisper_cpp_nothing_new():
+    e = Engine([raw(" hello")])
+    make(e)._decode(tone(), language="hi", prompt=None, vad_filter=False)
+    assert "abort_callback" not in e.calls[0][1]
+
+
+def test_the_abort_question_goes_to_whisper_cpp_as_its_abort_callback():
+    e = Engine([raw(" hello")])
+
+    def asked():
+        return False
+
+    segs, _ = make(e)._decode(tone(), language="hi", prompt=None, vad_filter=False, abort=asked)
+    assert e.calls[0][1]["abort_callback"] is asked and [s.text for s in segs] == ["hello"]
+
+
+def test_a_decode_cut_short_is_no_result_and_is_not_retried():
+    """pywhispercpp hands back the segments decoded before the abort: a fragment, never used."""
+    e = Engine([raw(LOOP)], [raw(" a clean sentence")])   # a kept decode would be retried
+    with pytest.raises(DecodeAborted):
+        make(e)._decode(tone(), language="hi", prompt=None, vad_filter=False,
+                        abort=lambda: True)
+    assert len(e.calls) == 1
+
+
+def test_a_retry_cut_short_is_no_result_either():
+    e = Engine([raw(LOOP)], [raw(" a clean sentence")])
+    answers = iter([False, True])   # still wanted after the first decode, not after the retry
+    with pytest.raises(DecodeAborted):
+        make(e)._decode(tone(), language="hi", prompt=None, vad_filter=False,
+                        abort=lambda: next(answers))
+    assert [c[1]["temperature"] for c in e.calls] == [0.0, 0.4]
+
+
+def test_a_piece_cut_short_raises_and_one_still_wanted_is_decoded():
+    t = make(Engine([raw(" hello there friend")]))
+    with pytest.raises(DecodeAborted):
+        t.decode_piece(tone(), "hi", PROMPT, abort=lambda: True)
+    assert t.decode_piece(tone(), "hi", PROMPT, abort=lambda: False).text == "hello there friend"
 
 
 def test_the_less_repetitive_of_two_decodes_is_kept():
