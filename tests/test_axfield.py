@@ -2,6 +2,7 @@
 Accessibility function is a stand-in here; nothing reads a real field or asks for a permission."""
 import pytest
 
+from fakes import FakeInjector, FakeLater
 from sayso import axfield, original as o
 from sayso.axfield import AXField, Target
 from sayso.original import FieldView
@@ -128,6 +129,9 @@ def caret_after(text):
     return len(units(text)) // 2
 
 
+END = caret_after(FIELD_TEXT)   # FakeAX's caret: the end of its text, just after the paste
+
+
 # ---- capture --------------------------------------------------------------------------------
 
 def test_capture_names_the_focused_field_and_its_app_and_reads_no_text():
@@ -146,7 +150,8 @@ def test_capture_without_an_answer_is_none(ax):
 def test_without_a_grant_nothing_else_is_asked():
     ax = FakeAX(trusted=False)
     f = field(ax)
-    assert f.capture() is None and f.look(Target(42, FIELD), 5) is None
+    assert f.capture() is None and f.look(Target(42, FIELD), 5, END) is None
+    assert f.caret(Target(42, FIELD)) is None
     assert f.select(Target(42, FIELD), 0, 5) is False
     f.place_caret(Target(42, FIELD), 3)
     assert {c[0] for c in ax.calls} == {"trusted"}
@@ -156,7 +161,8 @@ def test_with_no_pyobjc_every_answer_is_no():
     # conftest already makes load_ax answer None on every test; a field built without `ax`
     # loads it lazily and must then say no to everything.
     f = AXField()
-    assert f.capture() is None and f.look(Target(42, FIELD), 5) is None
+    assert f.capture() is None and f.look(Target(42, FIELD), 5, END) is None
+    assert f.caret(Target(42, FIELD)) is None
     assert f.select(Target(42, FIELD), 0, 5) is False
 
 
@@ -165,7 +171,7 @@ def test_with_no_pyobjc_every_answer_is_no():
 def test_look_reads_only_as_many_characters_as_were_pasted_before_the_caret():
     ax = FakeAX()
     length = o.utf16_len(PASTE)
-    view = field(ax).look(Target(42, FIELD), length)
+    view = field(ax).look(Target(42, FIELD), length, END)
     caret = caret_after(FIELD_TEXT)
     assert view == FieldView(True, caret, PASTE)
     ranges = [c[3] for c in ax.calls if c[0] == "read_range"]
@@ -177,13 +183,13 @@ def test_look_counts_utf16_units():
     text = "Hi. मीरा को call करना 🙂"
     pasted = "मीरा को call करना 🙂"
     ax = FakeAX(text=text)
-    view = field(ax).look(Target(42, FIELD), o.utf16_len(pasted))
+    view = field(ax).look(Target(42, FIELD), o.utf16_len(pasted), caret_after(text))
     assert view == FieldView(True, caret_after(text), pasted)
 
 
 @pytest.mark.parametrize("ax", [FakeAX(focused=OTHER), FakeAX(pid=7)])
 def test_another_field_or_app_with_the_focus_is_elsewhere_and_not_read(ax):
-    view = field(ax).look(Target(42, FIELD), 5)
+    view = field(ax).look(Target(42, FIELD), 5, END)
     assert view == FieldView(False, None, None)
     assert "AXSelectedTextRange" not in ax.names_read()
     assert "AXStringForRange" not in ax.names_read()
@@ -195,7 +201,7 @@ def test_another_field_or_app_with_the_focus_is_elsewhere_and_not_read(ax):
                                 FakeAX(subrole_err=CANNOT)])
 def test_a_password_field_or_one_whose_role_or_subrole_is_unknown_is_never_read(ax):
     """A subrole read that fails (a timeout, a busy app) is not "no subrole": not read."""
-    assert field(ax).look(Target(42, FIELD), 5) is None
+    assert field(ax).look(Target(42, FIELD), 5, END) is None
     assert "AXSelectedTextRange" not in ax.names_read()
     assert "AXStringForRange" not in ax.names_read()
 
@@ -203,7 +209,7 @@ def test_a_password_field_or_one_whose_role_or_subrole_is_unknown_is_never_read(
 @pytest.mark.parametrize("err", [NO_VALUE, UNSUPPORTED])
 def test_a_field_with_no_subrole_is_read(err):
     ax = FakeAX(subrole_err=err)
-    view = field(ax).look(Target(42, FIELD), o.utf16_len(PASTE))
+    view = field(ax).look(Target(42, FIELD), o.utf16_len(PASTE), END)
     assert view == FieldView(True, caret_after(FIELD_TEXT), PASTE)
 
 
@@ -216,24 +222,103 @@ def test_the_error_names_it_compares_are_the_ones_macos_uses():
 
 def test_a_selection_is_not_a_caret_and_nothing_is_read():
     ax = FakeAX(selection=(10, 4))
-    assert field(ax).look(Target(42, FIELD), 5) == FieldView(True, None, None)
+    assert field(ax).look(Target(42, FIELD), 5, 14) == FieldView(True, None, None)
     assert "AXStringForRange" not in ax.names_read()
 
 
 def test_a_caret_closer_to_the_start_than_the_paste_is_long_reads_nothing():
     ax = FakeAX(selection=(3, 0))
-    assert field(ax).look(Target(42, FIELD), 5) == FieldView(True, 3, None)
+    assert field(ax).look(Target(42, FIELD), 5, 3) == FieldView(True, 3, None)
     assert "AXStringForRange" not in ax.names_read()
 
 
 def test_an_unreadable_selection_is_no_answer():
-    assert field(FakeAX(selection=False)).look(Target(42, FIELD), 5) is None
+    assert field(FakeAX(selection=False)).look(Target(42, FIELD), 5, END) is None
 
 
 def test_no_focused_element_or_a_read_that_raises_is_no_answer():
-    assert field(FakeAX(focused=None)).look(Target(42, FIELD), 5) is None
-    assert field(FakeAX(raise_on="read_range")).look(Target(42, FIELD), 5) is None
-    assert field(FakeAX()).look("not a target", 5) is None
+    assert field(FakeAX(focused=None)).look(Target(42, FIELD), 5, END) is None
+    assert field(FakeAX(raise_on="read_range")).look(Target(42, FIELD), 5, END) is None
+    assert field(FakeAX()).look("not a target", 5, END) is None
+
+
+def test_look_reads_no_text_unless_the_caret_is_where_the_paste_ended():
+    """Review round 2, Critical 1: the caret anywhere but where the paste ended (here, just after
+    the same words earlier in the field) is answered with where it is, and nothing is read."""
+    ax = FakeAX()
+    view = field(ax).look(Target(42, FIELD), o.utf16_len(PASTE), END - 3)
+    assert view == FieldView(True, END, None)
+    assert "AXStringForRange" not in ax.names_read() and "AXValue" not in ax.names_read()
+
+
+# ---- caret ------------------------------------------------------------------------------------
+
+def test_caret_says_where_the_insertion_point_is_and_reads_no_text():
+    ax = FakeAX()
+    assert field(ax).caret(Target(42, FIELD)) == END
+    assert ax.names_read() == ["AXRole", "AXSubrole", "AXSelectedTextRange"]
+    assert (FIELD, axfield.TIMEOUT_S) in ax.timeouts
+
+
+@pytest.mark.parametrize("ax", [FakeAX(role="AXSecureTextField"),
+                                FakeAX(subrole="AXSecureTextField"),
+                                FakeAX(role=None),
+                                FakeAX(subrole_err=CANNOT)])
+def test_a_password_fields_insertion_point_is_never_read(ax):
+    assert field(ax).caret(Target(42, FIELD)) is None
+    assert "AXSelectedTextRange" not in ax.names_read()
+
+
+@pytest.mark.parametrize("ax", [FakeAX(selection=(10, 4)), FakeAX(selection=False),
+                                FakeAX(trusted=False), FakeAX(raise_on="read")])
+def test_a_selection_or_no_answer_is_no_insertion_point(ax):
+    assert field(ax).caret(Target(42, FIELD)) is None
+
+
+def test_caret_refuses_anything_but_a_target():
+    assert field(FakeAX()).caret("not a target") is None
+
+
+# ---- Use Original over AXField ----------------------------------------------------------------
+
+THANKS = "Thanks."
+NOTE = THANKS + "\nSee you at 5.\n" + THANKS   # the same words earlier, then pasted again
+
+
+def named_after_the_paste(ax):
+    """The real UseOriginal over AXField, right after "Thanks." was pasted at the end of NOTE
+    (clean-up changed "thanks"), once the timer has named the field and its insertion point."""
+    later = FakeLater()
+    uo = o.UseOriginal(field(ax), clock=lambda: 100.0, later=later)
+    uo.remember(THANKS, "thanks", in_field=True)
+    later.run()
+    return uo
+
+
+def test_with_the_caret_moved_just_after_the_same_words_earlier_nothing_is_replaced():
+    """Review round 2, Critical 1, end to end: the caret clicked to just after the first
+    "Thanks." The text before it is the same words, but not the paste: the original is only
+    copied, nothing is selected, and no text is read."""
+    ax = FakeAX(text=NOTE)
+    uo = named_after_the_paste(ax)
+    ax.selection = (caret_after(THANKS), 0)   # the click
+    ax.calls.clear()
+    inj = FakeInjector()
+    assert uo.use(inj) == o.Used(o.COPIED, 1) and uo.last_reason == o.MOVED
+    assert inj.texts == [] and inj.copied == ["thanks"]
+    assert not [c for c in ax.calls if c[0] in ("set", "read_range")]   # nothing selected, read
+
+
+def test_with_the_caret_still_after_the_paste_it_is_replaced():
+    ax = FakeAX(text=NOTE)
+    uo = named_after_the_paste(ax)
+    inj = FakeInjector()
+    assert uo.use(inj) == o.Used(o.SWAPPED, 1)
+    end = caret_after(NOTE)
+    length = o.utf16_len(THANKS)
+    assert [c[3] for c in ax.calls if c[0] == "read_range"] == [(end - length, length)]
+    assert [c[3] for c in ax.calls if c[0] == "set"] == [(end - length, length)]
+    assert inj.texts == ["thanks"]
 
 
 # ---- select and place_caret -------------------------------------------------------------------
@@ -279,7 +364,7 @@ def test_a_struct_shaped_range_is_read_too():
 
     ax = FakeAX()
     ax.AXValueGetValue = lambda value, kind, _: (True, Range())
-    assert field(ax).look(Target(42, FIELD), 50) == FieldView(True, 12, None)
+    assert field(ax).look(Target(42, FIELD), 50, 12) == FieldView(True, 12, None)
 
 
 # ---- still_selected ---------------------------------------------------------------------------

@@ -47,9 +47,10 @@ class FakeOriginals:
     def already_in_place(self, text, original):
         return self.used and self.last == (text, original)
 
-    def forget(self, *dictation):
+    def forget(self, text=None):
+        """As UseOriginal.forget: the text alone decides, whatever original the paste holds."""
         self.forgot += 1
-        if not dictation or self.last == dictation:
+        if text is None or (self.last is not None and self.last[0] == text):
             self.last = None
 
 
@@ -301,7 +302,7 @@ def test_use_original_on_the_last_paste_steps_back_and_replaces_it_through_the_s
 
 @pytest.mark.parametrize("outcome, text", [
     ("copied", ctl.PASTE_COPIED_TEXT),
-    ("busy", ctl.PASTE_BUSY_TEXT),
+    ("busy", ctl.ORIGINAL_BUSY),
     ("failed", ctl.USE_ORIGINAL_FAILED),
 ])
 def test_use_original_says_why_when_it_did_not_replace_the_paste(paths, outcome, text):
@@ -373,6 +374,46 @@ def test_deleting_the_last_pastes_row_also_forgets_it(paths):
     assert engine.session.originals.last == (ROW, ROW_RAW)   # another dictation
     home.act(m.A_DELETE, ids[0])
     assert engine.session.originals.last is None
+
+
+def real_session(engine):
+    """A real Session with a real UseOriginal (no field: it only copies), as a fresh start of
+    the menu bar app leaves it: nothing pasted yet this run."""
+    from fakes import FakeLater, build
+    from sayso.original import UseOriginal
+
+    session, parts = build(originals=UseOriginal(None, later=FakeLater()))
+    engine.session = session
+    return session, parts["injector"]
+
+
+def test_paste_last_transcript_after_a_restart_then_deleting_that_row_keeps_nothing(paths):
+    """Review round 2, Critical 2 and Nit 3, end to end: after Sayso restarts, Paste Last
+    Transcript pastes the newest dictation with the original History shows; deleting that
+    row in History leaves nothing of it in memory."""
+    home, app, _, engine = make(paths)
+    ids = write_history(paths["history"], ROW, raw=ROW_RAW)
+    session, injector = real_session(engine)
+    home.refresh()
+    app.handle(mm.ACT_PASTE_LAST)
+    assert injector.texts == [ROW]
+    assert session.originals.original_of(ROW) == ROW_RAW   # Use Original has it after a restart
+    home.act(m.A_DELETE, ids[0])
+    assert session.originals.original_of(ROW) is None
+    assert session.use_original().outcome == "no_original"
+
+
+def test_a_paste_held_with_no_original_goes_when_its_row_is_deleted(paths):
+    """The path the review found: a paste kept with no original (as Paste Last Transcript kept
+    one after a restart before it passed History's), then that dictation's row deleted."""
+    home, app, _, engine = make(paths)
+    ids = write_history(paths["history"], ROW, raw=ROW_RAW)
+    session, _ = real_session(engine)
+    home.refresh()
+    assert session.paste_text(ROW) == session_module.PASTED
+    assert session.originals.original_of(ROW) == ""
+    home.act(m.A_DELETE, ids[0])
+    assert session.originals.original_of(ROW) is None
 
 
 def test_delete_all_also_forgets_the_last_paste(paths):

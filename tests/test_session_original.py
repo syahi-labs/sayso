@@ -14,8 +14,9 @@ RAW, REFINED = "um hello there", "Hello there."   # what fakes.build's dictation
 
 
 class InPlaceField:
-    """The paste is still right before the caret, in the field it went to. `on_select` runs
-    while the paste is selected, as something else could happen then."""
+    """The paste is still right before the caret, in the field it went to, and the caret has
+    not moved since the field was named. `on_select` runs while the paste is selected, as
+    something else could happen then."""
 
     def __init__(self, on_select=None):
         self.captures, self.selected, self.carets, self.on_select = 0, [], [], on_select
@@ -24,7 +25,10 @@ class InPlaceField:
         self.captures += 1
         return "field-1"
 
-    def look(self, target, length):
+    def caret(self, target):
+        return 40
+
+    def look(self, target, length, caret):
         return FieldView(True, 40, REFINED)
 
     def select(self, target, start, length):
@@ -231,6 +235,29 @@ def test_deleting_the_dictation_after_a_swap_forgets_it():
     s, p = app_session(field)
     dictate(s)
     assert s.use_original() == Used(o.SWAPPED, 3)
-    s.originals.forget(REFINED, RAW)   # its History row deleted
+    s.originals.forget(REFINED)   # its History row deleted
+    assert s.originals.original_of(REFINED) is None
+    assert s.use_original() == Used(o.NO_ORIGINAL)
+
+
+def test_a_paste_with_no_original_is_forgotten_when_its_row_is_deleted():
+    """Review round 2, Critical 2: a fresh session (Sayso restarted) pastes the newest dictation
+    with no original given, as Paste Last Transcript used to; deleting that dictation's row,
+    whose own original is RAW, still drops the words held in memory."""
+    s, p = app_session(InPlaceField())
+    assert s.paste_text(REFINED) == PASTED
+    assert s.originals.original_of(REFINED) == ""   # held, with no original
+    s.originals.forget(REFINED)   # the row (REFINED, RAW) deleted in History
+    assert s.originals.original_of(REFINED) is None
+
+
+def test_a_paste_that_took_another_dictations_original_is_forgotten_with_its_own_row():
+    """History's Paste of a row with no original, right after a dictation with the same words:
+    the paste keeps that dictation's original, and deleting the row it came from drops it."""
+    s, p = app_session(InPlaceField())
+    dictate(s)
+    assert s.paste_text(REFINED, None) == PASTED   # the row has no original
+    assert s.originals.original_of(REFINED) == RAW
+    s.originals.forget(REFINED)   # that row deleted
     assert s.originals.original_of(REFINED) is None
     assert s.use_original() == Used(o.NO_ORIGINAL)

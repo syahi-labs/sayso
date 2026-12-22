@@ -43,6 +43,9 @@ PASTE_COPIED_TEXT = status.TEXT[status.COPIED_NO_FIELD]
 NOTHING_TO_USE = "There is no original to use yet."
 ORIGINAL_IN_PLACE = "The original is already in place."
 USE_ORIGINAL_FAILED = "Sayso could not use the original. Try again in a moment."
+# Not "try again": once that dictation pastes, it is the last paste, and Use Original would put
+# back its original instead of the one meant.
+ORIGINAL_BUSY = "A dictation is in progress, so Sayso did not use the original."
 # How long Use Original waits for the shortcut's keys to come up before it pastes, and how often it
 # looks. Still held after that: it copies instead, so no Command-V meets a held key.
 KEYS_UP_WAIT_S = 1.0
@@ -92,7 +95,7 @@ def use_original_message(outcome: str) -> str | None:
             original_module.COPIED: PASTE_COPIED_TEXT,
             original_module.NO_ORIGINAL: NOTHING_TO_USE,
             original_module.SAME: ORIGINAL_IN_PLACE,
-            PASTE_BUSY: PASTE_BUSY_TEXT}.get(outcome, USE_ORIGINAL_FAILED)
+            PASTE_BUSY: ORIGINAL_BUSY}.get(outcome, USE_ORIGINAL_FAILED)
 
 
 class AppController:
@@ -238,10 +241,18 @@ class AppController:
         return (st.st_size, st.st_mtime_ns)
 
     def _read_history_text(self) -> str:
+        return self._read_history_last()[0]
+
+    def _read_history_last(self) -> tuple[str, str]:
+        """The newest good dictation in the history file whose text is not blank: its text,
+        and its words before clean-up ("" when the record has none), as History shows them."""
         from ..history import History
 
         rec = History(self.cfg.history.path, True).last_ok(with_text=True)
-        return rec["refined"] if rec else ""
+        if not rec:
+            return "", ""
+        raw = rec.get("raw")
+        return rec["refined"], (raw.strip() if isinstance(raw, str) else "")
 
     def _refresh_history_cache(self, key: tuple[int, int] | None) -> None:
         cache = self._history_cache
@@ -303,11 +314,20 @@ class AppController:
     def last_transcript(self) -> str:
         """The text of the last good dictation, or "". Reads the history file when history is
         on, so call it on a worker."""
+        return self.last_dictation()[0]
+
+    def last_dictation(self) -> tuple[str, str]:
+        """The last good dictation's text and its words before clean-up, or ("", ""). The words
+        before clean-up come from the history file only: with history off this run keeps no
+        copy of them here (the session's Use Original keeps its last paste's). Reads the
+        history file when history is on, so call it on a worker."""
         if self.cfg.history.enabled:
-            text = self._read_history_text()
+            text, original = self._read_history_last()
         else:
-            text = self.state.snapshot().last_text
-        return text if isinstance(text, str) and text.strip() else ""
+            text, original = self.state.snapshot().last_text, ""
+        if not (isinstance(text, str) and text.strip()):
+            return "", ""
+        return text, (original if isinstance(original, str) else "")
 
     def _copy_last(self) -> None:
         def work() -> None:
@@ -325,7 +345,9 @@ class AppController:
     def _paste_last(self) -> None:
         """Paste into the app in front through the session's own paste path (its paste lock,
         never after it closes, never during a dictation). On a worker: the paste waits for the
-        target app to read the clipboard, and the menu bar must not freeze."""
+        target app to read the clipboard, and the menu bar must not freeze. With history on it
+        hands the session the words before clean-up too, as History's Paste does, so Use
+        Original has the original History shows, also after a restart."""
         session = getattr(self.engine, "session", None)
         paste_text = getattr(session, "paste_text", None)
         if paste_text is None:
@@ -333,8 +355,8 @@ class AppController:
 
         def work() -> None:
             try:
-                text = self.last_transcript()
-                outcome = paste_text(text) if text else PASTE_BLANK
+                text, original = self.last_dictation()
+                outcome = paste_text(text, original or None) if text else PASTE_BLANK
             except Exception:  # noqa: BLE001 - a worker must end in a message
                 outcome = PASTE_NOT_PASTED
             message = paste_message(outcome)

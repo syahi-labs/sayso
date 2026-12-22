@@ -1,20 +1,22 @@
 """The focused text field, through Accessibility, for Use Original (original.py) and nothing else.
 
 `capture` names the field that has the keyboard focus once a paste has settled: its app's
-process id and its Accessibility element, nothing more. `look` asks later, and only when the
-person asks for the original, whether that same field still has the focus, where its insertion
-point is, and what the characters just before it are, exactly as many as were pasted (through
-AXStringForRange, never the field's whole value). `select` selects a range and reads the selection
-back until it shows (a browser applies it a moment later), `still_selected` checks right before
-Command-V that the same field has the focus with exactly that range selected, and `place_caret`
-puts a plain insertion point back.
+process id and its Accessibility element, nothing more, and `caret` then reads where that field's
+insertion point is (a number, no text). `look` asks later, and only when the person asks for the
+original, whether that same field still has the focus and where its insertion point is, and,
+only when that is where `caret` found it, what the characters just before it are, exactly as many
+as were pasted (through AXStringForRange, never the field's whole value). `select` selects a
+range and reads the selection back until it shows (a browser applies it a moment later),
+`still_selected` checks right before Command-V that the same field has the focus with exactly that
+range selected, and `place_caret` puts a plain insertion point back.
 
 A field that macOS reports as a password field (role or subrole AXSecureTextField) is never read,
-and neither is one whose role, or whose subrole, cannot be read: only "no subrole" (no value, or
-not supported) counts as none. Every call has a messaging timeout, stops at the first read that
-does not succeed, never asks for a permission and never shows a prompt. Ranges count UTF-16 code
-units, as Accessibility does. Nothing is kept here: the element is handed back to the caller, and
-the text read is returned and forgotten.
+not even where its insertion point is, and neither is one whose role, or whose subrole, cannot be
+read: only "no subrole" (no value, or not supported) counts as none. Every call has a messaging
+timeout, stops at the first read that does not succeed, never asks for a permission and never
+shows a prompt. Ranges count UTF-16 code units, as Accessibility does. Nothing is kept here: the
+element and the insertion point are handed back to the caller, and the text read is returned and
+forgotten.
 
 The Accessibility functions come in through `ax` (`load_ax()` by default), so the tests stand in
 for every one of them and never touch the Mac they run on."""
@@ -81,9 +83,29 @@ class AXField:
         except Exception:  # noqa: BLE001
             return None
 
-    def look(self, target: object, length: int) -> FieldView | None:
+    def caret(self, target: object) -> int | None:
+        """Where the insertion point of the field `target` names is, in UTF-16 units, when
+        nothing is selected. None for a selection, a password field (or one whose role or
+        subrole cannot be read) and no answer. Reads no text."""
         try:
-            return self._look(target, length)
+            ax = self._trusted()
+            if ax is None or not isinstance(target, Target):
+                return None
+            ax.AXUIElementSetMessagingTimeout(target.element, TIMEOUT_S)
+            if self._secure(ax, target.element):
+                return None
+            selection = self._selection(ax, target.element)
+            if selection is None or selection[1] != 0:
+                return None
+            return selection[0]
+        except Exception:  # noqa: BLE001
+            return None
+
+    def look(self, target: object, length: int, caret: int) -> FieldView | None:
+        """Whether the field `target` names still has the focus, where its insertion point is,
+        and, only when that is `caret`, the `length` characters just before it."""
+        try:
+            return self._look(target, length, caret)
         except Exception:  # noqa: BLE001
             return None
 
@@ -130,7 +152,7 @@ class AXField:
 
     # ---- the reads --------------------------------------------------------------------------
 
-    def _look(self, target: object, length: int) -> FieldView | None:
+    def _look(self, target: object, length: int, caret: int) -> FieldView | None:
         ax = self._trusted()
         if ax is None or not isinstance(target, Target):
             return None
@@ -144,17 +166,17 @@ class AXField:
         selection = self._selection(ax, element)
         if selection is None:
             return None
-        caret, selected = selection
+        where, selected = selection
         if selected:
             return FieldView(True, None, None)
-        if length <= 0 or caret < length:
-            return FieldView(True, caret, None)
-        span = ax.AXValueCreate(ax.kAXValueCFRangeType, (caret - length, length))
+        if where != caret or length <= 0 or where < length:
+            return FieldView(True, where, None)   # not where the paste ended: no text read
+        span = ax.AXValueCreate(ax.kAXValueCFRangeType, (where - length, length))
         err, before = ax.AXUIElementCopyParameterizedAttributeValue(
             element, "AXStringForRange", span, None)
         if err != ax.kAXErrorSuccess or not isinstance(before, str):
-            return FieldView(True, caret, None)
-        return FieldView(True, caret, str(before))
+            return FieldView(True, where, None)
+        return FieldView(True, where, str(before))
 
     def _trusted(self):
         if self._ax is None:

@@ -321,3 +321,59 @@ def test_use_original_while_a_dictation_is_under_way_leaves_the_bar_to_it():
     assert st.outcome().seq == 0
     st.observe_use_original(original.SWAPPED, 3)
     assert st.snapshot().notice == "" and st.snapshot().transient == ""
+
+
+BUSY_ORIGINAL_LINE = "A dictation is in progress, so Sayso did not use the original."
+
+
+def test_use_original_while_listening_shows_for_its_time_and_the_ticks_keep_it():
+    """Validator round 2, Low 1: the status line says what came of the press while Listening
+    too, for BUSY_NOTICE_SECONDS; the 200 ms ticks of the recording do not clear it. The icon
+    stays on listening."""
+    from sayso import session
+
+    clock = Clock()
+    st = AppState("Fn", clock=clock)
+    st.ready()
+    st.observe_session(RECORDING)
+    assert st.snapshot().status_line == "Listening…"
+    st.observe_use_original(session.PASTE_BUSY, notice=BUSY_ORIGINAL_LINE)
+    assert st.snapshot().status_line == BUSY_ORIGINAL_LINE
+    for _ in range(9):                                   # 1.8 s of ticks
+        clock.now += 0.2
+        st.observe_session(RECORDING)
+        assert st.snapshot().status_line == BUSY_ORIGINAL_LINE
+        assert st.snapshot().icon == ICON_LISTENING
+    clock.now += 0.3                                     # its 2 s are up
+    st.observe_session(RECORDING)
+    assert st.snapshot().status_line == "Listening…"
+    assert st.outcome().seq == 0                         # nothing for the bar: it shows Listening
+
+
+def test_a_press_that_lands_before_the_tick_sees_the_recording_keeps_its_line():
+    """The session was already recording when the press found it busy, and the tick had not
+    seen the recording start yet: that first tick must not clear a line about this very
+    dictation."""
+    from sayso import session
+
+    clock = Clock()
+    st = AppState("Fn", clock=clock)
+    st.ready()
+    st.observe_use_original(session.PASTE_BUSY, notice=BUSY_ORIGINAL_LINE)
+    st.observe_session(RECORDING)
+    assert st.snapshot().status_line == BUSY_ORIGINAL_LINE
+    st.observe_record({"status": "ok", "refined": "Kal tak bhej dena."})   # its result
+    st.observe_session(IDLE)
+    assert st.snapshot().status_line == "Ready. Hold Fn to talk."
+
+
+def test_a_line_from_before_a_recording_goes_when_the_recording_starts():
+    from sayso import original
+
+    clock = Clock()
+    st = AppState("Fn", clock=clock)
+    st.ready()
+    st.observe_use_original(original.NO_ORIGINAL, notice=NOTHING_TO_USE_LINE)
+    assert st.snapshot().status_line == NOTHING_TO_USE_LINE
+    st.observe_session(RECORDING)
+    assert st.snapshot().status_line == "Listening…"

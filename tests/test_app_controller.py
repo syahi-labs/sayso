@@ -430,8 +430,10 @@ class SessionWithSounds:
         self.sounds = Sounds(player=lambda path: None)
         self.injector = RecordingInjector()
         self.paste_answer = "pasted"
+        self.given = []   # (text, original) as each paste was asked for
 
-    def paste_text(self, text):
+    def paste_text(self, text, original=None):
+        self.given.append((text, original))
         if self.paste_answer == "pasted":
             self.injector.inject(text)
         return self.paste_answer
@@ -592,6 +594,35 @@ def test_paste_last_transcript_goes_through_the_sessions_paste_path(tmp_path):
     assert shell.events == []
 
 
+def test_paste_last_transcript_hands_the_session_the_words_before_clean_up(tmp_path):
+    """Review round 2, Nit 3: with history on, the newest record's words before clean-up go
+    with its text, as History's Paste hands them over, so Use Original right after it has the
+    original History shows, also after a restart. A record with none, and history off, hand
+    none over."""
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena.",
+                                     "raw": " umm kal tak bhej dena \n"})
+    c, shell, engine, state, _ = make(granted(), cfg=cfg, seen=True)
+    c.launch()
+    engine.session = SessionWithSounds()
+    c.handle(mm.ACT_PASTE_LAST)
+    assert engine.session.given == [("Kal tak bhej dena.", "umm kal tak bhej dena")]
+    write_history(cfg.history.path, {"status": "ok", "refined": "Meera ko call karo."})
+    c.handle(mm.ACT_PASTE_LAST)
+    assert engine.session.given[-1] == ("Meera ko call karo.", None)
+    assert shell.events == []
+
+    off = history_cfg(tmp_path / "off", enabled=False)
+    c2, shell2, engine2, state2, _ = make(granted(), cfg=off, seen=True)
+    c2.launch()
+    engine2.session = SessionWithSounds()
+    state2.observe_record({"status": "ok", "refined": "Kal tak bhej dena.",
+                           "raw": "umm kal tak bhej dena"})
+    c2.handle(mm.ACT_PASTE_LAST)
+    assert engine2.session.given == [("Kal tak bhej dena.", None)]
+    assert not off.history.path.exists()
+
+
 def test_paste_last_transcript_is_off_while_a_dictation_is_running(tmp_path):
     cfg = history_cfg(tmp_path)
     write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})
@@ -623,7 +654,8 @@ def test_a_refused_or_failed_paste_says_why_in_plain_words(tmp_path):
     # Review N13: no text field had the focus, so the transcript is on the clipboard. The
     # message says so, as after a dictation, instead of "could not paste".
     assert ctl.PASTE_COPIED_TEXT == "Copied. Press Command-V to paste."
-    engine.session.paste_text = lambda text: (_ for _ in ()).throw(RuntimeError("secret"))
+    engine.session.paste_text = lambda text, original=None: (_ for _ in ()).throw(
+        RuntimeError("secret"))
     c.handle(mm.ACT_PASTE_LAST)
     assert shell.events[-1] == ("alert", "Sayso", ctl.PASTE_FAILED)
     assert engine.session.injector.pasted == []
@@ -780,7 +812,7 @@ def test_a_copy_says_so_on_the_status_line_until_the_next_dictation():
     ("no_original", ctl.NOTHING_TO_USE, True),
     ("same", ctl.ORIGINAL_IN_PLACE, True),
     ("failed", ctl.USE_ORIGINAL_FAILED, True),
-    ("busy", ctl.PASTE_BUSY_TEXT, False),
+    ("busy", ctl.ORIGINAL_BUSY, False),
 ])
 def test_a_press_with_nothing_to_use_is_never_silent(outcome, line, on_the_bar):
     """The bar says so briefly (test_app_bar has its words); the status line says it for a
@@ -798,6 +830,35 @@ def test_a_press_with_nothing_to_use_is_never_silent(outcome, line, on_the_bar):
         assert (out.seq, out.status, out.injected, out.code) == (before + 1, "ok", False, outcome)
     else:
         assert out.seq == before
+
+
+def test_a_busy_press_says_so_without_inviting_a_retry():
+    """Review round 2, Nit 4: once the dictation under way pastes, it is the last paste, so
+    trying again would put back its original, not the one meant. Use Original has its own
+    line; Paste Last Transcript keeps its own."""
+    assert ctl.use_original_message("busy") == ctl.ORIGINAL_BUSY
+    assert ctl.ORIGINAL_BUSY == "A dictation is in progress, so Sayso did not use the original."
+    assert "again" not in ctl.ORIGINAL_BUSY.lower()
+    assert ctl.paste_message("busy") == ctl.PASTE_BUSY_TEXT != ctl.ORIGINAL_BUSY
+
+
+def test_a_press_while_listening_shows_on_the_status_line_and_the_ticks_keep_it():
+    """Validator round 2, Low 1: a press while Listening says so on the status line (the menu's
+    first line) for its few seconds, also across the 200 ms ticks of the recording. The bar
+    gets no result of its own, so it stays on Listening, the sign that the mic is open."""
+    from sayso import original, session as session_module
+
+    c, _, engine, state = ready_with(OriginalSession(original.Used(session_module.PASTE_BUSY)))
+    engine.session_state_value = "RECORDING"
+    c.tick()
+    assert state.snapshot().status_line == "Listening…"
+    before = state.outcome().seq
+    c.use_original()
+    for _ in range(3):
+        c.tick()
+        assert state.snapshot().status_line == ctl.ORIGINAL_BUSY
+    assert c.menu()[0].title == ctl.ORIGINAL_BUSY
+    assert state.outcome().seq == before
 
 
 def test_sayso_stopping_says_nothing():

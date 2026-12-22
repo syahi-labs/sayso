@@ -14,7 +14,7 @@ from typing import Callable
 
 from ..original import (COPIED as ORIGINAL_COPIED, FAILED as ORIGINAL_FAILED, NO_ORIGINAL,
                         SAME as ORIGINAL_SAME, SWAPPED as ORIGINAL_SWAPPED, has_original)
-from ..session import IDLE, PROCESSING, RECORDING
+from ..session import IDLE, PASTE_BUSY, PROCESSING, RECORDING
 from ..status import COPIED_NO_FIELD
 from .errors import FriendlyError, friendly_error, record_error, record_notice
 
@@ -31,8 +31,9 @@ LINE_TRANSCRIBING = "Transcribing…"
 LINE_NO_SPEECH = "No speech detected. Nothing was pasted."
 LINE_STOPPED = "Not running"
 
-# How long a dropped press's "Still working on the last dictation" line shows over
-# "Transcribing…" before the line goes back to it.
+# How long a short-lived line shows before the status line goes back to its usual words: a
+# dictation press dropped while transcribing ("Still working on the last dictation"), or what
+# came of a Use Original press that changed nothing, also over "Listening…" and "Transcribing…".
 BUSY_NOTICE_SECONDS = 2.0
 
 # Engine phases.
@@ -49,8 +50,11 @@ class Snapshot:
     no_speech: bool = False   # the last dictation heard no speech; cleared by the next one
     last_text: str = ""       # the text of this run's last good dictation, kept in memory only
     notice: str = ""          # a line that is not an error ("Copied. ..."); cleared by the next
-    # A short-lived line (a dropped busy press) shown over "Transcribing…", already expired here
-    # when its time is up, and cleared by the result of the dictation it was waiting on.
+    # A short-lived line, shown for BUSY_NOTICE_SECONDS over the usual words, "Listening…" and
+    # "Transcribing…" included: a dictation press dropped while transcribing, or what came of a
+    # Use Original press that changed nothing. Already expired here when its time is up. The
+    # result of the dictation under way clears it, and so does the start of a recording, unless
+    # the line is about that dictation (a press it made busy); the ticks of a recording never do.
     transient: str = ""
 
     @property
@@ -79,7 +83,7 @@ class Snapshot:
             return LINE_STARTING
         if self.phase == READY:
             if self.session_state == RECORDING:
-                return LINE_LISTENING
+                return self.transient or LINE_LISTENING
             if self.session_state == PROCESSING:
                 return self.transient or LINE_TRANSCRIBING
             if self.transient:
@@ -123,6 +127,9 @@ class AppState:
         self._clock = clock
         self._transient = ""
         self._transient_until = 0.0
+        # The line is about the dictation under way (a press it made busy): the start of its
+        # recording, seen at the next tick, must not clear it.
+        self._transient_busy = False
         self._dictations = 0   # pasted dictations this run: a count only, for the guide's Try it
 
     def dictation_count(self) -> int:
@@ -178,14 +185,18 @@ class AppState:
             self._error = None
 
     def observe_session(self, state: str) -> None:
-        """The session's own state (IDLE, RECORDING, PROCESSING), polled from the main thread."""
+        """The session's own state (IDLE, RECORDING, PROCESSING), polled from the main thread.
+        A recording clears what was said before it; a short-lived line said during it keeps its
+        time across the ticks."""
         with self._lock:
+            started = state == RECORDING and self._session_state != RECORDING
             self._session_state = state
             if state == RECORDING and self._phase == READY:
                 self._error = None   # the user is trying again; the old complaint is stale
                 self._no_speech = False
                 self._notice = ""
-                self._transient = ""
+                if started and not self._transient_busy:
+                    self._transient = ""   # said before this recording
 
     def observe_record(self, rec: dict) -> None:
         """One history record, from the pipeline thread. An error shows; the next good dictation
@@ -204,6 +215,7 @@ class AppState:
             with self._lock:
                 self._transient = notice or ""
                 self._transient_until = self._clock() + BUSY_NOTICE_SECONDS
+                self._transient_busy = True
             return
         with self._lock:
             self._transient = ""   # the dictation the busy press waited on has its result
@@ -258,8 +270,9 @@ class AppState:
         - Nothing to use (no original, or it is already in place), or it failed: the bar says
           so briefly, held as long as Nothing pasted, and the status line for
           `BUSY_NOTICE_SECONDS`.
-        - A dictation under way: the status line for that long, over "Transcribing…". The bar
-          is showing that dictation, and a result there could take the place of its own."""
+        - A dictation under way: the status line for that long, over "Listening…" or
+          "Transcribing…". The bar keeps showing that dictation ("Listening…" is the sign that
+          the microphone is open), and a result there could take the place of its own."""
         with self._lock:
             if outcome in (ORIGINAL_SWAPPED, ORIGINAL_COPIED):
                 self._transient = ""
@@ -271,6 +284,7 @@ class AppState:
             if notice:
                 self._transient = notice
                 self._transient_until = self._clock() + BUSY_NOTICE_SECONDS
+                self._transient_busy = outcome == PASTE_BUSY
             if outcome in (NO_ORIGINAL, ORIGINAL_SAME, ORIGINAL_FAILED):
                 self._outcome = Outcome(self._outcome.seq + 1, "ok", False, outcome)
 

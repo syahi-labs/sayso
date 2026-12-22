@@ -348,8 +348,9 @@ class Home:
             except Exception:  # noqa: BLE001
                 ok = False
             if ok:
-                # When it was the last paste, the copy held in memory for Use Original goes too.
-                self._forget_original(d.text, d.original)
+                # When it was the last paste, the copy held in memory for Use Original goes too,
+                # whatever original that paste was kept with.
+                self._forget_original(d.text)
 
             def done() -> None:
                 if ok and self._dictations is not None:   # gone from the page at once
@@ -363,13 +364,14 @@ class Home:
 
         self.app._run_async(work)
 
-    def _forget_original(self, *dictation: str) -> None:
-        """Drop the last paste the running session holds for Use Original: any, or only the
-        dictation named by (text, original). Best effort: the history is already deleted."""
+    def _forget_original(self, text: str | None = None) -> None:
+        """Drop the last paste the running session holds for Use Original: any, or only one
+        whose text is `text` (UseOriginal.forget). Best effort: the history is already
+        deleted."""
         forget = getattr(getattr(self._session(), "originals", None), "forget", None)
         if forget is not None:
             try:
-                forget(*dictation)
+                forget(text)
             except Exception:  # noqa: BLE001
                 pass
 
