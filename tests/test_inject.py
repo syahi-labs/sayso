@@ -812,9 +812,10 @@ def test_copy_of_blank_text_does_nothing():
 
 # ---- where a paste began, for Use Original ------------------------------------------------------
 
-def test_a_paste_keeps_where_the_selection_began_once_command_v_went_out():
+@pytest.mark.parametrize("restore", [True, False], ids=["restore-on", "restore-off"])
+def test_a_paste_keeps_where_the_selection_began_once_command_v_went_out(restore):
     cb = FakeClipboard()
-    inj, _ = injector(cb, focus=lambda: Focus(True, 9))
+    inj, _ = injector(cb, focus=lambda: Focus(True, 9), restore=restore)
     assert inj.paste_start is None
     assert inj.inject("Meera ko call karna.") == status.PASTED
     assert inj.paste_start == 9
