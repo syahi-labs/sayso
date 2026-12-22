@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from sayso.config import load_config
+from sayso.config import load_config, parse_overrides
 
 
 def test_defaults_when_no_file(tmp_path):
@@ -224,3 +224,14 @@ def test_hindi_script_defaults_to_devanagari_and_takes_only_the_two_choices():
     assert load_config(None, {"refine.hindi_script": "roman"}).refine.hindi_script == "roman"
     with pytest.raises(ValueError, match="refine.hindi_script must be one of devanagari, roman"):
         load_config(None, {"refine.hindi_script": "latin"})
+
+
+def test_set_overrides_are_parsed_here_without_the_cli():
+    """`sayso --set` and scripts/live_parity.py share this parser; it lives here so a script can
+    use it without importing cli.py and its key listener."""
+    assert parse_overrides(["stt.beam_size=1", "stt.whispercpp_gpu=False", "x.ratio=0.5",
+                            "stt.language=hi", "a.b=c=d"]) == {
+        "stt.beam_size": 1, "stt.whispercpp_gpu": False, "x.ratio": 0.5, "stt.language": "hi",
+        "a.b": "c=d"}
+    with pytest.raises(SystemExit, match="key=value"):
+        parse_overrides(["stt.beam_size"])

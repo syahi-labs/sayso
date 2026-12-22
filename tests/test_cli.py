@@ -1595,10 +1595,38 @@ def test_voice_detection_is_warmed_only_for_local_backends(monkeypatch):
 
 def test_a_voice_detection_warm_up_that_fails_is_one_line_and_never_stops_run(monkeypatch, capsys):
     import sys
+    import threading
 
+    from sayso.stt import chunking
+
+    monkeypatch.setattr(chunking, "_VAD_WARM", threading.Event())
     monkeypatch.setitem(sys.modules, "faster_whisper.vad", None)
     assert cli.warm_voice_detection(_NamedT("whispercpp")) >= 0.0
     assert "voice detection warm-up skipped" in capsys.readouterr().err
+    # Transcribe while talking still waits: the first real pass loads the detector.
+    assert not chunking.voice_detection_warm()
+
+
+def test_the_voice_detection_warm_up_lets_transcribe_while_talking_start(monkeypatch):
+    """Loading the detector holds Python's GIL for a few hundred ms; the background decoder
+    (sayso.live) starts nothing until the warm-up, or a first pass, has done that."""
+    import sys
+    import threading
+    import types
+
+    from sayso.stt import chunking
+
+    monkeypatch.setattr(chunking, "_VAD_WARM", threading.Event())
+    vad = types.ModuleType("faster_whisper.vad")
+    vad.VadOptions = lambda: "opts"
+    vad.get_vad_model = lambda: None
+    vad.get_speech_timestamps = lambda audio, opts, sampling_rate: []
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", vad)
+    assert not chunking.voice_detection_warm()
+    cli.warm_voice_detection(_NamedT("server"))   # nothing to warm for the remote backend
+    assert not chunking.voice_detection_warm()
+    cli.warm_voice_detection(_NamedT("whispercpp"))
+    assert chunking.voice_detection_warm()
 
 
 def test_the_ready_line_says_clean_up_is_off_when_the_window_turned_it_off():

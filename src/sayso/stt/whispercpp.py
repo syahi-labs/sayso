@@ -81,7 +81,7 @@ from .chunking import CHUNK_COMPRESSION_RATIO_THRESHOLD, CHUNK_NO_SPEECH_THRESHO
 from .guards import NO_SPEECH_PROB_SILENT, compression_ratio, is_mostly_silent, is_stock_phrase
 from .models import (DEFAULT_MODEL, ProgressCallback, bundled_model_path, ensure_model,
                      models_dir)
-from .whisper_local import PROBE_MAX_NEW_TOKENS, WhisperLocalTranscriber
+from .whisper_local import PROBE_MAX_NEW_TOKENS, DecodeAborted, WhisperLocalTranscriber
 
 BACKEND_NAME = "whispercpp"
 # whisper.cpp refuses anything under 1.0 s; this leaves a little over for the mel rounding.
@@ -445,9 +445,15 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
             return audio
         return np.concatenate([audio, np.zeros(need - len(audio), dtype=np.float32)])
 
-    def _run(self, engine, audio: np.ndarray, params: dict):
+    def _run(self, engine, audio: np.ndarray, params: dict,
+             abort: Callable[[], bool] | None = None):
+        # `abort` goes to whisper.cpp as its abort callback (pywhispercpp's `abort_callback`),
+        # which whisper.cpp asks after the encoder pass and after each decoder step; asking takes
+        # Python's GIL for the moment of the call. Only transcribe-while-talking's background
+        # thread passes one; every other decode runs exactly as before.
+        extra = {"abort_callback": abort} if abort is not None else {}
         with self._run_lock:
-            return engine.transcribe(self._pad(audio), **params)
+            return engine.transcribe(self._pad(audio), **params, **extra)
 
     @staticmethod
     def _segments(raw, restore: Callable | None) -> list[Seg]:
@@ -509,7 +515,7 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
         return out
 
     def _decode(self, audio16: np.ndarray, *, language: str | None, prompt: str | None,
-                vad_filter: bool, chunk: bool = False):
+                vad_filter: bool, chunk: bool = False, abort: Callable[[], bool] | None = None):
         engine = self._get_model()
         audio, restore = audio16, None
         if vad_filter:
@@ -523,11 +529,17 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
             probs = self._language_probs_of(engine, audio)
             language = max(probs, key=probs.get) if probs else None
         limit = CHUNK_COMPRESSION_RATIO_THRESHOLD if chunk else COMPRESSION_RATIO_THRESHOLD
-        segs = self._segments(self._run(engine, audio, self._params(language, prompt, chunk=chunk)),
-                              restore)
+        segs = self._segments(self._run(engine, audio, self._params(language, prompt, chunk=chunk),
+                                        abort), restore)
+        if abort is not None and abort():
+            # Cut short: pywhispercpp hands back what was decoded so far, a fragment. No retry.
+            raise DecodeAborted()
         if self.fallback_ladder and self._window_ratio(segs) > limit:
             again = self._segments(self._run(engine, audio, self._params(
-                language, prompt, chunk=chunk, temperature=REPEAT_RETRY_TEMPERATURE)), restore)
+                language, prompt, chunk=chunk, temperature=REPEAT_RETRY_TEMPERATURE), abort),
+                restore)
+            if abort is not None and abort():
+                raise DecodeAborted()
             if again and self._window_ratio(again) < self._window_ratio(segs):
                 segs = again
         return self._flag_quiet_stock_phrases(segs, audio16), language

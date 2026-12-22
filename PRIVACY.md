@@ -13,7 +13,7 @@ This page describes what Syahi Sayso stores, where it stores it, and what can le
 
 ### History file
 
-`~/.local/share/sayso/history.jsonl` (or the path in `history.path`) holds one JSON line per dictation. Each line has the time, the raw transcript, the text that was pasted, the language and mode, timings, a status, and the path to the recording if one was saved. The file is plain text and has mode 0600, so only your user can read it. Nothing in the code sends it anywhere.
+`~/.local/share/sayso/history.jsonl` (or the path in `history.path`) holds one JSON line per dictation. Each line has the time, the raw transcript, the text that was pasted, the language and mode, timings (among them how long the paste came after you let go of the key), a status, and the path to the recording if one was saved. With `stt.transcribe_while_talking` on, a long dictation's line also has a `live` entry of numbers and one short reason word: how many parts the dictation was split into, how many were turned into text while you spoke, how many of those were used and how many parts were done after you let go, the CPU time spent finding finished parts, whether the early work failed, whether the end of the dictation waited for a part it then did not use, and why a part done early was not used (for example `boundary_moved`). It never holds text. The file is plain text and has mode 0600, so only your user can read it. Nothing in the code sends it anywhere.
 
 Turn it off with `history.enabled = false`, or run with `--no-history`. With history off, the menu bar app still keeps your last dictation in memory, its text and the words before clean-up, only so Copy Last Transcript, Paste Last Transcript and Use Original work (see Use Original below). It is never written to disk and is gone when Sayso quits.
 
@@ -80,7 +80,7 @@ The microphone is open only while you dictate. Sayso opens it when you press the
 
 In the menu bar app, a click on the recording bar opens the microphone too: it starts a hands-free dictation exactly as a tap on the key does, and the same rules apply (× or Esc cancels, Done or the key finishes). While you dictate, the bar works out one loudness level from each block of audio to draw its bars. That level is a single number in memory, replaced many times a second; it is never written to disk, never put in the history and never sent anywhere, and no audio is kept for it. With the bar set to Off (`recording_bar.show = "off"`) it is not computed at all.
 
-To keep your first word, recording is armed before the microphone starts, so the very first sound the microphone delivers is kept. A recording stays in memory until it is transcribed; whether it is also saved to disk is covered under Recordings above.
+To keep your first word, recording is armed before the microphone starts, so the very first sound the microphone delivers is kept. A recording stays in memory until it is transcribed; whether it is also saved to disk is covered under Recordings above. With `stt.transcribe_while_talking` on, a background thread also reads the recording in memory while you speak, to turn its finished parts into text early. It writes nothing to disk, and what it made is dropped when the dictation ends, transcribed or not.
 
 ## 2. How long it is kept
 

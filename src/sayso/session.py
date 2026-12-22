@@ -14,6 +14,7 @@ from typing import Callable
 import numpy as np
 
 from .config import Config
+from .live import make_live
 from .names import NameCorrector
 from .original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, UseOriginal, Used
 from .pipeline import finalize
@@ -64,7 +65,8 @@ class Session:
                  names: NameCorrector | None = None,
                  styles: StyleResolver | None = None,
                  mic_status: Callable[[], str | None] | None = None,
-                 originals: UseOriginal | None = None) -> None:
+                 originals: UseOriginal | None = None,
+                 live=None) -> None:
         self.cfg = cfg
         # What macOS says about the microphone grant (recorder.mic_authorization), asked only
         # when a press heard nothing, to tell a missing grant from a silent device. None: unknown.
@@ -115,6 +117,12 @@ class Session:
         # block keeps working unchanged, since Condition is a context manager over its own
         # internal lock.
         self._lock = threading.Condition()
+        # Transcribe while talking (`stt.transcribe_while_talking`, see live.py): the background
+        # decoder, None when the setting is off or the backend cannot use it, and the current
+        # recording's share of its work. The take is set and taken under `_lock`, and every way a
+        # recording ends without a transcript cancels it.
+        self.live = live if live is not None else make_live(cfg, transcriber)
+        self._live_take = None
         recorder.on_limit = self.stop_recording
         recorder.on_warn = self._cap_warning
 
@@ -185,6 +193,12 @@ class Session:
         effect even if that call raises or blocks."""
         with self._inject_lock:
             self._closing = True
+        self._drop_live()
+        if self.live is not None:
+            try:
+                self.live.close()
+            except Exception:  # noqa: BLE001 - shutdown must not raise
+                pass
         # The clipboard first: it is quick and cannot block on audio, while closing a wedged
         # device can, and the force-exit may then end the process before anything after it.
         flush = getattr(self.injector, "flush", None)   # a clipboard restore still waiting
@@ -281,11 +295,27 @@ class Session:
             return self._lock.wait_for(lambda: self.state != PROCESSING, timeout=timeout)
 
     def process_audio(self, audio: np.ndarray, save_audio: bool = True,
-                      mode: str | None = None, mic_ms: dict | None = None) -> dict:
+                      mode: str | None = None, mic_ms: dict | None = None,
+                      live=None, keyup: float | None = None) -> dict:
         """`mode` is the clean-up mode captured when recording started; None means refine.mode.
         `mic_ms` holds the microphone's start-up timings for this recording (`mic_open`, from the
         press to the stream running, and `mic_first_frame`, to its first block); they go in
-        `latency_ms` beside the others, numbers only."""
+        `latency_ms` beside the others, numbers only. `live` is the recording's
+        transcribe-while-talking take, if any: finished here or, on any other way out,
+        cancelled. `keyup` (this session's clock) is when the stop was asked for; the time from
+        it to the paste goes in `latency_ms.keyup_to_paste`."""
+        box = [live]
+        try:
+            return self._process_audio(audio, save_audio, mode, mic_ms, box, keyup)
+        finally:
+            if box[0] is not None:
+                try:
+                    box[0].cancel()
+                except Exception:  # noqa: BLE001 - background work is never worth a failure
+                    pass
+
+    def _process_audio(self, audio: np.ndarray, save_audio: bool, mode: str | None,
+                       mic_ms: dict | None, live_box: list, keyup: float | None) -> dict:
         t0 = self.clock()
         sr = self.cfg.audio.sample_rate
         audio_s = round(len(audio) / sr, 3)
@@ -303,9 +333,22 @@ class Session:
                 return self._finish(rec, "empty", t0)
             t = self.clock()
             try:
+                live, live_box[0] = live_box[0], None
                 if getattr(self.transcriber, "supports_mode", False):
+                    if live is not None:
+                        live.cancel()
                     transcript = self.transcriber.transcribe(audio, sr, self.cfg.stt.language,
                                                              mode=mode)
+                elif live is not None:
+                    # The transcriber and language of this moment, as the path without it uses:
+                    # if either changed since the recording started, no background piece is used.
+                    transcript, stats = live.finish(audio, sr, self.transcriber,
+                                                    self.cfg.stt.language)
+                    if stats.worked:
+                        # Counts and short reason words only, never text. A short dictation,
+                        # which the background does not touch, gets no entry (PRIVACY.md).
+                        rec["live"] = stats.record()
+                        rec["latency_ms"]["live_wait"] = stats.wait_ms
                 else:
                     transcript = self.transcriber.transcribe(audio, sr, self.cfg.stt.language)
             finally:
@@ -434,7 +477,10 @@ class Session:
                 else:
                     t = self.clock()
                     outcome = self.injector.inject(final)
-                    rec["latency_ms"]["inject"] = int((self.clock() - t) * 1000)
+                    done = self.clock()
+                    rec["latency_ms"]["inject"] = int((done - t) * 1000)
+                    if keyup is not None:
+                        rec["latency_ms"]["keyup_to_paste"] = int((done - keyup) * 1000)
                     # The clipboard snapshot is part of that time; kept on its own so a slow
                     # app that owns the clipboard shows up.
                     snap_ms = getattr(self.injector, "last_snapshot_ms", None)
@@ -469,6 +515,7 @@ class Session:
             if was_recording:
                 # The microphone is open only while a dictation records: a failure that ends
                 # the recording lets it go too, whatever raised.
+                self._drop_live()
                 try:
                     self.recorder.stop()
                 except Exception:  # noqa: BLE001 - the recovery path may not raise either
@@ -559,6 +606,7 @@ class Session:
             raise
         # Anything that raises from here on reaches _guarded with the state still RECORDING,
         # and _guarded lets the microphone go before it reports the failure.
+        self._begin_live()
         # The front app is read after the open, while it is still the app the user is
         # dictating into (the paste happens later).
         mode = self.styles.mode_now()
@@ -630,6 +678,7 @@ class Session:
             if self.state != RECORDING:
                 return False  # already stopped or cancelled; that path owns the record
             self.state = IDLE
+        self._drop_live()
         try:
             self.recorder.stop()
         except Exception:  # noqa: BLE001 - the diagnosis matters more than the disarm
@@ -716,6 +765,7 @@ class Session:
 
     def _stop_recording(self, post_release_ms: float | None = None,
                         should_abort: Callable[[], bool] | None = None) -> None:
+        keyup = self.clock()
         if post_release_ms and not self._wait_post_release(post_release_ms, should_abort):
             return
         with self._lock:
@@ -731,7 +781,9 @@ class Session:
                 silent_for = None  # frames arrived after all
             self.state = IDLE if silent_for is not None else PROCESSING
             mode, self._record_mode = self._record_mode, None
+            live, self._live_take = self._live_take, None
         if silent_for is not None:
+            self._cancel_take(live)
             self._mark_mic_stale()
             try:
                 self.sounds.error()
@@ -750,7 +802,7 @@ class Session:
                     self.sounds.stop()
                 except Exception:  # noqa: BLE001 - a dead cue must not cost the dictation
                     pass
-                self.process_audio(audio, mode=mode, mic_ms=mic_ms)
+                self.process_audio(audio, mode=mode, mic_ms=mic_ms, live=live, keyup=keyup)
             except Exception:  # noqa: BLE001 - best effort: never reach threading.excepthook
                 pass
             finally:
@@ -764,6 +816,7 @@ class Session:
         except Exception:
             # No worker exists, so nobody would ever clear PROCESSING. Own the reset here and
             # let it raise: _guarded's recovery is what announces the idle, once.
+            self._cancel_take(live)
             with self._lock:
                 self.state = IDLE
                 self._lock.notify_all()
@@ -785,8 +838,12 @@ class Session:
         with self._lock:
             if self.state != RECORDING:
                 return
+            # stop() first, as key-up does: if it raises, the take is still in _live_take
+            # and _guarded's recovery cancels it.
             audio = self.recorder.stop()
+            live, self._live_take = self._live_take, None
             self.state = IDLE
+        self._cancel_take(live)   # Esc throws the background work away at once
         self.sounds.error()
         self._record({"status": "cancelled", "audio_s": round(len(audio) / self.cfg.audio.sample_rate, 3)})
 
@@ -794,8 +851,45 @@ class Session:
         with self._lock:
             if self.state != RECORDING:
                 return
-            self.recorder.stop()
+            self.recorder.stop()   # first, for the same reason as in _cancel
+            live, self._live_take = self._live_take, None
             self.state = IDLE
+        self._cancel_take(live)
+
+    # ---- transcribe while talking ------------------------------------------------------------
+
+    def _begin_live(self) -> None:
+        """Start the background decoding for the recording that just opened, if it is on.
+        Never raises and never waits on the background thread: a failure only means the
+        dictation is decoded at key-up, as with the setting off."""
+        live = self.live
+        source = getattr(self.recorder, "blocks_since", None)
+        if live is None or source is None:
+            return
+        try:
+            take = live.begin(source, self.cfg.stt.language)
+        except Exception:  # noqa: BLE001 - the dictation itself must go on
+            return
+        if take is None:
+            return
+        with self._lock:
+            if self.state == RECORDING and self._live_take is None:
+                self._live_take, take = take, None
+        self._cancel_take(take)   # the recording ended meanwhile: nothing to decode for
+
+    def _drop_live(self) -> None:
+        with self._lock:
+            live, self._live_take = self._live_take, None
+        self._cancel_take(live)
+
+    @staticmethod
+    def _cancel_take(take) -> None:
+        if take is None:
+            return
+        try:
+            take.cancel()
+        except Exception:  # noqa: BLE001 - background work is never worth a failure
+            pass
 
     def _keep_audio(self, rec: dict, audio: np.ndarray, sr: int) -> None:
         """Park the wav beside the history line, before the pipeline runs.

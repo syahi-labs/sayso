@@ -1,11 +1,13 @@
 """faster-whisper, CPU int8 on the Mac and CUDA fp16 on the server. Hinglish bias comes from language='hi' plus a code-switched prompt."""
 from __future__ import annotations
 
+import functools
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Protocol
 
 import numpy as np
 
@@ -13,8 +15,10 @@ from ..gpu_fatal import is_fatal_gpu_error
 from .base import WHISPER_SR, Transcript, is_prompt_echo, to_16k
 from .chunking import (
     CHUNK_COMPRESSION_RATIO_THRESHOLD,
+    CHUNK_THRESHOLD_S,
     _CUDA_DEVICE,
     CHUNK_NO_SPEECH_THRESHOLD,
+    Chunk,
     get_chunks,
     majority_language,
     should_chunk,
@@ -124,6 +128,50 @@ def _mean(values: list[float]) -> float | None:
     return sum(values) / len(values) if values else None
 
 
+@dataclass(frozen=True)
+class Piece:
+    """One chunk of a chunked dictation, decoded and cleaned on its own: everything
+    `_transcribe_chunked` needs from it. A pure function of the chunk's audio, the language
+    setting and the prompt, which is what lets transcribe-while-talking (`sayso.live`) decode a
+    chunk before the key comes up and hand it back at key-up.
+
+    `text` is the chunk's text after the edge stock-phrase drop and the repeat collapse, "" when
+    nothing was left. `echoed` is True when that text is the prompt handed back. `language` is
+    the one the chunk counts for in the language vote."""
+    segs: tuple
+    text: str
+    language: str | None
+    collapsed: bool = False
+    edge_dropped: int = 0
+    echoed: bool = False
+
+
+class DecodeAborted(Exception):
+    """A decode cut short on purpose (`decode_piece(abort=...)`): what it had so far is a fragment,
+    never a result."""
+
+
+class PieceReuse(Protocol):
+    """What `transcribe(reuse=...)` asks, only when the clip qualifies for the chunked path.
+    `plan` may hand back the chunks already found for exactly this clip (None: find them now);
+    `begin` gets the final chunks before any is decoded (empty: the voice detector found none and
+    the clip is decoded whole); `chunk_language` gives a chunk's language, asking `detect` when
+    it does not know it yet; `lookup` may hand back a piece decoded earlier for exactly that
+    chunk, audio and chunk language (None: decode it now); `decoded` is told about every piece
+    decoded now."""
+
+    def plan(self, audio16: np.ndarray) -> list[Chunk] | None: ...
+
+    def begin(self, chunks: list[Chunk], language: str, prompt: str) -> None: ...
+
+    def chunk_language(self, chunk: Chunk, detect: Callable[[], str | None]) -> str | None: ...
+
+    def lookup(self, chunk: Chunk, audio: np.ndarray, chunk_language: str | None) -> Piece | None: ...
+
+    def decoded(self, chunk: Chunk, audio: np.ndarray, chunk_language: str | None,
+                piece: Piece) -> None: ...
+
+
 class WhisperLocalTranscriber:
     name = "whisper"
     # True when this backend's avg_logprob is the quantity `stt.fallback_min_avg_logprob` was
@@ -138,6 +186,13 @@ class WhisperLocalTranscriber:
     # limit.
     # whisper.cpp has no no_speech_prob, so there only the logprob counts.
     whole_clip_doubt_logprob: float = -1.1
+    # True (what Sayso ships): faster-whisper's own temperature fallback, which decodes again by
+    # sampling (temperature 0.2, 0.4, ...) when a decode fails its compression or logprob check,
+    # so the same audio can give another text on another run. False: one decode at temperature
+    # 0 and no fallback, so the same audio always gives the same text; scripts/live_parity.py
+    # checks reuse for exactness that way. Never a setting. The whisper.cpp transcriber takes
+    # the same switch for its own fallback and its repeat retry.
+    fallback_ladder: bool = True
 
     def __init__(
         self,
@@ -188,19 +243,26 @@ class WhisperLocalTranscriber:
         return self._model
 
     def transcribe(self, audio: np.ndarray, sample_rate: int, language: str,
-                   initial_prompt: str | None = None, vad_filter: bool = True) -> Transcript:
+                   initial_prompt: str | None = None, vad_filter: bool = True,
+                   reuse: PieceReuse | None = None) -> Transcript:
+        """`reuse` (transcribe-while-talking, `sayso.live`) is consulted on the chunked path only,
+        chunk by chunk; everything around it, every guard included, runs exactly as without it."""
         self.last_reason = ""
         # A caller may bring its own prompt (the server, on behalf of a client that sent one).
         # The echo guard has to judge against the prompt whisper actually saw.
         prompt = self.initial_prompt if initial_prompt is None else initial_prompt
         audio16 = to_16k(audio, sample_rate)
         duration = float(len(audio16)) / WHISPER_SR
-        chunks = (get_chunks(audio16, WHISPER_SR)
-                 if should_chunk(duration, vad_filter, language, self._rule_device()) else [])
+        chunks: list = []
+        if should_chunk(duration, vad_filter, language, self._rule_device()):
+            planned = reuse.plan(audio16) if reuse is not None else None
+            chunks = get_chunks(audio16, WHISPER_SR) if planned is None else planned
+            if reuse is not None:
+                reuse.begin(list(chunks), language, prompt)
         repeat_collapsed = lang_retry = False
         if chunks:
             segs, out_language, all_chunks_echoed, pieces, repeat_collapsed, edge_dropped = \
-                self._transcribe_chunked(audio16, chunks, language, prompt)
+                self._transcribe_chunked(audio16, chunks, language, prompt, reuse)
             text = " ".join(pieces)
         else:
             # Either chunking was not worth trying at all (should_chunk was False: short clip,
@@ -278,11 +340,13 @@ class WhisperLocalTranscriber:
         return self.device
 
     def _decode(self, audio16: np.ndarray, *, language: str | None, prompt: str | None,
-                vad_filter: bool, chunk: bool = False):
+                vad_filter: bool, chunk: bool = False, abort: Callable[[], bool] | None = None):
         """One decode: `(segments, detected language)`. `language=None` lets the model pick.
         Segments carry `text`, `start`, `end` (seconds on `audio16`'s own timeline) and, when
         the model has them, `avg_logprob` and `no_speech_prob`. `chunk` marks one piece of a
-        chunked dictation, which takes the tighter hallucination thresholds."""
+        chunked dictation, which takes the tighter hallucination thresholds. `abort` is not
+        asked here: faster-whisper decodes a chunk in one window it cannot stop part way, so
+        a piece no longer wanted is decoded to the end and dropped by the caller."""
         kwargs = dict(
             language=language,
             initial_prompt=prompt,
@@ -293,6 +357,8 @@ class WhisperLocalTranscriber:
         if chunk:
             kwargs.update(compression_ratio_threshold=CHUNK_COMPRESSION_RATIO_THRESHOLD,
                           no_speech_threshold=CHUNK_NO_SPEECH_THRESHOLD)
+        if not self.fallback_ladder:
+            kwargs["temperature"] = 0.0   # one value: no fallback, so nothing is sampled
         segments, info = self._get_model().transcribe(audio16, **kwargs)
         return list(segments), getattr(info, "language", None)
 
@@ -391,7 +457,8 @@ class WhisperLocalTranscriber:
             return "hi"
         return "hi" if probs.get("hi", 0.0) >= probs.get("en", 0.0) else "en"
 
-    def _transcribe_chunked(self, audio16: np.ndarray, chunks: list, language: str, prompt: str):
+    def _transcribe_chunked(self, audio16: np.ndarray, chunks: list, language: str, prompt: str,
+                            reuse: PieceReuse | None = None):
         """Decode each chunk (`chunking.get_chunks`) on its own. By default (`chunk_language ==
         "auto"`) each chunk is constrained to whichever of Hindi or English it actually is
         (`_detect_hi_or_en`) instead of the one forced language the whole clip would otherwise
@@ -419,47 +486,101 @@ class WhisperLocalTranscriber:
         weighted_languages: list[tuple[str | None, float]] = []
         any_content = False
         any_survived = False
-        configured_language = None if language == "auto" else language
         for chunk in chunks:
-            piece = audio16[chunk.start:chunk.end]
-            chunk_language = (self._detect_hi_or_en(piece) if self.chunk_language == "auto"
-                             else configured_language)
-            chunk_segments, info_language = self._decode(
-                piece,
-                language=chunk_language,
-                prompt=prompt,
-                # get_chunks already found the speech boundaries; re-running VAD on a chunk
-                # that may itself contain a short internal silence (two merged VAD spans, up to
-                # MAX_MERGE_GAP_S apart) would just waste time re-finding what it already knows.
-                vad_filter=False,
-                chunk=True,
-            )
-            # Segment times here are relative to this chunk, so judged against `piece`.
-            chunk_segs, chunk_edge = drop_edge_stock_phrases(chunk_segments, piece)
-            chunk_text = " ".join(s.text.strip() for s in chunk_segs if s.text.strip())
-            if not chunk_text:
+            audio = audio16[chunk.start:chunk.end]
+            if reuse is None:
+                chunk_language = self.piece_language(audio, language)
+            else:
+                chunk_language = reuse.chunk_language(
+                    chunk, functools.partial(self.piece_language, audio, language))
+            result = reuse.lookup(chunk, audio, chunk_language) if reuse is not None else None
+            if result is None:
+                result = self.decode_piece(audio, chunk_language, prompt)
+                if reuse is not None:
+                    reuse.decoded(chunk, audio, chunk_language, result)
+            if not result.text:
                 continue
             any_content = True
-            # Per chunk, never across chunks: a chunk is decoded on its own, so it can double
-            # on its own (the whole-clip failure, same shape), while two neighbouring chunks
-            # that say similar things are two real utterances.
-            chunk_text, chunk_collapsed = collapse_repeat(chunk_text)
-            if is_prompt_echo(prompt, chunk_text):
+            if result.echoed:
                 continue  # this one chunk echoed the prompt; the rest of the clip still counts
             any_survived = True
-            edge_dropped += chunk_edge
-            segs.extend(chunk_segs)
-            pieces.append(chunk_text)
-            repeat_collapsed = repeat_collapsed or chunk_collapsed
-            # chunk_language itself, when set (the usual case): whisper was told exactly what
-            # to decode as. Falls back to what whisper itself reported only for "configured"
-            # mode with the caller's own language set to "auto" (chunk_language is then None,
-            # an unconstrained per-chunk pick this class never chooses on its own).
-            reported_language = chunk_language or info_language
-            weighted_languages.append((reported_language, (chunk.end - chunk.start) / WHISPER_SR))
+            edge_dropped += result.edge_dropped
+            segs.extend(result.segs)
+            pieces.append(result.text)
+            repeat_collapsed = repeat_collapsed or result.collapsed
+            weighted_languages.append((result.language, (chunk.end - chunk.start) / WHISPER_SR))
         all_chunks_echoed = any_content and not any_survived
         return (segs, majority_language(weighted_languages), all_chunks_echoed, pieces,
                 repeat_collapsed, edge_dropped)
+
+    def piece_language(self, piece: np.ndarray, language: str) -> str | None:
+        """The language one chunk is decoded with: Hindi or English by detection
+        (`chunk_language == "auto"`), else the caller's own `language` (None for "auto": the
+        model picks)."""
+        if self.chunk_language == "auto":
+            return self._detect_hi_or_en(piece)
+        return None if language == "auto" else language
+
+    def live_language(self, language: str) -> str | None:
+        """The chunk language transcribe-while-talking decodes a piece with before key-up, without
+        a language detection, or None when there is none to use. Detection is left to key-up on
+        purpose: whisper.cpp's binding keeps Python's GIL through it, which would hold up the
+        audio callback. A piece decoded early is used only when key-up's own detection agrees.
+        Hindi is the guess for the detected modes, as most Hinglish chunks come out Hindi."""
+        if self.chunk_language == "auto":
+            return "hi"
+        return None if language == "auto" else language
+
+    def decode_piece(self, piece: np.ndarray, chunk_language: str | None, prompt: str,
+                     abort: Callable[[], bool] | None = None) -> Piece:
+        """One chunk of a chunked dictation (see `_transcribe_chunked`), decoded in
+        `chunk_language` (`piece_language`): the decode, the edge stock-phrase drop, the repeat
+        collapse and the echo check, on `piece` alone. transcribe-while-talking calls it on a
+        background thread for a chunk that is already finished while the user is still speaking;
+        it touches no state a dictation in flight reads (`last_reason` is left alone).
+
+        `abort` (that background thread only) says when the piece is no longer wanted. A backend
+        that can stop a decode part way asks it while decoding (whisper.cpp); once it says True
+        the call ends with `DecodeAborted` instead of a piece."""
+        extra = {"abort": abort} if abort is not None else {}
+        chunk_segments, info_language = self._decode(
+            piece,
+            language=chunk_language,
+            prompt=prompt,
+            # get_chunks already found the speech boundaries; re-running VAD on a chunk
+            # that may itself contain a short internal silence (two merged VAD spans, up to
+            # MAX_MERGE_GAP_S apart) would just waste time re-finding what it already knows.
+            vad_filter=False,
+            chunk=True,
+            **extra,
+        )
+        if abort is not None and abort():
+            raise DecodeAborted()
+        # Segment times here are relative to this chunk, so judged against `piece`.
+        chunk_segs, chunk_edge = drop_edge_stock_phrases(chunk_segments, piece)
+        chunk_text = " ".join(s.text.strip() for s in chunk_segs if s.text.strip())
+        if not chunk_text:
+            return Piece((), "", None, edge_dropped=chunk_edge)
+        # Per chunk, never across chunks: a chunk is decoded on its own, so it can double
+        # on its own (the whole-clip failure, same shape), while two neighbouring chunks
+        # that say similar things are two real utterances.
+        chunk_text, chunk_collapsed = collapse_repeat(chunk_text)
+        # chunk_language itself, when set (the usual case): whisper was told exactly what
+        # to decode as. Falls back to what whisper itself reported only for "configured"
+        # mode with the caller's own language set to "auto" (chunk_language is then None,
+        # an unconstrained per-chunk pick this class never chooses on its own).
+        return Piece(tuple(chunk_segs), chunk_text, chunk_language or info_language,
+                     collapsed=chunk_collapsed, edge_dropped=chunk_edge,
+                     echoed=is_prompt_echo(prompt, chunk_text))
+
+    def live_ready(self, language: str) -> bool:
+        """True when a dictation in `language` that runs long enough would take the chunked path
+        here and a piece can be decoded before key-up (`live_language`), so decoding finished
+        chunks while the user speaks can pay off. Never loads the model: before warm-up has
+        loaded it the answer is False."""
+        if self._model is None or self.live_language(language) is None:
+            return False
+        return should_chunk(CHUNK_THRESHOLD_S, True, language, self._rule_device())
 
     def probe(self) -> None:
         """Half a second of low-level noise with VAD off, so the encoder and a few decoder

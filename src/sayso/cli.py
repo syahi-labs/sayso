@@ -14,7 +14,7 @@ from typing import Callable
 import numpy as np
 
 from . import __version__, config as config_module, fixcounts
-from .config import Config, load_config, seed_config
+from .config import Config, load_config, parse_overrides, seed_config
 from .factories import make_local_transcriber, make_refiner, make_transcriber  # noqa: F401  (re-exported: tests and doctor patch them here)
 from .history import History, WipeLockError, start_prune_loop, retention_warning
 from .hotkey import (HOTKEY_MODES, HotkeyPermissionError, chord_problem, describe_chord,
@@ -33,6 +33,7 @@ from .refine.base import MODES as REFINE_MODES
 from .session import PROCESSING, RECORDING, Session
 from .sounds import NullSounds, Sounds
 from .stt.base import to_16k
+from .stt.chunking import warm_voice_detection
 from .stt.remote import BUSY_RETRY_MAX_S
 from .styles import StyleResolver
 from .vocabulary import CHECK_WARN_CHARS, DEFAULT_MAX_PROMPT_CHARS, build_prompt, effective_prompt, parse_vocabulary, seed_vocabulary
@@ -94,28 +95,6 @@ def free_ram_gb() -> float:
     import psutil
 
     return psutil.virtual_memory().available / 1e9
-
-
-# Transcribers that run the voice-detection model on this Mac before each decode.
-LOCAL_VAD_BACKENDS = ("whispercpp", "whisper")
-
-
-def warm_voice_detection(transcriber) -> float:
-    """Load the voice-detection model (Silero, inside faster-whisper) and run it once on half a
-    second of quiet noise, so the first dictation does not pay for the import and the model
-    session. The speech model's own warm-up skips it. Best effort; seconds spent."""
-    if getattr(transcriber, "name", "") not in LOCAL_VAD_BACKENDS:
-        return 0.0
-    t0 = time.perf_counter()
-    try:
-        from faster_whisper.vad import VadOptions, get_speech_timestamps, get_vad_model
-
-        get_vad_model()
-        noise = np.random.default_rng(0).normal(0, 0.01, 8000).astype(np.float32)
-        get_speech_timestamps(noise, VadOptions(), sampling_rate=16000)
-    except Exception as e:  # noqa: BLE001 - a missed warm-up costs the first dictation time only
-        print(f"voice detection warm-up skipped ({type(e).__name__})", file=sys.stderr, flush=True)
-    return time.perf_counter() - t0
 
 
 class PrintInjector:
@@ -380,26 +359,6 @@ def read_wav(path: Path) -> tuple[np.ndarray, int]:
     if ch > 1:
         x = x.reshape(-1, ch).mean(axis=1)
     return to_16k(x, sr), 16000
-
-
-def parse_overrides(items: list[str]) -> dict:
-    out: dict = {}
-    for item in items:
-        key, sep, val = item.partition("=")
-        if not sep:
-            raise SystemExit(f"--set expects key=value, got {item!r}")
-        low = val.lower()
-        if low in ("true", "false"):
-            out[key] = low == "true"
-        else:
-            try:
-                out[key] = int(val)
-            except ValueError:
-                try:
-                    out[key] = float(val)
-                except ValueError:
-                    out[key] = val
-    return out
 
 
 def _cfg_from_args(args) -> Config:
