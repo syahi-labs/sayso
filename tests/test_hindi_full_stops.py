@@ -1,5 +1,5 @@
-"""A full stop that belongs to a Hindi abbreviation (डॉ., रु.) stays as it is, and one that ends a
-Hindi sentence still becomes a danda.
+"""A full stop that belongs to a Hindi abbreviation (डॉ., रु.) or to a numbered list stays as it is,
+and one that ends a Hindi sentence still becomes a danda.
 
 The whole path, from the transcript to the text the injector gets, in the two tiers that need no
 model, Off and Basic, with the Hindi words in Devanagari and in Roman script. All lines are made
@@ -33,8 +33,28 @@ AROUND_AN_ABBREVIATION = [
     "पहले यह {}\nफिर वह*",
     "यह {} 5* फिर चलो*",             # the sentence goes on after it, so this 5 ends it
 ]
+LISTS = [
+    "1. दूध 2. ब्रेड 3. अंडे*",
+    "१. दूध २. ब्रेड ३. अंडे*",
+    "1. दूध लाना\n2. ब्रेड लाना\n3. अंडे लाना*",
+    "1. दूध* 2. ब्रेड* 3. अंडे*",
+    "ये लाना है* 1. दूध 2. ब्रेड* फिर 1. चाय 2. कॉफ़ी*",
+    "1. डॉ. मीरा 2. रु. 500*",
+    " ".join(f"{n}. चीज़" for n in range(1, 13)) + "*",
+]
+NO_LISTS = [
+    "यह ठीक है* चलो*",
+    "कमरा 5* फिर चलो*",
+    "कमरा 1* फिर चलो*",
+    "कमरा २* फिर चलो*",
+    "कमरा 1* फिर कमरा 1* चलो*",
+    "कमरा 1* फिर कमरा 3* चलो*",
+    "कमरा 2* फिर कमरा 3* चलो*",
+    "कमरा 1* फिर कमरा 2*",           # nothing comes after the 2
+    "पहले 1* फिर 2002* चलो*",
+]
 LINES = [line.replace("{}", a) for line in AROUND_AN_ABBREVIATION for a in ABBREVIATIONS]
-LINES += ["यह ठीक है* चलो*", "कमरा 5* फिर चलो*"]
+LINES += LISTS + NO_LISTS
 
 
 def shape(text):

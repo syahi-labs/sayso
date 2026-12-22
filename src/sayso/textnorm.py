@@ -40,6 +40,9 @@ _HINDI_ABBREVIATIONS = {
     "रु.", "रू.", "नं.", "क्र.", "सं.", "पृ.", "प्रा.", "लि.", "उ.प्र.", "म.प्र.",
     "कि.मी.", "से.मी.", "मि.मी.", "कि.ग्रा.", "मि.ली.",
 }
+# What may be the number of a list item: "2. ", at the start or after a space or a danda. Two digits
+# at most, since int() raises on a very long number.
+_LIST_NUMBER = re.compile(r"(?<![^\s।])(\d{1,2})\.(?=\s)")
 
 
 def _strip_wrapping_quotes(text: str) -> str:
@@ -64,6 +67,22 @@ def _is_abbreviation_dot(text: str, index: int) -> bool:
     return word in _ABBREVIATIONS or word in _HINDI_TITLES or word in _HINDI_ABBREVIATIONS
 
 
+def _list_number_dots(text: str) -> set[int]:
+    """Where the full stops of the numbered lists in `text` are. A list counts up from 1 and has at
+    least two numbers: a lone "5." or "1." ends a sentence."""
+    dots: set[int] = set()
+    run: list[int] = []
+    for match in _LIST_NUMBER.finditer(text):
+        number = int(match[1])
+        if number == 1:
+            run = []
+        if number == len(run) + 1:
+            run.append(match.end() - 1)
+            if number > 1:
+                dots.update(run)
+    return dots
+
+
 def _last_letter_token_scripts(sentence_text: str) -> tuple[bool, bool]:
     """(has_latin, has_devanagari) for the last whitespace token of `sentence_text` that
     contains a letter in either script, ignoring trailing punctuation and quotes. Tokens
@@ -84,9 +103,9 @@ def fix_sentence_enders(text: str) -> str:
     A sentence whose last word is Latin-script should end in ".", and one whose last word is
     Devanagari should end in "।". The refiner is asked to do this but does not always obey,
     so it is enforced here as a deterministic pass. "?" and "!" end a sentence too but are
-    script-neutral and never rewritten; a "." inside a number (`3.5`) or an abbreviation (`e.g.`,
-    `डॉ.`) is not a sentence end at all. A last word that mixes both scripts, and a sentence with no
-    letters in either script, are left unchanged.
+    script-neutral and never rewritten; a "." inside a number (`3.5`), in an abbreviation (`e.g.`,
+    `डॉ.`) or after the number of a list item (`2. `) is not a sentence end at all. A last word that
+    mixes both scripts, and a sentence with no letters in either script, are left unchanged.
 
     A danda needs no space after it, but a full stop does: "this।5" becomes "this. 5", since
     "this.5" reads as .5. Only a number, a name such as .env or a path gets that space.
@@ -98,6 +117,7 @@ def fix_sentence_enders(text: str) -> str:
     """
     chars = list(text)
     n = len(text)
+    list_dots = _list_number_dots(text)
     sentence_start = 0
     i = 0
     while i < n:
@@ -132,7 +152,7 @@ def fix_sentence_enders(text: str) -> str:
             # swap would leave "मैं..।". It still closes the sentence for the next one's start.
             if is_boundary and i > 0 and text[i - 1] == ".":
                 sentence_start = i + 1
-            elif is_boundary and not _is_abbreviation_dot(text, i):
+            elif is_boundary and i not in list_dots and not _is_abbreviation_dot(text, i):
                 has_latin, has_devanagari = _last_letter_token_scripts(text[sentence_start:i])
                 if has_devanagari and not has_latin:
                     chars[i] = "।"
