@@ -9,7 +9,9 @@ Sayso to use this." until the session that runs was started with it.
 
 Threads. `act`, `refresh` and the page builders run on the main thread. File reads and writes run
 on the app's worker (`app._run_async`) and come back through `shell.on_main`, then `on_change`
-tells the window to redraw."""
+tells the window to redraw. One small read does not: with Sayso stopped, Use Original on a History
+row that wrote its Hindi words in Roman script reads the Dictionary file on the main thread
+(`_original_for_use`)."""
 from __future__ import annotations
 
 import dataclasses

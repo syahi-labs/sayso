@@ -181,7 +181,8 @@ def build_page(dictations: list[Dictation] | None, *, enabled: bool, query: str,
     today = now.date()
     for d in shown:
         title = format_day(d.when.date(), today)
-        # Only an original Use Original can use: not blank, and not the text itself after NFC.
+        # An original to show: not blank, and not the text itself after NFC. Use Original
+        # compares a Roman script row's again, in that script (home.py, _original_for_use).
         original = d.original if has_original(d.text, d.original) else ""
         row = Row(d.id, format_time(d.when), format_words(d.words), d.text, original,
                   d.id in open_ids and bool(original))

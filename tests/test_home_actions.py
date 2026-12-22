@@ -453,6 +453,63 @@ def test_paste_last_transcript_hands_a_roman_dictations_original_in_roman_script
     assert session.originals.original_of(ROMAN_ROW) == ROMAN_ORIGINAL
 
 
+def test_paste_last_transcript_keeps_a_devanagari_dictations_original_so(paths):
+    _, app, _, engine = make(paths)
+    write_history(paths["history"], "कल मिलते हैं।", raw="um कल मिलते हैं")
+    roman = dataclasses.replace(Config(), refine=dataclasses.replace(
+        Config().refine, hindi_script=config.HINDI_SCRIPT_ROMAN))
+    session, _ = real_session(engine, roman)   # Hindi words in Roman script now
+    app.handle(mm.ACT_PASTE_LAST)
+    assert session.originals.original_of("कल मिलते हैं।") == "um कल मिलते हैं"
+
+
+def test_a_row_that_took_the_step_and_counted_no_word_gets_its_original_in_roman(paths):
+    """`romanized` 0: names.py wrote the only Devanagari word in Latin letters, or the app's
+    style was `english`. The step still ran for that dictation."""
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], "Meera please send the invoice.",
+                        raw="um मीरा please send the invoice", romanized=0)
+    real_session(engine)
+    home.refresh()
+    home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [("copy", "um meera please send the invoice")]
+
+
+def test_a_row_whose_paste_the_step_left_in_devanagari_still_took_the_step(paths):
+    """A reason code says the step ran and left that paste as it came: the session wrote its
+    original through the step all the same, so History does too."""
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], "कल मिलते हैं।", raw="um कल मिलते हैं",
+                        romanized=0, roman_reason="guard")
+    real_session(engine)
+    home.refresh()
+    home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [("copy", "um kal milte hain")]
+
+
+def test_with_sayso_running_a_roman_rows_original_follows_the_sessions_dictionary(paths):
+    """The Dictionary the running session holds, which wrote its own last original, and not
+    the file, which reaches the session on every save in the window."""
+    home, _, shell, engine = make(paths)
+    paths["vocab"].write_text("सत्संग\n", encoding="utf-8")   # not given to this session
+    ids = write_history(paths["history"], "Kal satsang mein chalenge.",
+                        raw="um कल सत्संग में चलेंगे", romanized=4)
+    real_session(engine)   # its Dictionary keeps no word in Devanagari
+    home.refresh()
+    home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [("copy", "um kal satsang mein chalenge")]
+
+
+def test_with_sayso_stopped_and_an_unreadable_dictionary_the_original_still_goes_back(paths):
+    home, _, shell, engine = make(paths)
+    paths["vocab"].write_bytes(b"\xff\xfe")   # not UTF-8
+    ids = write_history(paths["history"], ROMAN_ROW, raw=ROMAN_RAW, romanized=3)
+    engine.session = None
+    home.refresh()
+    home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [("copy", ROMAN_ORIGINAL)]
+
+
 def test_use_original_copies_a_roman_rows_original_in_roman_script(paths):
     home, _, shell, engine = make(paths)
     ids = write_history(paths["history"], ROMAN_ROW, raw=ROMAN_RAW, romanized=3)

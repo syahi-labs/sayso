@@ -80,12 +80,13 @@ def roman_original(original: str, kept: Iterable[str] = ()) -> str:
     dictation wrote its Hindi words in Roman script: through the same step as the pasted text,
     with `kept`, the Dictionary's own Devanagari words, as listed, and with no capital, since the
     original is the words as heard and a capital is the clean-up's. Each sentence then ends in
-    the mark of its last word's script, as in the pasted text (a danda after a word now in Roman
-    script is a full stop). Nothing else changes, not a space and not a name. When the step
-    leaves the text as it was (nothing to write, or it fails closed), the original as it is.
-    The history keeps the words as heard, for Show Original."""
+    the mark of its last word's script, as in the pasted text (a danda after a word in Roman
+    script is a full stop), also when the step had no word to write. Nothing else changes, not
+    a space and not a name. When the step fails closed (a letter it does not know, its guard, or
+    a bug), the original as it is, marks included. The history keeps the words as heard, for
+    Show Original."""
     roman = to_roman(original, kept=kept, capitalize=False)
-    if roman.text == original:
+    if roman.reason:
         return original
     return fix_sentence_enders(roman.text)
 

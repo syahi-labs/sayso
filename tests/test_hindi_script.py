@@ -418,6 +418,58 @@ def test_with_clean_up_off_the_original_in_roman_script_is_the_paste_so_none_is_
     assert s.use_original().outcome == o.SAME and p["injector"].copied == []
 
 
+def test_with_clean_up_off_an_english_line_ending_in_a_danda_has_nothing_to_put_back():
+    """No Hindi word to write, but the danda after the last word is a full stop in the paste,
+    and so in the original too."""
+    from sayso import original as o
+
+    s, p, state = app_session(roman_cfg(), FakeTranscriber(text="meeting at five।"),
+                              NoneRefiner())
+    assert p["injector"].texts == ["meeting at five."]
+    assert p["history"].records[0]["original_same"] is True and state.outcome().original is False
+    assert s.use_original().outcome == o.SAME
+
+
+def test_the_original_is_compared_with_the_paste_as_use_original_compares_them():
+    """Spaces at the ends aside: whisper starts its text with one, and with clean-up Off that
+    space is all that tells the original from the paste."""
+    s, p, state = app_session(roman_cfg(), FakeTranscriber(text=" " + LINE + "।"),
+                              NoneRefiner())
+    assert p["injector"].texts == ["kal milte hain."]
+    assert p["history"].records[0]["original_same"] is True and state.outcome().original is False
+
+
+def test_a_dictation_in_devanagari_keeps_the_record_it_had():
+    """The default writes no new field: the bar compares a Devanagari dictation's original from
+    its record (app/state.py)."""
+    s, p, state = app_session(with_ollama_refiner(Config()), FakeTranscriber(text=LINE + "।"),
+                              NoneRefiner())
+    rec = p["history"].records[0]
+    assert p["injector"].texts == [LINE + "।"] and state.outcome().original is False
+    assert not {"romanized", "roman_reason", "original_same"} & rec.keys()
+
+
+def test_the_original_changes_only_in_script_and_in_the_marks_that_follow_it():
+    from sayso.pipeline import roman_original
+
+    unknown = "कल ॲप खोलो. ठीक है."   # a letter the step does not know: it fails closed
+    assert roman_original(unknown) == unknown
+    assert roman_original("Okay, thank you।") == "Okay, thank you."   # no Hindi word to write
+    assert roman_original("कल  मिलते हैं , ठीक है ।") == "kal  milte hain , theek hai ."
+
+
+def test_the_sessions_original_corrects_no_name_and_uses_the_dictionary_it_holds_now(tmp_path):
+    """The original is the words as heard, so no name is corrected in it, and the Dictionary is
+    the one the session holds when it writes one: the window gives it a new one on every save
+    (app/home/dictionary.py, apply_to_session)."""
+    names = NameCorrector.from_path(vocab_file(tmp_path, "@Meera Iyer = मीरा अय्यर\nसत्संग\n"))
+    s, _ = build(cfg=roman_cfg(), names=names)
+    assert s.roman_original("um मीरा अय्यर को call करो") == "um meera ayyar ko call karo"
+    assert s.roman_original("कल सत्संग में चलेंगे।") == "kal सत्संग mein chalenge."
+    s.names = NameCorrector.from_path(vocab_file(tmp_path, "@Meera Iyer = मीरा अय्यर\n"))
+    assert s.roman_original("कल सत्संग में चलेंगे।") == "kal satsang mein chalenge."
+
+
 def test_an_app_with_the_hindi_style_keeps_its_original_in_devanagari_too():
     cfg = roman_cfg()
     front = lambda: "com.example.notes"   # noqa: E731
