@@ -186,7 +186,8 @@ def _collapse_run(match: re.Match) -> str:
         return run  # 1..10 is a range, not a slip
     after = text[b:b + 1]
     if run[-1] == "." and run[-2] in "।?!" and _STARTS_WITH_POINT.match(text, b - 1):
-        return run[:-1] + " ."  # "।.5" and "?.env" keep their own full stop, after a space
+        # "।.5" and "?.env" keep their own full stop, after a space
+        return re.sub(r"([।?!])\1+", r"\1", run[:-1]) + " ."
     if "." in run and (after.isdigit() or after == "/"):
         return run  # so do "..5" and "../src", and ".,5" must not become .5
     if run[-2] != "." and _STARTS_WITH_POINT.match(text, b - 1):

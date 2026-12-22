@@ -48,6 +48,7 @@ def test_no_space_before_danda_or_period():
     "run ./build.sh in ../src",
     "room 5 .6, room 5 ,600",   # closed up, two numbers would read as one
     "the timer is at :30 now",
+    "यह :३० पर है",
 ])
 def test_a_mark_that_is_part_of_a_number_or_a_name_keeps_the_space_before_it(line):
     assert normalize(line) == line
@@ -81,6 +82,7 @@ def test_a_mark_that_ends_a_sentence_still_loses_the_space_before_it(raw, want):
     ("pay now।£.50 only", "pay now. £.50 only"),
     ("open this।.env is there", "open this. .env is there"),
     ("look here।/usr/bin is a folder", "look here. /usr/bin is a folder"),   # not ./usr/bin
+    ("see page 1।/2 is next", "see page 1. /2 is next"),
 ])
 def test_a_full_stop_in_place_of_a_danda_never_joins_the_number_or_name_after_it(raw, want):
     assert normalize(raw) == want

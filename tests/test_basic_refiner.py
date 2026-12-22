@@ -301,6 +301,8 @@ def test_a_mark_that_is_part_of_a_number_or_a_name_keeps_the_space_before_it(raw
     ("um take this ।.5 mg now", "Take this। .5 mg now."),
     ("is it small?.5 mg is", "Is it small? .5 mg is."),
     ("yes!.5 mg is fine", "Yes! .5 mg is fine."),
+    ("दवाई छोटी है।।.5 mg लेना", "दवाई छोटी है। .5 mg लेना।"),   # a doubled mark is a slip here too
+    ("really?!.5 mg is fine", "Really?! .5 mg is fine."),
     ("take this,.5 mg", "Take this,.5 mg."),
     ("take this..5 mg", "Take this..5 mg."),
     ("take this.,5 mg", "Take this.,5 mg."),   # nor does it give a number one: 5 is not .5
