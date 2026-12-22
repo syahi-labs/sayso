@@ -41,7 +41,8 @@ import re
 import unicodedata
 from typing import Iterable
 
-from ..textnorm import _ABBREVIATIONS, _OWN_POINT, _last_letter_token_scripts
+from ..textnorm import (_ABBREVIATIONS, _HINDI_ABBREVIATIONS, _OWN_POINT, OPENERS,
+                        _last_letter_token_scripts)
 from ..textstats import _tokenize
 from .base import MODES, REASON_SCRIPT_FLIP, REASON_WORD_DRIFT, RefineResult
 from .guards import script_flipped
@@ -59,8 +60,6 @@ _DEVA = "ऀ-ॣॱ-ॿ"
 _LETTER = re.compile(rf"[A-Za-z{_DEVA}]")
 _TERMINAL = ".?!।॥…"
 _CLOSERS = "\"'”’)]}"
-# Opening quotes and brackets a sentence's first word may carry (shared with roman/convert.py).
-OPENERS = "\"'“‘([{"
 # What a filler token may carry around its core: sentence punctuation and quotes.
 _EDGE = " \t.,;:!?()[]{}\"'“”‘’।॥…"
 
@@ -75,7 +74,8 @@ _MARK_CAPITAL = re.compile(rf"(?<=[a-z{_DEVA}])([.?!])(?=[A-Z{_DEVA}])")
 _LONE_I = re.compile(r"(?<![A-Za-z0-9_'’\-.@/#:])i(?![A-Za-z0-9_\-]|[./@:][A-Za-z])")
 _DIGIT_MARK_DIGIT = re.compile(r"(?<=[0-9])[^\w\s]+(?=[0-9])")
 _CODE_CALL = re.compile(r"[A-Za-z0-9_.]\([^()]*\)\Z")
-# Abbreviations whose full stop does not end a sentence, on top of the shared list in textnorm.
+# Abbreviations whose full stop does not end a sentence, on top of the shared lists in textnorm. The
+# Hindi titles are left out on purpose: in "डॉ. mehta" the next word is a name and gets its capital.
 _ABBREVIATIONS_LOCAL = {"prof.", "inc.", "ltd.", "co.", "corp.", "dept.", "govt."}
 _PLAIN_WORD = re.compile(r"([a-z][a-z'’\-]*)([^A-Za-z0-9" + _DEVA + r"]*)")
 
@@ -201,12 +201,14 @@ def _collapse_run(match: re.Match) -> str:
     if "?" in rest or "!" in rest:
         rest = "".join(c for c in rest if c in "?!")
         return re.sub(r"(.)\1+", r"\1", rest)
+    if "।" in rest and _core(text[_token_start(text, a):a]) + "." in _HINDI_ABBREVIATIONS:
+        return "।"  # the full stop belongs to "रु.", so the danda ends the sentence
     return rest[0]  # a danda and a full stop together: the first one stands
 
 
 def _is_abbreviation(bare: str) -> bool:
-    low = bare.lstrip(OPENERS).casefold()
-    if low in _ABBREVIATIONS or low in _ABBREVIATIONS_LOCAL:
+    low = _norm(bare.lstrip(OPENERS))
+    if low in _ABBREVIATIONS or low in _ABBREVIATIONS_LOCAL or low in _HINDI_ABBREVIATIONS:
         return True
     parts = low.rstrip(".").split(".")  # a.m., p.m., u.s., e.g., i.e.
     return len(parts) > 1 and all(p.isalpha() and len(p) <= 2 for p in parts)
@@ -227,7 +229,8 @@ def ends_sentence(token: str) -> bool:
 
 
 def _mark_capital(match: re.Match) -> str:
-    """Put the space in "ok.Then", but leave a dotted name, a call or a SHOUTED suffix alone."""
+    """Put the space in "ok.Then", but leave a dotted name, a call, a SHOUTED suffix and कि.मी
+    alone."""
     text, a, b = match.string, match.start(), match.end()
     before = text[_token_start(text, a):a]
     after = text[b:_token_end(text, b)]
@@ -235,6 +238,8 @@ def _mark_capital(match: re.Match) -> str:
         return match.group(1)
     if len(after) >= 2 and after[:2].isupper() and after[:2].isascii():
         return match.group(1)  # Node.JS
+    if _core(f"{before}.{after}") + "." in _HINDI_ABBREVIATIONS:
+        return match.group(1)  # कि.मी, written without its last full stop
     return match.group(1) + " "
 
 

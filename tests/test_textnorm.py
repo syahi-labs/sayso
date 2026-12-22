@@ -157,6 +157,13 @@ def test_abbreviation_period_is_not_a_sentence_split():
     assert normalize("e.g. this one।") == "e.g. this one."
 
 
+def test_a_hindi_abbreviation_keeps_its_full_stop():
+    """The whole path is in tests/test_hindi_full_stops.py."""
+    assert normalize("यह ठीक है।डॉ. मीरा आएँगी.") == "यह ठीक है।डॉ. मीरा आएँगी।"   # no space between
+    # What that costs: a sentence that ends in one gets no danda.
+    assert normalize("कुल 500 रु. ठीक है.") == "कुल 500 रु. ठीक है।"
+
+
 def test_mixed_sentence_follows_last_word_script():
     raw = "Look, normally वह यहाँ नहीं आता है, but मुझे नहीं पता आज वह क्यों आ गया."
     assert normalize(raw) == "Look, normally वह यहाँ नहीं आता है, but मुझे नहीं पता आज वह क्यों आ गया।"

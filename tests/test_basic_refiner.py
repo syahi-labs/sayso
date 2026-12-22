@@ -628,6 +628,19 @@ def test_s3_dotted_abbreviations_do_not_end_a_sentence():
     assert clean("the u.s. team won") == "The u.s. team won."
     assert clean("visit example.com. then go") == "Visit example.com. Then go."
     assert clean("it costs 3.5. then we go") == "It costs 3.5. Then we go."
+    assert clean("कुल 500 रु. and then go") == "कुल 500 रु. and then go."
+    assert clean("कुल (रु. and tax) दो") == "कुल (रु. and tax) दो।"
+    assert clean("डॉ. mehta से मिलना है") == "डॉ. Mehta से मिलना है।"      # a name follows a title
+    assert clean("कुल 500 रु., फिर 200") == "कुल 500 रु. फिर 200।"
+    assert clean("कुल 500 रु.। फिर चलो") == "कुल 500 रु। फिर चलो।"  # the danda heard there stays
+    assert clean("डॉ.। मीरा आई") == "डॉ. मीरा आई।"                  # after a title it is a slip
+
+
+def test_a_hindi_abbreviation_without_its_last_full_stop_is_not_split():
+    assert clean("घर 5 कि.मी दूर है") == "घर 5 कि.मी दूर है।"
+    assert clean("घर 5 कि.मी, दुकान 2 कि.मी") == "घर 5 कि.मी, दुकान 2 कि.मी।"
+    assert clean("डॉ.मीरा आई") == "डॉ. मीरा आई।"
+    assert clean("ठीक है.चलो") == "ठीक है. चलो।"                       # two sentences
 
 
 def test_s4_the_end_mark_follows_the_last_word_like_normalize():

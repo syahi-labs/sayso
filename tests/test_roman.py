@@ -520,6 +520,10 @@ def test_with_capitalize_a_converted_word_that_starts_a_sentence_gets_a_capital(
     assert roman("ok तो कल", capitalize=True) == "ok toh kal"   # a Latin word is never touched
     assert roman("कल मिलते हैं। फिर", capitalize=False) == "kal milte hain। phir"
     assert roman("डॉ. मीरा से मिलो। ठीक", capitalize=True) == "Dr. meera se milo। Theek"
+    # The sentence goes on after an abbreviation, but a name follows a title.
+    for dot in ".॰":
+        assert roman(f"कुल 500 रु{dot} हुए। ठीक", capitalize=True) == "Kul 500 ru. hue। Theek"
+        assert roman(f"प्रो{dot} मीरा से मिलो", capitalize=True) == "Pro. Meera se milo"
 
 
 def test_a_word_written_with_capitals_of_its_own_keeps_them_at_a_sentence_start(monkeypatch):

@@ -1,9 +1,13 @@
 """Pure text post-processing applied after the refiner (or after STT when refine=none)."""
 import re
+import unicodedata
 
 _EM_DASH = "—"  # em-dash U+2014; en-dash U+2013 is deliberately left alone
 _WRAPPING = [('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’")]
 _QUOTE_CHARS = set("\"'“”‘’")
+# Opening quotes and brackets a sentence's first word may carry (shared with refine/basic.py and
+# roman/convert.py).
+OPENERS = "\"'“‘([{"
 # A full stop that starts a number (.5) or a name (.env, .MD, ../src) is part of it, not the end
 # of the sentence before it. Before a capitalised word (" .Then") it does end a sentence.
 # The recording bar goes by a wider rule of its own: `_words` in original.py.
@@ -29,6 +33,13 @@ _ABBREVIATIONS = {
     "e.g.", "i.e.", "etc.", "mr.", "mrs.", "ms.", "dr.", "vs.",
     "no.", "approx.", "fig.", "vol.", "jr.", "sr.", "st.",
 }
+# The same in Hindi. An ordinary word must never be on these lists: a sentence can end in न or जी,
+# and then it has to get its danda. Titles are a list of their own for refine/basic.py.
+_HINDI_TITLES = {"डॉ.", "डा.", "प्रो.", "पं.", "मि.", "मो.", "स्व.", "कु.", "इंजी."}
+_HINDI_ABBREVIATIONS = {
+    "रु.", "रू.", "नं.", "क्र.", "सं.", "पृ.", "प्रा.", "लि.", "उ.प्र.", "म.प्र.",
+    "कि.मी.", "से.मी.", "मि.मी.", "कि.ग्रा.", "मि.ली.",
+}
 
 
 def _strip_wrapping_quotes(text: str) -> str:
@@ -44,11 +55,13 @@ def _strip_wrapping_quotes(text: str) -> str:
 
 
 def _is_abbreviation_dot(text: str, index: int) -> bool:
-    """True when the "." at `index` closes an abbreviation like "e.g." rather than a sentence."""
+    """True when the "." at `index` closes an abbreviation like "e.g." or "डॉ." rather than a
+    sentence."""
     start = index
-    while start > 0 and not text[start - 1].isspace():
+    while start > 0 and not (text[start - 1].isspace() or text[start - 1] == "।"):
         start -= 1
-    return text[start:index + 1].lower() in _ABBREVIATIONS
+    word = unicodedata.normalize("NFC", text[start:index + 1].lstrip(OPENERS)).lower()
+    return word in _ABBREVIATIONS or word in _HINDI_TITLES or word in _HINDI_ABBREVIATIONS
 
 
 def _last_letter_token_scripts(sentence_text: str) -> tuple[bool, bool]:
@@ -71,9 +84,9 @@ def fix_sentence_enders(text: str) -> str:
     A sentence whose last word is Latin-script should end in ".", and one whose last word is
     Devanagari should end in "।". The refiner is asked to do this but does not always obey,
     so it is enforced here as a deterministic pass. "?" and "!" end a sentence too but are
-    script-neutral and never rewritten; a "." inside a number (`3.5`) or an abbreviation
-    (`e.g.`) is not a sentence end at all. A last word that mixes both scripts, and a sentence
-    with no letters in either script, are left unchanged.
+    script-neutral and never rewritten; a "." inside a number (`3.5`) or an abbreviation (`e.g.`,
+    `डॉ.`) is not a sentence end at all. A last word that mixes both scripts, and a sentence with no
+    letters in either script, are left unchanged.
 
     A danda needs no space after it, but a full stop does: "this।5" becomes "this. 5", since
     "this.5" reads as .5. Only a number, a name such as .env or a path gets that space.
