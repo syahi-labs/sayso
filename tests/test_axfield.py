@@ -285,13 +285,22 @@ THANKS = "Thanks."
 NOTE = THANKS + "\nSee you at 5.\n" + THANKS   # the same words earlier, then pasted again
 
 
-def named_after_the_paste(ax):
+def pasted(ax):
     """The real UseOriginal over AXField, right after "Thanks." was pasted at the end of NOTE
-    (clean-up changed "thanks"), once the timer has named the field and its insertion point."""
+    (clean-up changed "thanks"). The paste began where the selection was right before it, as
+    the injector's focus question found it; the timer has not named the field yet."""
     later = FakeLater()
     uo = o.UseOriginal(field(ax), clock=lambda: 100.0, later=later)
-    uo.remember(THANKS, "thanks", in_field=True)
-    later.run()
+    uo.remember(THANKS, "thanks", in_field=True,
+                start=caret_after(NOTE) - o.utf16_len(THANKS))
+    uo.later = later
+    return uo
+
+
+def named_after_the_paste(ax):
+    """As `pasted`, once the timer has named the field and its insertion point."""
+    uo = pasted(ax)
+    uo.later.run()
     return uo
 
 
@@ -307,6 +316,22 @@ def test_with_the_caret_moved_just_after_the_same_words_earlier_nothing_is_repla
     assert uo.use(inj) == o.Used(o.COPIED, 1) and uo.last_reason == o.MOVED
     assert inj.texts == [] and inj.copied == ["thanks"]
     assert not [c for c in ax.calls if c[0] in ("set", "read_range")]   # nothing selected, read
+
+
+def test_a_click_just_after_the_same_words_before_the_field_is_named_is_only_copied():
+    """Round 3 review, Low 1, end to end: the click lands in the half second before the field
+    is named. Where the paste ended comes from the paste, not from that look, so the caret just
+    after the first "Thanks." is not taken for it: copied, nothing selected, no text read."""
+    ax = FakeAX(text=NOTE)
+    uo = pasted(ax)
+    ax.selection = (caret_after(THANKS), 0)   # the click, before the look
+    uo.later.run()
+    ax.calls.clear()
+    inj = FakeInjector()
+    assert uo.use(inj) == o.Used(o.COPIED, 1) and uo.last_reason == o.NO_CARET
+    assert inj.texts == [] and inj.copied == ["thanks"]
+    assert not [c for c in ax.calls if c[0] in ("set", "read_range")]
+    assert "AXSelectedTextRange" not in ax.names_read()   # nothing asked at the request
 
 
 def test_with_the_caret_still_after_the_paste_it_is_replaced():

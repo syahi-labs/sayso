@@ -14,6 +14,7 @@ from sayso.original import FieldView, UseOriginal
 TEXT = "Meera ko kal call karna."
 ORIGINAL = "umm meera ko kal call karna"
 BEFORE = "Hi Kavya. "   # what the field held before the paste
+END = o.utf16_len(BEFORE + TEXT)   # where the paste ended
 
 
 class FakeField:
@@ -107,22 +108,24 @@ def in_place(text=TEXT, before=BEFORE):
 
 
 IN_PLACE = object()   # make()'s default view: the paste right before the caret
-SAME_CARET = object()   # make()'s default `at`: the caret `view` has, else just after the paste
+AT_END = object()     # make()'s default `at`: where the paste ended
 
 
 def make(view=IN_PLACE, *, select_ok=True, text=TEXT, original=ORIGINAL, in_field=True,
-         target="field-1", still=True, front_app=None, settle=True, at=SAME_CARET):
-    """A UseOriginal right after a paste. `at`: where the insertion point was when the field
-    was named (by default where `view` has it: it has not moved). `settle`: the timer's look at
-    the field has run."""
+         target="field-1", still=True, front_app=None, settle=True, start=o.utf16_len(BEFORE),
+         at=AT_END):
+    """A UseOriginal right after a paste. `start`: where the selection began right before the
+    paste, as the injector's focus question found it (by default just after BEFORE), so the
+    paste ended `start` plus its length later. `at`: where the insertion point was when the
+    field was named (by default where the paste ended). `view`: what the request finds.
+    `settle`: the timer's look at the field has run."""
     view = in_place(text) if view is IN_PLACE else view
-    if at is SAME_CARET:
-        at = view.caret if isinstance(view, FieldView) and view.caret is not None \
-            else o.utf16_len(BEFORE + text)
+    if at is AT_END:
+        at = start + o.utf16_len(text) if isinstance(start, int) else o.utf16_len(BEFORE + text)
     field = FakeField(view, select_ok=select_ok, target=target, still=still, at=at)
     clock, later = Clock(), Later()
     uo = UseOriginal(field, clock=clock, front_app=front_app, later=later)
-    uo.remember(text, original, in_field=in_field)
+    uo.remember(text, original, in_field=in_field, start=start)
     if settle:
         later.run()
     uo.later = later   # for the tests that run it themselves
@@ -177,13 +180,13 @@ def test_the_text_before_the_caret_is_compared_after_nfc():
     stored = RAAZ_DECOMPOSED + " ko call karo."   # as a field may keep it
     assert stored != text and unicodedata.normalize("NFC", stored) == unicodedata.normalize(
         "NFC", text)
-    view = FieldView(True, o.utf16_len(BEFORE + text) + 5, stored)
+    view = FieldView(True, o.utf16_len(BEFORE + text), stored)
     uo, _, _ = make(view, text=text, original="raaz ko call karo")
     assert uo.use(FakeInjector()).outcome == o.SWAPPED
 
 
 def test_a_paste_at_the_very_start_of_the_field_is_replaced():
-    uo, field, _ = make(FieldView(True, o.utf16_len(TEXT), TEXT))
+    uo, field, _ = make(FieldView(True, o.utf16_len(TEXT), TEXT), start=0)
     assert uo.use(FakeInjector()).outcome == o.SWAPPED
     assert field.selected() == [("select", "field-1", 0, o.utf16_len(TEXT))]
 
@@ -252,10 +255,10 @@ def test_a_dictation_that_went_to_the_clipboard_has_no_paste_to_replace():
     (RuntimeError("ax"), o.UNREADABLE),                     # a read that raised
     (FieldView(False, None, None), o.ELSEWHERE),            # another field or app has the focus
     (FieldView(True, None, None), o.MOVED),                 # text is selected
-    (FieldView(True, 40, None), o.CHANGED),                 # the text could not be read
-    (FieldView(True, 5, None), o.CHANGED),                  # the caret is inside the paste
-    (FieldView(True, 40, TEXT[:-1] + "!"), o.CHANGED),      # edited since
-    (FieldView(True, 40, "a ko kal call karna. Hi"), o.CHANGED),   # typed after it
+    (FieldView(True, 5, None), o.MOVED),                    # the caret is inside the paste
+    (FieldView(True, END + 3, None), o.MOVED),              # typed after it
+    (FieldView(True, END, None), o.CHANGED),                # the text could not be read
+    (FieldView(True, END, TEXT[:-1] + "!"), o.CHANGED),     # edited since
 ])
 def test_anything_less_than_the_paste_right_before_the_caret_copies(view, reason):
     uo, field, _ = make(view)
@@ -270,7 +273,7 @@ def test_the_same_words_earlier_in_the_field_with_the_caret_moved_after_them_are
     """Review round 2, Critical 1: "Meera ko kal call karna." at the start of the field and
     pasted again at its end, then a click just after the first one. The characters before the
     caret are the pasted words, but that is the person's own text: copy, select nothing."""
-    end = o.utf16_len(BEFORE + TEXT)   # where the paste ended when the field was named
+    end = END   # where the paste ended, and the caret when the field was named
     earlier = FieldView(True, o.utf16_len(TEXT), TEXT)   # the caret now after the first copy
     uo, field, _ = make(earlier, at=end)
     inj = FakeInjector()
@@ -284,13 +287,59 @@ def test_the_same_words_earlier_in_the_field_with_the_caret_moved_after_them_are
 
 @pytest.mark.parametrize("at", [None, -1, RuntimeError("ax")])
 def test_a_field_named_without_an_insertion_point_is_only_copied_and_never_read(at):
-    """Text was selected when the field was named, or the app gave no range: where the paste
-    ended is not known, so nothing is read at the request and nothing in the app changes."""
+    """Text was selected when the field was named, the app gave no range, or it is a password
+    field: nothing is read at the request, nothing in the app changes, and where the paste
+    ended is not kept either."""
     uo, field, _ = make(at=at)
     inj = FakeInjector()
     assert uo.use(inj) == o.Used(o.COPIED, 6)
     assert_copied_only(uo, field, inj, o.NO_CARET, looked=False)
     assert not uo.can_try(TEXT, ORIGINAL)   # History copies at once: no stepping back
+    assert uo._last.end is None
+
+
+# ---- where the paste ended comes from the paste itself -------------------------------------------
+
+EARLIER = FieldView(True, o.utf16_len(TEXT), TEXT)   # the caret after the same words, earlier
+
+
+def test_a_click_just_after_the_same_words_before_the_field_is_named_is_only_copied():
+    """Round 3 review, Low 1: the click comes in the half second before the field is named, so
+    the insertion point found then is not where the paste ended (the selection's start right
+    before the paste, plus its length). Only copied: nothing is read at the request and the
+    person's own words stay as they are."""
+    uo, field, _ = make(EARLIER, at=o.utf16_len(TEXT))
+    inj = FakeInjector()
+    assert uo.use(inj) == o.Used(o.COPIED, 6)
+    assert_copied_only(uo, field, inj, o.NO_CARET, looked=False)
+    assert not uo.can_try(TEXT, ORIGINAL) and uo._last.end is None
+
+
+def test_a_request_in_that_half_second_names_the_field_itself_and_only_copies():
+    uo, field, _ = make(EARLIER, at=o.utf16_len(TEXT), settle=False)
+    inj = FakeInjector()
+    assert uo.use(inj) == o.Used(o.COPIED, 6)
+    assert_copied_only(uo, field, inj, o.NO_CARET, looked=False)
+    assert field.calls == ["capture", ("caret_at", "field-1")]
+
+
+@pytest.mark.parametrize("start", [None, -1])
+def test_with_no_start_from_the_paste_the_field_is_never_looked_at(start):
+    """The focus question was off, or could not tell where the selection began: where the paste
+    ended is not known, so nothing is asked about the field and the original is only copied."""
+    uo, field, _ = make(start=start, settle=False)
+    assert uo.later.pending == []   # no look at the field scheduled
+    inj = FakeInjector()
+    assert uo.use(inj) == o.Used(o.COPIED, 6)
+    assert uo.last_reason == o.NO_CARET and field.calls == []
+    assert not uo.can_try(TEXT, ORIGINAL)
+
+
+def test_a_paste_with_nothing_to_use_keeps_no_start():
+    uo, field, _ = make(original=TEXT.lower().rstrip("."), settle=False)
+    assert uo._last.end is not None   # clean-up changed the words: kept
+    uo, field, _ = make(original=TEXT, settle=False)
+    assert uo._last.end is None and uo.later.pending == []
 
 
 def test_check_compares_the_insertion_point_with_where_the_paste_ended():
@@ -659,10 +708,10 @@ def test_a_request_waits_for_a_look_already_under_way_and_the_field_is_named_onc
                 assert release.wait(5)
             return target
 
-    field = SlowField(in_place(), at=o.utf16_len(BEFORE + TEXT))
+    field = SlowField(in_place(), at=END)
     later = Later()
     uo = UseOriginal(field, clock=Clock(), later=later)
-    uo.remember(TEXT, ORIGINAL, in_field=True)
+    uo.remember(TEXT, ORIGINAL, in_field=True, start=o.utf16_len(BEFORE))
     timer = threading.Thread(target=later.run)
     timer.start()
     assert entered.wait(5)   # the timer's look is under way
@@ -699,9 +748,9 @@ def test_a_timer_that_cannot_start_leaves_the_look_to_the_request():
     def broken(seconds, fn):
         raise RuntimeError("no thread")
 
-    field = FakeField(in_place(), at=o.utf16_len(BEFORE + TEXT))
+    field = FakeField(in_place(), at=END)
     uo = UseOriginal(field, clock=Clock(), later=broken)
-    uo.remember(TEXT, ORIGINAL, in_field=True)
+    uo.remember(TEXT, ORIGINAL, in_field=True, start=o.utf16_len(BEFORE))
     assert field.calls == [] and uo.use(FakeInjector()).outcome == o.SWAPPED
 
 

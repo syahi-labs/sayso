@@ -5,6 +5,7 @@ import pytest
 from sayso import keylayout, status
 from sayso.inject import (
     TRANSIENT_TYPES,
+    Focus,
     Injector,
     MacPasteboard,
     PynputPaster,
@@ -426,8 +427,10 @@ def test_the_default_paster_resolves_through_carbon():
 # ---- round 1 review -------------------------------------------------------------------------------
 
 def fake_ax(monkeypatch, *, trusted=True, focused=(0, "el"), role=(0, "AXTextArea"),
-            selection=(0, "range"), settable=(0, True)):
-    """A fake ApplicationServices. Each answer is (error, value); 0 is success."""
+            selection=(0, "range"), settable=(0, True), unpack=None):
+    """A fake ApplicationServices. Each answer is (error, value); 0 is success. `unpack`: what
+    AXValueGetValue makes of the selection, as (ok, range); None leaves it out, as a framework
+    that cannot unpack one."""
     import sys
     import types
 
@@ -450,6 +453,15 @@ def fake_ax(monkeypatch, *, trusted=True, focused=(0, "el"), role=(0, "AXTextAre
     ax.AXUIElementSetMessagingTimeout = lambda element, seconds: None
     ax.AXUIElementCopyAttributeValue = copy
     ax.AXUIElementIsAttributeSettable = is_settable
+    if unpack is not None:
+        ax.kAXValueCFRangeType = 4
+
+        def get_value(value, kind, _):
+            reads.append("unpack")   # in this process: not a question to the app
+            assert value == selection[1] and kind == 4
+            return unpack
+
+        ax.AXValueGetValue = get_value
     monkeypatch.setitem(sys.modules, "ApplicationServices", ax)
     return reads
 
@@ -461,21 +473,21 @@ UNSUPPORTED = (-25205, None)
 
 def test_a_text_area_is_a_field(monkeypatch):
     fake_ax(monkeypatch)
-    assert focused_text_field() is True
+    assert focused_text_field() == Focus(True)
 
 
 def test_a_finder_style_list_with_nothing_editable_is_no_field(monkeypatch):
     fake_ax(monkeypatch, role=(0, "AXList"), selection=UNSUPPORTED, settable=(0, False))
-    assert focused_text_field() is False
+    assert focused_text_field() == Focus(False)
 
 
 def test_an_electron_style_window_with_no_tree_is_unknown(monkeypatch):
     """Review C1: an app that builds no Accessibility tree reports its window (or a bare group)
     as focused, with no selection and no settable value. That is not evidence of no field."""
     fake_ax(monkeypatch, role=(0, "AXWindow"), selection=NO_VALUE, settable=(0, False))
-    assert focused_text_field() is None
+    assert focused_text_field() == Focus(None)
     fake_ax(monkeypatch, role=(0, "AXGroup"), selection=UNSUPPORTED, settable=UNSUPPORTED)
-    assert focused_text_field() is None
+    assert focused_text_field() == Focus(None)
 
 
 def test_no_focused_element_reported_is_unknown(monkeypatch):
@@ -498,6 +510,43 @@ def test_a_read_that_times_out_is_unknown_and_stops_there(monkeypatch, where):
 def test_an_untrusted_process_is_unknown(monkeypatch):
     reads = fake_ax(monkeypatch, trusted=False)
     assert focused_text_field() is None and reads == []
+
+
+class Range:
+    """What PyObjC makes of a CFRange."""
+
+    def __init__(self, location, length):
+        self.location, self.length = location, length
+
+
+def test_where_the_selection_starts_comes_from_the_range_already_read(monkeypatch):
+    """Use Original's paste end: the start of the range the focus question reads anyway. Taking
+    it out of that value asks the app nothing more: the same four reads, in the same order."""
+    reads = fake_ax(monkeypatch, unpack=(True, Range(42, 0)))
+    assert focused_text_field() == Focus(True, 42)
+    assert reads == ["AXFocusedUIElement", "AXRole", "AXSelectedTextRange", "unpack",
+                     "settable:AXValue"]
+    fake_ax(monkeypatch, unpack=(True, (7, 3)))   # a selection: where it starts
+    assert focused_text_field() == Focus(True, 7)
+
+
+@pytest.mark.parametrize("answers", [
+    dict(role=(0, "AXSecureTextField")),          # a password field: not even where it starts
+    dict(selection=NO_VALUE),                     # no range: nothing to unpack
+    dict(unpack=(False, Range(42, 0))),           # a value that is not a range
+    dict(unpack=(True, Range(-1, 0))),
+])
+def test_no_start_is_kept_for_a_password_field_or_without_a_range(monkeypatch, answers):
+    answers = {"unpack": (True, Range(42, 0)), **answers}
+    reads = fake_ax(monkeypatch, **answers)
+    assert focused_text_field().start is None
+    if "role" in answers:
+        assert "unpack" not in reads   # a password field's range is not even unpacked
+
+
+def test_a_framework_that_cannot_unpack_the_range_keeps_no_start(monkeypatch):
+    fake_ax(monkeypatch)   # no AXValueGetValue
+    assert focused_text_field() == Focus(True, None)
 
 
 def test_a_password_managers_copy_is_never_put_back():
@@ -759,6 +808,60 @@ def test_copy_of_blank_text_does_nothing():
     cb = FakeClipboard()
     inj, _ = injector(cb)
     assert inj.copy("  \n") is None and cb.writes == []
+
+
+# ---- where a paste began, for Use Original ------------------------------------------------------
+
+def test_a_paste_keeps_where_the_selection_began_once_command_v_went_out():
+    cb = FakeClipboard()
+    inj, _ = injector(cb, focus=lambda: Focus(True, 9))
+    assert inj.paste_start is None
+    assert inj.inject("Meera ko call karna.") == status.PASTED
+    assert inj.paste_start == 9
+
+
+@pytest.mark.parametrize("answer", [True, None, Focus(None), Focus(True)])
+def test_a_focus_answer_with_no_start_keeps_none(answer):
+    cb = FakeClipboard()
+    inj, _ = injector(cb, focus=lambda: answer)
+    assert inj.inject("Meera ko call karna.") == status.PASTED
+    assert inj.paste_start is None
+
+
+def test_each_paste_starts_with_no_start_kept():
+    """A paste that cannot tell where it began never leaves the last one's start behind."""
+    cb = FakeClipboard()
+    answers = iter([Focus(True, 9), Focus(None), Focus(True, 9), Focus(False)])
+    inj, _ = injector(cb, focus=lambda: next(answers))
+    inj.inject("Meera ko call karna.")
+    inj.inject("Kavya ko bolo.")
+    assert inj.paste_start is None
+    inj.inject("Meera ko call karna.")
+    assert inj.inject("Kal milte hain.") == status.COPIED_NO_FIELD   # a selection means a field
+    assert inj.paste_start is None
+
+
+def test_a_command_v_that_could_not_be_sent_keeps_no_start():
+    class Broken(FakePaster):
+        def paste(self):
+            raise RuntimeError("no event tap")
+
+    cb = FakeClipboard()
+    inj, _ = injector(cb, focus=lambda: Focus(True, 9), paster=Broken(cb))
+    inj.paste_start = 4
+    with pytest.raises(RuntimeError):
+        inj.inject("Meera ko call karna.")
+    assert inj.paste_start is None
+
+
+def test_a_swap_keeps_no_start():
+    """A swap asks no focus question, so it has no start: Use Original's own paste is never
+    taken for a dictation's."""
+    cb = FakeClipboard()
+    inj, _ = injector(cb, focus=lambda: Focus(True, 9))
+    inj.paste_start = 4
+    assert inj.inject("umm meera", send_if=lambda: True) == status.PASTED
+    assert inj.paste_start is None
 
 
 def fake_quartz(monkeypatch, flags):

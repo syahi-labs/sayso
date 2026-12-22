@@ -2,13 +2,16 @@
 pasted, but only when Sayso can see that its paste is still exactly where it put it.
 
 The menu bar app keeps its last paste in memory, never on disk: the pasted text and the words
-before clean-up (together they say which dictation it was), when, which field of which app had
-the keyboard focus, and where that field's insertion point was. The field and its insertion
-point are looked at once the paste has settled, `SETTLE_S` later on a timer, so the dictation
-never waits for them (or at the request, when that comes first). Where the insertion point is
-tells the paste apart only from then on: a click in that first moment is taken for where the
-paste ended, and the other checks still guard that swap. Use Original then asks Accessibility
-about the field that has the focus now, and replaces the paste in place only when all of this
+before clean-up (together they say which dictation it was), when, where the paste ended, and
+which field of which app had the keyboard focus. Where the paste ended comes from the paste
+itself: the injector's focus question reads the focused element's selected range right before
+Command-V anyway, and the paste ends where that range started (`start`) plus the paste's length.
+With no start (the focus question is off or could not tell), nothing is looked at and the
+original is only copied. The field is looked at once the paste has settled, `SETTLE_S` later on
+a timer, so the dictation never waits for it (or at the request, when that comes first). Its
+insertion point must be exactly where the paste ended, or the paste is only ever copied: a click
+in that moment cannot pass for the paste. When asked, Use Original looks at the field that has
+the focus now, through Accessibility, and replaces the paste in place only when all of this
 holds:
 
 - the paste was at most `WINDOW_S` seconds ago, on a clock that keeps counting while the Mac
@@ -16,9 +19,8 @@ holds:
 - the app in front is not a terminal (`TERMINAL_APPS`): a terminal pastes at its own prompt
   whatever is selected, so a paste there could not replace anything;
 - it is the same app and the same field as the paste;
-- the insertion point is a plain caret (nothing is selected), exactly where it was when the
-  field was looked at: the same words earlier in the field, with the caret moved just after
-  them, are not the paste;
+- the insertion point is a plain caret (nothing is selected), exactly where the paste ended:
+  the same words earlier in the field, with the caret moved just after them, are not the paste;
 - the text just before the caret is exactly the pasted text (compared after NFC).
 
 Then Sayso selects exactly that text, by setting the field's selected range through
@@ -40,11 +42,13 @@ at its next check, with no Command-V and no copy; only a drop that lands while t
 writing the clipboard leaves the original there, as a dictation that found no text field leaves
 its text.
 
-Looking at the field reads no text: which element has the focus, its app, and where its
-insertion point is (a number), never for a password field. The field's text is read only here,
-only when the person asks for the original, only when the insertion point is still where the
-paste ended, and only as much of it as was pasted: the characters just before the caret, never
-the rest of the field. It is compared in memory and dropped. Nothing of any text is logged.
+Looking at the field reads no text: which element has the focus, its app, its role and subrole
+(to leave a password field alone), and where its insertion point is (a number), not even that
+for a password field, whose paste is then forgotten where it ended too. The field's text is read
+only here, only when the person asks for the original, only when the insertion point is where
+the paste ended, and only as much of it as was pasted: the characters just before the caret,
+never the rest of the field. It is compared in memory and dropped. Nothing of any text is
+logged.
 
 The hot key that asks for this lives in the app (app/global_shortcut.py); `parse_shortcut`,
 `shortcut_issue` and `describe_shortcut` here read, check and word its setting,
@@ -106,13 +110,15 @@ FAILED = "failed"              # the clipboard could not be written; nothing cha
 class LastPaste:
     """One paste, as Use Original keeps it. `text` and `original` name the dictation and are
     never rewritten: a swap only sets `used`. `target`, `caret` and `looked` are set once, when
-    the field is looked at. Changed only under the UseOriginal's lock."""
+    the field is looked at; `end` is dropped then unless the insertion point was there. Changed
+    only under the UseOriginal's lock."""
     text: str                       # what was pasted
     original: str                   # the words before clean-up, or "" when none is known
     at: float                       # when, on the UseOriginal clock
     in_field: bool = True           # False: it went to the clipboard only; no paste to replace
+    end: int | None = None          # where the paste ended (UTF-16 units), or None: not known
     target: object | None = None    # the field `field.capture()` named, or None
-    caret: int | None = None        # where its insertion point was then (UTF-16 units), or None
+    caret: int | None = None        # its insertion point then, kept only when it was at `end`
     looked: bool = False            # the field has been looked at (`target` may still be None)
     used: bool = False              # the original replaced this paste in place
 
@@ -227,17 +233,22 @@ class UseOriginal:
 
     # ---- after a paste ------------------------------------------------------------------------
 
-    def remember(self, text: str, original: str | None, *, in_field: bool) -> None:
+    def remember(self, text: str, original: str | None, *, in_field: bool,
+                 start: int | None = None) -> None:
         """Right after Sayso pasted `text`, under the session's paste lock. Asks nothing and
         takes no time: which field the paste went to, and where its insertion point is, are
-        looked at `SETTLE_S` later, on a timer, and only when there is an original to use. `in_field` False: it went to the clipboard
-        only (no text field had the focus), so there is no paste to replace, only an original to
-        copy."""
+        looked at `SETTLE_S` later, on a timer, and only when there is an original to use and
+        `start`, where the selection began right before the paste, is known: the paste ends that
+        far plus its length. `in_field` False: it went to the clipboard only (no text field had
+        the focus), so there is no paste to replace, only an original to copy."""
         last = LastPaste(text, original.strip() if isinstance(original, str) else "",
                          self._clock(), in_field=in_field)
+        if (in_field and self.field is not None and has_original(last.text, last.original)
+                and isinstance(start, int) and start >= 0):
+            last.end = start + utf16_len(last.text)
         with self._lock:
             self._last = last
-        if in_field and self.field is not None and has_original(last.text, last.original):
+        if last.end is not None:
             try:
                 self._later(SETTLE_S, lambda: self._look_at_field(last))
             except Exception:  # noqa: BLE001 - no timer: a request looks at the field itself
@@ -270,8 +281,10 @@ class UseOriginal:
         memory is read."""
         with self._lock:
             last = self._last
+            # No `end`: where the paste ended is not known, or the field was named with the
+            # insertion point elsewhere. Either way it is only copied, so History copies at once.
             if (last is None or self.field is None or last.used or not last.in_field
-                    or (last.looked and (last.target is None or last.caret is None))):
+                    or last.end is None):
                 return False
             return self._is(last, text, original) and self._clock() - last.at <= self.window_s
 
@@ -335,6 +348,8 @@ class UseOriginal:
                     return
             target, caret = self._capture()
             with self._lock:
+                if caret is None or caret != last.end:
+                    caret = last.end = None   # not where the paste ended: it is only copied
                 last.target, last.caret, last.looked = target, caret, True
 
     def _capture(self) -> tuple[object | None, int | None]:
@@ -370,11 +385,13 @@ class UseOriginal:
             return NO_FIELD, None
         if self._terminal_in_front():
             return TERMINAL, None
+        if last.end is None and not last.looked:
+            return NO_CARET, None   # where the paste ended is not known: nothing is read
         self._look_at_field(last)
         if last.target is None:
             return NO_FIELD, None
         if last.caret is None:
-            return NO_CARET, None   # where the paste ended is not known: nothing is read
+            return NO_CARET, None   # not where the paste ended when the field was named
         try:
             view = self.field.look(last.target, utf16_len(last.text), last.caret)
         except Exception:  # noqa: BLE001 - a question that cannot be answered is a no

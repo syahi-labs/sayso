@@ -245,16 +245,22 @@ class Session:
 
     def _remember(self, text: str, original: str | None, outcome) -> None:
         """After a paste, under `_inject_lock`: what Use Original may replace. `original` None:
-        the one already kept, when this is the last paste's text again. Takes no time (the field
-        is looked at later, off this path) and is best effort: it must never cost the paste that
-        already happened."""
+        the one already kept, when this is the last paste's text again. Where the selection
+        started right before the paste (a number the injector's focus question already read) is
+        taken off the injector here, so nothing else keeps it, and goes with the paste. Takes no
+        time (the field is looked at later, off this path) and is best effort: it must never cost
+        the paste that already happened."""
         originals = self.originals
-        if originals is None:
-            return
         try:
+            start = getattr(self.injector, "paste_start", None)
+            if start is not None:
+                self.injector.paste_start = None
+            if originals is None:
+                return
             if original is None:
                 original = originals.original_of(text)
-            originals.remember(text, original, in_field=outcome != status.COPIED_NO_FIELD)
+            originals.remember(text, original, in_field=outcome != status.COPIED_NO_FIELD,
+                               start=start)
         except Exception:  # noqa: BLE001
             pass
 

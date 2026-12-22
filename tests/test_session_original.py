@@ -14,9 +14,9 @@ RAW, REFINED = "um hello there", "Hello there."   # what fakes.build's dictation
 
 
 class InPlaceField:
-    """The paste is still right before the caret, in the field it went to, and the caret has
-    not moved since the field was named. `on_select` runs while the paste is selected, as
-    something else could happen then."""
+    """The paste is still right before the caret, in the field it went to, and the caret is
+    where the paste ended (40, where `app_session`'s injector says each paste ends). `on_select`
+    runs while the paste is selected, as something else could happen then."""
 
     def __init__(self, on_select=None):
         self.captures, self.selected, self.carets, self.on_select = 0, [], [], on_select
@@ -51,7 +51,9 @@ def dictate(s):
 
 def app_session(field=None, later=None, **kw):
     """A session as the menu bar app's engine leaves it: with a UseOriginal. Its look at the
-    field once a paste has settled waits in `later` (a FakeLater) until the test runs it."""
+    field once a paste has settled waits in `later` (a FakeLater) until the test runs it. Each
+    paste ends at 40, where InPlaceField has its caret."""
+    kw.setdefault("injector", FakeInjector(ends_at=40))
     return build(originals=UseOriginal(field, later=later or FakeLater()), **kw)
 
 
@@ -89,6 +91,33 @@ def test_with_the_paste_in_place_the_original_replaces_it():
     assert p["injector"].texts == [REFINED, RAW] and p["injector"].copied == []
     assert field.selected == [(40 - len(REFINED), len(REFINED))]
     assert s.use_original() == Used(o.SAME)   # the original is already there
+
+
+def test_where_the_paste_began_goes_with_it_and_is_taken_off_the_injector():
+    """The injector's focus question says where the selection began right before the paste.
+    The session hands it to Use Original (the paste ended there plus its length) and leaves no
+    copy of it on the injector."""
+    field, later = InPlaceField(), FakeLater()
+    s, p = app_session(field, later)
+    dictate(s)
+    assert p["injector"].paste_start is None and s.originals._last.end == 40
+    later.run()
+    assert s.use_original() == Used(o.SWAPPED, 3)
+
+
+def test_with_no_start_from_the_paste_the_field_is_never_named_and_it_only_copies():
+    field, later = InPlaceField(), FakeLater()
+    s, p = app_session(field, later, injector=FakeInjector())   # cannot tell where it began
+    dictate(s)
+    later.run()
+    assert s.use_original() == Used(o.COPIED, 3)
+    assert field.captures == 0 and field.selected == [] and p["injector"].copied == [RAW]
+
+
+def test_a_session_with_no_use_original_keeps_no_start_either():
+    s, p = build(injector=FakeInjector(ends_at=40))   # as `sayso run` builds it
+    dictate(s)
+    assert p["injector"].texts == [REFINED] and p["injector"].paste_start is None
 
 
 def test_a_dictation_that_found_no_text_field_is_remembered_with_no_field():
@@ -241,9 +270,9 @@ def test_deleting_the_dictation_after_a_swap_forgets_it():
 
 
 def test_a_paste_with_no_original_is_forgotten_when_its_row_is_deleted():
-    """Review round 2, Critical 2: a fresh session (Sayso restarted) pastes the newest dictation
-    with no original given, as Paste Last Transcript used to; deleting that dictation's row,
-    whose own original is RAW, still drops the words held in memory."""
+    """A paste held with no original is dropped by its text alone, the one argument History's
+    delete now passes. The delete itself runs in test_home_actions, and those are the tests
+    that fail when the original counts again."""
     s, p = app_session(InPlaceField())
     assert s.paste_text(REFINED) == PASTED
     assert s.originals.original_of(REFINED) == ""   # held, with no original

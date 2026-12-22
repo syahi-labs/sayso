@@ -47,7 +47,8 @@ swap, Use Original passes `send_if` to `inject`: it has checked the field itself
 question is not asked, and `send_if()` is asked instead, after the clipboard is written and right
 before Cmd+V. When it says no, no Cmd+V is sent and the text stays on the clipboard as a no-field
 paste leaves it; `inject` then returns `status.COPIED_NO_FIELD`, which for a swap always means
-that no keystroke went out."""
+that no keystroke went out. To know where a paste ended, Use Original takes `paste_start`: where
+the focused element's selection started, from the range the focus question reads anyway."""
 from __future__ import annotations
 
 import subprocess
@@ -59,7 +60,7 @@ from typing import Callable
 from . import status
 from .keylayout import KVK_ANSI_V, KeycodeResolution, fallback_resolution, resolve_paste_keycode
 
-__all__ = ["KVK_ANSI_V", "MacClipboard", "MacPasteboard", "PynputPaster", "Injector",
+__all__ = ["KVK_ANSI_V", "MacClipboard", "MacPasteboard", "PynputPaster", "Injector", "Focus",
            "Snapshot", "focused_text_field", "front_app_bundle_id", "judge_focus",
            "make_clipboard"]
 
@@ -136,6 +137,16 @@ class Snapshot:
     items: tuple[dict, ...]
 
 
+@dataclass(frozen=True)
+class Focus:
+    """What the focus question found. `text_field`: True, False, or None for unknown (see
+    `judge_focus`). `start`: where the element's selected range starts, in UTF-16 units, when it
+    reported one and its role is not a password field; a number, never the text."""
+
+    text_field: bool | None
+    start: int | None = None
+
+
 def judge_focus(role: str | None, has_selection: bool, value_settable: bool) -> bool | None:
     """Does the focused element take typed text? True, False, or None for unknown.
 
@@ -151,14 +162,16 @@ def judge_focus(role: str | None, has_selection: bool, value_settable: bool) -> 
     return None
 
 
-def focused_text_field() -> bool | None:
-    """True when the focused element takes text, False when it clearly does not, None when that
-    cannot be known (no Accessibility grant, no focused element reported, no answer within
+def focused_text_field() -> Focus | None:
+    """Whether the focused element takes text (`Focus.text_field`: True, False when it clearly
+    does not, None when that cannot be known), and where its selection starts. None when nothing
+    could be read (no Accessibility grant, no focused element reported, no answer within
     FOCUS_TIMEOUT_S, any error). Stops at the first read that does not succeed, so a slow app
     costs at most one timeout.
 
-    Reads only the element's role, whether it reports a text selection range, and whether its
-    value can be set; never its text. Never asks for a permission and never shows a prompt."""
+    Reads only the element's role, its text selection range (where it starts is kept, as a
+    number, for Use Original), and whether its value can be set; never its text. Never asks for
+    a permission and never shows a prompt."""
     try:
         from ApplicationServices import (
             AXIsProcessTrusted,
@@ -184,16 +197,34 @@ def focused_text_field() -> bool | None:
         # "Not supported" and "no value" are answers (this element has no selection, or its
         # value cannot be set); a timeout or any other error is not.
         answered = (kAXErrorSuccess, kAXErrorNoValue, kAXErrorAttributeUnsupported)
-        err, _ = AXUIElementCopyAttributeValue(element, "AXSelectedTextRange", None)
+        err, selection = AXUIElementCopyAttributeValue(element, "AXSelectedTextRange", None)
         if err not in answered:
             return None
         has_selection = err == kAXErrorSuccess
+        secure = str(role) == "AXSecureTextField"   # a password field: where it starts is not kept
+        start = _range_start(selection) if has_selection and not secure else None
         err, settable = AXUIElementIsAttributeSettable(element, "AXValue", None)
         if err not in answered:
             return None
         value_settable = err == kAXErrorSuccess and bool(settable)
-        return judge_focus(str(role), has_selection, value_settable)
+        return Focus(judge_focus(str(role), has_selection, value_settable), start)
     except Exception:  # noqa: BLE001 - a question that cannot be answered is "unknown"
+        return None
+
+
+def _range_start(selection) -> int | None:
+    """Where an AXSelectedTextRange value starts, or None. Unpacks the value already read, in
+    this process: it asks the app nothing more and cannot wait."""
+    try:
+        from ApplicationServices import AXValueGetValue, kAXValueCFRangeType
+
+        ok, rng = AXValueGetValue(selection, kAXValueCFRangeType, None)
+        if not ok or rng is None:
+            return None
+        start = getattr(rng, "location", None)
+        start = int(rng[0] if start is None else start)
+        return start if start >= 0 else None
+    except Exception:  # noqa: BLE001 - not known: Use Original then only copies
         return None
 
 
@@ -400,15 +431,19 @@ class _PendingRestore:
 class Injector:
     """`inject` returns `status.PASTED` or `status.COPIED_NO_FIELD`, or None for empty text.
 
-    `focus` answers whether a text field has the keyboard focus (True, False, or None for
-    unknown); None means never ask. `front_app` answers the front app's bundle id (checked
-    against REMOTE_APPS); None means never ask. `schedule(seconds, fn)` runs the restore later;
-    it returns a handle with `cancel()`. All are injected so the tests touch no clipboard, read
-    no app and start no timer. `last_snapshot_ms` is how long the last snapshot took (None when
-    none was taken), for the history record: it is the one clipboard step on the paste's path."""
+    `focus` answers whether a text field has the keyboard focus (a `Focus`, or just True, False,
+    or None for unknown); None means never ask. `front_app` answers the front app's bundle id
+    (checked against REMOTE_APPS); None means never ask. `schedule(seconds, fn)` runs the
+    restore later; it returns a handle with `cancel()`. All are injected so the tests touch no
+    clipboard, read no app and start no timer. `last_snapshot_ms` is how long the last snapshot
+    took (None when none was taken), for the history record: it is the one clipboard step on the
+    paste's path. `paste_start` is where the focused element's selection started when the focus
+    question was asked (`Focus.start`), set once Cmd+V went out and None otherwise, for the
+    caller to take: a paste ends that far plus its own length, which is all Use Original needs
+    to know."""
 
     def __init__(self, clipboard, paster, restore_clipboard: bool, paste_delay_ms: int,
-                 focus: Callable[[], bool | None] | None = None,
+                 focus: Callable[[], Focus | bool | None] | None = None,
                  schedule: Callable[[float, Callable[[], None]], object] | None = None,
                  front_app: Callable[[], str | None] | None = None,
                  clock: Callable[[], float] = time.perf_counter) -> None:
@@ -422,14 +457,18 @@ class Injector:
         self._lock = threading.Lock()
         self._pending: _PendingRestore | None = None
         self.last_snapshot_ms: float | None = None
+        self.paste_start: int | None = None
 
-    def _field(self) -> bool | None:
+    def _field(self) -> Focus:
+        """The focus question's answer; a plain True, False or None from `focus` is the field
+        answer alone."""
         if self._focus is None:
-            return None
+            return Focus(None)
         try:
-            return self._focus()
+            answer = self._focus()
         except Exception:  # noqa: BLE001 - unknown, so paste as usual
-            return None
+            return Focus(None)
+        return answer if isinstance(answer, Focus) else Focus(answer)
 
     def _remote_in_front(self) -> bool:
         if self._front_app is None:
@@ -466,7 +505,9 @@ class Injector:
         nothing back and returns `status.COPIED_NO_FIELD`."""
         if not text.strip():
             return None
-        keep = send_if is None and self._field() is False
+        self.paste_start = None
+        focus = self._field() if send_if is None else Focus(None)
+        keep = focus.text_field is False
         # Whether this paste puts the user's clipboard back afterwards (the setting
         # `restore_clipboard` allows it; a no-field paste or a remote app in front does not).
         put_back = self.restore_clipboard and not keep and not self._remote_in_front()
@@ -494,6 +535,7 @@ class Injector:
             # Raises when Cmd+V cannot be sent; the dictation then stays on the clipboard,
             # which is the way to get it back.
             self.paster.paste()
+            self.paste_start = focus.start
             if previous is not None:
                 waiting = _PendingRestore(previous, count)
                 self._pending = waiting
