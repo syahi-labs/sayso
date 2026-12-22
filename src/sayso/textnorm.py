@@ -8,6 +8,8 @@ _QUOTE_CHARS = set("\"'“”‘’")
 # of the sentence before it. Before a capitalised word (" .Then") it does end a sentence.
 # original.py has this rule too, but without paths such as ../src.
 _OWN_POINT = r"\.(?=\d|[a-z]|[A-Z]{2}|\.?/)"
+# A number or such a name starts right here: 5, .5, -5, ₹.50, .env.
+_NUMBER_OR_NAME = re.compile(rf"[-+₹$]?(?:\d|{_OWN_POINT})")
 # A comma or a colon right before a digit keeps its space too: "5 ,600" is not 5,600.
 _SPACE_BEFORE_PUNCT = re.compile(rf"[ \t]+(?!{_OWN_POINT}|[,:]\d)([।,.!?;:])")
 _EM_DASH_WITH_SPACES = re.compile(rf"[ \t]*{_EM_DASH}[ \t]*")
@@ -72,6 +74,9 @@ def fix_sentence_enders(text: str) -> str:
     (`e.g.`) is not a sentence end at all. A last word that mixes both scripts, and a sentence
     with no letters in either script, are left unchanged.
 
+    A danda needs no space after it, but a full stop does: "this।5" becomes "this. 5", since
+    "this.5" reads as .5. Only a number or a name such as .env gets that space.
+
     A stray Devanagari danda that follows a Latin "?" or "!" (possibly with spaces before the
     punctuation) is dropped: the Latin punctuation already closes the sentence and the danda was
     never appropriate for a Latin-ending sentence. This only applies when the last letter token
@@ -93,6 +98,8 @@ def fix_sentence_enders(text: str) -> str:
                     while j < n and text[j] == "।":
                         chars[j] = ""
                         j += 1
+                    if _NUMBER_OR_NAME.match(text, j):
+                        chars[i] = ". "
             if char in "?!":
                 # Drop every trailing danda when the sentence's last word is Latin-script.
                 has_latin, has_devanagari = _last_letter_token_scripts(text[sentence_start:i])

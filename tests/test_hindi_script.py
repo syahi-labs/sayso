@@ -128,6 +128,22 @@ def test_on_basic_an_abbreviation_and_a_double_danda_read_as_written():
     assert finalize("कल ५ बजे मिलेंगे", cfg, basic).text == "Kal 5 baje milenge."
 
 
+@pytest.mark.parametrize("line, off, basic", [
+    ("दवाई है।५ गोली लेना", "dawai hai. 5 goli lena", "Dawai hai. 5 goli lena."),
+    # Not 4.5. Basic's own check takes 4।5 for one number and gives up: no capital, no end mark.
+    ("कल 4।5 बजे आना", "kal 4. 5 baje aana", "kal 4. 5 baje aana"),
+])
+def test_a_number_right_after_a_danda_does_not_become_a_decimal(line, off, basic):
+    """The danda becomes a full stop after a Latin word, and "hai.5" would read as .5. The original
+    for Use Original takes the same step, so it could not put such a number right."""
+    from sayso.pipeline import roman_original
+
+    assert finalize(line, RefineCfg(backend="none", **ROMAN), NoneRefiner()).text == off
+    cfg = RefineCfg(backend="basic", **ROMAN)
+    assert finalize(line, cfg, BasicRefiner.from_cfg(cfg)).text == basic
+    assert roman_original(line) == off
+
+
 def test_the_refiner_is_asked_about_the_devanagari_text_and_its_guards_see_devanagari():
     """The step runs after the clean-up, so a model's word and script checks compare what it
     was given with what it wrote, both in Devanagari, exactly as before."""

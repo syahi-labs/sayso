@@ -35,11 +35,14 @@ def lines(item, script):
         yield f"{before}{mark} {item} {after}"
         yield f"{before}{mark} {item}"
         yield f"{before} {item}{mark}"
+    if item in NUMBERS:   # "लेना।.env" is one address to the Roman script step, copied as it is
+        yield f"{before}।{item} {after}"
 
 
 def words(text):
-    """The words of a line, but for a capital first letter and the sentence mark after a word."""
-    bare = [token.rstrip(",.?!।") for token in text.split()]
+    """The words of a line, but for a capital first letter and the sentence mark after a word. A
+    danda parts two words with or without a space, and is never part of a number."""
+    bare = [token.rstrip(",.?!।") for token in text.replace("।", "। ").split()]
     return [w[0].lower() + w[1:] for w in bare if w]
 
 

@@ -65,6 +65,31 @@ def test_a_mark_that_ends_a_sentence_still_loses_the_space_before_it(raw, want):
     assert normalize(raw) == want
 
 
+@pytest.mark.parametrize("raw,want", [
+    ("take this।5 mg", "take this. 5 mg"),   # not this.5
+    ("take this।५ mg", "take this. ५ mg"),
+    ("take this।।5 mg", "take this. 5 mg"),
+    ("take this ।.5 mg", "take this. .5 mg"),
+    ("call me at 4।5 pm", "call me at 4. 5 pm"),
+    ("it was cold।-5 at night", "it was cold. -5 at night"),
+    ("pay now।₹500 only", "pay now. ₹500 only"),
+    ("open this।.env is there", "open this. .env is there"),
+])
+def test_a_full_stop_in_place_of_a_danda_never_joins_the_number_after_it(raw, want):
+    assert normalize(raw) == want
+    assert normalize(want) == want
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("दवाई है।5 गोली लेना", "दवाई है।5 गोली लेना"),   # this danda stays, and is no part of a number
+    ("(take this।) 5 mg", "(take this.) 5 mg"),
+    ("“take this।” 5 mg", "“take this.” 5 mg"),
+    ("wait।... what", "wait.... what"),
+])
+def test_a_danda_gets_no_space_where_it_joins_no_number(raw, want):
+    assert normalize(raw) == want
+
+
 def test_empty_stays_empty():
     assert normalize("") == ""
     assert normalize("   ") == ""
