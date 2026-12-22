@@ -1,3 +1,5 @@
+import pytest
+
 from sayso.textnorm import normalize
 
 
@@ -34,6 +36,33 @@ def test_no_space_before_danda_or_period():
     assert normalize("मैं आई ।") == "मैं आई।"
     assert normalize("done .") == "done."
     assert normalize("ok ,") == "ok,"
+
+
+@pytest.mark.parametrize("line", [
+    "take .5 mg twice a day",
+    "दवाई छोटी है। .5 mg लेना",
+    "रोज़ .५ गोली लेना",
+    "open .env and .gitignore",
+    "यह .env में है",
+    "we use .NET here",
+    "run ./build.sh in ../src",
+    "room 5 .6, room 5 ,600, at 5 :30",   # closed up, two numbers would read as one
+])
+def test_a_mark_that_is_part_of_a_number_or_a_name_keeps_the_space_before_it(line):
+    assert normalize(line) == line
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("ok .", "ok."),
+    ("है ।", "है।"),
+    ("है .", "है।"),
+    ("हम ।5 लोग", "हम।5 लोग"),   # a danda is never part of a number
+    ("5 .", "5."),
+    ("wait ... what", "wait... what"),
+    ("we ship .Then we rest", "we ship.Then we rest"),
+])
+def test_a_mark_that_ends_a_sentence_still_loses_the_space_before_it(raw, want):
+    assert normalize(raw) == want
 
 
 def test_empty_stays_empty():

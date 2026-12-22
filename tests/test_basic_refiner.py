@@ -256,6 +256,49 @@ def test_doubled_punctuation_collapses_but_numbers_and_ellipsis_survive():
     assert clean("see example.com or v1.2 now.") == "See example.com or v1.2 now."
 
 
+@pytest.mark.parametrize("raw,want", [
+    ("दवाई छोटी है। .5 mg लेना", "दवाई छोटी है। .5 mg लेना।"),
+    ("दवाई छोटी है । .५ गोली लेना", "दवाई छोटी है। .५ गोली लेना।"),
+    ("take .5 mg twice a day", "Take .5 mg twice a day."),
+    ("open .env and .gitignore", "Open .env and .gitignore."),
+    ("यह .env में है", "यह .env में है।"),
+    ("we use .NET here", "We use .NET here."),
+    ("run ./build.sh in ../src", "Run ./build.sh in ../src."),
+    ("take .5 mg .", "Take .5 mg."),
+    ("room 5 .6, room 5 ,600", "Room 5 .6, room 5 ,600."),   # closed up, two numbers would read as one
+])
+def test_a_mark_that_is_part_of_a_number_or_a_name_keeps_the_space_before_it(raw, want):
+    assert clean(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("दवाई छोटी है।.5 mg लेना", "दवाई छोटी है।.5 mg लेना।"),
+    ("is it small?.5 mg is", "Is it small?.5 mg is."),
+    ("take this,.5 mg", "Take this,.5 mg."),
+    ("take this..5 mg", "Take this..5 mg."),
+    ("take this.,5 mg", "Take this.,5 mg."),   # nor does it give a number one: 5 is not .5
+    ("फ़ाइल यहाँ है।.env खोलो", "फ़ाइल यहाँ है।.env खोलो।"),
+    ("open this,.env first", "Open this,.env first."),
+    ("../src is the folder", "../src is the folder."),
+])
+def test_a_mark_run_never_takes_the_full_stop_of_a_number_or_a_name(raw, want):
+    assert clean(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("ok .", "Ok."),
+    ("है ।", "है।"),
+    ("the total is 5 .", "The total is 5."),
+    ("wait ... what", "Wait... what."),
+    ("we ship .Then we rest", "We ship. Then we rest."),
+    ("है।. फिर", "है। फिर।"),
+    ("हम ।।5 लोग हैं", "हम। 5 लोग हैं।"),   # a danda is never part of a number
+    ("wait..what happened", "wait.what happened."),   # a doubled full stop is a slip, not a name
+])
+def test_a_mark_that_ends_a_sentence_is_tidied_as_before(raw, want):
+    assert clean(raw) == want
+
+
 def test_the_word_i_is_capitalised_only_as_a_word():
     assert clean("i think i'll go and i've seen it.") == "I think I'll go and I've seen it."
     assert clean("the i-beam and wifi stay.") == "The i-beam and wifi stay."

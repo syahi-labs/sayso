@@ -184,7 +184,7 @@ After speech becomes text, Sayso cleans it up. There are three tiers, picked wit
 
 - **Basic (the default).** `refine.backend = "basic"`. Built in, rules only, no model, no download. It does four things, in this order, and nothing else:
   1. Removes standalone filler sounds: um, umm, uh, uhh, erm, hmm, ah, and the Hindi अं, अम्म, उम्म, हम्म. Whole tokens only, in lower case or Capitalised form, with any comma stuck to them. A sound that is also a word or abbreviation (mm, er, hm, हं) or sits next to a digit (`5 mm`) is kept; add such words yourself with `basic_fillers_extra`.
-  2. Tidies spacing and punctuation: no space before `, . ? ! ।`, one space after, doubled marks collapsed, and the English word "i" written as "I".
+  2. Tidies spacing and punctuation: no space before `, . ? ! ।`, one space after, doubled marks collapsed, and the English word "i" written as "I". A number such as `.5` or a name such as `.env` keeps the space before it.
   3. Capitalises the first letter of each sentence when it starts with a plain Latin word. Devanagari is never changed.
   4. Adds a closing mark when there is none: `।` if the last word is Devanagari, otherwise `.` (the same rule the final tidy-up applies). An existing `?`, `!` or `...` is kept, and text that ends in a code call like `run(x)` is left alone.
 

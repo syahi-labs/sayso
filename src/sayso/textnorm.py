@@ -4,7 +4,12 @@ import re
 _EM_DASH = "—"  # em-dash U+2014; en-dash U+2013 is deliberately left alone
 _WRAPPING = [('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’")]
 _QUOTE_CHARS = set("\"'“”‘’")
-_SPACE_BEFORE_PUNCT = re.compile(r"[ \t]+([।,.!?;:])")
+# A full stop that starts a number (.5) or a name (.env, .NET, ../src) is part of it, not the end
+# of the sentence before it. Before a capitalised word (" .Then") it does end a sentence.
+# original.py has this rule too, but without paths such as ../src.
+_OWN_POINT = r"\.(?=\d|[a-z]|[A-Z]{2}|\.?/)"
+# A comma or a colon right before a digit keeps its space too: "5 ,600" is not 5,600.
+_SPACE_BEFORE_PUNCT = re.compile(rf"[ \t]+(?!{_OWN_POINT}|[,:]\d)([।,.!?;:])")
 _EM_DASH_WITH_SPACES = re.compile(rf"[ \t]*{_EM_DASH}[ \t]*")
 _HSPACE = re.compile(r"[ \t]+")
 
