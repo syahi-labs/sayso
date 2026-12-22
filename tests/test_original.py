@@ -549,6 +549,56 @@ def test_has_original():
     assert not o.has_original(RAAZ, RAAZ_DECOMPOSED)   # the same words after NFC
 
 
+def test_same_words_sets_aside_capitals_punctuation_and_spaces_only():
+    """What the recording bar compares: the words, in order (app/state.py)."""
+    assert o.same_words(TEXT, "meera ko kal call karna")            # a capital, the end mark
+    assert o.same_words("कल मिलते हैं।", "कल  मिलते हैं ।")         # spaces, a lone danda
+    assert o.same_words("Hum kal milenge, done.", 'hum kal milenge done।')
+    assert o.same_words(RAAZ + ".", RAAZ_DECOMPOSED)                 # NFC
+    assert not o.same_words(TEXT, ORIGINAL)                          # a filler
+    assert not o.same_words("ko kal Meera call karna.", TEXT)        # the order
+    assert not o.same_words("Meera ko kal call karna.", "Mira ko kal call karna")
+    assert not o.same_words("don't", "dont") and not o.same_words("3.5", "35")
+    assert not o.same_words(TEXT, None) and not o.same_words(None, TEXT)
+
+
+@pytest.mark.parametrize("text, original", [
+    ("दवाई छोटी है। 5 mg लेना।", "दवाई छोटी है। .5 mg लेना"),   # a number's point
+    ("Temperature 5 hai.", "temperature -5 hai"),                 # its minus
+    ("50 discount hai.", "50% discount hai"),                     # its percent sign
+    ("₹500 bhejo.", "500 bhejo"),                                 # a sign before it
+    ("1,000 log.", "1 000 log"), ("१,००० लोग।", "१ ००० लोग"),       # a comma inside it
+    ("वो है।", "वो हैं"), ("उसका घर।", "उसकी घर"),                  # Devanagari signs count
+    ("राज़ है।", "राज है"),                                          # and so does a nukta
+    ("Taapman 5 hai.", "taapman \u20135 hai"),                    # a minus as an en dash
+    ("Taapman 5 hai.", "taapman - 5 hai"),                        # a minus on its own
+    ("4 baje.", "5 baje"),                                        # a whole number
+    ("Haan theek hai.", "haan haan theek hai"),                   # a word said twice
+    ("Kal milte hain.", "kal milte hain na"),                     # a word dropped at the end
+    ("Every day.", "everyday"),                                   # the space between two words
+    ("Example Com kholo.", "Example.Com kholo"),                  # a full stop inside a word
+    ("फाइल देखो। Env में डालो।", "फाइल देखो। .env में डालो"),        # a name's own point
+    ("File PDF me do.", "file .PDF me do"),
+])
+def test_a_changed_number_sign_or_word_counts(text, original):
+    """The bar offers Use Original for each of these. Given texts, not a clean-up tier's output."""
+    assert not o.same_words(text, original)
+
+
+@pytest.mark.parametrize("text, original", [
+    ("Haan, theek hai.", "haan,theek hai"),         # the space clean-up puts after a comma
+    ("कल। परसों।", "कल।परसों"),                      # after a danda
+    ("Kya? Haan.", "kya?Haan"),                      # after a question mark before a capital
+    ("Ok. Then go.", "ok .Then go"),                 # a full stop that ends a sentence
+    ("Kal, parso.", "kal\u2014parso"),               # a dash the tidy-up turns into a comma
+    ("Kal chalein.", "“kal” chalein"),               # quotes around a word
+    ("Kal parso chalein.", "kal (parso) chalein"),   # brackets around one
+    ("Kal 5 P.M. ko.", "kal 5 p.m. ko"),             # capitals alone, also inside a word
+])
+def test_a_mark_or_a_space_alone_does_not(text, original):
+    assert o.same_words(text, original)
+
+
 # ---- the shortcut setting -----------------------------------------------------------------------
 
 @pytest.mark.parametrize("chord, parsed", [

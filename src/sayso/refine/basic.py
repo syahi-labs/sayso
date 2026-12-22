@@ -59,7 +59,8 @@ _DEVA = "ऀ-ॣॱ-ॿ"
 _LETTER = re.compile(rf"[A-Za-z{_DEVA}]")
 _TERMINAL = ".?!।॥…"
 _CLOSERS = "\"'”’)]}"
-_OPENERS = "\"'“‘([{"
+# Opening quotes and brackets a sentence's first word may carry (shared with roman/convert.py).
+OPENERS = "\"'“‘([{"
 # What a filler token may carry around its core: sentence punctuation and quotes.
 _EDGE = " \t.,;:!?()[]{}\"'“”‘’।॥…"
 
@@ -191,14 +192,17 @@ def _collapse_run(match: re.Match) -> str:
 
 
 def _is_abbreviation(bare: str) -> bool:
-    low = bare.lstrip(_OPENERS).casefold()
+    low = bare.lstrip(OPENERS).casefold()
     if low in _ABBREVIATIONS or low in _ABBREVIATIONS_LOCAL:
         return True
     parts = low.rstrip(".").split(".")  # a.m., p.m., u.s., e.g., i.e.
     return len(parts) > 1 and all(p.isalpha() and len(p) <= 2 for p in parts)
 
 
-def _ends_sentence(token: str) -> bool:
+def ends_sentence(token: str) -> bool:
+    """Whether a token closes its sentence, so the next word starts one: it ends in a full stop,
+    a question or exclamation mark or a danda, and is not an ellipsis or an abbreviation (e.g.).
+    Shared with the Roman script step (roman/convert.py), which capitalises the same way."""
     bare = token.rstrip(_CLOSERS)
     if not bare or bare[-1] not in _TERMINAL:
         return False
@@ -294,12 +298,12 @@ class BasicRefiner:
         at_start = True
         for tok in line.split(" "):
             if at_start and tok:
-                lead = len(tok) - len(tok.lstrip(_OPENERS))
+                lead = len(tok) - len(tok.lstrip(OPENERS))
                 m = _PLAIN_WORD.fullmatch(tok[lead:])
                 if m:
                     tok = tok[:lead] + tok[lead].upper() + tok[lead + 1:]
             if tok:
-                at_start = _ends_sentence(tok)
+                at_start = ends_sentence(tok)
             out.append(tok)
         return " ".join(out)
 

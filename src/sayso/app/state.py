@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from typing import Callable
 
 from ..original import (COPIED as ORIGINAL_COPIED, FAILED as ORIGINAL_FAILED, NO_ORIGINAL,
-                        SAME as ORIGINAL_SAME, SWAPPED as ORIGINAL_SWAPPED, has_original)
+                        SAME as ORIGINAL_SAME, SWAPPED as ORIGINAL_SWAPPED, has_original,
+                        same_words)
 from ..session import IDLE, PASTE_BUSY, PROCESSING, RECORDING
 from ..status import COPIED_NO_FIELD
 from .errors import FriendlyError, friendly_error, record_error, record_notice
@@ -251,9 +252,15 @@ class AppState:
         words = len(text.split()) if status == "ok" and isinstance(text, str) else 0
         code = rec.get("code")
         injected = rec.get("injected") is True
-        # Read here, compared and dropped: only whether there is an original is kept.
+        raw = rec.get("raw")
+        # Read here, compared and dropped: only whether there is an original is kept. The bar
+        # offers one only when its words differ from the paste's, not for capitals or punctuation
+        # alone (original.same_words); the shortcut and History still use it. With Hindi words in
+        # Roman script the session has compared them in that script, as Use Original puts them
+        # back, and says when the words are the same (session.py, original_same).
         original = (status == "ok" and injected and code != COPIED_NO_FIELD
-                    and has_original(text, rec.get("raw")))
+                    and has_original(text, raw) and not same_words(text, raw)
+                    and not rec.get("original_same"))
         with self._lock:
             seq = self._outcome.seq + 1
             self._outcome = Outcome(seq, str(status or ""), injected,

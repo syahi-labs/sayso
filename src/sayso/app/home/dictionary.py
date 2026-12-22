@@ -23,13 +23,11 @@ from datetime import date
 from pathlib import Path
 
 from ...names import NameCorrector
-from ...vocabulary import (SEED_ENTRIES, build_prompt, has_devanagari, line_canonical,
-                           parse_vocabulary, seed_vocabulary)
+from ...vocabulary import (MARK_WORDS, MARKER, SOURCE_FIX, SOURCE_YOU, build_prompt,
+                           has_devanagari, line_canonical, marker, markers, parse_vocabulary,
+                           seed_vocabulary)
 from . import text as t
 
-MARKER = "# sayso: "
-SOURCE_YOU, SOURCE_FIX = "you", "fix"
-_MARK_WORDS = {SOURCE_YOU: "added by you", SOURCE_FIX: "added from your fix"}
 MAX_WORD_CHARS = 40
 # Besides letters, marks (Devanagari vowel signs) and digits, a name may hold these.
 _EXTRA_CHARS = set(" '.-&+")
@@ -76,45 +74,6 @@ def _key(text: str) -> str:
     return unicodedata.normalize("NFC", text).casefold()
 
 
-def _marker(line: str) -> tuple[str, date | None] | None:
-    """(source, date) from a `# sayso: added ...` line, or None when it is not one."""
-    line = line.strip()
-    if not line.startswith(MARKER):
-        return None
-    rest = line[len(MARKER):].strip()
-    for source, words in _MARK_WORDS.items():
-        if rest.startswith(words):
-            stamp = rest[len(words):].strip()
-            try:
-                return source, date.fromisoformat(stamp) if stamp else None
-            except ValueError:
-                return source, None
-    return None
-
-
-def _marks(lines: list[str]) -> dict[str, tuple[str, date | None]]:
-    """canonical key -> (source, date), from a marker line right above the word's first line."""
-    marks: dict[str, tuple[str, date | None]] = {}
-    pending = None
-    for line in lines:
-        mark = _marker(line)
-        if mark is not None:
-            pending = mark
-            continue
-        canonical = line_canonical(line)
-        if canonical is None:
-            if not line.strip():
-                pending = None
-            continue
-        if pending is not None:
-            marks.setdefault(_key(canonical), pending)
-        pending = None
-    return marks
-
-
-_SEED_KEYS = frozenset(_key(w) for w in SEED_ENTRIES)
-
-
 def _read_lines(path: Path) -> list[str]:
     try:
         return Path(path).read_text(encoding="utf-8").splitlines()
@@ -124,11 +83,12 @@ def _read_lines(path: Path) -> list[str]:
 
 def read_words(path: Path) -> list[Word]:
     """The words the Dictionary page lists, in file order."""
-    marks = _marks(_read_lines(path))
+    marks = markers(_read_lines(path))
+    vocabulary = parse_vocabulary(Path(path))
     words = []
-    for entry in parse_vocabulary(Path(path)).entries:
+    for entry in vocabulary.entries:
         mark = marks.get(_key(entry.canonical))
-        if mark is None and not entry.aliases and _key(entry.canonical) in _SEED_KEYS:
+        if vocabulary.is_starter(entry):
             continue   # a starter hint Sayso wrote, not a word anyone added
         source, added = mark if mark else (SOURCE_YOU, None)
         words.append(Word(entry.canonical, entry.aliases, source, added))
@@ -179,7 +139,7 @@ def _write(path: Path, lines: list[str]) -> None:
 
 
 def _mark_line(source: str, today: date) -> str:
-    return f"{MARKER}{_MARK_WORDS[source]} {today.isoformat()}"
+    return f"{MARKER}{MARK_WORDS[source]} {today.isoformat()}"
 
 
 def add_word(path: Path, raw: str, *, source: str = SOURCE_YOU, today: date | None = None) -> str:
@@ -217,7 +177,7 @@ def _drop(lines: list[str], keys: set[str]) -> tuple[list[str], int]:
         canonical = line_canonical(line)
         if canonical is not None and _key(canonical) in keys:
             removed.add(_key(canonical))
-            if kept and _marker(kept[-1]) is not None:
+            if kept and marker(kept[-1]) is not None:
                 kept.pop()
             continue
         kept.append(line)

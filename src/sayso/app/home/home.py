@@ -9,7 +9,9 @@ Sayso to use this." until the session that runs was started with it.
 
 Threads. `act`, `refresh` and the page builders run on the main thread. File reads and writes run
 on the app's worker (`app._run_async`) and come back through `shell.on_main`, then `on_change`
-tells the window to redraw."""
+tells the window to redraw. One small read does not: with Sayso stopped, Use Original on a History
+row that wrote its Hindi words in Roman script reads the Dictionary file on the main thread
+(`_original_for_use`)."""
 from __future__ import annotations
 
 import dataclasses
@@ -21,6 +23,8 @@ from typing import Callable
 from ... import config as config_module, original as original_module, session as session_module
 from ...config import CLEANUP_OFF, CLEANUP_POLISHED, CLEANUP_STRENGTHS
 from ...history import History, WipeLockError
+from ...pipeline import roman_original
+from ...vocabulary import parse_vocabulary
 from .. import errors, menu_model as mm, settings
 from ..bar_model import SHOW_CHOICES
 from . import dictionary, history_view, model as m, text as t
@@ -280,8 +284,8 @@ class Home:
         if paste_text is None or self.app.state.snapshot().phase != "ready":
             self._notice(t.TAB_HISTORY, t.PASTE_NOT_RUNNING)
             return
+        text, original = d.text, self._original_for_use(d)
         self.hide_app()   # give the keyboard focus back to the app the text is for
-        text, original = d.text, d.original
 
         def work() -> None:
             self._sleep(PASTE_AFTER_HIDE_S)
@@ -297,32 +301,38 @@ class Home:
         self.app._run_async(work)
 
     def _history_use_original(self, did: str):
-        """The row's original, before clean-up. When this row is Sayso's last paste, made in the
-        last minute, Sayso steps back (as for Paste) and the session puts the original in its
-        place, by the same checks as the shortcut (original.py), or copies it when it cannot be
-        sure. When its original already replaced that paste, it says so. Any other row's
-        original is copied at once, the way the Copy button copies: there is no paste of it to
-        replace."""
+        """The row's original, before clean-up, written as its dictation wrote Hindi words. When
+        this row is Sayso's last paste, made in the last minute, Sayso steps back (as for Paste)
+        and the session puts the original in its place, by the same checks as the shortcut
+        (original.py), or copies it when it cannot be sure. When its original already replaced
+        that paste, or is the row's text itself, it says so. Any other row's original is copied
+        at once, the way the Copy button copies: there is no paste of it to replace."""
         from ..controller import use_original_message
 
         d = self._dictation(did)
         if d is None or not original_module.has_original(d.text, d.original):
             return False   # the row shows no original, so no Use Original either
+        # Each check below, and what is used, is the original as it goes back. Show Original
+        # keeps the words as heard.
+        text, original = d.text, self._original_for_use(d)
+        if not original_module.has_original(text, original):
+            # Written as its dictation writes Hindi words, the original is the text itself.
+            self._notice(t.TAB_HISTORY, t.ORIGINAL_IN_PLACE)
+            return
         session = self._session()
         use = getattr(session, "use_original", None)
         originals = getattr(session, "originals", None)
         ready = self.app.state.snapshot().phase == "ready"
         if use is not None and originals is not None and ready \
-                and originals.already_in_place(d.text, d.original):
+                and originals.already_in_place(text, original):
             self._notice(t.TAB_HISTORY, t.ORIGINAL_IN_PLACE)
             return
         if (use is None or originals is None or not ready
-                or not originals.can_try(d.text, d.original)):
-            self.app.shell.copy_text(d.original)
+                or not originals.can_try(text, original)):
+            self.app.shell.copy_text(original)
             self._notice(t.TAB_HISTORY, t.ORIGINAL_COPIED)
             return
         self.hide_app()   # give the keyboard focus back to the app the paste went to
-        text, original = d.text, d.original
 
         def work() -> None:
             self._sleep(PASTE_AFTER_HIDE_S)
@@ -335,6 +345,21 @@ class Home:
                 self.app.shell.on_main(lambda: self.app.shell.alert("Sayso", message))
 
         self.app._run_async(work)
+
+    def _original_for_use(self, d) -> str:
+        """Row `d`'s words before clean-up as Use Original puts them back: written as its
+        dictation wrote Hindi words, in Roman script when it did (pipeline.roman_original), with
+        the Dictionary as it is now, the running session's or else its file's."""
+        if not d.roman:
+            return d.original
+        convert = getattr(self._session(), "roman_original", None)
+        if convert is not None:
+            return convert(d.original)
+        try:
+            kept = parse_vocabulary(self.cfg.stt.vocabulary_path).kept_in_devanagari()
+        except Exception:  # noqa: BLE001 - an unreadable Dictionary keeps no word in Devanagari
+            kept = ()
+        return roman_original(d.original, kept)
 
     def _history_delete(self, did: str):
         d = self._dictation(did)
@@ -473,13 +498,17 @@ class Home:
 
     def _styles_script(self, script: str):
         if not m.script_supported(self.cfg):
-            return False   # hidden with the guide's step (guide.HINDI_SCRIPT_STEP)
+            return False   # hidden with the guide's step when it is off (guide.HINDI_SCRIPT_STEP)
         from ...config import HINDI_SCRIPTS
 
         if script not in HINDI_SCRIPTS:
             return False
         if script != self.cfg.refine.hindi_script:
             self.app.save_hindi_script(script)   # the guide's writer; the session follows it
+        else:
+            # Keeping the script already set is a choice too: the guide's Hindi words step is
+            # done, with nothing to write.
+            self.app.guide.script_saved(script)
 
     def _styles_strength(self, strength: str):
         """Off runs no clean-up (refine.strength = "off"), with the tier kept for when it comes

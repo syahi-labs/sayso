@@ -4,7 +4,7 @@ The entry point for anyone, person or software agent, who works on this reposito
 
 ## What this is
 
-Syahi Sayso is a Mac dictation app. Hold a key, speak English, Hindi or a mix, and the text is pasted at the cursor. Hindi comes out in Devanagari, English in Latin letters. Speech is turned into text on the Mac by default. The Python package is `sayso` (distribution `syahi-sayso`, command `sayso`), licensed Apache-2.0.
+Syahi Sayso is a Mac dictation app. Hold a key, speak English, Hindi or a mix, and the text is pasted at the cursor. Hindi comes out in Devanagari, or in Roman script if the user chooses (`refine.hindi_script`), English in Latin letters. Speech is turned into text on the Mac by default. The Python package is `sayso` (distribution `syahi-sayso`, command `sayso`), licensed Apache-2.0.
 
 Users install the app from a DMG. Developers run it from source. An optional remote backend sends audio to a speech server the user names, such as the invite-only Syahi API. No server is part of this repository; [docs/maintainers.md](docs/maintainers.md) describes the API contract the app speaks.
 
@@ -23,6 +23,7 @@ Users install the app from a DMG. Developers run it from source. An optional rem
 | `src/sayso/` | The engine and the Mac client. `cli.py` is the entry point, `pipeline.py` and `session.py` the dictation flow, `config.py` every setting and its default. |
 | `src/sayso/stt/` | Speech to text: whisper.cpp, faster-whisper, the remote backend, and the guards against made-up output. |
 | `src/sayso/refine/` | The clean-up tiers (Basic, Smart, Ollama, OpenAI-compatible) and the word checks every tier passes through. |
+| `src/sayso/roman/` | Hindi words in Roman script: the spelling rules, the Hindi and English word lists, and the guard that keeps a dictation in Devanagari when a word cannot be written cleanly. |
 | `src/sayso/app/` | The menu bar app and the first-run guide (PyObjC). |
 | `tests/` | The pytest suite. Hardware, network and models are faked. |
 | `scripts/` | The house-style and private-details gates, and speed and accuracy benchmarks. |
@@ -52,7 +53,7 @@ Run all of these before you push. CI runs the same steps (see `.github/workflows
 
 - **No em dash** (U+2014) anywhere: code, comments, docs, commit messages, PR text. Use a comma, a colon or " - ".
 - **No trailer** and no "generated with" line in commits, PR descriptions or merge messages. No tool or assistant credit anywhere.
-- **No private data.** Never put a real dictation, a voice recording of a real person, a real person's or company's name, an address, an email, a key, an internal host name or a personal path in code, tests, docs, commit messages or GitHub text. Use made-up examples such as "Meera Iyer" or "Kavya Labs". Make test audio with the macOS `say` command.
+- **No private data.** Never put a real dictation, a voice recording of a real person, a real person's or company's name, an address, an email, a key, an internal host name or a personal path in code, tests, docs, commit messages or GitHub text. Use made-up examples such as "Meera Iyer" or "Kavya Labs". One exception: the word list that writes Hindi in Roman script (`src/sayso/roman/english.py`) may include the names of widely known public apps and products that people dictate, so they come back spelled the usual way. Only those: never the name of a company as such (a bank, for example), a client, a partner, a private company or a person. People can add any other name to their own Dictionary. The names stay in that word list: tests, fixtures, examples, PR text and comments never name them, and use made-up names instead. A name that is also an everyday word is written by the sense people dictate. When the everyday sense is often dictated too, Sayso cannot tell which one is meant, so the list gives the everyday word, in lower case; otherwise the name keeps its own spelling. Each of these decisions is recorded in `EVERYDAY_SENSE` or `NAME_SENSE` in that file, and a test holds the list to it. Make test audio with the macOS `say` command.
 - **Do not start the app on a machine where nobody wants it listening.** `sayso run`, `sayso app` and opening `Sayso.app` open the microphone and install a global key listener. Headless checks are `sayso --help` and `sayso selftest`, always with `HOME` in a temp folder. `sayso doctor` is not one of them: it records 0.5 s from the microphone, which can raise the macOS microphone prompt, so run it only on a machine whose owner expects that.
 - **Never read or change the real `~/.config/sayso/` or `~/.local/share/sayso/`** of the machine you run on.
 - **Licences.** Every dependency and model must be open and free for commercial use. A new one is named in `THIRD_PARTY_NOTICES.md` (and its licence text added under `licenses/` if the package ships none) in the same PR.

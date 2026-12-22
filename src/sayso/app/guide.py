@@ -7,8 +7,10 @@ One step at a time, each with one default button:
 Welcome, Microphone, Accessibility (to paste), Input Monitoring (for the shortcut), Speech model,
 Globe key, Hindi words (Roman script or Devanagari), Try it, Ready.
 
-The Hindi words step is built but off (`HINDI_SCRIPT_STEP`) until the dictation output follows
-`refine.hindi_script`; the change that makes it do so turns the step on.
+The Hindi words step saves `refine.hindi_script`, which the dictation output follows (see
+`pipeline.wants_roman`). A choice made on the Styles page of the Sayso window finishes the step
+too, even one that keeps the script already set (`script_saved`). Setting `HINDI_SCRIPT_STEP` to
+False hides the step and the Styles row.
 
 The permission, model and Globe key steps finish by themselves when macOS or the disk says so.
 `refresh()` re-reads the three permissions and is cheap enough for the app's own timer. The Globe
@@ -47,10 +49,10 @@ SKIPPABLE = (GLOBE_KEY, TRY_IT)
 
 TODO, DONE, SKIPPED = "todo", "done", "skipped"
 
-# The Hindi words step asks Roman script or Devanagari and saves `refine.hindi_script`. It stays
-# off until the dictation output follows that setting, so the guide never offers a choice that
-# does nothing. The change that makes the output follow it turns this on.
-HINDI_SCRIPT_STEP = False
+# The Hindi words step asks Roman script or Devanagari and saves `refine.hindi_script`, which the
+# dictation output follows in every clean-up tier (pipeline.py). The Styles page offers the same
+# choice while this is on (home/model.py, script_supported).
+HINDI_SCRIPT_STEP = True
 
 # The short names in the step list beside the step.
 TITLES = {
@@ -412,6 +414,14 @@ class Guide:
     def choose_script(self, script: str) -> None:
         if script in HINDI_SCRIPTS:
             self.script_choice = script
+
+    def script_saved(self, script: str) -> None:
+        """How Hindi words are written was chosen somewhere else (the Styles page of the Sayso
+        window), saved or kept as it was: the Hindi words step is done too, with that choice on
+        show."""
+        if script in HINDI_SCRIPTS:
+            self.script_choice = script
+            self._mark("script_chosen")
 
     def _downloading(self) -> bool:
         return self.download is not None and self.download.state in (dl.DOWNLOADING, dl.VERIFYING)

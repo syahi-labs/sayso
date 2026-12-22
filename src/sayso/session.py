@@ -16,8 +16,8 @@ import numpy as np
 from .config import Config
 from .live import make_live
 from .names import NameCorrector
-from .original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, UseOriginal, Used
-from .pipeline import finalize
+from .original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, UseOriginal, Used, same_words
+from .pipeline import SKIP_SHORT_CLEAN, finalize, roman_original, roman_step, wants_roman
 from . import status
 from .recorder import (MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT, MicOpenAborted,
                        MicOpenTimeout)
@@ -219,9 +219,9 @@ class Session:
         (the text is on the clipboard, for Command-V), or why not: PASTE_BLANK, PASTE_CLOSING,
         PASTE_BUSY, or PASTE_NOT_PASTED when the injector says it did not paste.
 
-        `original` is the text before clean-up, when the caller has it (a History row), so Use
-        Original can replace this paste too; without it (Paste Last Transcript), the last
-        paste's original is kept when this is the same text again."""
+        `original` is the text before clean-up as Use Original puts it back (`roman_original`),
+        when the caller has it (a History row), so Use Original can replace this paste too;
+        without it, the last paste's original is kept when this is the same text again."""
         if not text.strip():
             return PASTE_BLANK
         with self._inject_lock:
@@ -243,8 +243,9 @@ class Session:
         that paste is still exactly where it put it, else on the clipboard (original.py has the
         rules). By the same rules as a paste: under `_inject_lock`, never after close(), and
         only while no dictation is under way (outcome PASTE_CLOSING or PASTE_BUSY). `text` and
-        `original` name a History row's dictation; `in_place` False only copies. Never raises
-        (outcome original.FAILED) and never logs any text."""
+        `original` name a History row's dictation, its original as it goes back
+        (`roman_original`); `in_place` False only copies. Never raises (outcome original.FAILED)
+        and never logs any text."""
         try:
             with self._inject_lock:
                 if self._closing:
@@ -256,6 +257,18 @@ class Session:
                 return self.originals.use(self.injector, text, original, in_place=in_place)
         except Exception:  # noqa: BLE001 - the clipboard could not be written
             return Used(ORIGINAL_FAILED)
+
+    def roman_original(self, original: str) -> str:
+        """A dictation's words before clean-up as Use Original puts them back when that dictation
+        wrote its Hindi words in Roman script (pipeline.roman_original), with the Dictionary as it
+        is now. Its caller knows whether it did: from this dictation's settings, or from its
+        record in History (history.wrote_roman), which a History row and Paste Last Transcript
+        read before they hand an original to `paste_text` or `use_original`. Never raises, as it
+        runs right after a paste: on a bug, the original as it was heard."""
+        try:
+            return roman_original(original, getattr(self.names, "kept_words", ()))
+        except Exception:  # noqa: BLE001 - it must never cost the paste that already happened
+            return original
 
     def _remember(self, text: str, original: str | None, outcome) -> None:
         """After a paste, under `_inject_lock`: what Use Original may replace. `original` None:
@@ -434,6 +447,20 @@ class Session:
                         final = normalize(final)
                         names_corrected += local
                 rec["names_corrected"] = names_corrected
+                # The server writes Hindi in Devanagari whatever this Mac's setting is: the Roman
+                # script step runs here, after the names, as finalize runs it for a local one.
+                # Capitals where finalize gives them: after the server's clean-up and on its
+                # short-clean skip. None after a server fallback or when the server gave way to
+                # other GPU work (refine_skipped "yield:gpu_busy"): its reply does not say whether
+                # its Basic tier cleaned the text then (there is no fallback_basic on it), so a
+                # Latin word there may have a capital that a Roman one does not get.
+                capitalize = (not transcript.used_fallback
+                              and transcript.refine_skipped in ("", SKIP_SHORT_CLEAN))
+                roman = roman_step(final, refine_cfg, self.names, capitalize=capitalize)
+                if roman is not None:
+                    if roman.text != final:
+                        final = normalize(roman.text)
+                    rec["romanized"], rec["roman_reason"] = roman.words, roman.reason
             else:
                 fin = finalize(transcript.text, refine_cfg, self.refiner, self.clock,
                                audio_s=audio_s, names=self.names)
@@ -445,6 +472,8 @@ class Session:
                 rec["fallback_basic"] = fin.fallback_basic
                 collapsed_rate = fin.collapsed_implausible_rate
                 rec["names_corrected"] = fin.names_corrected
+                if wants_roman(refine_cfg):
+                    rec["romanized"], rec["roman_reason"] = fin.romanized, fin.roman_reason
                 if fin.skipped:
                     rec["refine_skipped"] = fin.skipped
                 final = fin.text
@@ -492,7 +521,17 @@ class Session:
                         # clipboard for the user to paste.
                         rec["code"] = status.COPIED_NO_FIELD
                     if outcome is not False:
-                        self._remember(final, transcript.text, outcome)
+                        # Use Original puts back the words before clean-up written as this
+                        # dictation writes Hindi words, so the recording bar's check that their
+                        # words differ from the paste's runs on the same script: a capital the
+                        # clean-up gave a Hindi word is no reason to offer them. The record's raw
+                        # text, for Show Original, stays as it was heard.
+                        original = transcript.text
+                        if wants_roman(refine_cfg):
+                            original = self.roman_original(original)
+                            if same_words(final, original):
+                                rec["original_same"] = True   # nothing to offer: app/state.py
+                        self._remember(final, original, outcome)
             return self._finish(rec, "ok", t0)
         except Exception as e:  # noqa: BLE001 - must return to IDLE no matter what
             rec["error"] = f"{type(e).__name__}: {e}"

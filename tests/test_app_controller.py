@@ -93,7 +93,8 @@ def test_a_first_launch_with_a_finished_guide_shows_nothing():
     from sayso.app import guide as g
 
     # The Globe key is not read at start-up, so a finished guide is one with it skipped.
-    store = g.MemoryStore({"welcomed": True, "tried": True, "skipped": ["globe_key"]})
+    store = g.MemoryStore({"welcomed": True, "script_chosen": True, "tried": True,
+                           "skipped": ["globe_key"]})
     c, shell, engine, state, marks = make(granted(), guide_store=store)
     c.launch()
     assert engine.starts == 1 and shell.events == [] and marks == []

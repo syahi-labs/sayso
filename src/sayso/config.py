@@ -219,9 +219,11 @@ class RefineCfg:
     # transcript, "raw" pastes it as it arrived. Not used by the basic and none backends.
     # (smart uses `timeout_s` and `strict_word_guard` too, and only does `mode = clean`.)
     fallback: str = "basic"
-    # devanagari | roman. Reserved for how the Hindi words of a dictation are written. Nothing
-    # reads it yet, so it has no effect: Hindi words come out in Devanagari. The setup guide
-    # step that asks for it is off until the output follows it.
+    # devanagari | roman. How the Hindi words of a dictation are written; English words stay in
+    # Latin letters either way. roman writes them the way people type Hinglish in chat ("kal
+    # milte hain"), on this Mac, after the clean-up, in every tier (see roman/ and pipeline.py).
+    # The `hindi` mode, which asks for every word in Devanagari, wins over it. Set by the setup
+    # guide's Hindi words step and the Styles page.
     hindi_script: str = HINDI_SCRIPT_DEVANAGARI
     # Basic tier only. Extra standalone filler tokens to remove, on top of the built-in list
     # (um, uh, hmm, अं, हम्म ...). Whole tokens only, case-insensitive, one word each.

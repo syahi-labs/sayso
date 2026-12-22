@@ -21,3 +21,12 @@ Each clip has a sidecar `NAME.txt`:
 Keywords and transcripts are NFC-normalised before matching, so a nukta typed as one code point matches a model's two-code-point output and the other way round. The slow test asserts every keyword is present in the raw transcript. `sayso bench` reports `latin_ratio` next to `latin_ratio_expected` so script drift is visible.
 
 WAV files are gitignored. Never commit a recording of a real dictation.
+
+## Hindi words in Roman script
+
+`hindi_script/` holds made-up Hinglish lines for the Roman script step (`src/sayso/roman/`), written the way the speech engine outputs them: Hindi in Devanagari, English mostly in Latin letters, some English words in Devanagari. None comes from a real dictation or a real person.
+
+- `dev.tsv` (150 lines) and `heldout.tsv` (100 lines): tab-separated id, the line, and a hand-written Roman reference. In a reference, `|` separates accepted spellings (`hoon|hun`), and `{...}` marks an English word the engine wrote in Devanagari, which should come back in its English spelling. The word lists were built while reading `dev.tsv`. `heldout.tsv` was written separately, without sight of the word lists, and scored once before any word was added for it; the words it found missing are in the lists now, so it is no longer a blind set. A fresh blind set is the honest measure of a change to the lists. No line names a real company or product: the lines use made-up names (`@kavya_labs`) and everyday words.
+- `hindi_words.txt`: everyday Hindi words (over a thousand) that must never come back as English, including the ones that sound like an English word or an acronym (जिंस, सीटी).
+
+`uv run python scripts/eval_hindi_script.py` prints, for each set, the word accuracy, how many English words came back in English, and the time per line. `tests/test_roman.py` holds each set to today's miss counts: four on `dev.tsv` (the look-alikes left Hindi on purpose) and none on `heldout.tsv`.

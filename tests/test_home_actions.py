@@ -158,11 +158,11 @@ def saved():
     return tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def write_history(path, *texts, raw=None):
+def write_history(path, *texts, raw=None, **fields):
     with open(path, "w", encoding="utf-8") as f:
         for i, text in enumerate(texts):
             rec = {"ts": (NOW - timedelta(minutes=i)).isoformat(), "status": "ok",
-                   "refined": text, "raw": raw or text.lower(), "audio_s": 2.0}
+                   "refined": text, "raw": raw or text.lower(), "audio_s": 2.0, **fields}
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     return [line_id(line) for line in path.read_bytes().split(b"\n") if line.strip()]
 
@@ -365,6 +365,20 @@ def test_use_original_on_a_row_with_no_original_does_nothing(paths):
     assert home.act(m.A_USE_ORIGINAL, "0" * 16) is False
 
 
+def test_use_original_puts_back_an_original_that_differs_only_by_capitals(paths):
+    """The recording bar offers no Use Original for such a dictation (app/state.py), but
+    History, like the shortcut, still puts its original back, or copies it."""
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], ROW, "Kavya Labs invoice.")   # raw: in lower case
+    home.refresh()
+    engine.session.originals.last = (ROW, ROW.lower())
+    assert home.act(m.A_USE_ORIGINAL, ids[0])
+    assert home.hidden == [1] and engine.session.used == [(ROW, ROW.lower(), True)]
+    assert home.act(m.A_USE_ORIGINAL, ids[1])
+    assert shell.events == [("copy", "kavya labs invoice.")]
+    assert home.notices[t.TAB_HISTORY] == t.ORIGINAL_COPIED
+
+
 def test_deleting_the_last_pastes_row_also_forgets_it(paths):
     home, _, shell, engine = make(paths)
     ids = write_history(paths["history"], ROW, "Kavya Labs invoice.", raw=ROW_RAW)
@@ -376,13 +390,13 @@ def test_deleting_the_last_pastes_row_also_forgets_it(paths):
     assert engine.session.originals.last is None
 
 
-def real_session(engine):
+def real_session(engine, cfg=None):
     """A real Session with a real UseOriginal (no field: it only copies), as a fresh start of
     the menu bar app leaves it: nothing pasted yet this run."""
     from fakes import FakeLater, build
     from sayso.original import UseOriginal
 
-    session, parts = build(originals=UseOriginal(None, later=FakeLater()))
+    session, parts = build(cfg=cfg, originals=UseOriginal(None, later=FakeLater()))
     engine.session = session
     return session, parts["injector"]
 
@@ -414,6 +428,159 @@ def test_a_paste_held_with_no_original_goes_when_its_row_is_deleted(paths):
     assert session.originals.original_of(ROW) == ""
     home.act(m.A_DELETE, ids[0])
     assert session.originals.original_of(ROW) is None
+
+
+# A dictation that wrote its Hindi words in Roman script (its record counts them): Use Original
+# puts its original back that way too, whatever the setting is now. Show Original keeps the words
+# as heard.
+ROMAN_ROW, ROMAN_RAW, ROMAN_ORIGINAL = "Kal milte hain.", "um कल मिलते हैं", "um kal milte hain"
+
+
+def test_paste_hands_the_session_a_roman_rows_original_in_roman_script(paths):
+    home, _, _, engine = make(paths)
+    ids = write_history(paths["history"], ROMAN_ROW, raw=ROMAN_RAW, romanized=3)
+    session, injector = real_session(engine)   # Hindi words in Devanagari now
+    home.refresh()
+    assert home.history_page().groups[0].rows[0].original == ROMAN_RAW
+    home.act(m.A_PASTE, ids[0])
+    assert injector.texts == [ROMAN_ROW]
+    assert session.originals.original_of(ROMAN_ROW) == ROMAN_ORIGINAL
+
+
+def test_a_row_that_wrote_hindi_words_in_devanagari_keeps_its_original_so(paths):
+    home, _, _, engine = make(paths)
+    ids = write_history(paths["history"], "कल मिलते हैं।", raw="um कल मिलते हैं")
+    roman = dataclasses.replace(Config(), refine=dataclasses.replace(
+        Config().refine, hindi_script=config.HINDI_SCRIPT_ROMAN))
+    session, _ = real_session(engine, roman)   # Hindi words in Roman script now
+    home.refresh()
+    home.act(m.A_PASTE, ids[0])
+    assert session.originals.original_of("कल मिलते हैं।") == "um कल मिलते हैं"
+
+
+def test_paste_last_transcript_hands_a_roman_dictations_original_in_roman_script(paths):
+    _, app, _, engine = make(paths)
+    write_history(paths["history"], ROMAN_ROW, raw=ROMAN_RAW, romanized=3)
+    session, injector = real_session(engine)
+    app.handle(mm.ACT_PASTE_LAST)
+    assert injector.texts == [ROMAN_ROW]
+    assert session.originals.original_of(ROMAN_ROW) == ROMAN_ORIGINAL
+
+
+def test_paste_last_transcript_keeps_a_devanagari_dictations_original_so(paths):
+    _, app, _, engine = make(paths)
+    write_history(paths["history"], "कल मिलते हैं।", raw="um कल मिलते हैं")
+    roman = dataclasses.replace(Config(), refine=dataclasses.replace(
+        Config().refine, hindi_script=config.HINDI_SCRIPT_ROMAN))
+    session, _ = real_session(engine, roman)   # Hindi words in Roman script now
+    app.handle(mm.ACT_PASTE_LAST)
+    assert session.originals.original_of("कल मिलते हैं।") == "um कल मिलते हैं"
+
+
+def test_a_row_that_took_the_step_and_counted_no_word_gets_its_original_in_roman(paths):
+    """`romanized` 0: names.py wrote the only Devanagari word in Latin letters, or the app's
+    style was `english`. The step still ran for that dictation."""
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], "Meera please send the invoice.",
+                        raw="um मीरा please send the invoice", romanized=0)
+    real_session(engine)
+    home.refresh()
+    home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [("copy", "um meera please send the invoice")]
+
+
+def test_a_row_whose_paste_the_step_left_in_devanagari_still_took_the_step(paths):
+    """A reason code says the step ran and left that paste as it came: the session wrote its
+    original through the step all the same, so History does too."""
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], "कल मिलते हैं।", raw="um कल मिलते हैं",
+                        romanized=0, roman_reason="guard")
+    real_session(engine)
+    home.refresh()
+    home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [("copy", "um kal milte hain")]
+
+
+def test_with_sayso_running_a_roman_rows_original_follows_the_sessions_dictionary(paths):
+    """The Dictionary the running session holds, which wrote its own last original, and not
+    the file, which reaches the session on every save in the window."""
+    home, _, shell, engine = make(paths)
+    paths["vocab"].write_text("सत्संग\n", encoding="utf-8")   # not given to this session
+    ids = write_history(paths["history"], "Kal satsang mein chalenge.",
+                        raw="um कल सत्संग में चलेंगे", romanized=4)
+    real_session(engine)   # its Dictionary keeps no word in Devanagari
+    home.refresh()
+    home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [("copy", "um kal satsang mein chalenge")]
+
+
+def test_with_sayso_stopped_and_an_unreadable_dictionary_the_original_still_goes_back(paths):
+    home, _, shell, engine = make(paths)
+    paths["vocab"].write_bytes(b"\xff\xfe")   # not UTF-8
+    ids = write_history(paths["history"], ROMAN_ROW, raw=ROMAN_RAW, romanized=3)
+    engine.session = None
+    home.refresh()
+    home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [("copy", ROMAN_ORIGINAL)]
+
+
+def test_use_original_copies_a_roman_rows_original_in_roman_script(paths):
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], ROMAN_ROW, raw=ROMAN_RAW, romanized=3)
+    real_session(engine)
+    home.refresh()
+    assert home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [("copy", ROMAN_ORIGINAL)] and home.hidden == []
+    assert home.notices[t.TAB_HISTORY] == t.ORIGINAL_COPIED
+
+
+def test_use_original_on_a_roman_last_paste_checks_and_hands_over_its_roman_original(paths):
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], ROMAN_ROW, raw=ROMAN_RAW, romanized=3)
+    home.refresh()
+    engine.session.originals.last = (ROMAN_ROW, ROMAN_ORIGINAL)
+    assert home.act(m.A_USE_ORIGINAL, ids[0])
+    assert home.hidden == [1] and engine.session.used == [(ROMAN_ROW, ROMAN_ORIGINAL, True)]
+    engine.session.originals.used = True
+    home.act(m.A_USE_ORIGINAL, ids[0])
+    assert home.notices[t.TAB_HISTORY] == t.ORIGINAL_IN_PLACE and len(engine.session.used) == 1
+    assert shell.events == []
+
+
+def test_use_original_on_a_roman_row_whose_original_is_its_text_says_so(paths):
+    """Clean-up Off changed nothing but the script: Show Original still shows the Devanagari,
+    and Use Original finds nothing to put back."""
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], "kal milte hain", raw="कल मिलते हैं", romanized=3)
+    home.refresh()
+    assert home.history_page().groups[0].rows[0].original == "कल मिलते हैं"
+    home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [] and home.hidden == [] and engine.session.used == []
+    assert home.notices[t.TAB_HISTORY] == t.ORIGINAL_IN_PLACE
+
+
+def test_use_original_copies_a_roman_rows_original_that_differs_only_by_capitals(paths):
+    """Clean-up changed only a capital and the end mark: the bar offers nothing, but History
+    still has the original, in Roman script."""
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], "Kal milte hain.", raw="कल मिलते हैं", romanized=3)
+    real_session(engine)
+    home.refresh()
+    assert home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [("copy", "kal milte hain")]
+    assert home.notices[t.TAB_HISTORY] == t.ORIGINAL_COPIED
+
+
+def test_with_sayso_stopped_a_roman_rows_original_keeps_the_dictionarys_word(paths):
+    """No session holds the Dictionary, so the window reads its file."""
+    home, _, shell, engine = make(paths)
+    paths["vocab"].write_text("सत्संग\n", encoding="utf-8")
+    ids = write_history(paths["history"], "Kal सत्संग mein chalenge.",
+                        raw="um कल सत्संग में चलेंगे", romanized=3)
+    engine.session = None
+    home.refresh()
+    home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [("copy", "um kal सत्संग mein chalenge")]
 
 
 def test_delete_all_also_forgets_the_last_paste(paths):
@@ -568,24 +735,43 @@ def test_polished_on_a_custom_server_keeps_the_server_and_says_so(paths):
     assert "on this Mac" not in page.strength_note
 
 
-def test_the_hindi_script_choice_is_hidden_and_refused_while_the_guide_step_is_off(paths):
+def test_the_hindi_script_choice_is_hidden_and_refused_while_the_guide_step_is_off(
+        paths, monkeypatch):
     from sayso.app import guide
 
+    monkeypatch.setattr(guide, "HINDI_SCRIPT_STEP", False)
     home, app, _, _ = make(paths)
-    assert guide.HINDI_SCRIPT_STEP is False and home.styles_page().script_supported is False
+    assert home.styles_page().script_supported is False
     assert home.act(m.A_SCRIPT, "roman") is False and not paths["config"].exists()
 
 
-def test_once_the_guide_step_is_on_the_choice_writes_refine_hindi_script(paths, monkeypatch):
+def test_the_choice_writes_refine_hindi_script_and_the_session_follows(paths):
     from sayso.app import guide
 
-    monkeypatch.setattr(guide, "HINDI_SCRIPT_STEP", True)
+    assert guide.HINDI_SCRIPT_STEP is True   # on as shipped
     home, app, _, engine = make(paths)
+    assert home.styles_page().script_supported is True
     assert home.act(m.A_SCRIPT, "roman")
     assert saved()["refine"]["hindi_script"] == "roman" and app.cfg.refine.hindi_script == "roman"
     assert engine.session.cfg.refine.hindi_script == "roman"   # the running session follows
     assert engine.cfg.refine.hindi_script == "roman"
     assert home.act(m.A_SCRIPT, "klingon") is False
+
+
+@pytest.mark.parametrize("script, written", [
+    (config.HINDI_SCRIPT_ROMAN, config.HINDI_SCRIPT_ROMAN),
+    (config.HINDI_SCRIPT_DEVANAGARI, None),     # the script already set: kept, nothing written
+])
+def test_a_choice_on_the_styles_page_finishes_the_setup_guides_hindi_words_step(
+        paths, script, written):
+    from sayso.app import guide
+
+    home, app, _, _ = make(paths)
+    assert app.cfg.refine.hindi_script == config.HINDI_SCRIPT_DEVANAGARI
+    assert app.guide.status(guide.SCRIPT) == guide.TODO
+    assert home.act(m.A_SCRIPT, script)
+    assert app.guide.status(guide.SCRIPT) == guide.DONE and app.guide.script_choice == script
+    assert saved().get("refine", {}).get("hindi_script") == written
 
 
 def test_by_app_styles_show_the_app_name_with_the_id_behind_it(paths):
