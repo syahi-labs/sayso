@@ -4,7 +4,6 @@
 guard; `rules.py` spells a Hindi word by rule, `words.py` holds the Hindi words whose chat
 spelling is settled, and `english.py` the English words Whisper writes in Devanagari.
 """
-from .convert import REASON_ERROR, REASON_GUARD, REASON_UNKNOWN, Romanized, kept_phrases, to_roman
+from .convert import REASON_ERROR, REASON_GUARD, REASON_UNKNOWN, Romanized, to_roman
 
-__all__ = ["REASON_ERROR", "REASON_GUARD", "REASON_UNKNOWN", "Romanized", "kept_phrases",
-           "to_roman"]
+__all__ = ["REASON_ERROR", "REASON_GUARD", "REASON_UNKNOWN", "Romanized", "to_roman"]

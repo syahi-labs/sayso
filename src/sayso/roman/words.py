@@ -306,11 +306,12 @@ tarah तरह
 wajah वजह
 """
 
-# Hindi words that sound like an English word: always spelled by rule, never as English.
+# Hindi words that sound like an English word, or like an acronym said letter by letter (सीटी,
+# a whistle, is how CT is said): always spelled by rule, never as English.
 NEVER_ENGLISH = (
     "बस", "लेट", "सर", "पास", "सेल", "पे", "सो", "इन", "आई", "द", "ए", "बार", "काल", "ओला",
-    "मेल", "कट", "की", "चीज़", "वन", "हाय", "आर", "टी", "पैन", "बीच", "जी", "मी", "वी", "नो",
-    "रोल", "सील", "मिल", "चल", "गन", "दिन", "सन",
+    "मेल", "कट", "की", "चीज़", "वन", "हाय", "आर", "टी", "बीच", "जी", "मी", "वी", "नो",
+    "रोल", "सील", "मिल", "चल", "गन", "दिन", "सन", "जिंस", "सीटी",
 )
 
 

@@ -10,7 +10,7 @@ from typing import Callable
 from .config import HINDI_SCRIPT_ROMAN, RefineCfg
 from .names import NameCorrector
 from .refine.basic import BasicRefiner
-from .roman import Romanized, kept_phrases, to_roman
+from .roman import Romanized, to_roman
 from .textnorm import normalize
 from .textstats import (REPETITION_LOOP_REASON, has_whole_repeat_note, is_short_and_clean,
                         trim_repetition_loops)
@@ -62,14 +62,16 @@ def wants_roman(cfg: RefineCfg) -> bool:
     return getattr(cfg, "hindi_script", "") == HINDI_SCRIPT_ROMAN and cfg.mode != "hindi"
 
 
-def romanize(text: str, cfg: RefineCfg, names: NameCorrector | None,
-             capitalize: bool) -> Romanized | None:
+def roman_step(text: str, cfg: RefineCfg, names: NameCorrector | None,
+               capitalize: bool) -> Romanized | None:
     """The Roman script step (see `wants_roman`), or None when this dictation does not take it.
     Runs after names.py, so a name it wrote in Latin letters is already Latin and stays exactly
-    as it is, and before `normalize`, so a sentence whose last word is now Latin ends in "."."""
+    as it is, and before `normalize`, so a sentence whose last word is now Latin ends in ".".
+    The Dictionary's own Devanagari words go in as they are written; `to_roman` folds them
+    inside its guard, once for each version of the Dictionary."""
     if not wants_roman(cfg):
         return None
-    kept = kept_phrases(getattr(names, "kept_words", ())) if names is not None else ()
+    kept = getattr(names, "kept_words", ()) if names is not None else ()
     return to_roman(text, kept=kept, capitalize=capitalize)
 
 
@@ -89,10 +91,11 @@ def finalize(raw: str, cfg: RefineCfg, refiner,
     def finish(text: str, capitalize: bool) -> tuple[str, int, dict]:
         # Names, then the Roman script step, then normalize: the same order on every path, and
         # never on the text the refiner is asked about (its guards compare scripts). Capitals
-        # only where a clean-up ran on the text, as that clean-up capitalises a Latin word.
+        # only where a clean-up tier had the text, as that tier capitalises a Latin word: after
+        # a clean-up, and on the short-clean skip, where the tier judged the line already clean.
         # Returns the text, the names count and the Finalized fields of the Roman script step.
         text, corrected = named(text)
-        roman = romanize(text, cfg, names, capitalize)
+        roman = roman_step(text, cfg, names, capitalize)
         fields = {}
         if roman is not None:
             text = roman.text
@@ -124,7 +127,7 @@ def finalize(raw: str, cfg: RefineCfg, refiner,
     if cfg.backend not in ("none", "basic") and is_short_and_clean(trimmed_raw, cfg.skip_short_words):
         # Already clean and short enough that the refiner could only hurt or waste time. Cheaper
         # than the yield check below too (no /api/ps round trip), so it runs first.
-        text, corrected, roman_fields = finish(trimmed_raw, capitalize=False)
+        text, corrected, roman_fields = finish(trimmed_raw, capitalize=True)
         return Finalized(text, raw, SKIP_SHORT_CLEAN, False, loop_reason, 0,
                          backend, loop_trimmed=raw_loop_trimmed,
                          collapsed_implausible_rate=collapsed_rate, names_corrected=corrected,

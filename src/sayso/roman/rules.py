@@ -5,7 +5,7 @@ or a vowel on its own), the inherent vowel is dropped where speakers drop it, an
 spelled the way Hinglish chat spells it: "milte", not "milate"; "kehna", not "kahna"; "baat" with
 a long vowel in a closed syllable, "khana" with a short one in an open syllable.
 
-The inherent vowel (schwa) rules, after Ohala's rule for Hindi:
+The inherent vowel (schwa) rules, after the usual account of schwa deletion in Hindi:
 
 - It goes at the end of a word ("kal", "ghar"), except in a one-letter word ("na") and after a
   cluster that ends in र or य ("mitra", "satya").
@@ -32,14 +32,12 @@ CONSONANTS = {
     "श": "sh", "ष": "sh", "स": "s", "ह": "h",
 }
 NUKTA = "़"
-# A consonant with a nukta. Whisper writes either form; both are read the same way.
+# A consonant with a nukta. `parse` reads the word in NFC, which always writes these as the letter
+# followed by the nukta sign (the one-character forms U+0958 to U+095F never survive NFC). NFC
+# writes न and र with a nukta as the single letters ऩ and ऱ, which CONSONANTS lists.
 NUKTA_FORMS = {
     "क": "k", "ख": "kh", "ग": "g", "ज": "z", "ड": "d", "ढ": "dh", "फ": "f", "य": "y",
-    "न": "n", "र": "r", "ल": "l",
-}
-PRECOMPOSED_NUKTA = {
-    "क़": "क", "ख़": "ख", "ग़": "ग", "ज़": "ज",
-    "ड़": "ड", "ढ़": "ढ", "फ़": "फ", "य़": "य",
+    "ल": "l",
 }
 LABIALS = frozenset("पफबभम")
 
@@ -92,9 +90,8 @@ def parse(word: str) -> list[Unit] | None:
     i, n = 0, len(chars)
     while i < n:
         ch = chars[i]
-        if ch in PRECOMPOSED_NUKTA:
-            units.append(Unit(PRECOMPOSED_NUKTA[ch], nukta=True))
-        elif ch in CONSONANTS:
+        last = units[-1] if units else None
+        if ch in CONSONANTS:
             nukta = i + 1 < n and chars[i + 1] == NUKTA
             if nukta:
                 if ch not in NUKTA_FORMS:
@@ -106,22 +103,20 @@ def parse(word: str) -> list[Unit] | None:
         elif ch == OM:
             units.append(Unit(None, vowel=O))
             units.append(Unit("म", vowel=None))
-        elif ch in VOWEL_SIGNS:
-            if not units or units[-1].cons is None or units[-1].vowel != A:
-                return None   # a vowel sign with no consonant to sit on
-            units[-1].vowel = VOWEL_SIGNS[ch]
-        elif ch == VIRAMA:
-            if not units or units[-1].cons is None or units[-1].vowel != A:
+        elif ch == VIRAMA or ch in VOWEL_SIGNS:
+            # Only straight after a consonant (and its nukta): never on a vowel letter, after a
+            # second vowel sign or a virama, or after a nasal mark or a visarga (कँ्, कः्).
+            if (last is None or last.cons is None or last.vowel != A
+                    or last.nasal or last.visarga):
                 return None
-            units[-1].vowel = None
-        elif ch in (ANUSVARA, CHANDRABINDU):
-            if not units or units[-1].vowel is None:
-                return None
-            units[-1].nasal = True
-        elif ch == VISARGA:
-            if not units or units[-1].vowel is None:
-                return None
-            units[-1].visarga = True
+            last.vowel = None if ch == VIRAMA else VOWEL_SIGNS[ch]
+        elif ch in (ANUSVARA, CHANDRABINDU, VISARGA):
+            if last is None or last.vowel is None:
+                return None   # never on a half letter (क्ं, क्ः)
+            if ch == VISARGA:
+                last.visarga = True
+            else:
+                last.nasal = True
         elif ch == AVAGRAHA:
             pass
         else:

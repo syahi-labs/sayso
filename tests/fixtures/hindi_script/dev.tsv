@@ -7,7 +7,7 @@ d006	आज बहुत traffic है, मैं थोड़ा late हो �
 d007	उसने कहा कि वो कल आएगा।	usne kaha ki wo|vo|woh kal aayega|ayega.
 d008	मम्मी ने खाना बना दिया है, जल्दी घर आ जाओ।	mummy|mammi ne khana|khaana bana diya hai, jaldi ghar aa jao|jaao.
 d009	मेरा फोन charge नहीं हो रहा, शायद cable खराब है।	mera {phone} charge nahi|nahin ho raha, shayad|shaayad cable kharab|kharaab hai.
-d010	क्या तुमने WhatsApp पर मेरा message देखा?	kya tumne WhatsApp par|pe mera message dekha?
+d010	क्या तुमने group पर मेरा message देखा?	kya tumne group par|pe mera message dekha?
 d011	मुझे लगता है हमें plan बदलना चाहिए।	mujhe lagta hai hume|hamein|humein plan badalna|badlna chahiye.
 d012	सुबह 7 बजे की flight है, तो 5 बजे निकलना पड़ेगा।	subah 7 baje ki flight hai, to|toh 5 baje nikalna padega.
 d013	Doctor ने बोला है कि दिन में तीन बार दवाई लेनी है।	Doctor ne bola hai ki din mein|me teen baar|bar dawai|davai|dawaai leni hai.
@@ -56,7 +56,7 @@ d055	हम लोग 15 तारीख को गोवा जा रहे �
 d056	ट्रेन लेट है, स्टेशन पर इंतज़ार कर रहे हैं।	{train} {late} hai, {station} par|pe intezaar|intezar|intzaar kar rahe hain|hai.
 d057	बस 5 मिनट और, फिर चलते हैं।	bas 5 {minute|minutes|min} aur, phir|fir chalte hain|hai.
 d058	मैं बस से जाऊँगा, कैब बहुत महंगी है।	main {bus} se jaunga|jaaunga, {cab} bahut|bohot mehngi|mahangi hai.
-d059	Excel sheet में data भरना है, कल तक।	Excel sheet mein|me data bharna hai, kal tak.
+d059	Budget sheet में data भरना है, कल तक।	Budget sheet mein|me data bharna hai, kal tak.
 d060	वो कह रहा था कि नया phone लेगा।	wo|vo|woh keh|kah raha tha ki naya phone lega.
 d061	अच्छा, तो फिर कल पक्का?	accha|acha|achha, to|toh phir|fir kal pakka?
 d062	तुम्हारी आवाज़ नहीं आ रही, network खराब है।	tumhari awaaz|aawaz|awaz|aavaz nahi|nahin aa rahi, network kharab|kharaab hai.
@@ -71,7 +71,7 @@ d070	गुड मॉर्निंग सब को।	{good} {morning} sab ko
 d071	Hello, क्या मैं Neel से बात कर सकता हूँ?	Hello, kya main Neel se baat|bat kar sakta hoon|hun|hu?
 d072	उसका email id है neel@example.com, उस पर भेज दो।	uska email id hai neel@example.com, us par|pe bhej do.
 d073	Form यहाँ है: https://example.com/form, भर के भेज देना।	Form yahan|yahaan hai: https://example.com/form, bhar ke bhej dena.
-d074	Twitter पर @kavya_labs को tag कर देना।	Twitter par|pe @kavya_labs ko tag kar dena.
+d074	Group पर @kavya_labs को tag कर देना।	Group par|pe @kavya_labs ko tag kar dena.
 d075	File का नाम report_v2.pdf रख दो।	File ka naam|nam report_v2.pdf rakh do.
 d076	Code में print("hello") लिखो और चलाओ।	Code mein|me print("hello") likho aur chalao.
 d077	#दिवाली की तैयारी शुरू हो गई है।	#diwali|#divali ki taiyari|taiyaari|tayari shuru ho gayi|gai hai.

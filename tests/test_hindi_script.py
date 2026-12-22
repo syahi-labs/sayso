@@ -13,6 +13,7 @@ from sayso.app.home import dictionary as dic, text as t
 from sayso.config import HINDI_SCRIPT_DEVANAGARI, HINDI_SCRIPT_ROMAN, Config, RefineCfg
 from sayso.names import NameCorrector
 from sayso.pipeline import SKIP_SHORT_CLEAN, SKIP_YIELD_GPU_BUSY, finalize, wants_roman
+from sayso.roman import convert
 from sayso.refine.basic import BasicRefiner
 from sayso.refine.none import NoneRefiner
 from sayso.stt.base import Transcript
@@ -84,10 +85,37 @@ def test_a_refiner_that_yields_still_writes_roman_script(fallback, text):
 
 
 def test_a_short_clean_line_skips_the_refiner_and_still_comes_out_in_roman_script():
+    """The tier judged the line clean as it is, so it gets the capital the tier would give a
+    Latin word at the start, as on Basic."""
     cfg = RefineCfg(backend="ollama", hindi_script=HINDI_SCRIPT_ROMAN, skip_short_words=8)
     fin = finalize("कल की मीटिंग कैंसिल हो गई", cfg, FakeRefiner(out="SHOULD NOT BE USED"))
     assert fin.skipped == SKIP_SHORT_CLEAN
-    assert fin.text == "kal ki meeting cancel ho gayi" and fin.romanized == 6
+    assert fin.text == "Kal ki meeting cancel ho gayi" and fin.romanized == 6
+
+
+LINE = "कल मिलते हैं"
+
+
+@pytest.mark.parametrize("backend, fallback, refiner, text", [
+    ("none", "raw", NoneRefiner, "kal milte hain"),                     # Off: the script only
+    ("ollama", "raw", lambda: FakeRefiner(fallback=True), "kal milte hain"),
+    ("ollama", "raw", YieldingRefiner, "kal milte hain"),
+    ("ollama", "basic", lambda: FakeRefiner(fallback=True), "Kal milte hain."),
+    ("ollama", "basic", YieldingRefiner, "Kal milte hain."),
+    ("ollama", "raw", lambda: FakeRefiner(out=LINE + "।"), "Kal milte hain."),
+])
+def test_a_hindi_word_at_the_start_gets_a_capital_only_where_a_clean_up_ran(
+        backend, fallback, refiner, text):
+    cfg = RefineCfg(backend=backend, fallback=fallback, **ROMAN)
+    assert finalize(LINE, cfg, refiner()).text == text
+
+
+def test_on_basic_an_abbreviation_and_a_double_danda_read_as_written():
+    cfg = RefineCfg(backend="basic", **ROMAN)
+    basic = BasicRefiner.from_cfg(cfg)
+    assert finalize("डॉ. मीरा से मिलना है", cfg, basic).text == "Dr. meera se milna hai."
+    assert finalize("कल पाँच बजे मिलेंगे॥", cfg, basic).text == "Kal paanch baje milenge."
+    assert finalize("कल ५ बजे मिलेंगे", cfg, basic).text == "Kal 5 baje milenge."
 
 
 def test_the_refiner_is_asked_about_the_devanagari_text_and_its_guards_see_devanagari():
@@ -142,6 +170,60 @@ def test_a_dictionary_word_kept_in_devanagari_stays_as_listed(tmp_path):
     cfg = RefineCfg(backend="basic", **ROMAN)
     fin = finalize("कल सत्संग में चलेंगे", cfg, BasicRefiner.from_cfg(cfg), names=names)
     assert fin.text == "Kal सत्संग mein chalenge." and fin.romanized == 3
+
+
+def test_a_devanagari_word_with_a_heard_as_spelling_is_not_kept_and_comes_out_in_roman(
+        tmp_path):
+    """An entry with a heard-as spelling is a correction, not a word to keep in Devanagari."""
+    path = vocab_file(tmp_path, "सत्संग = सतसंग\n")
+    assert parse_vocabulary(path).kept_in_devanagari() == ()
+    names = NameCorrector.from_path(path)
+    assert names.kept_words == ()
+    cfg = RefineCfg(backend="basic", **ROMAN)
+    fin = finalize("कल सत्संग में चलेंगे", cfg, BasicRefiner.from_cfg(cfg), names=names)
+    assert fin.text == "Kal satsang mein chalenge."
+
+
+def test_a_starter_word_given_a_heard_as_spelling_is_listed_on_the_dictionary_page(tmp_path):
+    path = tmp_path / "vocabulary.txt"
+    seed_vocabulary(path)
+    assert dic.read_words(path) == []
+    with path.open("a", encoding="utf-8") as f:
+        f.write("भेज दो = भेजदो\n")
+    assert [w.word for w in dic.read_words(path)] == ["भेज दो"]
+    assert parse_vocabulary(path).kept_in_devanagari() == ()   # it has a heard-as spelling
+
+
+def test_a_dictionary_word_with_a_hyphen_or_a_dot_is_kept_as_listed(tmp_path):
+    path = tmp_path / "vocabulary.txt"
+    for word in ("ई-मेल", "डॉ.मीरा"):
+        dic.add_word(path, word, today=date(2026, 12, 21))
+    names = NameCorrector.from_path(path)
+    assert names.kept_words == ("ई-मेल", "डॉ.मीरा")
+    cfg = RefineCfg(backend="basic", **ROMAN)
+    fin = finalize("ई-मेल से डॉ.मीरा को भेज दो", RefineCfg(backend="none", **ROMAN),
+                   NoneRefiner(), names=names)
+    assert fin.text == "ई-मेल se डॉ.मीरा ko bhej do"
+    # Basic writes that dot as a danda and a space, as it does with Devanagari on; the letters
+    # of the word stay exactly as listed.
+    devanagari = finalize("ई-मेल से डॉ.मीरा को भेज दो", RefineCfg(backend="basic"),
+                          BasicRefiner.from_cfg(cfg), names=names)
+    fin = finalize("ई-मेल से डॉ.मीरा को भेज दो", cfg, BasicRefiner.from_cfg(cfg), names=names)
+    assert devanagari.text == "ई-मेल से डॉ। मीरा को भेज दो।"
+    assert fin.text == "ई-मेल se डॉ। मीरा ko bhej do."
+
+
+def test_a_bug_reading_the_kept_words_pastes_the_devanagari_text(tmp_path, monkeypatch):
+    names = NameCorrector.from_path(vocab_file(tmp_path, "सत्संग\n"))
+
+    def broken(words):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(convert, "_kept_index", broken)
+    cfg = RefineCfg(backend="basic", **ROMAN)
+    fin = finalize("कल सत्संग में चलेंगे", cfg, BasicRefiner.from_cfg(cfg), names=names)
+    assert fin.text == "कल सत्संग में चलेंगे।" and fin.roman_reason == "error"
+    assert fin.romanized == 0
 
 
 def test_an_unclaimed_starter_word_is_not_kept_but_a_claimed_one_is(tmp_path):
@@ -245,22 +327,29 @@ def test_a_remote_servers_finished_text_is_written_in_roman_script_on_the_mac():
     assert rec["romanized"] == 13 and rec["roman_reason"] == ""
 
 
-@pytest.mark.parametrize("kw", [{"used_fallback": True}, {"refine_skipped": SKIP_SHORT_CLEAN}])
-def test_a_remote_text_the_server_did_not_clean_gets_no_capitals(kw):
+@pytest.mark.parametrize("kw, text", [
+    ({}, "Kal ki meeting cancel ho gayi"),                                # the server cleaned it
+    ({"refine_skipped": SKIP_SHORT_CLEAN}, "Kal ki meeting cancel ho gayi"),   # judged clean
+    ({"used_fallback": True}, "kal ki meeting cancel ho gayi"),           # its fallback
+    ({"refine_skipped": SKIP_YIELD_GPU_BUSY}, "kal ki meeting cancel ho gayi"),  # it gave way
+])
+def test_a_remote_text_gets_capitals_where_the_servers_clean_up_had_it(kw, text):
     s, p = build(cfg=roman_cfg(), transcriber=RemoteFinal("कल की मीटिंग कैंसिल हो गई", **kw))
     s.toggle()
     s.toggle()
-    assert p["injector"].texts == ["kal ki meeting cancel ho gayi"]
+    assert p["injector"].texts == [text]
 
 
 def test_a_remote_text_gets_the_macs_names_first_then_roman_script(tmp_path):
-    names = NameCorrector.from_path(vocab_file(tmp_path, "@Meera Iyer = मीरा अय्यर\n"))
-    s, p = build(cfg=roman_cfg(), transcriber=RemoteFinal("मीरा अय्यर से कल बात करो।"), names=names)
+    names = NameCorrector.from_path(vocab_file(tmp_path, "@Meera Iyer = मीरा अय्यर\nसत्संग\n"))
+    assert names.kept_words == ("सत्संग",)
+    s, p = build(cfg=roman_cfg(), transcriber=RemoteFinal("मीरा अय्यर से कल सत्संग में बात करो।"),
+                 names=names)
     s.toggle()
     s.toggle()
-    assert p["injector"].texts == ["Meera Iyer se kal baat karo."]
+    assert p["injector"].texts == ["Meera Iyer se kal सत्संग mein baat karo."]
     rec = p["history"].records[0]
-    assert rec["names_corrected"] == 1 and rec["romanized"] == 4
+    assert rec["names_corrected"] == 1 and rec["romanized"] == 5
 
 
 # ---- the terminal line ------------------------------------------------------------------------

@@ -17,7 +17,7 @@ from .config import Config
 from .live import make_live
 from .names import NameCorrector
 from .original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, UseOriginal, Used
-from .pipeline import finalize, romanize, wants_roman
+from .pipeline import SKIP_SHORT_CLEAN, finalize, roman_step, wants_roman
 from . import status
 from .recorder import (MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT, MicOpenAborted,
                        MicOpenTimeout)
@@ -436,10 +436,16 @@ class Session:
                 rec["names_corrected"] = names_corrected
                 # The server writes Hindi in Devanagari whatever this Mac's setting is: the Roman
                 # script step runs here, after the names, as finalize runs it for a local one.
-                roman = romanize(final, refine_cfg, self.names, capitalize=not (
-                    transcript.used_fallback or transcript.refine_skipped))
+                # Capitals where finalize gives them: after the server's clean-up and on its
+                # short-clean skip. None after a server fallback or when the server gave way to
+                # other GPU work (refine_skipped "yield:gpu_busy"): its reply does not say whether
+                # its Basic tier cleaned the text then (there is no fallback_basic on it), so a
+                # Latin word there may have a capital that a Roman one does not get.
+                capitalize = (not transcript.used_fallback
+                              and transcript.refine_skipped in ("", SKIP_SHORT_CLEAN))
+                roman = roman_step(final, refine_cfg, self.names, capitalize=capitalize)
                 if roman is not None:
-                    if roman.words:
+                    if roman.text != final:
                         final = normalize(roman.text)
                     rec["romanized"], rec["roman_reason"] = roman.words, roman.reason
             else:

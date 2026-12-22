@@ -8,7 +8,8 @@ Welcome, Microphone, Accessibility (to paste), Input Monitoring (for the shortcu
 Globe key, Hindi words (Roman script or Devanagari), Try it, Ready.
 
 The Hindi words step saves `refine.hindi_script`, which the dictation output follows (see
-`pipeline.wants_roman`); `HINDI_SCRIPT_STEP` turns the step, and the Styles row with it, off.
+`pipeline.wants_roman`). A choice saved on the Styles page of the Sayso window finishes the step
+too (`script_saved`). Setting `HINDI_SCRIPT_STEP` to False hides the step and the Styles row.
 
 The permission, model and Globe key steps finish by themselves when macOS or the disk says so.
 `refresh()` re-reads the three permissions and is cheap enough for the app's own timer. The Globe
@@ -412,6 +413,13 @@ class Guide:
     def choose_script(self, script: str) -> None:
         if script in HINDI_SCRIPTS:
             self.script_choice = script
+
+    def script_saved(self, script: str) -> None:
+        """How Hindi words are written was saved somewhere else (the Styles page of the Sayso
+        window): the Hindi words step is done too, with that choice on show."""
+        if script in HINDI_SCRIPTS:
+            self.script_choice = script
+            self._mark("script_chosen")
 
     def _downloading(self) -> bool:
         return self.download is not None and self.download.state in (dl.DOWNLOADING, dl.VERIFYING)

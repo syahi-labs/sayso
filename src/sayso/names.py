@@ -172,7 +172,8 @@ class NameCorrector:
     def __init__(self, entries: tuple[VocabEntry, ...] = (), kept: tuple[str, ...] = ()) -> None:
         self._entries = tuple(entries)
         # The Dictionary's own Devanagari words (Vocabulary.kept_in_devanagari). This module never
-        # changes them; with Hindi words in Roman script, pipeline.py leaves them as listed too.
+        # changes them; with Hindi words in Roman script the Roman script step leaves them as
+        # listed too (pipeline.roman_step), reading them once for each version of the Dictionary.
         self.kept_words: tuple[str, ...] = tuple(kept)
         self.problems: tuple[str, ...] = ()
         self._exact: dict[tuple[str, ...], _Alias] = {}

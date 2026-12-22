@@ -116,4 +116,4 @@ This is the path once pull requests are open (see [During the beta](#during-the-
 
 By opening a pull request you agree that your contribution is licensed under the Apache License 2.0, as section 5 of [LICENSE](LICENSE) says.
 
-**Privacy rule for contributors.** Never put a real dictation, a real person's name, a real company name, an address, a key or a personal path in code, tests or docs. Use made-up examples such as "Meera Iyer" or "Kavya Labs". `scripts/check_private.py` helps catch slips.
+**Privacy rule for contributors.** Never put a real dictation, a real person's name, a real company name, an address, a key or a personal path in code, tests or docs. Use made-up examples such as "Meera Iyer" or "Kavya Labs". One exception: the word list that writes Hindi in Roman script (`src/sayso/roman/english.py`) may include widely known public app and product names that people dictate, so they come back spelled the usual way. It never includes the names of clients, partners or private companies, or the names of people, and tests, fixtures and examples still use made-up names. `scripts/check_private.py` helps catch slips.

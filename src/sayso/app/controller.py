@@ -182,13 +182,15 @@ class AppController:
     def save_hindi_script(self, script: str) -> None:
         """How Hindi words are written, from the guide's Hindi words step or the Sayso window's
         Styles page: write the choice to config.toml and give it to the running session, which
-        takes the `refine` settings live, so the next dictation follows it with no restart."""
+        takes the `refine` settings live, so the next dictation follows it with no restart. Once
+        saved, the guide's Hindi words step is done too, whichever page the choice came from."""
         settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "hindi_script",
                                   script)
         # Not re-read from disk, for the same reason as a tier switch.
         self.cfg = dataclasses.replace(self.cfg, refine=dataclasses.replace(
             self.cfg.refine, hindi_script=script))
         self.engine.apply_refine_backend(self.cfg)
+        self.guide.script_saved(script)
 
     def launch(self) -> None:
         """Called once when the app is up. Starts listening when setup is done, and shows the

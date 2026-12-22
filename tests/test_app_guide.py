@@ -658,6 +658,15 @@ def test_choosing_roman_and_continuing_saves_it_once_and_moves_on():
     assert statuses(guide)[g.SCRIPT] == "done" and guide.step != g.SCRIPT
 
 
+def test_a_choice_saved_elsewhere_finishes_the_step_with_that_choice_on_show():
+    store = g.MemoryStore()
+    guide, _, _ = make(store=store)
+    guide.script_saved("roman")          # the Styles page of the Sayso window saved it
+    guide.script_saved("klingon")        # not a choice: ignored
+    assert guide.script_choice == "roman" and store.data["script_chosen"] is True
+    assert statuses(guide)[g.SCRIPT] == "done"
+
+
 def test_the_script_step_says_plainly_the_choice_is_for_new_dictations():
     guide, _, _ = make()
     guide.go_to(g.SCRIPT)
