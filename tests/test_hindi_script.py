@@ -430,6 +430,30 @@ def test_the_bar_offers_no_original_for_an_end_mark_the_clean_up_added():
     assert state.outcome().original is False
 
 
+@pytest.mark.parametrize("line, hindi_script, pasted, original", [
+    ("ek .Net developer chahiye", HINDI_SCRIPT_DEVANAGARI,
+     "Ek. Net developer chahiye.", "ek .Net developer chahiye"),
+    ("ek .Net developer chahiye", HINDI_SCRIPT_ROMAN,
+     "Ek. Net developer chahiye.", "ek .Net developer chahiye"),
+    ("फाइल देखो .पीडीएफ में", HINDI_SCRIPT_DEVANAGARI,
+     "फाइल देखो। पीडीएफ में।", "फाइल देखो .पीडीएफ में"),
+    ("फाइल देखो .पीडीएफ में", HINDI_SCRIPT_ROMAN,
+     "File dekho. PDF mein.", "file dekho .PDF mein"),
+])
+def test_the_bar_offers_the_original_when_basic_took_a_names_full_stop(
+        line, hindi_script, pasted, original):
+    """Nothing in the text tells .Net from a slipped full stop (" .Then"), so Basic ends a sentence
+    there, and the bar offers the original."""
+    from sayso import original as o
+
+    cfg = dataclasses.replace(Config(), refine=dataclasses.replace(
+        Config().refine, hindi_script=hindi_script))
+    s, p, state = app_session(cfg, FakeTranscriber(text=line), BasicRefiner.from_cfg(cfg.refine))
+    assert p["injector"].texts == [pasted]
+    assert state.outcome().original is True
+    assert s.use_original().outcome == o.COPIED and p["injector"].copied == [original]
+
+
 def test_with_clean_up_off_the_original_in_roman_script_is_the_paste_so_none_is_offered():
     """The same check as in Devanagari, after the step: Off changed nothing but the script, and
     the danda after the last word is a full stop in both."""

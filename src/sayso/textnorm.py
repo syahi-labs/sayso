@@ -6,7 +6,7 @@ _WRAPPING = [('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’")]
 _QUOTE_CHARS = set("\"'“”‘’")
 # A full stop that starts a number (.5) or a name (.env, .NET, ../src) is part of it, not the end
 # of the sentence before it. Before a capitalised word (" .Then") it does end a sentence.
-# original.py has this rule too, but without paths such as ../src.
+# The recording bar (original.py) goes by any full stop right before a letter or a digit.
 _OWN_POINT = r"\.(?=\d|[a-z]|[A-Z]{2}|\.?/)"
 # A number or such a name starts right here: 5, .5, -5, ₹.50, .env.
 _NUMBER_OR_NAME = re.compile(rf"[-+₹$]?(?:\d|{_OWN_POINT})")

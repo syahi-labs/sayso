@@ -60,7 +60,7 @@ A small dark bar sits at the bottom of the screen the pointer is on, just above 
 
 - Listening: bars that follow your voice, so a silent microphone shows at once, and a timer. Point at it for a cancel button (×).
 - Hands-free mode: the same, with × to cancel and Done to finish.
-- Transcribing…, then Pasted with the number of words, and it shrinks back. When clean-up changed your words, Pasted stays a little longer with a Use Original button (see [Use Original](#use-original)). A change to capital letters, punctuation such as the end mark, or extra spaces alone does not count (a number's point, minus or percent sign does, and so does the full stop that starts a name such as `.env`); the Use Original shortcut still puts such an original back.
+- Transcribing…, then Pasted with the number of words, and it shrinks back. When clean-up changed your words, Pasted stays a little longer with a Use Original button (see [Use Original](#use-original)). A change to capital letters, punctuation such as the end mark, or extra spaces alone does not count (a number's point, minus or percent sign does, and so does a full stop right before a word, as in `.env`); the Use Original shortcut still puts such an original back.
 - No speech detected, when it heard only silence, or Nothing pasted, when it heard only filler words or was too unsure of what it heard to paste it.
 - Copied. Press Command-V to paste, when no text field had the focus. The dictation stays on the clipboard.
 - No original to use, Original already in place, or Could not use the original, for a moment after a [Use Original](#use-original) that had nothing to do or failed.

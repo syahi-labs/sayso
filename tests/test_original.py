@@ -579,6 +579,11 @@ def test_same_words_sets_aside_capitals_punctuation_and_spaces_only():
     ("Example Com kholo.", "Example.Com kholo"),                  # a full stop inside a word
     ("फाइल देखो। Env में डालो।", "फाइल देखो। .env में डालो"),        # a name's own point
     ("File PDF me do.", "file .PDF me do"),
+    ("File JS me do.", "file .JS me do"),
+    ("Ek. Net developer chahiye.", "ek .Net developer chahiye"),   # with one capital
+    ("फाइल देखो। पीडीएफ में।", "फाइल देखो .पीडीएफ में"),              # in Devanagari letters
+    ("Env kholo.", "“.env” kholo"),                               # inside quotes
+    ("Ok. Then go.", "ok .Then go"),                              # a slipped one looks the same
     ("Ticket 46 dekho.", "ticket #46 dekho"),                     # a #, @, & or *
     ("Meera ko bolo.", "@meera ko bolo"),
     ("Kavya Meera.", "kavya & meera"),
@@ -594,7 +599,6 @@ def test_a_changed_number_sign_or_word_counts(text, original):
     ("Haan, theek hai.", "haan,theek hai"),         # the space clean-up puts after a comma
     ("कल। परसों।", "कल।परसों"),                      # after a danda
     ("Kya? Haan.", "kya?Haan"),                      # after a question mark before a capital
-    ("Ok. Then go.", "ok .Then go"),                 # a full stop that ends a sentence
     ("Wah! Haan.", "wah!haan"),                      # after an exclamation mark
     ("Haan; theek.", "haan;theek"),                  # after a semicolon
     ("Haan… theek.", "haan…theek"),                  # after an ellipsis
@@ -604,6 +608,7 @@ def test_a_changed_number_sign_or_word_counts(text, original):
     ("Kal chalein.", "“kal” chalein"),               # quotes around a word
     ("Kal chalein.", '"kal" chalein'),               # straight ones
     ("Kal chalein.", "'kal' chalein"),
+    ("Haan. “Kal” aana.", "haan .“kal” aana"),       # a full stop right before a quote
     ("Kal parso chalein.", "kal (parso) chalein"),   # brackets around one
     ("Kal 5 P.M. ko.", "kal 5 p.m. ko"),             # capitals alone, also inside a word
 ])
