@@ -115,8 +115,9 @@ def _hole_rules(hole: str):
 
     rules = [
         # The filler's own comma goes with it, unless a closing mark follows: '"Well, um,"'
-        # keeps its comma, as it always did.
-        (re.compile(rf"{hole}[ \t]*[,;:]+(?![,;:]|[ \t]*{_ANY_CLOSE})"), hole),
+        # keeps its comma, as it always did. Nor does a mark that touches a number go: without its
+        # colon, ". .Um , :30" would become ". .30".
+        (re.compile(rf"{hole}[ \t]*[,;:]+(?![,;:\d]|[ \t]*{_ANY_CLOSE})"), hole),
         (re.compile(rf"[,;:]+[ \t]*({hole})(?=[.?!।॥])"), r"\1"),  # "ship; um?" is "ship?"
         (re.compile(rf"(?m)^[ \t]*{hole}(?:{not_own}[ \t,;:.?!।…{hole}])*"), ""),  # a line led by one
         (re.compile(rf"([(\[{{“‘]|{_OPEN_CTX}[\"'])[ \t\n]*{hole}"), dangling),

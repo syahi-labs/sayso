@@ -70,6 +70,8 @@ def test_a_filler_that_carried_the_full_stop_hands_it_back():
     ("(um , .5 mg)", "(.5 mg)."),
     ("हम उम्म , .5 गोली लेते हैं", "हम .5 गोली लेते हैं।"),
     ("खोलो um .env फ़ाइल", "खोलो .env फ़ाइल।"),
+    ("Take this. .Um , :30 mg now.", "Take this. :30 mg now."),   # nor gives one: 30 is not .30
+    ("यह लो। .उम्म , :३० गोली", "यह लो। :३० गोली।"),
 ])
 def test_a_removed_filler_never_takes_the_full_stop_of_a_number_or_a_name(raw, want):
     assert clean(raw) == want
