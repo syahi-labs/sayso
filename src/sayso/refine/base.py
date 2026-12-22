@@ -7,8 +7,10 @@ MODES = ("clean", "hindi", "english", "formal")
 REASON_WORD_DRIFT = "word_drift"
 REASON_LENGTH_RATIO = "length_ratio"
 REASON_SCRIPT_FLIP = "script_flip"
+REASON_NUMBER_CHANGED = "number_changed"
 # must match the guardrail fallback reasons in OllamaRefiner.refine
-GUARDRAIL_REASONS = frozenset({REASON_WORD_DRIFT, REASON_LENGTH_RATIO, REASON_SCRIPT_FLIP})
+GUARDRAIL_REASONS = frozenset({REASON_WORD_DRIFT, REASON_LENGTH_RATIO, REASON_SCRIPT_FLIP,
+                               REASON_NUMBER_CHANGED})
 
 _COMMON = (
     "You clean up raw speech-to-text transcripts. The speaker uses Hindi, English, or both "
