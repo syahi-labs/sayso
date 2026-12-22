@@ -394,15 +394,24 @@ def test_use_original_puts_back_the_words_before_clean_up_in_roman_script_with_n
 
 def test_the_original_gets_no_capital_where_the_clean_up_gave_the_paste_one():
     """The clean-up changed nothing but the capital: the original is the words as heard, so it
-    differs from the paste only there, and is still there to use."""
+    differs from the paste only there. The bar does not offer it for that alone, and the shortcut
+    still puts it back."""
     from sayso import original as o
 
     s, p, state = app_session(roman_cfg(), FakeTranscriber(text=LINE + "।"),
                               FakeRefiner(out=LINE + "।"))
     assert p["injector"].texts == ["Kal milte hain."]
     assert s.originals.original_of("Kal milte hain.") == "kal milte hain."
-    assert state.outcome().original is True
+    assert state.outcome().original is False and p["history"].records[0]["original_same"] is True
     assert s.use_original().outcome == o.COPIED and p["injector"].copied == ["kal milte hain."]
+
+
+def test_the_bar_offers_no_original_for_an_end_mark_the_clean_up_added():
+    s, p, state = app_session(roman_cfg(skip_short_words=0), FakeTranscriber(text=LINE),
+                              FakeRefiner(out=LINE + "।"))
+    assert p["injector"].texts == ["Kal milte hain."]
+    assert s.originals.original_of("Kal milte hain.") == "kal milte hain"
+    assert state.outcome().original is False
 
 
 def test_with_clean_up_off_the_original_in_roman_script_is_the_paste_so_none_is_offered():

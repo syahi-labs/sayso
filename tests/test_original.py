@@ -549,6 +549,19 @@ def test_has_original():
     assert not o.has_original(RAAZ, RAAZ_DECOMPOSED)   # the same words after NFC
 
 
+def test_same_words_sets_aside_capitals_punctuation_and_spaces_only():
+    """What the recording bar compares: the words, in order (app/state.py)."""
+    assert o.same_words(TEXT, "meera ko kal call karna")            # a capital, the end mark
+    assert o.same_words("कल मिलते हैं।", "कल  मिलते हैं ।")         # spaces, a lone danda
+    assert o.same_words("Hum kal milenge, done.", 'hum kal milenge done।')
+    assert o.same_words(RAAZ + ".", RAAZ_DECOMPOSED)                 # NFC
+    assert not o.same_words(TEXT, ORIGINAL)                          # a filler
+    assert not o.same_words("ko kal Meera call karna.", TEXT)        # the order
+    assert not o.same_words("Meera ko kal call karna.", "Mira ko kal call karna")
+    assert not o.same_words("don't", "dont") and not o.same_words("3.5", "35")
+    assert not o.same_words(TEXT, None) and not o.same_words(None, TEXT)
+
+
 # ---- the shortcut setting -----------------------------------------------------------------------
 
 @pytest.mark.parametrize("chord, parsed", [

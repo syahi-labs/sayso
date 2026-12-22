@@ -190,6 +190,32 @@ def has_original(text: str | None, original: str | None) -> bool:
     return bool(words) and words != _nfc(text).strip()
 
 
+def same_words(text: str | None, original: str | None) -> bool:
+    """Whether `original` has the words of `text`, the pasted text, in the same order, whatever
+    their capitals, the punctuation at either end of a word (the end mark, a danda or a full
+    stop, a comma, a quote) and the spaces between them. The recording bar offers Use Original
+    only when the words differ (app/state.py); the shortcut and History use any original that
+    `has_original` finds."""
+    if not isinstance(text, str) or not isinstance(original, str):
+        return False
+    return _words(text) == _words(original)
+
+
+def _words(text: str) -> list[str]:
+    """`text` after NFC, split at whitespace, each piece without the punctuation at its ends and
+    in lower case. A piece of punctuation only is no word."""
+    words = []
+    for token in _nfc(text).split():
+        i, j = 0, len(token)
+        while i < j and unicodedata.category(token[i]).startswith("P"):
+            i += 1
+        while j > i and unicodedata.category(token[j - 1]).startswith("P"):
+            j -= 1
+        if i < j:
+            words.append(token[i:j].casefold())
+    return words
+
+
 def is_terminal_app(bundle_id: str | None) -> bool:
     """True when `bundle_id` is one of `TERMINAL_APPS` or sits under one. Case does not matter."""
     if not bundle_id:

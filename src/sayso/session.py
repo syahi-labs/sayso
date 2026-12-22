@@ -16,7 +16,7 @@ import numpy as np
 from .config import Config
 from .live import make_live
 from .names import NameCorrector
-from .original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, UseOriginal, Used, has_original
+from .original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, UseOriginal, Used, same_words
 from .pipeline import SKIP_SHORT_CLEAN, finalize, roman_original, roman_step, wants_roman
 from . import status
 from .recorder import (MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT, MicOpenAborted,
@@ -522,13 +522,14 @@ class Session:
                         rec["code"] = status.COPIED_NO_FIELD
                     if outcome is not False:
                         # Use Original puts back the words before clean-up written as this
-                        # dictation writes Hindi words, so its check that they differ from the
-                        # paste runs on the same script. The record's raw text, for Show
-                        # Original, stays as it was heard.
+                        # dictation writes Hindi words, so the recording bar's check that their
+                        # words differ from the paste's runs on the same script: a capital the
+                        # clean-up gave a Hindi word is no reason to offer them. The record's raw
+                        # text, for Show Original, stays as it was heard.
                         original = transcript.text
                         if wants_roman(refine_cfg):
                             original = self.roman_original(original)
-                            if not has_original(final, original):
+                            if same_words(final, original):
                                 rec["original_same"] = True   # nothing to offer: app/state.py
                         self._remember(final, original, outcome)
             return self._finish(rec, "ok", t0)
