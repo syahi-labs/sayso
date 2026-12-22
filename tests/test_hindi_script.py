@@ -110,6 +110,16 @@ def test_a_hindi_word_at_the_start_gets_a_capital_only_where_a_clean_up_ran(
     assert finalize(LINE, cfg, refiner()).text == text
 
 
+@pytest.mark.parametrize("backend", ["smart", "ollama", "openai"])
+def test_with_clean_up_off_a_short_line_gets_no_capital_whatever_tier_is_kept(backend):
+    """Off runs the none refiner and keeps the tier for when clean-up comes back, so a short
+    line still takes the short-clean skip, and like the rest of Off it changes no case."""
+    cfg = RefineCfg(backend=backend, hindi_script=HINDI_SCRIPT_ROMAN, skip_short_words=8)
+    fin = finalize(LINE, cfg, NoneRefiner())
+    assert fin.skipped == SKIP_SHORT_CLEAN and fin.refine_backend == "none"
+    assert fin.text == "kal milte hain"
+
+
 def test_on_basic_an_abbreviation_and_a_double_danda_read_as_written():
     cfg = RefineCfg(backend="basic", **ROMAN)
     basic = BasicRefiner.from_cfg(cfg)

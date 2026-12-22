@@ -13,8 +13,8 @@ is compared after `convert.fold`, so a line needs only one of ज़रूर / 
 word whose nukta changes its meaning (सजा decorated, सज़ा punishment): `fold` would merge the two.
 
 `NEVER_ENGLISH` lists Devanagari words that are Hindi words as well as the sound of an English one
-(बस is "bas", just, far more often than "bus"; लेट is lie down as well as late). They are
-always spelled by rule, never looked up as English.
+(बस is "bas", just, far more often than "bus"; लेट is lie down as well as late). They are never
+looked up as English: spelled by `HINDI` when it lists them (आई is "aayi"), else by rule.
 """
 from __future__ import annotations
 
@@ -307,7 +307,8 @@ wajah वजह
 """
 
 # Hindi words that sound like an English word, or like an acronym said letter by letter (सीटी,
-# a whistle, is how CT is said): always spelled by rule, never as English.
+# a whistle, is how CT is said): never looked up as English. Spelled by HINDI when it lists them
+# (आई aayi), else by rule.
 NEVER_ENGLISH = (
     "बस", "लेट", "सर", "पास", "सेल", "पे", "सो", "इन", "आई", "द", "ए", "बार", "काल", "ओला",
     "मेल", "कट", "की", "चीज़", "वन", "हाय", "आर", "टी", "बीच", "जी", "मी", "वी", "नो",

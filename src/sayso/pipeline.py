@@ -126,8 +126,10 @@ def finalize(raw: str, cfg: RefineCfg, refiner,
     # The Basic tier is excluded: a short, clean line still wants its capital and its end mark.
     if cfg.backend not in ("none", "basic") and is_short_and_clean(trimmed_raw, cfg.skip_short_words):
         # Already clean and short enough that the refiner could only hurt or waste time. Cheaper
-        # than the yield check below too (no /api/ps round trip), so it runs first.
-        text, corrected, roman_fields = finish(trimmed_raw, capitalize=True)
+        # than the yield check below too (no /api/ps round trip), so it runs first. Capitals only
+        # when a clean-up tier runs: with clean-up off the refiner is the "none" one, whatever
+        # tier the settings keep for when it comes back, and Off changes no case.
+        text, corrected, roman_fields = finish(trimmed_raw, capitalize=backend != "none")
         return Finalized(text, raw, SKIP_SHORT_CLEAN, False, loop_reason, 0,
                          backend, loop_trimmed=raw_loop_trimmed,
                          collapsed_implausible_rate=collapsed_rate, names_corrected=corrected,

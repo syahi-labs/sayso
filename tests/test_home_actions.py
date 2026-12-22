@@ -591,13 +591,20 @@ def test_the_choice_writes_refine_hindi_script_and_the_session_follows(paths):
     assert home.act(m.A_SCRIPT, "klingon") is False
 
 
-def test_a_choice_on_the_styles_page_finishes_the_setup_guides_hindi_words_step(paths):
+@pytest.mark.parametrize("script, written", [
+    (config.HINDI_SCRIPT_ROMAN, config.HINDI_SCRIPT_ROMAN),
+    (config.HINDI_SCRIPT_DEVANAGARI, None),     # the script already set: kept, nothing written
+])
+def test_a_choice_on_the_styles_page_finishes_the_setup_guides_hindi_words_step(
+        paths, script, written):
     from sayso.app import guide
 
     home, app, _, _ = make(paths)
+    assert app.cfg.refine.hindi_script == config.HINDI_SCRIPT_DEVANAGARI
     assert app.guide.status(guide.SCRIPT) == guide.TODO
-    assert home.act(m.A_SCRIPT, "roman")
-    assert app.guide.status(guide.SCRIPT) == guide.DONE and app.guide.script_choice == "roman"
+    assert home.act(m.A_SCRIPT, script)
+    assert app.guide.status(guide.SCRIPT) == guide.DONE and app.guide.script_choice == script
+    assert saved().get("refine", {}).get("hindi_script") == written
 
 
 def test_by_app_styles_show_the_app_name_with_the_id_behind_it(paths):

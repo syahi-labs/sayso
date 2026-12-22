@@ -177,6 +177,90 @@ def test_a_built_spelling_that_another_word_has_or_two_words_build_is_left_out()
             assert table[key] in meanings, key
 
 
+def test_the_collision_rules_hold_on_made_up_lines(monkeypatch):
+    """No spelling on today's lists collides, so the whole-table test above never reaches the
+    three rules. Made-up lines reach each one: a spelling two words build, a built spelling
+    another word lists, and a built spelling that is a Hindi word."""
+    fold = convert.fold
+    monkeypatch.setattr(english, "ACRONYMS", ())
+    monkeypatch.setattr(english, "_lines", lambda: [
+        ("alpha", True, ["टेबल"]), ("beta", True, ["टेबल"]),           # both build टेबल्स
+        ("gamma", True, ["कुर्सी"]), ("deltas", False, ["कुर्सीज़"]),   # built against listed
+        ("epsilon", True, ["घंट"]),                                     # builds घंटों, Hindi
+    ])
+    table = english.english_table(fold)
+    assert fold("टेबल्स") not in table
+    assert table[fold("कुर्सीज़")] == "deltas"
+    assert fold("घंटों") not in table and fold("घंटें") in table
+
+
+# A plural form a written rule keeps out of the table, with that rule: another line lists the
+# form, two lines build it, or it is a Hindi word of words.py. None today; a new one is listed
+# here on purpose, never left to happen.
+BLOCKED_PLURALS: dict[str, str] = {}
+
+
+def test_every_noun_and_acronym_marked_plus_gets_its_plural():
+    """A + marks a noun people count, and each of its spellings builds a plural, however short:
+    डेमोज़ is demos, डेज़ days, रिप्लाईज़ replies."""
+    assert roman("डेमोज़ दिखाओ, दो डेज़ में, ऑटोज़ और सिटीज़ की मूवीज़") == \
+        "demos dikhao, do days mein, autos aur cities ki movies"
+    fold = convert.fold
+    hindi = set(words.hindi_table(fold)) | {fold(w) for w in words.NEVER_ENGLISH}
+    table = english.english_table(fold)
+    marked, found = 0, {}
+    for word, countable, spellings in english._lines() + english._acronym_lines(fold, hindi):
+        if countable:
+            marked += 1
+            plural = english._plural(word)
+            for spelling in spellings:
+                forms = english._plurals(spelling, word)
+                assert forms, (word, spelling)          # every spelling builds a plural
+                found.update({form: word for form in forms if table.get(fold(form)) != plural})
+    assert marked > 600
+    assert found.keys() == BLOCKED_PLURALS.keys()     # each one is in the table, or blocked
+
+
+def test_an_acronym_that_ends_in_the_letter_a_takes_only_the_z_plural():
+    """The letter A is ए, and ए with स is एस, the letter S: सीए with स is सीएस, which is how CS
+    is said. So the plural of an acronym that ends in A is built with ज़ only."""
+    assert roman("मेरी बहन सीएस है, भाई सीए है और दोनों सीएज़ से मिले") == \
+        "meri behen CS hai, bhai CA hai aur donon CAs se mile"
+    table = english.english_table(convert.fold)
+    ends_in_a = [entry for entry in english.ACRONYMS if entry.endswith("A+")]
+    assert ends_in_a
+    for entry in ends_in_a:
+        spelling, word = english.acronym_spelling(entry), entry.removesuffix("+")
+        assert english._plurals(spelling, word) == [spelling + "ज़"]
+        assert table[convert.fold(spelling + "ज़")] == word + "s"
+        assert table.get(convert.fold(spelling + "स")) != word + "s", word
+
+
+def test_a_name_that_is_also_an_everyday_word_is_written_as_its_decision_says():
+    """Which sense people dictate decides (english.py, CONTRIBUTING.md): a name whose everyday
+    sense is often dictated comes back as the everyday word, in lower case, mid-sentence and
+    with a capital at a sentence start like any word; a name whose name sense is what Hinglish
+    dictation means keeps its own spelling everywhere. The names are in english.py, not here."""
+    fold = convert.fold
+    table = english.english_table(fold)
+    lines = {word: spellings for word, _, spellings in english._lines()}
+    assert english.EVERYDAY_SENSE and english.NAME_SENSE
+    for word in (*english.EVERYDAY_SENSE, *english.NAME_SENSE):
+        assert word in lines, word                    # the line has the case of its decision
+        assert {table[fold(spelling)] for spelling in lines[word]} == {word}
+        spelling = lines[word][0]
+        assert roman(f"यह {spelling} है") == f"yeh {word} hai"
+        start = word[0].upper() + word[1:] if word in english.EVERYDAY_SENSE else word
+        assert roman(f"{spelling} देखो", capitalize=True) == f"{start} dekho"
+    assert all(word.islower() for word in english.EVERYDAY_SENSE)
+    assert not any(word.islower() for word in english.NAME_SENSE)
+    # The plural of window is the everyday word: no line lists it with a capital.
+    plural = english._plural("window")
+    built = {table[fold(form)] for spelling in lines["window"]
+             for form in english._plurals(spelling, "window")}
+    assert plural.islower() and built == {plural}
+
+
 def test_an_acronym_whose_letters_spell_a_hindi_word_is_never_built(monkeypatch):
     assert roman("कुकर की सीटी बजी") == "kukar ki seeti baji"     # a whistle, not CT
     monkeypatch.setattr(english, "ACRONYMS", (*english.ACRONYMS, "CT+"))
@@ -192,6 +276,8 @@ def test_a_word_that_is_hindi_as_well_as_english_stays_hindi():
     assert roman("बस करो") == "bas karo"
     assert roman("सर, एक मिनट") == "sar, ek minute"
     assert roman("जिंस का भाव") == "jins ka bhaav"          # goods, not the plural of gym
+    # A look-alike that HINDI lists is spelled from there, not by rule (aai).
+    assert roman("वो आई थी") == "wo aayi thi" and rules.romanize("आई") == "aai"
     _, english_table, never = convert._tables()
     assert never and not never & english_table.keys()
     assert {convert.fold(w) for w in words.NEVER_ENGLISH} == never
@@ -247,11 +333,17 @@ def test_an_address_handle_or_code_token_is_copied_even_with_devanagari_in_it():
 def test_everything_between_backticks_and_in_a_fenced_block_is_copied_as_it_is():
     assert roman("यह `कल मिलते हैं` देखो") == "yeh `कल मिलते हैं` dekho"   # three words
     assert roman("यह ``कल ` मिलते`` देखो") == "yeh ``कल ` मिलते`` dekho"   # a backtick inside
+    assert roman("यह `कल `` आज मिलते` देखो") == "yeh `कल `` आज मिलते` dekho"   # same width only
     assert roman("यह `मीटिंग देखो") == "yeh `मीटिंग dekho"   # a lone backtick: its own token
-    assert roman("`कल\nमिलते` हैं") == "`कल\nमिलते` hain"   # a pair never spans a line break
+    assert roman("`कल\nआज मिलते` हैं") == "`कल\naaj मिलते` hain"   # never across a line break
     fenced = "कोड देखो:\n```\nकल मिलते हैं\n```\nठीक है"
     assert roman(fenced, capitalize=True) == "Code dekho:\n```\nकल मिलते हैं\n```\nTheek hai"
     assert roman("देखो:\n```\nकल मिलते हैं") == "dekho:\n```\nकल मिलते हैं"   # never closed
+    crlf = "देखो:\r\n```text\r\nकल मिलते हैं\r\n```\r\nठीक"           # an info string, CRLF
+    assert roman(crlf) == "dekho:\r\n```text\r\nकल मिलते हैं\r\n```\r\ntheek"
+    # A line that starts with an inline span of three backticks opens no fence.
+    assert roman("```कोड``` देखो\nकल मिलते हैं", capitalize=True) == \
+        "```कोड``` dekho\nKal milte hain"
 
 
 def test_devanagari_digits_and_signs_take_their_roman_form():
@@ -337,6 +429,8 @@ def test_the_guard_passes_the_pieces_the_step_makes():
     lambda p: [["कल", "कल", convert.WORD], *p[1:]],         # still Devanagari
     lambda p: [["कल", "kal", "other"], *p[1:]],             # a kind the guard does not know
     lambda p: [["कल ", "kal ", convert.WORD], *p[2:]],      # a space inside a converted piece
+    lambda p: [*p[:6], ["५", "ek", convert.WORD], *p[7:]],  # a digit written as a word
+    lambda p: [*p[:-2], ["हैं।", "hain", convert.WORD]],     # a word that swallows the danda
 ])
 def test_the_guard_refuses_any_change_but_the_script_of_a_word(change):
     assert not convert._guard(GUARDED, change(_guarded_pieces()))

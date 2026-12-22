@@ -12,7 +12,8 @@
 - Addresses and code are copied as they are, Devanagari, digits and all: a token (the text
   between two spaces) with a URL, a web or email address or an @handle in it (`_VERBATIM`),
   everything between a pair of backticks on one line, a token holding a backtick that has no
-  pair, and a fenced code block (from a line that starts with three backticks to the next one).
+  pair, and a fenced code block: from a line that starts with three or more backticks and has no
+  other backtick on it (a line like ```this``` holds an inline span) to the next such line.
 - A Devanagari word is looked up in this order: a word the Dictionary keeps in Devanagari is left
   as it is; a Hindi word with a settled chat spelling (`words.py`: है hai, में mein, नहीं nahi);
   an English word that Whisper wrote in Devanagari (`english.py`: मीटिंग meeting); and otherwise
@@ -65,7 +66,9 @@ _MAX_GROWTH = 4
 # letters: meera.example.com, हिंदी.com, रिपोर्ट.pdf), an @handle.
 _VERBATIM = re.compile(r"://|@|www\.|[^\s.]\.[A-Za-z]{2,}")
 _BACKTICKS = re.compile(r"`+")
-_FENCE = re.compile(r"[ \t]*```")
+# A fence line, as in Markdown: three or more backticks at the start of a line (after any spaces
+# or tabs) and no other backtick on it. A line that starts ```like this``` holds an inline span.
+_FENCE = re.compile(r"[ \t]*`{3,}[^`]*$")
 # The Devanagari signs with a Roman form of their own: the digits ० to ९, the abbreviation sign
 # and the double danda (a danda, which normalize turns into a full stop after a Latin word).
 _SIGNS = str.maketrans({**{chr(0x0966 + digit): str(digit) for digit in range(10)},

@@ -480,6 +480,10 @@ class Home:
             return False
         if script != self.cfg.refine.hindi_script:
             self.app.save_hindi_script(script)   # the guide's writer; the session follows it
+        else:
+            # Keeping the script already set is a choice too: the guide's Hindi words step is
+            # done, with nothing to write.
+            self.app.guide.script_saved(script)
 
     def _styles_strength(self, strength: str):
         """Off runs no clean-up (refine.strength = "off"), with the tier kept for when it comes

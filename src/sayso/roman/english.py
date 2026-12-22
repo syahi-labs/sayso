@@ -10,9 +10,10 @@ regular forms built from a listed spelling (`english_table`):
   (मैसेज, मेसेज), only in words of at least MIN_VARIANT_UNITS letters, where they cannot turn
   into a Hindi word;
 - for a word marked with a + after its English spelling (a noun people count), its plurals the way
-  they are said: मीटिंग्स, फाइलें, फाइलों (meetings, files), पार्टीज़ (parties), and क्लासेस,
-  क्लासेज़ (classes) when the plural adds a syllable (the word ends in s, x, z, ch, sh, ce, ge, se
-  or ze). An acronym marked + takes an s: ओटीपीज़ is OTPs.
+  they are said: मीटिंग्स, फाइलें, फाइलों (meetings, files), पार्टीज़, डेज़ (parties, days), and
+  क्लासेस, क्लासेज़ (classes) when the plural adds a syllable (the word ends in s, x, z, ch, sh,
+  ce, ge, se or ze). An acronym marked + takes an s: ओटीपीज़ is OTPs. One that ends in the letter
+  A takes only ज़, because ए with स is एस, the letter S: सीएज़ is CAs, and सीएस is how CS is said.
 
 A built form is dropped when it is a listed spelling of another word or when two words build it,
 and a spelling that is a Hindi word of `words.py` (`HINDI` or `NEVER_ENGLISH`) is never added: बस
@@ -24,8 +25,10 @@ usual way. Never the name of a client, a partner, a private company or a person 
 One line per word: the English spelling, then the Devanagari spellings Whisper writes for it. The
 English spelling is one word of ASCII letters, in the case it is written in (OTP, Monday,
 December), British and Indian spelling where the two differ (colour, centre, kilometre). A name
-that is also an everyday English word people say is written as that word, in lower case (windows,
-zoom, indigo).
+that is also an everyday English word is written by the sense people dictate. When they often
+dictate the everyday sense, Sayso cannot tell which one is meant, so the line gives the everyday
+word, in lower case; otherwise the name keeps its own spelling. `EVERYDAY_SENSE` and `NAME_SENSE`
+record each of these decisions, and a test holds the lines to them.
 """
 from __future__ import annotations
 
@@ -236,9 +239,9 @@ Swiggy स्विगी
 Zomato ज़ोमैटो ज़ोमाटो
 iPhone आईफोन आईफ़ोन
 Android एंड्रॉयड एंड्रॉइड
-excel एक्सेल
+Excel एक्सेल
 PowerPoint पावरपॉइंट
-chrome क्रोम
+Chrome क्रोम
 Telegram टेलीग्राम
 Spotify स्पॉटिफाई
 # travel
@@ -962,7 +965,7 @@ robot+ रोबोट
 ChatGPT चैटजीपीटी
 smartphone+ स्मार्टफोन
 hotspot हॉटस्पॉट
-indigo इंडिगो
+IndiGo इंडिगो
 receive रिसीव
 upgrade अपग्रेड
 renew रिन्यू
@@ -1338,18 +1341,27 @@ from फ्रॉम फ्रोम
 will विल
 """
 
+# Names on the list that are also everyday English words (CONTRIBUTING.md). The sense people
+# dictate decides how a line writes one. When the everyday sense is often dictated, Sayso cannot
+# tell which one is meant, so the line gives the everyday word, in lower case (EVERYDAY_SENSE).
+# When Hinglish dictation nearly always means the name, the line keeps the name's own spelling
+# (NAME_SENSE). The plural of window is the everyday word too: it is built from window, and no
+# line gives it a capital. A test holds every line here to its decision.
+EVERYDAY_SENSE = ("coke", "python", "zoom")
+NAME_SENSE = ("Android", "Chrome", "Excel", "Google", "IndiGo", "Telegram", "Twitter")
+
 # Acronyms said letter by letter. Their Devanagari spellings are built from the letter names in
 # _LETTER_NAMES, so OTP is looked up as ओटीपी. Only acronyms of two letters or more; a + marks one
 # that takes a plural (OTPs). An acronym whose letters spell a Hindi word is never built
 # (`_acronym_lines`): CT would be सीटी, a whistle, so it is not on the list.
 ACRONYMS = (
     "AC+", "AI", "API+", "ASAP", "ATM+", "BA", "BP", "BPO+", "CA+", "CBSE", "CEO+", "CM+", "COD",
-    "CV+", "DJ+", "DM+", "DP+", "ECG+", "EMI+", "ENT", "EOD", "EV+", "FAQ+", "FD+", "FM", "GB+",
-    "GPS", "GST", "HD", "HR", "ICU", "ID+", "IIM+", "IIT+", "IPL", "IPO+", "IT", "ITR+", "KB+",
-    "KYC", "LED+", "LPG", "MA", "MB+", "MBA+", "MLA+", "MNC+", "MP+", "MRI+", "NGO+", "NRI+",
+    "CS", "CV+", "DJ+", "DM+", "DP+", "ECG+", "EMI+", "ENT", "EOD", "EV+", "FAQ+", "FD+", "FM",
+    "GB+", "GPS", "GST", "HD", "HR", "ICU", "ID+", "IIM+", "IIT+", "IPL", "IPO+", "IT", "ITR+",
+    "KB+", "KYC", "LED+", "LPG", "MA", "MB+", "MBA+", "MLA+", "MNC+", "MP+", "MRI+", "NGO+", "NRI+",
     "OPD", "OTP+", "OTT", "PDF+", "PF", "PG+", "PM", "PNR+", "PPT+", "PR", "QA", "QR", "RBI",
-    "SBI", "SIP+", "SMS", "SUV+", "TB", "TDS", "TV+", "UI", "UK", "UPI", "UPS", "UPSC", "URL+",
-    "USA", "USB+", "UX", "VIP+", "VPN+",
+    "SIP+", "SMS", "SUV+", "TB", "TDS", "TV+", "UI", "UK", "UPI", "UPS", "UPSC", "URL+", "USA",
+    "USB+", "UX", "VIP+", "VPN+",
 )
 _LETTER_NAMES = {
     "A": "ए", "B": "बी", "C": "सी", "D": "डी", "E": "ई", "F": "एफ", "G": "जी", "H": "एच",
@@ -1369,9 +1381,10 @@ def acronym_spelling(acronym: str) -> str:
 MIN_VARIANT_UNITS = 4
 _SWAPS = {"ि": "ी", "ी": "ि", "ु": "ू", "ू": "ु"}
 _CONSONANT_END = tuple(chr(c) for c in range(ord("क"), ord("ह") + 1))
-_VOWEL_SIGN_END = ("ा", "ी", "ू", "ो", "े", "ै", "ौ")
-# An acronym can also end in a vowel letter: the ओ of O, the ई of E, the ए of A.
-_ACRONYM_VOWEL_END = _VOWEL_SIGN_END + ("ए", "ई", "ओ", "ऊ")
+# A spelling that ends in a vowel: a vowel sign (पार्टी, डे, शो) or a vowel letter (रिप्लाई, and
+# in an acronym the ए of A, the ई of E, the ओ of O).
+_VOWEL_END = (tuple(chr(c) for c in range(ord("ा"), ord("ौ") + 1))
+              + tuple(chr(c) for c in range(ord("ऄ"), ord("औ") + 1)))
 # An English word whose plural adds a syllable, said "iz": classes, boxes, matches, pages, sizes.
 _HISSING_END = ("s", "x", "z", "ch", "sh", "ce", "ge", "se", "ze")
 _NUKTA = "़"
@@ -1406,12 +1419,17 @@ def _variants(spelling: str) -> list[str]:
 
 def _plurals(spelling: str, english: str) -> list[str]:
     """The Devanagari plurals Whisper writes for a word marked +, built from one of its spellings:
-    मीटिंग्स, फाइलें, फाइलों, क्लासेस and पार्टीज़; ओटीपीज़ and पीडीएफ्स for an acronym."""
+    मीटिंग्स, फाइलें, फाइलों, क्लासेस, पार्टीज़ and डेज़; ओटीपीज़, पीडीएफ्स and सीएज़ for an
+    acronym. A spelling that ends in a consonant or a vowel builds at least one."""
     end = spelling[:-1] if spelling.endswith(_NUKTA) else spelling
     if english.isupper():
         if end.endswith(_CONSONANT_END):
             return [spelling + "्स"]
-        if end.endswith(_ACRONYM_VOWEL_END):
+        if english.endswith("A"):
+            # The letter A is ए, and ए with स is एस, the letter S: सीए with स is सीएस, which is
+            # how CS is said, so CAs is only सीएज़.
+            return [spelling + "ज़"]
+        if end.endswith(_VOWEL_END):
             return [spelling + "ज़", spelling + "स"]
         return []
     if end.endswith(_CONSONANT_END):
@@ -1422,7 +1440,7 @@ def _plurals(spelling: str, english: str) -> list[str]:
         if _units(spelling) >= 3:
             forms += [spelling + "ें", spelling + "ों"]
         return forms
-    if end.endswith(_VOWEL_SIGN_END) and _units(spelling) >= 3:
+    if end.endswith(_VOWEL_END):
         return [spelling + "ज़", spelling + "स"]
     return []
 
