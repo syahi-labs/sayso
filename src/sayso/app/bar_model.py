@@ -13,7 +13,8 @@ States, in the order a dictation goes through them:
     LISTENING     push to talk: bars from the real microphone level and a timer
     HANDS_FREE    the same, with cancel and Done
     TRANSCRIBING  "Transcribing…" with three dots
-    PASTED        "Pasted" and the word count, then back to rest
+    PASTED        "Pasted" and the word count, with Use Original when clean-up changed the words,
+                  then back to rest
     NO_SPEECH     "No speech detected", nothing pasted
     NOTHING_PASTED  speech, but nothing to paste (only fillers, or too unsure to paste)
     COPIED        no text field had the focus: "Copied. Press Command-V to paste"
@@ -77,9 +78,6 @@ SPOKEN_RESTING = "Recording bar"
 # What a button does.
 DO_DONE, DO_FIX, DO_USE_ORIGINAL = "done", "fix", "use_original"
 
-# Use Original ships in a later change. Until then the Pasted state shows no button.
-SHOW_USE_ORIGINAL = False
-
 # The design's colours.
 LAMP_LISTENING = "#F97316"
 LAMP_TRANSCRIBING = "#3B4BC8"
@@ -91,6 +89,7 @@ LAMP_ATTENTION = "#EF4444"
 GROW_S = 0.12              # resting or hidden to full size
 SHRINK_S = 0.2             # full size back to rest
 PASTED_HOLD_S = 0.6        # how long Pasted stays before the bar shrinks back
+PASTED_ORIGINAL_HOLD_S = 3.0   # the same with Use Original on it: long enough to reach it
 NO_SPEECH_HOLD_S = 1.5
 COPIED_HOLD_S = 4.0        # long enough to read what to press
 ATTENTION_HOLD_S = 8.0
@@ -169,6 +168,7 @@ class BarModel:
         self._error: object | None = None         # the problem ATTENTION shows
         self._seen_seq: int | None = None   # the last dictation outcome already accounted for
         self._words = 0
+        self._original = False              # the Pasted state offers Use Original
         self._input = BarInput()
 
     # ---- inputs from the view -----------------------------------------------------------------
@@ -187,6 +187,11 @@ class BarModel:
     def _enter(self, state: str, now: float) -> None:
         if state != self.state:
             self.state, self._since = state, now
+
+    def _result(self, state: str, now: float) -> None:
+        """A new result shows for its full time, also when it replaces the same state (Use
+        Original's own Pasted over the dictation's)."""
+        self.state, self._since = state, now
 
     def _rest_state(self, inp: BarInput, now: float) -> str:
         if self.show == SHOW_ALWAYS and inp.ready and self._wall() >= self.hidden_until:
@@ -249,20 +254,21 @@ class BarModel:
             # problem recorded a moment later still shows, as a fresh error on the next tick.
             self._enter(self._rest_state(inp, now), now)
         elif out.status == "empty":
-            self._enter(NO_SPEECH, now)
+            self._result(NO_SPEECH, now)
         elif out.status == "ok" and out.code == CODE_COPIED_NO_FIELD:
-            self._enter(COPIED, now)
+            self._result(COPIED, now)
         elif out.status == "ok" and out.injected:
-            self._words = out.words
-            self._enter(PASTED, now)
+            self._words, self._original = out.words, out.original
+            self._result(PASTED, now)
         elif out.status in ("ok", "low_confidence"):
             # Fillers only, or too unsure to paste: something was heard, nothing was pasted.
-            self._enter(NOTHING_PASTED, now)
+            self._result(NOTHING_PASTED, now)
         else:
             self._enter(self._rest_state(inp, now), now)   # cancelled (Esc, the cancel button)
 
     def _expire(self, inp: BarInput, now: float) -> None:
-        holds = {PASTED: PASTED_HOLD_S, NO_SPEECH: NO_SPEECH_HOLD_S,
+        holds = {PASTED: PASTED_ORIGINAL_HOLD_S if self._original else PASTED_HOLD_S,
+                 NO_SPEECH: NO_SPEECH_HOLD_S,
                  NOTHING_PASTED: NO_SPEECH_HOLD_S, COPIED: COPIED_HOLD_S,
                  ATTENTION: ATTENTION_HOLD_S}
         if self.state in holds:
@@ -299,8 +305,8 @@ class BarModel:
                            dots=True, spoken=LINE_TRANSCRIBING)
         if s == PASTED:
             return BarView(s, "capsule", label=LABEL_PASTED, meta=words_meta(self._words),
-                           action=ACTION_USE_ORIGINAL_TITLE if SHOW_USE_ORIGINAL else "",
-                           action_do=DO_USE_ORIGINAL if SHOW_USE_ORIGINAL else "",
+                           action=ACTION_USE_ORIGINAL_TITLE if self._original else "",
+                           action_do=DO_USE_ORIGINAL if self._original else "",
                            lamp=LAMP_DONE, spoken=f"{LABEL_PASTED}, {words_meta(self._words)}")
         if s == NO_SPEECH:
             return BarView(s, "capsule", label=LABEL_NO_SPEECH, meta=META_NOTHING_PASTED,
@@ -667,7 +673,7 @@ def sample_views(hotkey_words: str = "Fn or right Option") -> list[BarView]:
     m.hover = False
     views.append(m.update(BarInput(ready=True, session=SESSION_RECORDING, hands_free=True), 9.0))
     views.append(m.update(BarInput(ready=True, session=SESSION_PROCESSING), 10.0))
-    pasted = Outcome(1, "ok", True, "", 5)
+    pasted = Outcome(1, "ok", True, "", 5, original=True)
     views.append(m.update(BarInput(ready=True, outcome=pasted), 11.0))
     for seq, (out, error) in enumerate(((Outcome(0, "empty"), None),
                                         (Outcome(0, "low_confidence"), None),

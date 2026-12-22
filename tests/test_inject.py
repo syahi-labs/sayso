@@ -12,6 +12,7 @@ from sayso.inject import (
     focused_text_field,
     judge_focus,
 )
+from sayso.inject import held_modifiers as real_held_modifiers   # conftest stands in for it later
 from sayso.keylayout import KeycodeResolution
 
 
@@ -682,3 +683,56 @@ def test_the_text_only_fallback_never_restores():
     from sayso.inject import MacClipboard
 
     assert MacClipboard().snapshot() is None
+
+
+# ---- Use Original's copy, and the keys held down -------------------------------------------------
+
+def test_copy_leaves_the_text_on_the_clipboard_marked_and_sends_no_command_v():
+    cb = FakeClipboard()
+    inj, sched = injector(cb)
+    assert inj.copy("umm meera ko call karna") == status.COPIED_NO_FIELD
+    assert inj.paster.pasted == [] and cb.writes == [("umm meera ko call karna", True)]
+    assert cb.snapshots == 0 and sched.pending == [] and cb.restores == 0
+
+
+def test_copy_drops_a_restore_still_waiting_as_a_no_field_paste_does():
+    cb = FakeClipboard()
+    inj, sched = injector(cb)
+    inj.inject("Meera ko call karna.")
+    inj.copy("umm meera ko call karna")
+    sched.run()   # the restore timer was cancelled: the original stays for Command-V
+    assert cb.text == "umm meera ko call karna" and cb.restores == 0
+
+
+def test_copy_of_blank_text_does_nothing():
+    cb = FakeClipboard()
+    inj, _ = injector(cb)
+    assert inj.copy("  \n") is None and cb.writes == []
+
+
+def fake_quartz(monkeypatch, flags):
+    import sys
+    import types
+
+    def state(which):
+        if isinstance(flags["value"], Exception):
+            raise flags["value"]
+        return flags["value"]
+
+    monkeypatch.setitem(sys.modules, "Quartz", types.SimpleNamespace(
+        kCGEventSourceStateHIDSystemState=1, CGEventSourceFlagsState=state))
+
+
+def test_held_modifiers_reads_only_control_option_shift_and_command(monkeypatch):
+    # The real function, imported before conftest stands in for it on every test.
+    caps_lock, fn = 0x00010000, 0x00800000
+    flags = {"value": caps_lock | fn}
+    fake_quartz(monkeypatch, flags)
+    assert real_held_modifiers() == 0   # Caps Lock and Fn are not keys a shortcut leaves held
+    flags["value"] = 0x00040000 | 0x00100000 | caps_lock   # Control and Command
+    assert real_held_modifiers() == 0x00040000 | 0x00100000
+
+
+def test_held_modifiers_that_cannot_be_read_are_none(monkeypatch):
+    fake_quartz(monkeypatch, {"value": RuntimeError("no window server")})
+    assert real_held_modifiers() == 0

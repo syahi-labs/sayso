@@ -39,7 +39,10 @@ Two cases keep the dictation on the clipboard instead of putting the old one bac
 A failed paste (Cmd+V could not be sent) also leaves the dictation on the clipboard. A paste made
 while an earlier restore is still waiting reuses that restore's snapshot, unless the clipboard
 changed in between; a no-field paste in that window keeps the new dictation, and the user's
-older clipboard is not put back."""
+older clipboard is not put back.
+
+`Injector.copy` is the no-field case without the Cmd+V: Use Original (original.py) calls it when
+it cannot be sure its paste is still where it put it, so it changes nothing in the app."""
 from __future__ import annotations
 
 import subprocess
@@ -198,6 +201,24 @@ def front_app_bundle_id() -> str | None:
         return frontmost_bundle_id()
     except Exception:  # noqa: BLE001 - unknown: restore as usual
         return None
+
+
+# Control, Option, Shift and Command as CGEvent flags: the keys a person can still be holding from
+# a shortcut. Caps Lock (it stays on with no key held) and Fn are not among them.
+HELD_MODIFIER_FLAGS = 0x00040000 | 0x00080000 | 0x00020000 | 0x00100000
+
+
+def held_modifiers() -> int:
+    """Which of Control, Option, Shift and Command are held down on the keyboard right now, as
+    CGEvent flags; 0 when none are, or when that cannot be read. A Command-V sent while the
+    person still holds Control and Command from a shortcut could reach the app as another
+    shortcut, so Use Original waits for this to be 0 first. Reads key state only, never a key."""
+    try:
+        from Quartz import CGEventSourceFlagsState, kCGEventSourceStateHIDSystemState
+
+        return int(CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState)) & HELD_MODIFIER_FLAGS
+    except Exception:  # noqa: BLE001 - unknown: treated as nothing held
+        return 0
 
 
 class MacClipboard:
@@ -466,6 +487,21 @@ class Injector:
                 waiting.handle = self._schedule(self.paste_delay_ms / 1000.0,
                                                 lambda: self._restore(waiting))
         return status.COPIED_NO_FIELD if keep else status.PASTED
+
+    def copy(self, text: str) -> str | None:
+        """Leave `text` on the clipboard for the user to paste, and send no Cmd+V: exactly what a
+        paste does when no text field has the focus, minus the keystroke. Marked like every
+        dictation, for this Mac only. A restore still waiting is dropped, as a no-field paste
+        drops it: the clipboard now holds what the user asked for. Returns
+        `status.COPIED_NO_FIELD`, or None for empty text."""
+        if not text.strip():
+            return None
+        with self._lock:
+            pending, self._pending = self._pending, None
+            if pending is not None:
+                pending.cancel()
+            self.clipboard.write_text(text, transient=True)
+        return status.COPIED_NO_FIELD
 
     def _restore(self, restore: _PendingRestore) -> None:
         with self._lock:

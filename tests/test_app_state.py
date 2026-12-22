@@ -245,3 +245,52 @@ def test_a_dictation_left_on_the_clipboard_is_not_counted_as_landed():
     assert state.snapshot().last_text == "kal milte hain"   # still offered by Paste Last
     state.observe_record({"status": "ok", "refined": "kal milte hain", "code": "pasted"})
     assert state.dictation_count() == 1
+
+
+# ---- Use Original ------------------------------------------------------------------------------
+
+def test_a_pasted_dictation_offers_the_original_only_when_clean_up_changed_the_words():
+    from sayso import status
+
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "ok", "refined": "Meera ko call karo.", "injected": True,
+                       "raw": " umm meera ko call karo"})
+    assert st.outcome().original is True
+    st.observe_record({"status": "ok", "refined": "Meera ko call karo.", "injected": True,
+                       "raw": " Meera ko call karo. "})
+    assert st.outcome().original is False   # clean-up changed nothing
+    st.observe_record({"status": "ok", "refined": "Meera ko call karo.", "injected": True,
+                       "raw": "umm meera", "code": status.COPIED_NO_FIELD})
+    assert st.outcome().original is False   # nothing was pasted to replace
+    st.observe_record({"status": "ok", "refined": "", "injected": False, "raw": "umm"})
+    assert st.outcome().original is False
+    assert "meera" not in repr(st.outcome()).lower()   # only whether there is one
+
+
+def test_use_original_shows_as_a_result_with_its_word_count_and_notice():
+    from sayso import original, status
+
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "ok", "refined": "Meera ko call karo.", "injected": True,
+                       "raw": "umm meera ko call karo"})
+    seq = st.outcome().seq
+    st.observe_use_original(original.SWAPPED, 5)
+    out = st.outcome()
+    assert (out.seq, out.status, out.injected, out.code, out.words, out.original) == (
+        seq + 1, "ok", True, "", 5, False)
+    st.observe_use_original(original.COPIED, 5, "Copied. Press Command-V to paste.")
+    assert st.outcome().code == status.COPIED_NO_FIELD and st.outcome().seq == seq + 2
+    assert st.snapshot().notice == "Copied. Press Command-V to paste."
+
+
+def test_use_original_with_nothing_to_use_only_says_so():
+    from sayso import original
+
+    st = AppState("Fn")
+    st.ready()
+    st.observe_use_original(original.NO_ORIGINAL, notice="There is no original to use yet.")
+    assert st.outcome().seq == 0 and st.snapshot().notice == "There is no original to use yet."
+    st.observe_use_original(original.SWAPPED, 3)
+    assert st.snapshot().notice == ""

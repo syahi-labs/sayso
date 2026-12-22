@@ -34,15 +34,41 @@ class FakeTranscriber:
         self.refine = True   # a speech server that also cleans up
 
 
+class FakeOriginals:
+    """The session's UseOriginal, as data: which History row it would replace in place."""
+
+    def __init__(self):
+        self.last, self.forgot = None, 0   # (text, original) of the last paste
+
+    def can_try(self, text, original):
+        return self.last == (text, original)
+
+    def forget(self, *dictation):
+        self.forgot += 1
+        if not dictation or self.last == dictation:
+            self.last = None
+
+
 class FakeSession:
     def __init__(self):
         self.pasted, self.outcome = [], session_module.PASTED
         self.history, self.transcriber, self.names = FakeHistory(), FakeTranscriber(), None
         self.cfg = Config()
+        self.originals, self.used, self.use_answer = FakeOriginals(), [], None
 
-    def paste_text(self, text):
+    def paste_text(self, text, original=None):
         self.pasted.append(text)
+        self.pasted_originals = getattr(self, "pasted_originals", []) + [original]
         return self.outcome
+
+    def use_original(self, text=None, original=None, *, in_place=True):
+        from sayso import original as original_module
+
+        self.used.append((text, original, in_place))
+        answer = self.use_answer or original_module.Used(original_module.SWAPPED, 3)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
 
 class FakeEngine:
@@ -147,6 +173,8 @@ def test_every_action_the_pages_send_has_a_check():
     ("nope", None), (m.A_COPY, "abc"), (m.A_COPY, None), (m.A_COPY, "A" * 64),
     (m.A_SEARCH, "x" * 201), (m.A_SEARCH, 5), (m.A_ADD, "x" * 201), (m.A_ADD, None),
     (m.A_STRENGTH, "loud"), (m.A_KEY, "<ctrl>"), (m.A_MODE, "toggle"), (m.A_SPEECH, "server"),
+    (m.A_USE_ORIGINAL, "abc"), (m.A_USE_ORIGINAL, None), (m.A_ORIGINAL_KEY, "<ctrl>+<cmd>+x"),
+    (m.A_ORIGINAL_KEY, "custom"),
     (m.A_SERVER, "x" * 301), (m.A_SOUNDS, "yes"), (m.A_SOUNDS, 1), (m.A_LOGIN, None),
     (m.A_HISTORY, "12"), (m.A_DELETE_ALL, "now"), (m.A_FOLDER, "/etc"), (None, None),
 ])
@@ -241,6 +269,106 @@ def test_paste_says_why_when_it_could_not(paths, outcome, text):
     # The same message follows a History row's Paste and the menu's Paste Last Transcript, so it
     # names neither.
     assert "Paste Last Transcript" not in text and "menu" not in text
+
+
+def test_paste_hands_the_rows_original_to_the_session(paths):
+    home, _, _, engine = make(paths)
+    ids = write_history(paths["history"], "Kal milte hain.", "Same.", raw="umm kal milte hain")
+    home.refresh()
+    home.act(m.A_PASTE, ids[0])
+    assert engine.session.pasted_originals == ["umm kal milte hain"]
+
+
+# ---- Use Original in History ----------------------------------------------------------------------
+
+ROW, ROW_RAW = "Meera Iyer ko call karo.", "umm meera iyer ko call karo"
+
+
+def test_use_original_on_the_last_paste_steps_back_and_replaces_it_through_the_session(paths):
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], ROW, raw=ROW_RAW)
+    home.refresh()
+    engine.session.originals.last = (ROW, ROW_RAW)
+    assert home.act(m.A_USE_ORIGINAL, ids[0])
+    assert home.hidden == [1] and home.slept == [home_module.PASTE_AFTER_HIDE_S]
+    assert engine.session.used == [(ROW, ROW_RAW, True)]
+    assert shell.events == []   # replaced: the text in the app says so
+
+
+@pytest.mark.parametrize("outcome, text", [
+    ("copied", ctl.PASTE_COPIED_TEXT),
+    ("busy", ctl.PASTE_BUSY_TEXT),
+    ("failed", ctl.USE_ORIGINAL_FAILED),
+])
+def test_use_original_says_why_when_it_did_not_replace_the_paste(paths, outcome, text):
+    from sayso import original
+
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], ROW, raw=ROW_RAW)
+    home.refresh()
+    engine.session.originals.last = (ROW, ROW_RAW)
+    engine.session.use_answer = original.Used(outcome)
+    home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [("alert", "Sayso", text)]
+
+
+def test_use_original_that_raises_says_it_could_not(paths):
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], ROW, raw=ROW_RAW)
+    home.refresh()
+    engine.session.originals.last = (ROW, ROW_RAW)
+    engine.session.use_answer = RuntimeError("boom")
+    home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [("alert", "Sayso", ctl.USE_ORIGINAL_FAILED)]
+
+
+def test_use_original_on_any_other_row_copies_it_at_once(paths):
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], ROW, "Kavya Labs invoice.", raw=ROW_RAW)
+    home.refresh()
+    engine.session.originals.last = ("Kavya Labs invoice.", "something else")
+    assert home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [("copy", ROW_RAW)] and home.hidden == []
+    assert engine.session.used == []
+    assert home.notices[t.TAB_HISTORY] == t.ORIGINAL_COPIED == "Copied. Press Command-V to paste."
+
+
+def test_use_original_while_sayso_is_not_running_copies(paths):
+    home, _, shell, engine = make(paths, ready=False)
+    ids = write_history(paths["history"], ROW, raw=ROW_RAW)
+    home.refresh()
+    engine.session.originals.last = (ROW, ROW_RAW)
+    home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [("copy", ROW_RAW)] and engine.session.used == []
+
+
+def test_use_original_on_a_row_with_no_original_does_nothing(paths):
+    home, _, shell, _ = make(paths)
+    ids = write_history(paths["history"], ROW, raw=ROW)   # clean-up changed nothing
+    home.refresh()
+    assert home.act(m.A_USE_ORIGINAL, ids[0]) is False and shell.events == []
+    assert home.act(m.A_USE_ORIGINAL, "0" * 16) is False
+
+
+def test_deleting_the_last_pastes_row_also_forgets_it(paths):
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], ROW, "Kavya Labs invoice.", raw=ROW_RAW)
+    home.refresh()
+    engine.session.originals.last = (ROW, ROW_RAW)
+    home.act(m.A_DELETE, ids[1])
+    assert engine.session.originals.last == (ROW, ROW_RAW)   # another dictation
+    home.act(m.A_DELETE, ids[0])
+    assert engine.session.originals.last is None
+
+
+def test_delete_all_also_forgets_the_last_paste(paths):
+    home, _, shell, engine = make(paths)
+    write_history(paths["history"], ROW, raw=ROW_RAW)
+    home.refresh()
+    engine.session.originals.last = (ROW, ROW_RAW)
+    shell.alert_answer = True
+    home.act(m.A_DELETE_ALL)
+    assert engine.session.originals.forgot == 1 and engine.session.originals.last is None
 
 
 def test_paste_while_sayso_is_not_running_says_so_and_pastes_nothing(paths):
@@ -431,6 +559,37 @@ def test_changing_the_shortcut_back_clears_the_restart_note(paths):
     home.act(m.A_MODE, "hold")
     home.act(m.A_MODE, "auto")
     assert {r.id: r for r in home.settings_rows()}["shortcut"].note == ""
+
+
+def test_the_use_original_shortcut_is_written_and_applies_without_a_restart(paths):
+    home, app, _, _ = make(paths)
+    assert home.act(m.A_ORIGINAL_KEY, "ctrl_shift_cmd_z")
+    assert saved()["hotkey"] == {"use_original": "<ctrl>+<shift>+<cmd>+z"}
+    assert app.cfg.hotkey.use_original == "<ctrl>+<shift>+<cmd>+z"
+    row = {r.id: r for r in home.settings_rows()}["use_original"]
+    assert row.note == "" and row.popups[0].selected == "ctrl_shift_cmd_z"
+    assert "Control-Shift-Command-Z" in row.desc
+    assert app.shortcut_wanted() == "<ctrl>+<shift>+<cmd>+z"   # the next tick registers it
+    home.act(m.A_ORIGINAL_KEY, "off")
+    assert saved()["hotkey"] == {"use_original": ""} and app.shortcut_wanted() == ""
+
+
+def test_the_settings_row_says_why_the_shortcut_is_not_working(paths):
+    from sayso.app import global_shortcut as gs
+
+    home, app, _, _ = make(paths)
+    app.shortcut_problem = gs.TAKEN
+    row = {r.id: r for r in home.settings_rows()}["use_original"]
+    assert row.note == t.USE_ORIGINAL_PROBLEMS["taken"]
+
+
+def test_the_use_original_shortcut_may_not_be_the_dictation_shortcut(paths):
+    cfg = dataclasses.replace(Config(), hotkey=dataclasses.replace(
+        Config().hotkey, chord="<fn>|<ctrl>+<shift>+<cmd>+z", use_original=""))
+    home, app, _, _ = make(paths, cfg=cfg)
+    home.act(m.A_ORIGINAL_KEY, "ctrl_shift_cmd_z")
+    assert home.notices[t.TAB_SETTINGS] == t.USE_ORIGINAL_CANNOT
+    assert app.cfg.hotkey.use_original == "" and "hotkey" not in saved()
 
 
 def test_a_server_url_is_checked_before_it_is_written(paths):

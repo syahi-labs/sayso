@@ -107,9 +107,14 @@ class YieldingRefiner(FakeRefiner):
 class FakeInjector:
     def __init__(self):
         self.texts = []
+        self.copied = []   # Use Original's fallback: on the clipboard, no Command-V
 
     def inject(self, text):
         self.texts.append(text)
+
+    def copy(self, text):
+        self.copied.append(text)
+        return "copied_no_field"
 
 
 class FakeHistory:

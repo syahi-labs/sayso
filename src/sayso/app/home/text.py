@@ -31,6 +31,9 @@ DAY_TODAY, DAY_YESTERDAY = "Today", "Yesterday"
 COPY, PASTE, DELETE = "Copy", "Paste", "Delete"
 SHOW_ORIGINAL, HIDE_ORIGINAL = "Show Original", "Hide Original"
 ORIGINAL = "Original"
+# Inside an open original: the original in place of Sayso's last paste, or on the clipboard.
+USE_ORIGINAL = "Use Original"
+ORIGINAL_COPIED = "Copied. Press Command-V to paste."
 HISTORY_OFF = "History is off. Sayso does not save your dictations."
 HISTORY_OFF_HOW = "To keep them, choose how long under History in Settings."
 HISTORY_EMPTY = "No dictations yet. Hold {keys} and speak, and they appear here."
@@ -114,6 +117,21 @@ SHORTCUT_AUTO = "Hold {keys} to talk. Tap it for hands-free mode. Press Esc to c
 SHORTCUT_HOLD = "Hold {keys} to talk. Press Esc to cancel."
 SHORTCUT_TOGGLE = "Press {keys} to start and again to finish. Press Esc to cancel."
 SHORTCUT_CANNOT = "That shortcut cannot work that way. Choose another key first."
+USE_ORIGINAL_SHORTCUT = "Use Original shortcut"
+USE_ORIGINAL_DESC = ("Press {keys} to bring back the original, before clean-up, in place of the "
+                     "text Sayso just pasted. If that text has changed, Sayso copies the original "
+                     "instead.")
+USE_ORIGINAL_OFF_DESC = ("No shortcut. Use Original on the recording bar and in History still "
+                         "brings back the original, before clean-up.")
+USE_ORIGINAL_TITLES = {"ctrl_cmd_z": "Control-Command-Z",
+                       "ctrl_shift_cmd_z": "Control-Shift-Command-Z", "off": "Off"}
+USE_ORIGINAL_CANNOT = "That is your dictation shortcut. Choose another."
+# Why the shortcut is not working (app/global_shortcut.py), under its description.
+USE_ORIGINAL_PROBLEMS = {
+    "taken": "Another app uses this shortcut, so Sayso did not take it. Choose another.",
+    "refused": "macOS did not accept this shortcut. Choose another.",
+    "unavailable": "Sayso could not set up this shortcut. Quit and reopen Sayso to try again.",
+}
 KEY_TITLES = {"fn_or_right_option": "Fn (Globe) or Right Option", "fn": "Fn (Globe)",
               "right_option": "Right Option"}
 MODE_TITLES = {"auto": "Hold to Talk, Tap for Hands-Free", "hold": "Push to Talk",

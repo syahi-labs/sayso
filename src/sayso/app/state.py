@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
+from ..original import COPIED as ORIGINAL_COPIED, SWAPPED as ORIGINAL_SWAPPED, has_original
 from ..session import IDLE, PROCESSING, RECORDING
 from ..status import COPIED_NO_FIELD
 from .errors import FriendlyError, friendly_error, record_error, record_notice
@@ -99,6 +100,7 @@ class Outcome:
     injected: bool = False  # Cmd+V went out
     code: str = ""          # a status code (copied_no_field), or ""
     words: int = 0          # how many words were pasted; the text itself is not kept here
+    original: bool = False  # it was pasted, and the words before clean-up differ: Use Original
 
 
 NO_OUTCOME = Outcome()
@@ -235,10 +237,28 @@ class AppState:
         text = rec.get("refined")
         words = len(text.split()) if status == "ok" and isinstance(text, str) else 0
         code = rec.get("code")
+        injected = rec.get("injected") is True
+        # Read here, compared and dropped: only whether there is an original is kept.
+        original = (status == "ok" and injected and code != COPIED_NO_FIELD
+                    and has_original(text, rec.get("raw")))
         with self._lock:
             seq = self._outcome.seq + 1
-            self._outcome = Outcome(seq, str(status or ""), rec.get("injected") is True,
-                                    code if isinstance(code, str) else "", words)
+            self._outcome = Outcome(seq, str(status or ""), injected,
+                                    code if isinstance(code, str) else "", words, original)
+
+    def observe_use_original(self, outcome: str, words: int = 0, notice: str = "") -> None:
+        """What came of a Use Original (original.py), from a worker. The recording bar shows it
+        as a dictation's result: Pasted with the original's word count when it replaced the
+        paste (with no Use Original button now: it is used), or "Copied. Press Command-V to
+        paste" when it is on the clipboard. `notice` is the status line's sentence, "" for
+        none. Only counts and codes are kept, never the text."""
+        with self._lock:
+            self._transient = ""
+            self._no_speech = False
+            self._notice = notice
+            if outcome in (ORIGINAL_SWAPPED, ORIGINAL_COPIED):
+                code = COPIED_NO_FIELD if outcome == ORIGINAL_COPIED else ""
+                self._outcome = Outcome(self._outcome.seq + 1, "ok", True, code, words)
 
     def outcome(self) -> Outcome:
         """What came of the last dictation, with a number that goes up once per dictation."""

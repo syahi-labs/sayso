@@ -110,6 +110,16 @@ def test_config_problem_is_what_run_prints():
     assert "hold_threshold_ms is 40, expected 50 to 2000" in cli.config_problem(cfg)
 
 
+def test_a_use_original_shortcut_that_cannot_work_is_a_config_problem():
+    bad = cli.load_config(None, {"hotkey.use_original": "<alt>+z"})
+    assert cli.config_problem(bad) == ("hotkey.use_original '<alt>+z' cannot be used: it needs "
+                                       "<ctrl> or <cmd>.")
+    clash = cli.load_config(None, {"hotkey.chord": "<ctrl>+<cmd>+z",
+                                   "hotkey.use_original": "<cmd>+<ctrl>+z"})
+    assert "is also the dictation shortcut" in cli.config_problem(clash)
+    assert cli.config_problem(cli.load_config(None, {"hotkey.use_original": ""})) is None
+
+
 def imported_modules(path: Path) -> set[str]:
     out = set()
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

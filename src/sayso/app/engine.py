@@ -210,6 +210,14 @@ class Engine:
                                          cfg.history.enabled)) if holder
             else cfg.history.enabled))
         holder.append(session)
+        if getattr(session, "originals", False) is None:
+            # Only the menu bar app has a way to ask for the original (its shortcut, the
+            # recording bar, the Sayso window), so only its session keeps the last paste, and
+            # notes the text field it went to (original.py, axfield.py).
+            from ..axfield import AXField
+            from ..original import UseOriginal
+
+            session.originals = UseOriginal(AXField())
         self.session = session
         session.transcriber.warmup()
         cli.warm_voice_detection(session.transcriber)   # the speech warm-up skips the VAD

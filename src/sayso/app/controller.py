@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -20,7 +21,7 @@ from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissio
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_NOT_PASTED,
                        PASTED)
-from .. import status
+from .. import original as original_module, status
 from .state import NEEDS_SETUP, AppState
 
 LOGIN_APPROVAL = ("To finish, turn on Sayso in System Settings > General > Login Items & "
@@ -38,6 +39,14 @@ PASTE_BUSY_TEXT = ("A dictation is in progress, so Sayso did not paste. Try agai
 PASTE_STOPPING = "Sayso is stopping, so it did not paste."
 # No text field had the focus: the transcript is on the clipboard, as after a dictation.
 PASTE_COPIED_TEXT = status.TEXT[status.COPIED_NO_FIELD]
+# Use Original (original.py). Copied says the same as a dictation that found no text field.
+NOTHING_TO_USE = "There is no original to use yet."
+ORIGINAL_IN_PLACE = "The original is already in place."
+USE_ORIGINAL_FAILED = "Sayso could not use the original. Try again in a moment."
+# How long Use Original waits for the shortcut's keys to come up before it pastes, and how often it
+# looks. Still held after that: it copies instead, so no Command-V meets a held key.
+KEYS_UP_WAIT_S = 1.0
+KEYS_UP_POLL_S = 0.01
 
 
 class Shell(Protocol):
@@ -76,6 +85,16 @@ def paste_message(outcome: str) -> str | None:
             PASTE_COPIED: PASTE_COPIED_TEXT}.get(outcome, PASTE_FAILED)
 
 
+def use_original_message(outcome: str) -> str | None:
+    """What to tell the person after `Session.use_original`; None when the original replaced the
+    paste (the text in the app says so) or Sayso is stopping."""
+    return {original_module.SWAPPED: None, PASTE_CLOSING: None,
+            original_module.COPIED: PASTE_COPIED_TEXT,
+            original_module.NO_ORIGINAL: NOTHING_TO_USE,
+            original_module.SAME: ORIGINAL_IN_PLACE,
+            PASTE_BUSY: PASTE_BUSY_TEXT}.get(outcome, USE_ORIGINAL_FAILED)
+
+
 class AppController:
     def __init__(self, shell: Shell, *, state: AppState | None = None, engine: Engine | None = None,
                  permissions: Permissions | None = None, login: LoginItem | None = None,
@@ -85,7 +104,10 @@ class AppController:
                  mark_guide_seen: Callable[[], None] = settings.mark_guide_seen,
                  check_runner=report.run_setup_checks, mic_tester=report.test_microphone,
                  model_source: Callable[[Config], object] = source_for,
-                 guide_store: GuideStore | None = None) -> None:
+                 guide_store: GuideStore | None = None,
+                 held_keys: Callable[[], int] | None = None,
+                 sleep: Callable[[float], None] = time.sleep,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self.shell = shell
         self.state = state or AppState()
         self._load_cfg = load_cfg
@@ -103,6 +125,13 @@ class AppController:
         # filled on a worker; see _has_last_text.
         self._history_cache: tuple | None = None
         self._history_cache_pending = False
+        # Use Original: whether one is under way (a second press waits for it), what the keys
+        # held down are (inject.held_modifiers, read when asked), and why its shortcut is not
+        # registered (global_shortcut, set by the shell's tick) for the Settings row.
+        self._using_original = False
+        self._held_keys = held_keys
+        self._sleep, self._clock = sleep, clock
+        self.shortcut_problem = ""
         self.cfg = self._read_cfg()
         # After the settings are read: the Smart hook finds its folder from them.
         self.smart = smart or self._default_smart()
@@ -313,6 +342,60 @@ class AppController:
                 self.shell.on_main(lambda: self.shell.alert("Sayso", message))
 
         self._run_async(work)
+
+    # ---- Use Original ------------------------------------------------------------------------
+
+    def shortcut_wanted(self) -> str:
+        """The Use Original shortcut the shell should register now: the setting while Sayso is
+        ready to act on it, else none, so its keys reach the app in front while Sayso could not
+        do anything with them. A change in the Sayso window applies at the next tick."""
+        if self.state.snapshot().phase != "ready" or getattr(self.engine, "session", None) is None:
+            return ""
+        return self.cfg.hotkey.use_original
+
+    def use_original(self) -> None:
+        """The Use Original shortcut or the recording bar's Use Original button (main thread):
+        the words before clean-up in place of the last paste, or on the clipboard when Sayso
+        cannot see that paste where it left it (original.py). On a worker, one at a time, after
+        the shortcut's keys come up. The bar and the status line show what came of it; nothing
+        of the text is logged."""
+        session = getattr(self.engine, "session", None)
+        use = getattr(session, "use_original", None)
+        if use is None or self.state.snapshot().phase != "ready" or self._using_original:
+            return
+        self._using_original = True
+
+        def work() -> None:
+            try:
+                used = use(in_place=self._keys_up())
+            except Exception:  # noqa: BLE001 - a worker must end in a message
+                used = original_module.Used(original_module.FAILED)
+            finally:
+                self._using_original = False
+            self.state.observe_use_original(used.outcome, used.words,
+                                            use_original_message(used.outcome) or "")
+
+        try:
+            self._run_async(work)
+        except Exception:
+            self._using_original = False
+            raise
+
+    def _keys_up(self) -> bool:
+        """True once no modifier key is held (at once for a click), False when one still is
+        after KEYS_UP_WAIT_S: then Use Original only copies."""
+        if self._held_keys is None:
+            from .. import inject
+
+            read = inject.held_modifiers   # looked up now, so a test's stand-in is the one used
+        else:
+            read = self._held_keys
+        deadline = self._clock() + KEYS_UP_WAIT_S
+        while read():
+            if self._clock() >= deadline:
+                return False
+            self._sleep(KEYS_UP_POLL_S)
+        return True
 
     # ---- sound effects -----------------------------------------------------------------------
 

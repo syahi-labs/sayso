@@ -18,7 +18,7 @@ import time
 from datetime import datetime
 from typing import Callable
 
-from ... import config as config_module, session as session_module
+from ... import config as config_module, original as original_module, session as session_module
 from ...config import CLEANUP_OFF, CLEANUP_POLISHED, CLEANUP_STRENGTHS
 from ...history import History, WipeLockError
 from .. import errors, menu_model as mm, settings
@@ -57,10 +57,12 @@ def _is_id(value) -> bool:
 # setting this window offers) check that too, in their handler.
 ACTIONS: dict[str, Callable[[object], bool]] = {
     m.A_COPY: _is_id, m.A_PASTE: _is_id, m.A_DELETE: _is_id, m.A_ORIGINAL: _is_id,
+    m.A_USE_ORIGINAL: _is_id,
     m.A_SEARCH: _text(history_view.MAX_QUERY), m.A_DELETE_ALL: _none,
     m.A_ADD: _text(MAX_ADD_CHARS), m.A_REMOVE: _text(MAX_ADD_CHARS), m.A_REMOVE_ALL: _none,
     m.A_SCRIPT: _text(32), m.A_STRENGTH: _one_of(CLEANUP_STRENGTHS),
     m.A_KEY: _one_of(tuple(m.KEY_CHORDS)), m.A_MODE: _one_of(m.MODES),
+    m.A_ORIGINAL_KEY: _one_of(tuple(m.USE_ORIGINAL_CHORDS)),
     m.A_SPEECH: _one_of((m.SPEECH_LOCAL,)), m.A_SERVER: _text(MAX_URL_CHARS),
     m.A_SMART: _none, m.A_SMART_CANCEL: _none, m.A_BAR: _one_of(SHOW_CHOICES),
     m.A_SOUNDS: _is_bool, m.A_LOGIN: _is_bool, m.A_HISTORY: _one_of(tuple(m.RETENTION)),
@@ -69,7 +71,7 @@ ACTIONS: dict[str, Callable[[object], bool]] = {
 # With a settings file that does not load, the app runs on defaults that are not the person's:
 # these would write one more line into the broken file, so they wait until it is fixed.
 NEEDS_GOOD_CONFIG = {m.A_SCRIPT, m.A_STRENGTH, m.A_KEY, m.A_MODE, m.A_SPEECH, m.A_SERVER,
-                     m.A_SMART, m.A_BAR, m.A_SOUNDS, m.A_LOGIN, m.A_HISTORY}
+                     m.A_SMART, m.A_BAR, m.A_SOUNDS, m.A_LOGIN, m.A_HISTORY, m.A_ORIGINAL_KEY}
 
 
 def _stat_key(path) -> tuple[int, int] | None:
@@ -196,7 +198,8 @@ class Home:
         return m.settings_rows(self.cfg, running=self.running_cfg(),
                                login_status=self.app.login.status(),
                                smart_present=self.app.smart.present(),
-                               smart_view=self.app.smart.view(), smart_size=settings.smart_size())
+                               smart_view=self.app.smart.view(), smart_size=settings.smart_size(),
+                               shortcut_problem=getattr(self.app, "shortcut_problem", ""))
 
     def sidebar(self) -> m.Sidebar:
         words = len(self._words) if self._words is not None else None
@@ -278,12 +281,13 @@ class Home:
             self._notice(t.TAB_HISTORY, t.PASTE_NOT_RUNNING)
             return
         self.hide_app()   # give the keyboard focus back to the app the text is for
-        text = d.text
+        text, original = d.text, d.original
 
         def work() -> None:
             self._sleep(PASTE_AFTER_HIDE_S)
             try:
-                outcome = paste_text(text)
+                # With its original, so Use Original can replace this paste too.
+                outcome = paste_text(text, original or None)
             except Exception:  # noqa: BLE001 - a worker must end in a message
                 outcome = session_module.PASTE_NOT_PASTED
             message = paste_message(outcome)
@@ -292,8 +296,42 @@ class Home:
 
         self.app._run_async(work)
 
+    def _history_use_original(self, did: str):
+        """The row's original, before clean-up. When this row is Sayso's last paste, made in the
+        last minute, Sayso steps back (as for Paste) and the session puts the original in its
+        place, by the same checks as the shortcut (original.py), or copies it when it cannot be
+        sure. Any other row's original is copied at once: there is no paste of it to replace."""
+        from ..controller import use_original_message
+
+        d = self._dictation(did)
+        if d is None or not original_module.has_original(d.text, d.original):
+            return False
+        session = self._session()
+        use = getattr(session, "use_original", None)
+        originals = getattr(session, "originals", None)
+        if (use is None or originals is None or self.app.state.snapshot().phase != "ready"
+                or not originals.can_try(d.text, d.original)):
+            self.app.shell.copy_text(d.original)
+            self._notice(t.TAB_HISTORY, t.ORIGINAL_COPIED)
+            return
+        self.hide_app()   # give the keyboard focus back to the app the paste went to
+        text, original = d.text, d.original
+
+        def work() -> None:
+            self._sleep(PASTE_AFTER_HIDE_S)
+            try:
+                outcome = use(text, original).outcome
+            except Exception:  # noqa: BLE001 - a worker must end in a message
+                outcome = original_module.FAILED
+            message = use_original_message(outcome)
+            if message:
+                self.app.shell.on_main(lambda: self.app.shell.alert("Sayso", message))
+
+        self.app._run_async(work)
+
     def _history_delete(self, did: str):
-        if self._dictation(did) is None:
+        d = self._dictation(did)
+        if d is None:
             return False
         path = self.cfg.history.path
 
@@ -302,6 +340,9 @@ class Home:
                 ok = History(path, True).remove(did)
             except Exception:  # noqa: BLE001
                 ok = False
+            if ok:
+                # When it was the last paste, the copy held in memory for Use Original goes too.
+                self._forget_original(d.text, d.original)
 
             def done() -> None:
                 if ok and self._dictations is not None:   # gone from the page at once
@@ -315,6 +356,16 @@ class Home:
 
         self.app._run_async(work)
 
+    def _forget_original(self, *dictation: str) -> None:
+        """Drop the last paste the running session holds for Use Original: any, or only the
+        dictation named by (text, original). Best effort: the history is already deleted."""
+        forget = getattr(getattr(self._session(), "originals", None), "forget", None)
+        if forget is not None:
+            try:
+                forget(*dictation)
+            except Exception:  # noqa: BLE001
+                pass
+
     def _history_delete_all(self, _value):
         if not self.app.shell.alert(t.DELETE_ALL_TITLE, t.DELETE_ALL_TEXT,
                                     button=t.DELETE_ALL_BUTTON):
@@ -326,6 +377,7 @@ class Home:
             try:
                 history.wipe()
                 message = t.DELETED_ALL
+                self._forget_original()   # the last paste, held in memory for Use Original
             except WipeLockError:
                 message = t.DELETE_ALL_BUSY
 
@@ -460,6 +512,19 @@ class Home:
             self._write("hotkey", "chord", chord)
         if mode is not None:
             self._write("hotkey", "mode", mode)
+
+    def _settings_use_original(self, uid: str):
+        """The Use Original shortcut, or none. Written at once; the app registers it at its next
+        tick, so it needs no restart. Every choice offered is a shortcut that can work, so the
+        one thing to check is that it is not the dictation shortcut too."""
+        chord = m.USE_ORIGINAL_CHORDS[uid]
+        hotkey = self.cfg.hotkey
+        if chord == hotkey.use_original:
+            return
+        if original_module.shortcut_problem(chord, hotkey.chord):
+            self._notice(t.TAB_SETTINGS, t.USE_ORIGINAL_CANNOT)
+            return
+        self._write("hotkey", "use_original", chord)
 
     def _settings_speech(self, _local: str):
         if self.cfg.stt.backend != "remote":

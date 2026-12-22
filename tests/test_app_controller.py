@@ -715,3 +715,140 @@ def test_the_guide_keeps_its_progress_in_application_support():
     assert c.guide.store.path == settings.guide_state_path()
     assert settings.guide_state_path().name == "guide-state.json"
     assert settings.guide_state_path().parent == settings.app_support_dir()
+
+
+# ---- Use Original ---------------------------------------------------------------------------------
+
+class OriginalSession:
+    """A session's Use Original, as data: what it answers and how it was asked."""
+
+    def __init__(self, used=None):
+        from sayso import original
+        self.used = used or original.Used(original.SWAPPED, 4)
+        self.asked = []
+
+    def use_original(self, text=None, original=None, *, in_place=True):
+        self.asked.append(in_place)
+        if isinstance(self.used, Exception):
+            raise self.used
+        return self.used
+
+
+class KeyClock:
+    def __init__(self):
+        self.now, self.slept = 0.0, []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def ready_with(session, **kw):
+    c, shell, engine, state, _ = make(granted(), seen=True, **kw)
+    c.launch()
+    engine.session = session
+    return c, shell, engine, state
+
+
+def test_use_original_runs_once_on_a_worker_and_the_bar_shows_the_result():
+    session = OriginalSession()
+    c, shell, _, state = ready_with(session)
+    before = state.outcome().seq
+    c.use_original()
+    assert session.asked == [True]   # no key held: in place
+    out = state.outcome()
+    assert (out.seq, out.status, out.injected, out.words) == (before + 1, "ok", True, 4)
+    assert state.snapshot().notice == "" and shell.events == []
+
+
+def test_each_outcome_says_what_happened_on_the_status_line():
+    from sayso import original, session as session_module
+
+    for outcome, notice in ((original.COPIED, ctl.PASTE_COPIED_TEXT),
+                            (original.NO_ORIGINAL, ctl.NOTHING_TO_USE),
+                            (original.SAME, ctl.ORIGINAL_IN_PLACE),
+                            (session_module.PASTE_BUSY, ctl.PASTE_BUSY_TEXT),
+                            (original.FAILED, ctl.USE_ORIGINAL_FAILED),
+                            (session_module.PASTE_CLOSING, "")):
+        c, _, _, state = ready_with(OriginalSession(original.Used(outcome)))
+        c.use_original()
+        assert state.snapshot().notice == notice, outcome
+    assert ctl.PASTE_COPIED_TEXT == "Copied. Press Command-V to paste."
+
+
+def test_a_session_that_raises_ends_in_the_failed_message():
+    c, _, _, state = ready_with(OriginalSession(RuntimeError("boom")))
+    c.use_original()
+    assert state.snapshot().notice == ctl.USE_ORIGINAL_FAILED
+
+
+def test_nothing_happens_while_sayso_is_not_ready_or_has_no_session():
+    session = OriginalSession()
+    c, _, engine, state = ready_with(session)
+    state.stopped()
+    c.use_original()
+    state.ready()
+    engine.session = None
+    c.use_original()
+    assert session.asked == []
+
+
+def test_keys_still_held_after_the_wait_only_copy():
+    clock = KeyClock()
+    session = OriginalSession()
+    c, *_ = ready_with(session, held_keys=lambda: 0x00040000 | 0x00100000, sleep=clock.sleep,
+                       clock=clock)
+    c.use_original()
+    assert session.asked == [False]
+    assert clock.now >= ctl.KEYS_UP_WAIT_S and set(clock.slept) == {ctl.KEYS_UP_POLL_S}
+
+
+def test_it_waits_for_the_shortcuts_keys_to_come_up_before_pasting():
+    clock = KeyClock()
+    held = iter([0x00100000, 0x00100000, 0x00040000, 0])
+    session = OriginalSession()
+    c, *_ = ready_with(session, held_keys=lambda: next(held), sleep=clock.sleep, clock=clock)
+    c.use_original()
+    assert session.asked == [True] and len(clock.slept) == 3
+
+
+def test_the_default_key_check_is_the_injectors(monkeypatch):
+    from sayso import inject
+
+    reads = []
+    monkeypatch.setattr(inject, "held_modifiers", lambda: reads.append(1) or 0)
+    session = OriginalSession()
+    c, *_ = ready_with(session)
+    c.use_original()
+    assert reads == [1] and session.asked == [True]
+
+
+def test_a_second_press_while_one_is_under_way_is_ignored():
+    queued = []
+    session = OriginalSession()
+    c, *_ = ready_with(session, run_async=queued.append)
+    c.use_original()
+    first = len(queued)   # the launch may have queued its own work: count from here
+    c.use_original()
+    assert len(queued) == first
+    queued.pop()()
+    assert session.asked == [True]
+    c.use_original()
+    assert len(queued) == first
+
+
+def test_the_shortcut_is_wanted_only_while_sayso_can_act_on_it():
+    c, _, engine, state = ready_with(OriginalSession())
+    assert c.shortcut_wanted() == "<ctrl>+<cmd>+z"
+    engine.session = None
+    assert c.shortcut_wanted() == ""
+    engine.session = OriginalSession()
+    state.stopped()
+    assert c.shortcut_wanted() == ""
+    cfg = dataclasses.replace(Config(), hotkey=dataclasses.replace(Config().hotkey,
+                                                                    use_original=""))
+    off, _, engine, _ = ready_with(OriginalSession(), cfg=cfg)
+    assert off.shortcut_wanted() == "" and off.shortcut_problem == ""

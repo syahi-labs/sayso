@@ -33,9 +33,9 @@ class Problem:
 _seq = itertools.count(1)
 
 
-def out(status="ok", injected=True, code="", words=0):
+def out(status="ok", injected=True, code="", words=0, original=False):
     """A fresh dictation outcome, as AppState.outcome() hands it out."""
-    return Outcome(next(_seq), status, injected, code, words)
+    return Outcome(next(_seq), status, injected, code, words, original)
 
 
 def dictate(m, *, start=0.0, outcome=None, error=None, through_processing=True):
@@ -72,9 +72,38 @@ def test_a_push_to_talk_dictation_goes_listening_transcribing_pasted_then_rest()
     done = out(words=9)
     v = m.update(inp(outcome=done), 9.5)
     assert v.state == bm.PASTED and v.label == "Pasted" and v.meta == "9 words"
-    assert v.action == "" and v.lamp == bm.LAMP_DONE   # Use Original comes in a later change
+    assert v.action == "" and v.lamp == bm.LAMP_DONE   # clean-up changed nothing: no original
     assert m.update(inp(outcome=done), 9.5 + bm.PASTED_HOLD_S - 0.01).state == bm.PASTED
     assert m.update(inp(outcome=done), 9.5 + bm.PASTED_HOLD_S + 0.001).state == bm.RESTING
+
+
+def test_pasted_offers_use_original_when_clean_up_changed_the_words_and_stays_to_reach_it():
+    m = bm.BarModel()
+    m.update(inp(), 0)
+    done = out(words=9, original=True)
+    v = dictate(m, start=1.0, outcome=done)
+    assert v.state == bm.PASTED and v.action == "Use Original"
+    assert v.action_do == bm.DO_USE_ORIGINAL and bm.click(v, "action") == bm.CLICK_USE_ORIGINAL
+    held = bm.PASTED_ORIGINAL_HOLD_S
+    assert held > bm.PASTED_HOLD_S
+    assert m.update(inp(outcome=done), 4.0 + held - 0.01).state == bm.PASTED
+    assert m.update(inp(outcome=done), 4.0 + held + 0.001).state == bm.RESTING
+
+
+def test_after_use_original_pasted_shows_again_with_the_originals_word_count():
+    """Use Original's own result replaces the Pasted it came from and shows for its full time,
+    with no button: the original is in place."""
+    m = bm.BarModel()
+    m.update(inp(), 0)
+    first = out(words=4, original=True)
+    dictate(m, start=1.0, outcome=first)
+    swapped = out(words=6)   # AppState.observe_use_original, a moment later
+    v = m.update(inp(outcome=swapped), 5.0)
+    assert v.state == bm.PASTED and v.meta == "6 words" and v.action == ""
+    assert m.update(inp(outcome=swapped), 5.0 + bm.PASTED_HOLD_S - 0.01).state == bm.PASTED
+    copied = out(code=bm.CODE_COPIED_NO_FIELD, words=6)
+    v = m.update(inp(outcome=copied), 5.2)
+    assert v.state == bm.COPIED
 
 
 def test_hover_while_listening_shows_cancel_and_hands_free_shows_cancel_and_done():
@@ -229,7 +258,7 @@ def test_the_buttons_are_voiceover_actions():
     plain = bm.BarView(bm.LISTENING, "capsule", wave=True)
     assert bm.accessible_actions(plain) == [("Cancel", bm.CLICK_CANCEL)]
     assert bm.accessible_actions(views[bm.ATTENTION]) == [("Fix…", bm.CLICK_FIX)]
-    assert bm.accessible_actions(views[bm.PASTED]) == []
+    assert bm.accessible_actions(views[bm.PASTED]) == [("Use Original", bm.CLICK_USE_ORIGINAL)]
     assert bm.accessible_actions(views[bm.TRANSCRIBING]) == []
 
 
@@ -393,7 +422,9 @@ def test_each_click_asks_for_one_thing():
     assert bm.click(hands_free, "") == bm.CLICK_NONE        # a click on the bars does nothing
     assert bm.click(views[bm.ATTENTION], "action") == bm.CLICK_FIX
     assert bm.click(views[bm.RESTING], "") == bm.CLICK_START
-    assert bm.click(views[bm.PASTED], "action") == bm.CLICK_NONE   # no Use Original yet
+    assert bm.click(views[bm.PASTED], "action") == bm.CLICK_USE_ORIGINAL
+    plain_pasted = bm.BarView(bm.PASTED, "capsule", label="Pasted")   # no original to use
+    assert bm.click(plain_pasted, "action") == bm.CLICK_NONE
     assert bm.click(views[bm.TRANSCRIBING], "") == bm.CLICK_NONE
     listening = bm.BarView(bm.LISTENING, "capsule", wave=True)   # not hovered: no cancel
     assert bm.click(listening, "cancel") == bm.CLICK_NONE
@@ -1251,6 +1282,10 @@ class _TickProbe:
         self.polls = 0
         self._home = SimpleNamespace(poll=self._poll)
         self.bar_fails = bar_fails
+        self.shortcut_syncs = 0
+
+    def sync_shortcut(self):
+        self.shortcut_syncs += 1
 
     def _poll(self):
         self.polls += 1
@@ -1285,6 +1320,7 @@ def test_the_sayso_window_keeps_refreshing_whatever_the_bar_does(show, bar_fails
     for _ in range(ui.GUIDE_POLL_EVERY * 3):
         ui.AppKitShell.tick(probe)
     assert probe.polls == 3 and probe.bar is None
+    assert probe.shortcut_syncs == ui.GUIDE_POLL_EVERY * 3   # the shortcut follows every tick
 
 
 def test_a_window_poll_that_raises_never_stops_the_bar_following_its_setting(capsys):

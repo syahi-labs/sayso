@@ -79,6 +79,23 @@ def no_real_mic_grant_or_focus_probe(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_text_field_or_held_keys(monkeypatch):
+    """Use Original reads the focused text field through Accessibility (axfield) and the
+    modifier keys held down (inject.held_modifiers). Neither may touch the Mac the suite runs on,
+    and a key held while the suite runs must not change a result: there is no Accessibility
+    here, and no key is held. The tests about them pass their own."""
+    from sayso import axfield, inject
+    from sayso.app import global_shortcut
+    monkeypatch.setattr(axfield, "load_ax", lambda: None)
+    monkeypatch.setattr(inject, "held_modifiers", lambda: 0)
+
+    def no_hot_key():
+        pytest.fail("a test reached the real Carbon hot key functions")   # not an Exception
+
+    monkeypatch.setattr(global_shortcut, "_Carbon", no_hot_key)
+
+
+@pytest.fixture(autouse=True)
 def default_backend_is_faster_whisper(monkeypatch):
     """`stt.backend = "auto"` would import pywhispercpp and read the CPU type of the machine the
     suite runs on. Tests get a fixed answer; the ones about the choice itself patch their own."""

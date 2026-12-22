@@ -1,0 +1,260 @@
+"""axfield.AXField: the focused field through Accessibility, for Use Original. Every
+Accessibility function is a stand-in here; nothing reads a real field or asks for a permission."""
+import pytest
+
+from sayso import axfield, original as o
+from sayso.axfield import AXField, Target
+from sayso.original import FieldView
+
+OK, NO_VALUE, CANNOT = 0, -25212, -25204   # kAXErrorSuccess, kAXErrorNoValue, kAXErrorCannotComplete
+FIELD, OTHER = "field", "other-field"
+FIELD_TEXT = "Hi Kavya. Meera ko kal call karna."
+PASTE = "Meera ko kal call karna."
+
+
+def units(text):
+    return text.encode("utf-16-le")
+
+
+class FakeAX:
+    """The Accessibility calls AXField makes, over one made-up field. Every call is recorded,
+    so a test can say what was read and what was not."""
+
+    kAXErrorSuccess = OK
+    kAXValueCFRangeType = 4
+
+    def __init__(self, *, trusted=True, focused=FIELD, pid=42, role="AXTextArea", subrole=None,
+                 selection=None, text=FIELD_TEXT, settle_after=0, raise_on=None):
+        self.trusted, self.focused, self.pid = trusted, focused, pid
+        self.role, self.subrole, self.text = role, subrole, text
+        caret = len(units(text)) // 2
+        self.selection = (caret, 0) if selection is None else selection
+        self.settle_after = settle_after    # selection read-backs before a set range shows
+        self.raise_on = raise_on
+        self.calls, self.timeouts, self.pending = [], [], None
+
+    def _note(self, *call):
+        self.calls.append(call)
+        if self.raise_on is not None and call[0] == self.raise_on:
+            raise RuntimeError("accessibility")
+
+    def AXIsProcessTrusted(self):
+        self._note("trusted")
+        return self.trusted
+
+    def AXUIElementCreateSystemWide(self):
+        return "system"
+
+    def AXUIElementSetMessagingTimeout(self, element, seconds):
+        self.timeouts.append((element, seconds))
+        return OK
+
+    def AXUIElementGetPid(self, element, _):
+        self._note("pid", element)
+        return (OK, self.pid) if element == self.focused else (CANNOT, None)
+
+    def AXUIElementCopyAttributeValue(self, element, name, _):
+        self._note("read", element, name)
+        if element == "system" and name == "AXFocusedUIElement":
+            return (OK, self.focused) if self.focused else (NO_VALUE, None)
+        if name == "AXRole":
+            return (OK, self.role) if self.role else (CANNOT, None)
+        if name == "AXSubrole":
+            return (OK, self.subrole) if self.subrole else (NO_VALUE, None)
+        if name == "AXSelectedTextRange":
+            if self.selection is False:
+                return (CANNOT, None)
+            if self.pending is not None:
+                if self.settle_after <= 0:
+                    self.selection, self.pending = self.pending, None
+                else:
+                    self.settle_after -= 1
+            return OK, ("range", self.selection)
+        return (CANNOT, None)
+
+    def AXUIElementCopyParameterizedAttributeValue(self, element, name, param, _):
+        self._note("read_range", element, name, param[1])
+        if name != "AXStringForRange":
+            return CANNOT, None
+        start, length = param[1]
+        raw = units(self.text)[2 * start:2 * (start + length)]
+        return OK, raw.decode("utf-16-le")
+
+    def AXUIElementSetAttributeValue(self, element, name, value):
+        self._note("set", element, name, value[1])
+        self.pending = value[1]
+        return OK
+
+    def AXValueCreate(self, kind, rng):
+        assert kind == self.kAXValueCFRangeType
+        return ("range", tuple(rng))
+
+    def AXValueGetValue(self, value, kind, _):
+        assert kind == self.kAXValueCFRangeType
+        return True, value[1]
+
+    def CFEqual(self, a, b):
+        return a == b
+
+    def names_read(self):
+        return [c[2] for c in self.calls if c[0] == "read"] + [
+            c[2] for c in self.calls if c[0] == "read_range"]
+
+
+class Clock:
+    def __init__(self):
+        self.now, self.slept = 0.0, []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def field(ax, clock=None):
+    clock = clock or Clock()
+    return AXField(ax, sleep=clock.sleep, clock=clock)
+
+
+def caret_after(text):
+    return len(units(text)) // 2
+
+
+# ---- capture --------------------------------------------------------------------------------
+
+def test_capture_names_the_focused_field_and_its_app_and_reads_no_text():
+    ax = FakeAX()
+    assert field(ax).capture() == Target(42, FIELD)
+    assert set(ax.names_read()) == {"AXFocusedUIElement"}
+    assert ("system", axfield.TIMEOUT_S) in ax.timeouts and (FIELD, axfield.TIMEOUT_S) in ax.timeouts
+
+
+@pytest.mark.parametrize("ax", [FakeAX(trusted=False), FakeAX(focused=None),
+                                FakeAX(raise_on="read")])
+def test_capture_without_an_answer_is_none(ax):
+    assert field(ax).capture() is None
+
+
+def test_without_a_grant_nothing_else_is_asked():
+    ax = FakeAX(trusted=False)
+    f = field(ax)
+    assert f.capture() is None and f.look(Target(42, FIELD), 5) is None
+    assert f.select(Target(42, FIELD), 0, 5) is False
+    f.place_caret(Target(42, FIELD), 3)
+    assert {c[0] for c in ax.calls} == {"trusted"}
+
+
+def test_with_no_pyobjc_every_answer_is_no():
+    # conftest already makes load_ax answer None on every test; a field built without `ax`
+    # loads it lazily and must then say no to everything.
+    f = AXField()
+    assert f.capture() is None and f.look(Target(42, FIELD), 5) is None
+    assert f.select(Target(42, FIELD), 0, 5) is False
+
+
+# ---- look -----------------------------------------------------------------------------------
+
+def test_look_reads_only_as_many_characters_as_were_pasted_before_the_caret():
+    ax = FakeAX()
+    length = o.utf16_len(PASTE)
+    view = field(ax).look(Target(42, FIELD), length)
+    caret = caret_after(FIELD_TEXT)
+    assert view == FieldView(True, caret, PASTE)
+    ranges = [c[3] for c in ax.calls if c[0] == "read_range"]
+    assert ranges == [(caret - length, length)]
+    assert "AXValue" not in ax.names_read()   # never the field's whole text
+
+
+def test_look_counts_utf16_units():
+    text = "Hi. मीरा को call करना 🙂"
+    pasted = "मीरा को call करना 🙂"
+    ax = FakeAX(text=text)
+    view = field(ax).look(Target(42, FIELD), o.utf16_len(pasted))
+    assert view == FieldView(True, caret_after(text), pasted)
+
+
+@pytest.mark.parametrize("ax", [FakeAX(focused=OTHER), FakeAX(pid=7)])
+def test_another_field_or_app_with_the_focus_is_elsewhere_and_not_read(ax):
+    view = field(ax).look(Target(42, FIELD), 5)
+    assert view == FieldView(False, None, None)
+    assert "AXSelectedTextRange" not in ax.names_read()
+    assert "AXStringForRange" not in ax.names_read()
+
+
+@pytest.mark.parametrize("ax", [FakeAX(role="AXSecureTextField"),
+                                FakeAX(subrole="AXSecureTextField"),
+                                FakeAX(role=None)])
+def test_a_password_field_or_one_whose_role_is_unknown_is_never_read(ax):
+    assert field(ax).look(Target(42, FIELD), 5) is None
+    assert "AXSelectedTextRange" not in ax.names_read()
+    assert "AXStringForRange" not in ax.names_read()
+
+
+def test_a_selection_is_not_a_caret_and_nothing_is_read():
+    ax = FakeAX(selection=(10, 4))
+    assert field(ax).look(Target(42, FIELD), 5) == FieldView(True, None, None)
+    assert "AXStringForRange" not in ax.names_read()
+
+
+def test_a_caret_closer_to_the_start_than_the_paste_is_long_reads_nothing():
+    ax = FakeAX(selection=(3, 0))
+    assert field(ax).look(Target(42, FIELD), 5) == FieldView(True, 3, None)
+    assert "AXStringForRange" not in ax.names_read()
+
+
+def test_an_unreadable_selection_is_no_answer():
+    assert field(FakeAX(selection=False)).look(Target(42, FIELD), 5) is None
+
+
+def test_no_focused_element_or_a_read_that_raises_is_no_answer():
+    assert field(FakeAX(focused=None)).look(Target(42, FIELD), 5) is None
+    assert field(FakeAX(raise_on="read_range")).look(Target(42, FIELD), 5) is None
+    assert field(FakeAX()).look("not a target", 5) is None
+
+
+# ---- select and place_caret -------------------------------------------------------------------
+
+def test_select_sets_the_range_and_waits_until_it_shows():
+    ax = FakeAX(settle_after=3)   # as a browser, a moment later
+    clock = Clock()
+    assert field(ax, clock).select(Target(42, FIELD), 10, 24) is True
+    assert [c for c in ax.calls if c[0] == "set"] == [("set", FIELD, "AXSelectedTextRange",
+                                                       (10, 24))]
+    assert clock.slept == [axfield.SELECT_POLL_S] * 3
+
+
+def test_a_selection_that_never_shows_is_a_failure():
+    ax = FakeAX(settle_after=10_000)
+    clock = Clock()
+    assert field(ax, clock).select(Target(42, FIELD), 10, 24) is False
+    assert clock.now >= axfield.SELECT_WAIT_S
+
+
+@pytest.mark.parametrize("start, length", [(-1, 4), (0, -1)])
+def test_select_refuses_a_range_before_the_start(start, length):
+    ax = FakeAX()
+    assert field(ax).select(Target(42, FIELD), start, length) is False
+    assert not [c for c in ax.calls if c[0] == "set"]
+
+
+def test_select_never_raises():
+    assert field(FakeAX(raise_on="set")).select(Target(42, FIELD), 1, 2) is False
+
+
+def test_place_caret_sets_an_empty_selection_and_never_raises():
+    ax = FakeAX()
+    field(ax).place_caret(Target(42, FIELD), 34)
+    assert [c for c in ax.calls if c[0] == "set"] == [("set", FIELD, "AXSelectedTextRange",
+                                                       (34, 0))]
+    field(FakeAX(raise_on="set")).place_caret(Target(42, FIELD), 34)   # no raise
+
+
+def test_a_struct_shaped_range_is_read_too():
+    class Range:
+        location, length = 12, 0
+
+    ax = FakeAX()
+    ax.AXValueGetValue = lambda value, kind, _: (True, Range())
+    assert field(ax).look(Target(42, FIELD), 50) == FieldView(True, 12, None)

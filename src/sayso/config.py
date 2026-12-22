@@ -72,6 +72,10 @@ class HotkeyCfg:
     # its start cue waits this long, and is skipped if another key or Esc lands first, so
     # Fn+arrow makes no sound at all. 0 cues at once.
     combo_window_ms: int = 150
+    # The menu bar app's Use Original shortcut: the words as you said them, before clean-up, in
+    # place of the text Sayso just pasted (see original.py). Modifiers as in `chord`, with
+    # <ctrl> or <cmd> among them, and one letter or digit. "" turns it off. Applies at once.
+    use_original: str = "<ctrl>+<cmd>+z"
 
 
 @dataclass(frozen=True)

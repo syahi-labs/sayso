@@ -604,6 +604,8 @@ class AppKitShell:
         self.bar = None   # the recording bar (bar.py), when its setting is not Off
         self._bar_failed = False
         self._home_failed = False   # the Sayso window failed to draw once: said on stderr
+        self.shortcut = None   # the Use Original shortcut (global_shortcut.py)
+        self._shortcut_failed = False
 
     def bind(self, controller: AppController) -> None:
         self.controller = controller
@@ -636,6 +638,24 @@ class AppKitShell:
         if self._home is not None and self._ticks % GUIDE_POLL_EVERY == 0:
             self.poll_home()
         self.sync_bar()
+        self.sync_shortcut()
+
+    def sync_shortcut(self) -> None:
+        """Register the Use Original shortcut the settings name while Sayso is ready, and none
+        otherwise (controller.shortcut_wanted); a change in the Sayso window applies here. Why it
+        could not be registered goes to the controller for the Settings row. A failure says so
+        once on stderr and leaves the shortcut off for this run; the rest of the tick goes on."""
+        if self._shortcut_failed:
+            return
+        try:
+            if self.shortcut is None:
+                from .global_shortcut import GlobalShortcut
+
+                self.shortcut = GlobalShortcut(self.controller.use_original)
+            self.controller.shortcut_problem = self.shortcut.set(self.controller.shortcut_wanted())
+        except Exception as exc:  # noqa: BLE001 - the shortcut must never stop the menu's tick
+            self._shortcut_failed = True
+            print(f"use original shortcut: {type(exc).__name__}", file=sys.stderr, flush=True)
 
     def poll_home(self) -> None:
         """Refresh the Sayso window. A page that fails to draw says so once on stderr and the
@@ -675,7 +695,7 @@ class AppKitShell:
         if self.bar is None:
             from .bar import RecordingBar
 
-            self.bar = RecordingBar(self.controller)
+            self.bar = RecordingBar(self.controller, on_use_original=self.controller.use_original)
             self.bar.start()
         self.bar.sync(cfg)
 
@@ -761,6 +781,7 @@ def run_app() -> int:
     controller.launch()
     shell.update_icon()
     shell.sync_bar()
+    shell.sync_shortcut()
     # Added to the common modes, or the icon freezes while a menu is open.
     timer = NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(
         TICK_SECONDS, shell.delegate, "tick:", None, True)
@@ -819,6 +840,9 @@ def framework_problems() -> list[str]:
     problems += [f"missing PyObjC symbol {name}" for name in MacPermissions().self_check()]
     if objc.lookUpClass("SMAppService") is None:
         problems.append("SMAppService is not available")
+    from .global_shortcut import self_check as shortcut_check
+
+    problems += shortcut_check()   # looks the Carbon functions up; registers nothing
     return problems
 
 
@@ -883,6 +907,9 @@ def build_for_selftest() -> list[str]:
     problems += [f"missing PyObjC symbol {name}" for name in permissions.self_check()]
     if objc.lookUpClass("SMAppService") is None:
         problems.append("SMAppService is not available")
+    from .global_shortcut import self_check as shortcut_check
+
+    problems += shortcut_check()   # looks the Carbon functions up; registers nothing
     if not problems:
         try:
             for state in ICON_STATES:
