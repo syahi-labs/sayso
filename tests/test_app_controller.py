@@ -1,6 +1,8 @@
 """The controller: what each click does, when the engine starts, and that nothing prompts."""
 import dataclasses
 
+import pytest
+
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from sayso import config
 from sayso.app import controller as ctl, errors, menu_model as mm, report
@@ -764,25 +766,57 @@ def test_use_original_runs_once_on_a_worker_and_the_bar_shows_the_result():
     assert state.snapshot().notice == "" and shell.events == []
 
 
-def test_each_outcome_says_what_happened_on_the_status_line():
+def test_a_copy_says_so_on_the_status_line_until_the_next_dictation():
+    from sayso import original
+
+    c, _, _, state = ready_with(OriginalSession(original.Used(original.COPIED, 4)))
+    c.use_original()
+    snap = state.snapshot()
+    assert snap.notice == ctl.PASTE_COPIED_TEXT == "Copied. Press Command-V to paste."
+    assert snap.transient == "" and snap.status_line == ctl.PASTE_COPIED_TEXT
+
+
+@pytest.mark.parametrize("outcome, line, on_the_bar", [
+    ("no_original", ctl.NOTHING_TO_USE, True),
+    ("same", ctl.ORIGINAL_IN_PLACE, True),
+    ("failed", ctl.USE_ORIGINAL_FAILED, True),
+    ("busy", ctl.PASTE_BUSY_TEXT, False),
+])
+def test_a_press_with_nothing_to_use_is_never_silent(outcome, line, on_the_bar):
+    """The bar says so briefly (test_app_bar has its words); the status line says it for a
+    moment, not until the next dictation. A busy press leaves the bar to the dictation under
+    way."""
+    from sayso import original
+
+    c, _, _, state = ready_with(OriginalSession(original.Used(outcome)))
+    before = state.outcome().seq
+    c.use_original()
+    snap = state.snapshot()
+    assert snap.transient == line and snap.status_line == line and snap.notice == ""
+    out = state.outcome()
+    if on_the_bar:
+        assert (out.seq, out.status, out.injected, out.code) == (before + 1, "ok", False, outcome)
+    else:
+        assert out.seq == before
+
+
+def test_sayso_stopping_says_nothing():
     from sayso import original, session as session_module
 
-    for outcome, notice in ((original.COPIED, ctl.PASTE_COPIED_TEXT),
-                            (original.NO_ORIGINAL, ctl.NOTHING_TO_USE),
-                            (original.SAME, ctl.ORIGINAL_IN_PLACE),
-                            (session_module.PASTE_BUSY, ctl.PASTE_BUSY_TEXT),
-                            (original.FAILED, ctl.USE_ORIGINAL_FAILED),
-                            (session_module.PASTE_CLOSING, "")):
-        c, _, _, state = ready_with(OriginalSession(original.Used(outcome)))
-        c.use_original()
-        assert state.snapshot().notice == notice, outcome
-    assert ctl.PASTE_COPIED_TEXT == "Copied. Press Command-V to paste."
+    c, _, _, state = ready_with(OriginalSession(original.Used(session_module.PASTE_CLOSING)))
+    before = state.outcome().seq
+    c.use_original()
+    snap = state.snapshot()
+    assert snap.transient == snap.notice == "" and state.outcome().seq == before
 
 
 def test_a_session_that_raises_ends_in_the_failed_message():
+    from sayso import original
+
     c, _, _, state = ready_with(OriginalSession(RuntimeError("boom")))
     c.use_original()
-    assert state.snapshot().notice == ctl.USE_ORIGINAL_FAILED
+    assert state.snapshot().transient == ctl.USE_ORIGINAL_FAILED
+    assert state.outcome().code == original.FAILED
 
 
 def test_nothing_happens_while_sayso_is_not_ready_or_has_no_session():
@@ -851,4 +885,31 @@ def test_the_shortcut_is_wanted_only_while_sayso_can_act_on_it():
     cfg = dataclasses.replace(Config(), hotkey=dataclasses.replace(Config().hotkey,
                                                                     use_original=""))
     off, _, engine, _ = ready_with(OriginalSession(), cfg=cfg)
-    assert off.shortcut_wanted() == "" and off.shortcut_problem == ""
+    assert off.shortcut_wanted() == "" and off.use_original_status == ""
+
+
+@pytest.mark.parametrize("use_original, chord", [
+    ("<alt>+z", "<fn>"),                       # macOS would refuse it
+    ("ctrl-cmd-z", "<fn>"),                    # cannot be read
+    ("<ctrl>+<cmd>+z", "<ctrl>+<cmd>+z"),      # also the dictation shortcut, valid before
+    ("<cmd>+<ctrl>+z", "<fn>|<ctrl_r>+<cmd>+z"),
+])
+def test_a_shortcut_that_cannot_work_is_never_registered_and_dictation_still_starts(
+        use_original, chord):
+    cfg = dataclasses.replace(Config(), hotkey=dataclasses.replace(
+        Config().hotkey, chord=chord, use_original=use_original))
+    c, _, engine, state = ready_with(OriginalSession(), cfg=cfg)
+    assert engine.starts == 1 and state.snapshot().phase == "ready"
+    assert c.shortcut_wanted() == ""
+
+
+def test_a_clash_with_the_dictation_shortcut_still_running_counts_too():
+    """Settings changed the dictation shortcut, but the running dictation still listens for
+    the old one until Sayso is reopened: the Use Original shortcut stays off until then."""
+    from types import SimpleNamespace
+
+    c, _, engine, _ = ready_with(OriginalSession())
+    engine.cfg = SimpleNamespace(hotkey=SimpleNamespace(chord="<fn>|<ctrl>+<cmd>+z"))
+    assert c.shortcut_wanted() == ""
+    engine.cfg = SimpleNamespace(hotkey=SimpleNamespace(chord="<fn>"))
+    assert c.shortcut_wanted() == "<ctrl>+<cmd>+z"

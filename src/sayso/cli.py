@@ -234,11 +234,6 @@ def config_problem(cfg: Config) -> str | None:
     problem = chord_problem(cfg.hotkey.chord, cfg.hotkey.mode)
     if problem:
         return f"{problem}."
-    from .original import shortcut_problem
-
-    problem = shortcut_problem(cfg.hotkey.use_original, cfg.hotkey.chord)
-    if problem:
-        return f"{problem}."
     return None
 
 

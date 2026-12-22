@@ -4,7 +4,7 @@ after close). Accessibility and the injector are stand-ins: no field is read, no
 import logging
 import threading
 
-from fakes import FakeInjector, build
+from fakes import FakeInjector, FakeLater, build
 from sayso import original as o
 from sayso.original import FieldView, UseOriginal, Used
 from sayso.session import (PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_NOT_PASTED, PASTED,
@@ -14,10 +14,11 @@ RAW, REFINED = "um hello there", "Hello there."   # what fakes.build's dictation
 
 
 class InPlaceField:
-    """The paste is still right before the caret, in the field it went to."""
+    """The paste is still right before the caret, in the field it went to. `on_select` runs
+    while the paste is selected, as something else could happen then."""
 
-    def __init__(self):
-        self.captures, self.selected = 0, []
+    def __init__(self, on_select=None):
+        self.captures, self.selected, self.carets, self.on_select = 0, [], [], on_select
 
     def capture(self):
         self.captures += 1
@@ -28,10 +29,15 @@ class InPlaceField:
 
     def select(self, target, start, length):
         self.selected.append((start, length))
+        if self.on_select is not None:
+            self.on_select()
         return True
 
+    def still_selected(self, target, start, length):
+        return (start, length) == self.selected[-1]
+
     def place_caret(self, target, offset):
-        pass
+        self.carets.append(offset)
 
 
 def dictate(s):
@@ -39,9 +45,10 @@ def dictate(s):
     s.toggle()
 
 
-def app_session(field=None, **kw):
-    """A session as the menu bar app's engine leaves it: with a UseOriginal."""
-    return build(originals=UseOriginal(field), **kw)
+def app_session(field=None, later=None, **kw):
+    """A session as the menu bar app's engine leaves it: with a UseOriginal. Its look at the
+    field once a paste has settled waits in `later` (a FakeLater) until the test runs it."""
+    return build(originals=UseOriginal(field, later=later or FakeLater()), **kw)
 
 
 def test_a_session_with_no_way_to_ask_for_the_original_keeps_nothing():
@@ -68,10 +75,12 @@ def test_without_a_field_use_original_copies_the_original_and_pastes_nothing():
 
 
 def test_with_the_paste_in_place_the_original_replaces_it():
-    field = InPlaceField()
-    s, p = app_session(field)
+    field, later = InPlaceField(), FakeLater()
+    s, p = app_session(field, later)
     dictate(s)
-    assert field.captures == 1   # named right after the paste
+    assert field.captures == 0   # nothing on the dictation's path
+    later.run()
+    assert field.captures == 1   # named once the paste has settled
     assert s.use_original() == Used(o.SWAPPED, 3)
     assert p["injector"].texts == [REFINED, RAW] and p["injector"].copied == []
     assert field.selected == [(40 - len(REFINED), len(REFINED))]
@@ -80,13 +89,14 @@ def test_with_the_paste_in_place_the_original_replaces_it():
 
 def test_a_dictation_that_found_no_text_field_is_remembered_with_no_field():
     class NoField(FakeInjector):
-        def inject(self, text):
-            super().inject(text)
+        def inject(self, text, **kw):
+            super().inject(text, **kw)
             return "copied_no_field"
 
-    field = InPlaceField()
-    s, p = app_session(field, injector=NoField())
+    field, later = InPlaceField(), FakeLater()
+    s, p = app_session(field, later, injector=NoField())
     dictate(s)
+    later.run()
     assert field.captures == 0
     assert s.use_original().outcome == o.COPIED and p["injector"].copied == [RAW]
 
@@ -140,8 +150,8 @@ def test_paste_text_keeps_the_original_it_is_given_or_the_one_it_had():
 
 def test_a_paste_text_with_no_field_is_still_remembered_for_a_copy():
     class NoField(FakeInjector):
-        def inject(self, text):
-            super().inject(text)
+        def inject(self, text, **kw):
+            super().inject(text, **kw)
             return "copied_no_field"
 
     s, p = app_session(injector=NoField())
@@ -152,8 +162,8 @@ def test_a_paste_text_with_no_field_is_still_remembered_for_a_copy():
 
 def test_a_paste_that_did_not_happen_is_not_remembered():
     class Refusing(FakeInjector):
-        def inject(self, text):
-            super().inject(text)
+        def inject(self, text, **kw):
+            super().inject(text, **kw)
             return False
 
     s, _ = app_session(injector=Refusing())
@@ -174,9 +184,10 @@ def test_remembering_never_costs_the_paste():
 
 def test_nothing_of_the_text_is_logged_or_printed(caplog, capsys):
     caplog.set_level(logging.DEBUG)
-    field = InPlaceField()
-    s, _ = app_session(field)
+    field, later = InPlaceField(), FakeLater()
+    s, _ = app_session(field, later)
     dictate(s)
+    later.run()
     s.use_original()
     plain, _ = app_session()
     dictate(plain)
@@ -184,3 +195,42 @@ def test_nothing_of_the_text_is_logged_or_printed(caplog, capsys):
     out = capsys.readouterr()
     for words in ("hello", "Hello"):
         assert words not in caplog.text and words not in out.out and words not in out.err
+
+
+def test_paste_last_transcript_after_a_swap_keeps_the_original():
+    """A swap never changes which dictation the last paste was: pasting it again (Paste Last
+    Transcript names only the text) still has its original to use."""
+    field, later = InPlaceField(), FakeLater()
+    s, p = app_session(field, later)
+    dictate(s)
+    assert s.use_original() == Used(o.SWAPPED, 3)
+    assert s.paste_text(REFINED) == PASTED
+    assert s.originals.original_of(REFINED) == RAW
+    later.run()
+    assert s.use_original() == Used(o.SWAPPED, 3)
+    assert p["injector"].texts == [REFINED, RAW, REFINED, RAW]
+
+
+def test_delete_all_during_a_swap_stays_in_effect():
+    """Delete All History (the Sayso window forgets the last paste without waiting for the
+    paste lock) while a swap has the paste selected: no Command-V, no copy, the caret goes
+    back, and nothing brings the dictation back."""
+    field = InPlaceField()
+    s, p = app_session(field)
+    field.on_select = s.originals.forget
+    dictate(s)
+    assert s.use_original() == Used(o.NO_ORIGINAL)
+    assert p["injector"].texts == [REFINED] and p["injector"].copied == []
+    assert p["injector"].kept == [] and field.carets == [40]
+    assert s.originals.original_of(REFINED) is None
+    assert s.use_original() == Used(o.NO_ORIGINAL)
+
+
+def test_deleting_the_dictation_after_a_swap_forgets_it():
+    field = InPlaceField()
+    s, p = app_session(field)
+    dictate(s)
+    assert s.use_original() == Used(o.SWAPPED, 3)
+    s.originals.forget(REFINED, RAW)   # its History row deleted
+    assert s.originals.original_of(REFINED) is None
+    assert s.use_original() == Used(o.NO_ORIGINAL)

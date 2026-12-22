@@ -126,12 +126,12 @@ class AppController:
         self._history_cache: tuple | None = None
         self._history_cache_pending = False
         # Use Original: whether one is under way (a second press waits for it), what the keys
-        # held down are (inject.held_modifiers, read when asked), and why its shortcut is not
-        # registered (global_shortcut, set by the shell's tick) for the Settings row.
+        # held down are (inject.held_modifiers, read when asked), and whether its shortcut is
+        # registered (a global_shortcut status, set by the shell's tick) for the Settings row.
         self._using_original = False
         self._held_keys = held_keys
         self._sleep, self._clock = sleep, clock
-        self.shortcut_problem = ""
+        self.use_original_status = ""
         self.cfg = self._read_cfg()
         # After the settings are read: the Smart hook finds its folder from them.
         self.smart = smart or self._default_smart()
@@ -348,10 +348,18 @@ class AppController:
     def shortcut_wanted(self) -> str:
         """The Use Original shortcut the shell should register now: the setting while Sayso is
         ready to act on it, else none, so its keys reach the app in front while Sayso could not
-        do anything with them. A change in the Sayso window applies at the next tick."""
+        do anything with them. A setting that cannot be used, or that is also the dictation
+        shortcut (as saved, or as the running dictation listens for it), is none too: only this
+        shortcut is off, dictation goes on, and its Settings row says why. A change in the Sayso
+        window applies at the next tick."""
         if self.state.snapshot().phase != "ready" or getattr(self.engine, "session", None) is None:
             return ""
-        return self.cfg.hotkey.use_original
+        chord = self.cfg.hotkey.use_original
+        running = getattr(getattr(self.engine, "cfg", None), "hotkey", None)
+        for dictation in (self.cfg.hotkey.chord, getattr(running, "chord", "")):
+            if original_module.shortcut_issue(chord, dictation):
+                return ""
+        return chord
 
     def use_original(self) -> None:
         """The Use Original shortcut or the recording bar's Use Original button (main thread):

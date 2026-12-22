@@ -285,12 +285,39 @@ def test_use_original_shows_as_a_result_with_its_word_count_and_notice():
     assert st.snapshot().notice == "Copied. Press Command-V to paste."
 
 
-def test_use_original_with_nothing_to_use_only_says_so():
-    from sayso import original
+NOTHING_TO_USE_LINE = "There is no original to use yet."
 
-    st = AppState("Fn")
+
+def test_use_original_with_nothing_to_use_is_a_result_on_the_bar_and_a_moment_on_the_line():
+    from sayso import original
+    from sayso.app.state import BUSY_NOTICE_SECONDS
+
+    clock = Clock()
+    st = AppState("Fn", clock=clock)
     st.ready()
-    st.observe_use_original(original.NO_ORIGINAL, notice="There is no original to use yet.")
-    assert st.outcome().seq == 0 and st.snapshot().notice == "There is no original to use yet."
+    for outcome in (original.NO_ORIGINAL, original.SAME, original.FAILED):
+        seq = st.outcome().seq
+        st.observe_use_original(outcome, notice=NOTHING_TO_USE_LINE)
+        out = st.outcome()
+        assert (out.seq, out.status, out.injected, out.code, out.words) == (
+            seq + 1, "ok", False, outcome, 0)
+    snap = st.snapshot()
+    assert snap.status_line == NOTHING_TO_USE_LINE and snap.notice == ""
+    clock.now += BUSY_NOTICE_SECONDS
+    assert st.snapshot().status_line == "Ready. Hold Fn to talk."   # not until next dictation
+
+
+def test_use_original_while_a_dictation_is_under_way_leaves_the_bar_to_it():
+    from sayso import original, session
+
+    clock = Clock()
+    st = AppState("Fn", clock=clock)
+    st.ready()
+    st.observe_session(session.PROCESSING)
+    st.observe_use_original(session.PASTE_BUSY, notice="A dictation is in progress.")
+    assert st.outcome().seq == 0   # the dictation's own result is the next one on the bar
+    assert st.snapshot().status_line == "A dictation is in progress."
+    st.observe_use_original(session.PASTE_CLOSING)
+    assert st.outcome().seq == 0
     st.observe_use_original(original.SWAPPED, 3)
-    assert st.snapshot().notice == ""
+    assert st.snapshot().notice == "" and st.snapshot().transient == ""

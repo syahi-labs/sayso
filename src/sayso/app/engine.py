@@ -213,11 +213,13 @@ class Engine:
         if getattr(session, "originals", False) is None:
             # Only the menu bar app has a way to ask for the original (its shortcut, the
             # recording bar, the Sayso window), so only its session keeps the last paste, and
-            # notes the text field it went to (original.py, axfield.py).
+            # notes the text field it went to (original.py, axfield.py). The front app is read
+            # only to keep a terminal to a copy.
             from ..axfield import AXField
+            from ..inject import front_app_bundle_id
             from ..original import UseOriginal
 
-            session.originals = UseOriginal(AXField())
+            session.originals = UseOriginal(AXField(), front_app=front_app_bundle_id)
         self.session = session
         session.transcriber.warmup()
         cli.warm_voice_detection(session.transcriber)   # the speech warm-up skips the VAD

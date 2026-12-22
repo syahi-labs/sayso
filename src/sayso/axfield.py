@@ -1,16 +1,20 @@
 """The focused text field, through Accessibility, for Use Original (original.py) and nothing else.
 
-`capture` names the field that has the keyboard focus right after a paste: its app's process id
-and its Accessibility element, nothing more. `look` asks later, and only when the person asks for
-the original, whether that same field still has the focus, where its insertion point is, and what
-the characters just before it are, exactly as many as were pasted (through AXStringForRange,
-never the field's whole value). `select` selects a range and reads the selection back until it
-shows (a browser applies it a moment later), and `place_caret` puts a plain insertion point back.
+`capture` names the field that has the keyboard focus once a paste has settled: its app's
+process id and its Accessibility element, nothing more. `look` asks later, and only when the
+person asks for the original, whether that same field still has the focus, where its insertion
+point is, and what the characters just before it are, exactly as many as were pasted (through
+AXStringForRange, never the field's whole value). `select` selects a range and reads the selection
+back until it shows (a browser applies it a moment later), `still_selected` checks right before
+Command-V that the same field has the focus with exactly that range selected, and `place_caret`
+puts a plain insertion point back.
 
-A password field (role or subrole AXSecureTextField) is never read. Every call has a messaging
-timeout, stops at the first read that does not succeed, never asks for a permission and never
-shows a prompt. Ranges count UTF-16 code units, as Accessibility does. Nothing is kept here: the
-element is handed back to the caller, and the text read is returned and forgotten.
+A field that macOS reports as a password field (role or subrole AXSecureTextField) is never read,
+and neither is one whose role, or whose subrole, cannot be read: only "no subrole" (no value, or
+not supported) counts as none. Every call has a messaging timeout, stops at the first read that
+does not succeed, never asks for a permission and never shows a prompt. Ranges count UTF-16 code
+units, as Accessibility does. Nothing is kept here: the element is handed back to the caller, and
+the text read is returned and forgotten.
 
 The Accessibility functions come in through `ax` (`load_ax()` by default), so the tests stand in
 for every one of them and never touch the Mac they run on."""
@@ -34,7 +38,8 @@ SECURE = "AXSecureTextField"
 _NAMES = ("AXIsProcessTrusted", "AXUIElementCreateSystemWide", "AXUIElementSetMessagingTimeout",
           "AXUIElementCopyAttributeValue", "AXUIElementCopyParameterizedAttributeValue",
           "AXUIElementSetAttributeValue", "AXUIElementGetPid", "AXValueCreate", "AXValueGetValue",
-          "kAXErrorSuccess", "kAXValueCFRangeType")
+          "kAXErrorSuccess", "kAXErrorNoValue", "kAXErrorAttributeUnsupported",
+          "kAXValueCFRangeType")
 
 
 @dataclass(frozen=True)
@@ -99,6 +104,22 @@ class AXField:
         except Exception:  # noqa: BLE001
             return False
 
+    def still_selected(self, target: object, start: int, length: int) -> bool:
+        """True only when the field `target` names has the keyboard focus and exactly
+        (`start`, `length`) is selected in it. Reads no text."""
+        try:
+            ax = self._trusted()
+            if ax is None or not isinstance(target, Target):
+                return False
+            element = self._focused(ax)
+            if element is None or self._pid(ax, element) != target.pid:
+                return False
+            if not ax.CFEqual(element, target.element):
+                return False
+            return self._selection(ax, element) == (start, length)
+        except Exception:  # noqa: BLE001 - not certain: no
+            return False
+
     def place_caret(self, target: object, offset: int) -> None:
         try:
             ax = self._trusted()
@@ -160,13 +181,16 @@ class AXField:
 
     @staticmethod
     def _secure(ax, element) -> bool:
-        """True for a password field, and for an element whose role cannot be read (unknown is
-        not safe to read)."""
+        """True for a password field, and for an element whose role or subrole cannot be read
+        (unknown is not safe to read). A subrole that is not there (no value, or the attribute
+        not supported) is an answer: no subrole. A timeout or any other error is not."""
         err, role = ax.AXUIElementCopyAttributeValue(element, "AXRole", None)
         if err != ax.kAXErrorSuccess or role is None or str(role) == SECURE:
             return True
         err, subrole = ax.AXUIElementCopyAttributeValue(element, "AXSubrole", None)
-        return err == ax.kAXErrorSuccess and str(subrole) == SECURE
+        if err in (ax.kAXErrorNoValue, ax.kAXErrorAttributeUnsupported):
+            return False
+        return err != ax.kAXErrorSuccess or str(subrole) == SECURE
 
     @staticmethod
     def _selection(ax, element) -> tuple[int, int] | None:

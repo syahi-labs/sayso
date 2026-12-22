@@ -74,7 +74,9 @@ class HotkeyCfg:
     combo_window_ms: int = 150
     # The menu bar app's Use Original shortcut: the words as you said them, before clean-up, in
     # place of the text Sayso just pasted (see original.py). Modifiers as in `chord`, with
-    # <ctrl> or <cmd> among them, and one letter or digit. "" turns it off. Applies at once.
+    # <ctrl> or <cmd> among them, and one letter or digit. "" turns it off. Applies at once. A
+    # value that cannot be used, or one that is also `chord`, only turns this shortcut off (the
+    # app's Settings say why); it never stops dictation. `sayso run` does not read it.
     use_original: str = "<ctrl>+<cmd>+z"
 
 

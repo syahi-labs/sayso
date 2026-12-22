@@ -652,7 +652,8 @@ class AppKitShell:
                 from .global_shortcut import GlobalShortcut
 
                 self.shortcut = GlobalShortcut(self.controller.use_original)
-            self.controller.shortcut_problem = self.shortcut.set(self.controller.shortcut_wanted())
+            self.controller.use_original_status = self.shortcut.set(
+                self.controller.shortcut_wanted())
         except Exception as exc:  # noqa: BLE001 - the shortcut must never stop the menu's tick
             self._shortcut_failed = True
             print(f"use original shortcut: {type(exc).__name__}", file=sys.stderr, flush=True)
@@ -765,7 +766,18 @@ class AppKitShell:
         board.setString_forType_(text, NSPasteboardTypeString)
 
     def quit(self) -> None:
+        self.release_shortcut()
         NSApplication.sharedApplication().terminate_(None)
+
+    def release_shortcut(self) -> None:
+        """Let go of the Use Original shortcut's keys and handler before the app ends (macOS also
+        lets them go with the process). Never raises: quitting goes on."""
+        shortcut, self.shortcut = self.shortcut, None
+        if shortcut is not None:
+            try:
+                shortcut.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def run_app() -> int:

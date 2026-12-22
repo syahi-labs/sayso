@@ -34,6 +34,7 @@ ORIGINAL = "Original"
 # Inside an open original: the original in place of Sayso's last paste, or on the clipboard.
 USE_ORIGINAL = "Use Original"
 ORIGINAL_COPIED = "Copied. Press Command-V to paste."
+ORIGINAL_IN_PLACE = "The original is already in place."
 HISTORY_OFF = "History is off. Sayso does not save your dictations."
 HISTORY_OFF_HOW = "To keep them, choose how long under History in Settings."
 HISTORY_EMPTY = "No dictations yet. Hold {keys} and speak, and they appear here."
@@ -126,6 +127,7 @@ USE_ORIGINAL_OFF_DESC = ("No shortcut. Use Original on the recording bar and in 
 USE_ORIGINAL_TITLES = {"ctrl_cmd_z": "Control-Command-Z",
                        "ctrl_shift_cmd_z": "Control-Shift-Command-Z", "off": "Off"}
 USE_ORIGINAL_CANNOT = "That is your dictation shortcut. Choose another."
+USE_ORIGINAL_UNUSABLE = "Sayso cannot use the shortcut set in its settings file. Choose one here."
 # Why the shortcut is not working (app/global_shortcut.py), under its description.
 USE_ORIGINAL_PROBLEMS = {
     "taken": "Another app uses this shortcut, so Sayso did not take it. Choose another.",

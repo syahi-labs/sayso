@@ -245,8 +245,9 @@ class Session:
 
     def _remember(self, text: str, original: str | None, outcome) -> None:
         """After a paste, under `_inject_lock`: what Use Original may replace. `original` None:
-        the one already kept, when this is the last paste's text again. Best effort: it must
-        never cost the paste that already happened."""
+        the one already kept, when this is the last paste's text again. Takes no time (the field
+        is looked at later, off this path) and is best effort: it must never cost the paste that
+        already happened."""
         originals = self.originals
         if originals is None:
             return

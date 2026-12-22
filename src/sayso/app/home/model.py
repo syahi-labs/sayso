@@ -245,9 +245,9 @@ def _speech_note(saved: Config, running: Config | None) -> str:
 
 def settings_rows(cfg: Config, *, running: Config | None, login_status: str,
                   smart_present: bool, smart_view=None, smart_size: str = "",
-                  shortcut_problem: str = "") -> tuple[SettingRow, ...]:
-    """`shortcut_problem` is why the Use Original shortcut is not registered
-    (global_shortcut.TAKEN and the like), "" when it is or Sayso is not running."""
+                  use_original_status: str = "") -> tuple[SettingRow, ...]:
+    """`use_original_status` says whether the Use Original shortcut is registered: a
+    global_shortcut status (TAKEN and the like), "" when it is or Sayso is not running."""
     from ...hotkey import describe_chord
     from ..menu_model import LOGIN_NEEDS_APPROVAL, LOGIN_ON, LOGIN_UNAVAILABLE
 
@@ -270,7 +270,7 @@ def settings_rows(cfg: Config, *, running: Config | None, login_status: str,
                 Popup(A_MODE, t.SHORTCUT_MODE_LABEL, tuple(modes), cfg.hotkey.mode))))
 
     # Use Original: its own shortcut, applied at once (no restart).
-    rows.append(_use_original_row(cfg, shortcut_problem))
+    rows.append(_use_original_row(cfg, running, use_original_status))
 
     # Speech: on this Mac, or a server the person runs. Read when Sayso starts.
     on_server = cfg.stt.backend == "remote"
@@ -330,8 +330,12 @@ def settings_rows(cfg: Config, *, running: Config | None, login_status: str,
     return tuple(rows)
 
 
-def _use_original_row(cfg: Config, problem: str) -> SettingRow:
-    from ...original import describe_shortcut
+def _use_original_row(cfg: Config, running: Config | None, status: str) -> SettingRow:
+    """A setting Sayso cannot use, or one that is also the dictation shortcut (as saved, or as
+    the running Sayso still listens for it until it is reopened), leaves Use Original with no
+    shortcut, and nothing else: the row says so and why, and dictation goes on as before. The
+    same check as AppController.shortcut_wanted."""
+    from ...original import DICTATION_KEYS, describe_shortcut, shortcut_issue
 
     chord = cfg.hotkey.use_original
     uid = use_original_id(chord)
@@ -339,9 +343,14 @@ def _use_original_row(cfg: Config, problem: str) -> SettingRow:
     if uid is None:
         uid = "custom"
         choices.insert(-1, Choice(uid, describe_shortcut(chord) or chord, enabled=False))
-    keys = describe_shortcut(chord)
+    issue = shortcut_issue(chord, cfg.hotkey.chord) or (
+        shortcut_issue(chord, running.hotkey.chord) if running is not None else "")
+    keys = "" if issue else describe_shortcut(chord)
     desc = t.USE_ORIGINAL_DESC.format(keys=keys) if keys else t.USE_ORIGINAL_OFF_DESC
-    note = t.USE_ORIGINAL_PROBLEMS.get(problem, "") if keys else ""
+    if issue:
+        note = t.USE_ORIGINAL_CANNOT if issue == DICTATION_KEYS else t.USE_ORIGINAL_UNUSABLE
+    else:
+        note = t.USE_ORIGINAL_PROBLEMS.get(status, "") if keys else ""
     return SettingRow("use_original", t.USE_ORIGINAL_SHORTCUT, desc, note=note,
                       popups=(Popup(A_ORIGINAL_KEY, t.USE_ORIGINAL_SHORTCUT, tuple(choices), uid),))
 

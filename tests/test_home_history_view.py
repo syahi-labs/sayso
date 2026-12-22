@@ -114,6 +114,19 @@ def test_the_page_groups_by_day_and_hides_an_original_equal_to_the_text():
     assert [label for label, _ in page.stats] == [t.STAT_WORDS, t.STAT_TIME_SAVED, t.STAT_DICTATIONS]
 
 
+def test_an_original_that_differs_only_in_unicode_form_is_no_original():
+    """A precomposed nukta letter (U+095B) against its NFC form (U+091C U+093C): the two look the
+    same, and Use Original would have nothing to put back, so the row offers none."""
+    said, pasted = "\u095brur aana", "\u091c\u093crur aana."
+    items = [d(pasted.rstrip("."), NOW, original=said),
+             d("Kal milte hain.", NOW - timedelta(minutes=5), original="kal milte hain")]
+    page = hv.build_page(items, enabled=True, query="", now=NOW,
+                         open_ids=frozenset(i.id for i in items))
+    same, different = page.groups[0].rows
+    assert same.original == "" and not same.original_open
+    assert different.original == "kal milte hain" and different.original_open
+
+
 def test_history_off_is_a_plain_empty_state_with_nothing_else():
     page = hv.build_page([d("x", NOW)], enabled=False, query="", now=NOW)
     assert page.empty == t.HISTORY_OFF and page.groups == () and page.stats == ()

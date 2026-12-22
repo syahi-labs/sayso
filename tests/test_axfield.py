@@ -6,7 +6,8 @@ from sayso import axfield, original as o
 from sayso.axfield import AXField, Target
 from sayso.original import FieldView
 
-OK, NO_VALUE, CANNOT = 0, -25212, -25204   # kAXErrorSuccess, kAXErrorNoValue, kAXErrorCannotComplete
+# kAXErrorSuccess, kAXErrorNoValue, kAXErrorAttributeUnsupported, kAXErrorCannotComplete
+OK, NO_VALUE, UNSUPPORTED, CANNOT = 0, -25212, -25205, -25204
 FIELD, OTHER = "field", "other-field"
 FIELD_TEXT = "Hi Kavya. Meera ko kal call karna."
 PASTE = "Meera ko kal call karna."
@@ -21,12 +22,17 @@ class FakeAX:
     so a test can say what was read and what was not."""
 
     kAXErrorSuccess = OK
+    kAXErrorNoValue = NO_VALUE
+    kAXErrorAttributeUnsupported = UNSUPPORTED
     kAXValueCFRangeType = 4
 
     def __init__(self, *, trusted=True, focused=FIELD, pid=42, role="AXTextArea", subrole=None,
-                 selection=None, text=FIELD_TEXT, settle_after=0, raise_on=None):
+                 subrole_err=NO_VALUE, selection=None, text=FIELD_TEXT, settle_after=0,
+                 raise_on=None):
+        """`subrole_err`: what reading the subrole answers when there is none to give."""
         self.trusted, self.focused, self.pid = trusted, focused, pid
         self.role, self.subrole, self.text = role, subrole, text
+        self.subrole_err = subrole_err
         caret = len(units(text)) // 2
         self.selection = (caret, 0) if selection is None else selection
         self.settle_after = settle_after    # selection read-backs before a set range shows
@@ -60,7 +66,7 @@ class FakeAX:
         if name == "AXRole":
             return (OK, self.role) if self.role else (CANNOT, None)
         if name == "AXSubrole":
-            return (OK, self.subrole) if self.subrole else (NO_VALUE, None)
+            return (OK, self.subrole) if self.subrole else (self.subrole_err, None)
         if name == "AXSelectedTextRange":
             if self.selection is False:
                 return (CANNOT, None)
@@ -185,11 +191,27 @@ def test_another_field_or_app_with_the_focus_is_elsewhere_and_not_read(ax):
 
 @pytest.mark.parametrize("ax", [FakeAX(role="AXSecureTextField"),
                                 FakeAX(subrole="AXSecureTextField"),
-                                FakeAX(role=None)])
-def test_a_password_field_or_one_whose_role_is_unknown_is_never_read(ax):
+                                FakeAX(role=None),
+                                FakeAX(subrole_err=CANNOT)])
+def test_a_password_field_or_one_whose_role_or_subrole_is_unknown_is_never_read(ax):
+    """A subrole read that fails (a timeout, a busy app) is not "no subrole": not read."""
     assert field(ax).look(Target(42, FIELD), 5) is None
     assert "AXSelectedTextRange" not in ax.names_read()
     assert "AXStringForRange" not in ax.names_read()
+
+
+@pytest.mark.parametrize("err", [NO_VALUE, UNSUPPORTED])
+def test_a_field_with_no_subrole_is_read(err):
+    ax = FakeAX(subrole_err=err)
+    view = field(ax).look(Target(42, FIELD), o.utf16_len(PASTE))
+    assert view == FieldView(True, caret_after(FIELD_TEXT), PASTE)
+
+
+def test_the_error_names_it_compares_are_the_ones_macos_uses():
+    ApplicationServices = pytest.importorskip("ApplicationServices")
+    assert (ApplicationServices.kAXErrorNoValue, ApplicationServices.kAXErrorAttributeUnsupported,
+            ApplicationServices.kAXErrorCannotComplete) == (NO_VALUE, UNSUPPORTED, CANNOT)
+    assert {"kAXErrorNoValue", "kAXErrorAttributeUnsupported"} <= set(axfield._NAMES)
 
 
 def test_a_selection_is_not_a_caret_and_nothing_is_read():
@@ -258,3 +280,27 @@ def test_a_struct_shaped_range_is_read_too():
     ax = FakeAX()
     ax.AXValueGetValue = lambda value, kind, _: (True, Range())
     assert field(ax).look(Target(42, FIELD), 50) == FieldView(True, 12, None)
+
+
+# ---- still_selected ---------------------------------------------------------------------------
+
+def test_still_selected_is_true_only_for_that_range_in_that_field_and_reads_no_text():
+    ax = FakeAX(selection=(10, 24))
+    f = field(ax)
+    assert f.still_selected(Target(42, FIELD), 10, 24) is True
+    assert f.still_selected(Target(42, FIELD), 10, 23) is False   # not the same selection
+    assert "AXStringForRange" not in ax.names_read() and "AXValue" not in ax.names_read()
+
+
+@pytest.mark.parametrize("ax", [FakeAX(focused=OTHER, selection=(10, 24)),
+                                FakeAX(pid=7, selection=(10, 24)),
+                                FakeAX(focused=None),
+                                FakeAX(trusted=False, selection=(10, 24)),
+                                FakeAX(selection=False),
+                                FakeAX(raise_on="read", selection=(10, 24))])
+def test_still_selected_without_a_certain_yes_is_false(ax):
+    assert field(ax).still_selected(Target(42, FIELD), 10, 24) is False
+
+
+def test_still_selected_refuses_anything_but_a_target():
+    assert field(FakeAX(selection=(10, 24))).still_selected("not a target", 10, 24) is False

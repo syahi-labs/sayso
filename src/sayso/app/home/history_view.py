@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from ...history import line_id
+from ...original import has_original
 from . import text as t
 
 # Typing speed used for "Time saved": a common figure for typing on a keyboard, in words a minute.
@@ -140,7 +141,7 @@ class Row:
     time: str
     words: str
     text: str
-    original: str          # "" when there is none, or it is the same as the text
+    original: str          # "" when there is none, or it is the text itself (after NFC)
     original_open: bool
 
 
@@ -178,7 +179,8 @@ def build_page(dictations: list[Dictation] | None, *, enabled: bool, query: str,
     today = now.date()
     for d in shown:
         title = format_day(d.when.date(), today)
-        original = d.original if d.original and d.original != d.text else ""
+        # Only an original Use Original can use: not blank, and not the text itself after NFC.
+        original = d.original if has_original(d.text, d.original) else ""
         row = Row(d.id, format_time(d.when), format_words(d.words), d.text, original,
                   d.id in open_ids and bool(original))
         if groups and groups[-1].title == title:

@@ -42,7 +42,12 @@ changed in between; a no-field paste in that window keeps the new dictation, and
 older clipboard is not put back.
 
 `Injector.copy` is the no-field case without the Cmd+V: Use Original (original.py) calls it when
-it cannot be sure its paste is still where it put it, so it changes nothing in the app."""
+it cannot be sure its paste is still where it put it, so it changes nothing in the app. For its
+swap, Use Original passes `send_if` to `inject`: it has checked the field itself, so the focus
+question is not asked, and `send_if()` is asked instead, after the clipboard is written and right
+before Cmd+V. When it says no, no Cmd+V is sent and the text stays on the clipboard as a no-field
+paste leaves it; `inject` then returns `status.COPIED_NO_FIELD`, which for a swap always means
+that no keystroke went out."""
 from __future__ import annotations
 
 import subprocess
@@ -193,8 +198,8 @@ def focused_text_field() -> bool | None:
 
 
 def front_app_bundle_id() -> str | None:
-    """The front app's bundle id, read only to check it against REMOTE_APPS, or None. Never
-    stored, logged or sent anywhere."""
+    """The front app's bundle id, read only to check it against REMOTE_APPS (and, for Use
+    Original, against original.TERMINAL_APPS), or None. Never stored, logged or sent anywhere."""
     try:
         from .styles import frontmost_bundle_id
 
@@ -454,10 +459,14 @@ class Injector:
         except Exception:  # noqa: BLE001
             return None
 
-    def inject(self, text: str) -> str | None:
+    def inject(self, text: str, *, send_if: Callable[[], bool] | None = None) -> str | None:
+        """Paste `text`. `send_if`, for a caller that has checked the field itself (Use
+        Original's swap), replaces the focus question: it is asked right before Cmd+V, and
+        anything but True (or an error) sends nothing, keeps `text` on the clipboard, puts
+        nothing back and returns `status.COPIED_NO_FIELD`."""
         if not text.strip():
             return None
-        keep = self._field() is False
+        keep = send_if is None and self._field() is False
         # Whether this paste puts the user's clipboard back afterwards (the setting
         # `restore_clipboard` allows it; a no-field paste or a remote app in front does not).
         put_back = self.restore_clipboard and not keep and not self._remote_in_front()
@@ -478,6 +487,10 @@ class Injector:
                     except Exception:  # noqa: BLE001 - the write failure is the one to report
                         pass
                 raise
+            if send_if is not None and not self._may_send(send_if):
+                # No Cmd+V: the text stays on the clipboard, and the user's copy (still waiting
+                # or just taken) is not put back over it.
+                return status.COPIED_NO_FIELD
             # Raises when Cmd+V cannot be sent; the dictation then stays on the clipboard,
             # which is the way to get it back.
             self.paster.paste()
@@ -487,6 +500,13 @@ class Injector:
                 waiting.handle = self._schedule(self.paste_delay_ms / 1000.0,
                                                 lambda: self._restore(waiting))
         return status.COPIED_NO_FIELD if keep else status.PASTED
+
+    @staticmethod
+    def _may_send(send_if: Callable[[], bool]) -> bool:
+        try:
+            return send_if() is True
+        except Exception:  # noqa: BLE001 - not certain: no Cmd+V
+            return False
 
     def copy(self, text: str) -> str | None:
         """Leave `text` on the clipboard for the user to paste, and send no Cmd+V: exactly what a

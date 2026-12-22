@@ -35,13 +35,17 @@ class FakeTranscriber:
 
 
 class FakeOriginals:
-    """The session's UseOriginal, as data: which History row it would replace in place."""
+    """The session's UseOriginal, as data: which History row it would replace in place, and
+    whether its original already did."""
 
     def __init__(self):
-        self.last, self.forgot = None, 0   # (text, original) of the last paste
+        self.last, self.forgot, self.used = None, 0, False   # (text, original) of the last paste
 
     def can_try(self, text, original):
-        return self.last == (text, original)
+        return not self.used and self.last == (text, original)
+
+    def already_in_place(self, text, original):
+        return self.used and self.last == (text, original)
 
     def forget(self, *dictation):
         self.forgot += 1
@@ -333,6 +337,16 @@ def test_use_original_on_any_other_row_copies_it_at_once(paths):
     assert home.notices[t.TAB_HISTORY] == t.ORIGINAL_COPIED == "Copied. Press Command-V to paste."
 
 
+def test_use_original_on_the_last_paste_already_replaced_says_so_and_does_nothing(paths):
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], ROW, raw=ROW_RAW)
+    home.refresh()
+    engine.session.originals.last, engine.session.originals.used = (ROW, ROW_RAW), True
+    home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [] and home.hidden == [] and engine.session.used == []
+    assert home.notices[t.TAB_HISTORY] == t.ORIGINAL_IN_PLACE == ctl.ORIGINAL_IN_PLACE
+
+
 def test_use_original_while_sayso_is_not_running_copies(paths):
     home, _, shell, engine = make(paths, ready=False)
     ids = write_history(paths["history"], ROW, raw=ROW_RAW)
@@ -578,9 +592,26 @@ def test_the_settings_row_says_why_the_shortcut_is_not_working(paths):
     from sayso.app import global_shortcut as gs
 
     home, app, _, _ = make(paths)
-    app.shortcut_problem = gs.TAKEN
+    app.use_original_status = gs.TAKEN
     row = {r.id: r for r in home.settings_rows()}["use_original"]
     assert row.note == t.USE_ORIGINAL_PROBLEMS["taken"]
+
+
+@pytest.mark.parametrize("hotkey, note", [
+    ({"use_original": "<alt>+z"}, t.USE_ORIGINAL_UNUSABLE),
+    ({"use_original": "ctrl-cmd-z"}, t.USE_ORIGINAL_UNUSABLE),
+    ({"chord": "<fn>|<ctrl>+<cmd>+z"}, t.USE_ORIGINAL_CANNOT),
+])
+def test_a_setting_that_cannot_work_turns_only_this_shortcut_off_and_says_why(paths, hotkey,
+                                                                              note):
+    cfg = dataclasses.replace(Config(), hotkey=dataclasses.replace(Config().hotkey, **hotkey))
+    home, app, _, _ = make(paths, cfg=cfg)
+    row = {r.id: r for r in home.settings_rows()}["use_original"]
+    assert row.note == note and row.desc == t.USE_ORIGINAL_OFF_DESC
+    assert app.shortcut_wanted() == ""
+    home.act(m.A_ORIGINAL_KEY, "ctrl_shift_cmd_z")   # choosing one here puts it right
+    row = {r.id: r for r in home.settings_rows()}["use_original"]
+    assert row.note == "" and "Control-Shift-Command-Z" in row.desc
 
 
 def test_the_use_original_shortcut_may_not_be_the_dictation_shortcut(paths):

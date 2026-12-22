@@ -16,7 +16,8 @@ States, in the order a dictation goes through them:
     PASTED        "Pasted" and the word count, with Use Original when clean-up changed the words,
                   then back to rest
     NO_SPEECH     "No speech detected", nothing pasted
-    NOTHING_PASTED  speech, but nothing to paste (only fillers, or too unsure to paste)
+    NOTHING_PASTED  speech, but nothing to paste (only fillers, or too unsure to paste); also a
+                  Use Original with nothing to use, in its own words
     COPIED        no text field had the focus: "Copied. Press Command-V to paste"
     ATTENTION     a problem, with one Fix… button that opens the fix for that kind of problem
 """
@@ -28,6 +29,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
+from ..original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, SAME as ORIGINAL_SAME
 from ..session import IDLE as SESSION_IDLE
 from ..session import PROCESSING as SESSION_PROCESSING
 from ..session import RECORDING as SESSION_RECORDING
@@ -63,6 +65,12 @@ META_NOTHING_PASTED = "Nothing pasted"
 # The bar's labels carry no full stop, as in the design; the status line's sentence for the same
 # code ends with one.
 LABEL_COPIED = "Copied. Press Command-V to paste"
+# Use Original when there is nothing to use, or it failed: shown in the Nothing pasted capsule
+# and held as long, keyed by the outcome code AppState.observe_use_original records. The status
+# line says the same in a sentence.
+LABELS_NOTHING_TO_USE = {NO_ORIGINAL: "No original to use",
+                         ORIGINAL_SAME: "Original already in place",
+                         ORIGINAL_FAILED: "Could not use the original"}
 ACTION_DONE_TITLE = "Done"
 ACTION_CANCEL_TITLE = "Cancel"
 ACTION_FIX_TITLE = "Fix…"
@@ -169,6 +177,7 @@ class BarModel:
         self._seen_seq: int | None = None   # the last dictation outcome already accounted for
         self._words = 0
         self._original = False              # the Pasted state offers Use Original
+        self._nothing = LABEL_NOTHING_PASTED   # what the Nothing pasted capsule says
         self._input = BarInput()
 
     # ---- inputs from the view -----------------------------------------------------------------
@@ -260,8 +269,13 @@ class BarModel:
         elif out.status == "ok" and out.injected:
             self._words, self._original = out.words, out.original
             self._result(PASTED, now)
+        elif out.status == "ok" and out.code in LABELS_NOTHING_TO_USE:
+            # A Use Original with nothing to use: said briefly, never a silent press.
+            self._nothing = LABELS_NOTHING_TO_USE[out.code]
+            self._result(NOTHING_PASTED, now)
         elif out.status in ("ok", "low_confidence"):
             # Fillers only, or too unsure to paste: something was heard, nothing was pasted.
+            self._nothing = LABEL_NOTHING_PASTED
             self._result(NOTHING_PASTED, now)
         else:
             self._enter(self._rest_state(inp, now), now)   # cancelled (Esc, the cancel button)
@@ -312,8 +326,8 @@ class BarModel:
             return BarView(s, "capsule", label=LABEL_NO_SPEECH, meta=META_NOTHING_PASTED,
                            lamp=LAMP_NO_SPEECH, spoken=f"{LABEL_NO_SPEECH}. {META_NOTHING_PASTED}.")
         if s == NOTHING_PASTED:
-            return BarView(s, "capsule", label=LABEL_NOTHING_PASTED, lamp=LAMP_NO_SPEECH,
-                           spoken=LABEL_NOTHING_PASTED)
+            return BarView(s, "capsule", label=self._nothing, lamp=LAMP_NO_SPEECH,
+                           spoken=self._nothing)
         if s == COPIED:
             return BarView(s, "capsule", label=LABEL_COPIED, lamp=LAMP_DONE, spoken=LABEL_COPIED)
         title = getattr(self._error, "title", "") or "Something went wrong"
@@ -675,7 +689,9 @@ def sample_views(hotkey_words: str = "Fn or right Option") -> list[BarView]:
     views.append(m.update(BarInput(ready=True, session=SESSION_PROCESSING), 10.0))
     pasted = Outcome(1, "ok", True, "", 5, original=True)
     views.append(m.update(BarInput(ready=True, outcome=pasted), 11.0))
+    # Use Original with nothing to use comes before "Nothing pasted", which is drawn the same.
     for seq, (out, error) in enumerate(((Outcome(0, "empty"), None),
+                                        (Outcome(0, "ok", False, NO_ORIGINAL), None),
                                         (Outcome(0, "low_confidence"), None),
                                         (Outcome(0, "ok", True, CODE_COPIED_NO_FIELD, 4), None),
                                         (Outcome(0, "error"), _Problem())), start=2):

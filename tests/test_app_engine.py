@@ -328,6 +328,11 @@ def test_the_app_gives_its_session_use_original_with_the_text_field():
     engine.start()
     assert isinstance(built[0].originals, UseOriginal)
     assert isinstance(built[0].originals.field, AXField)
+    # A terminal in front only copies: the front app comes from the injector's own reader.
+    from sayso import inject, original
+
+    assert built[0].originals._front_app is inject.front_app_bundle_id
+    assert built[0].originals._clock is original.clock_with_sleep
 
 
 def test_a_use_original_already_given_is_kept():

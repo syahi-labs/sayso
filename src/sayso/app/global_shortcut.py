@@ -5,8 +5,10 @@ Why not the dictation key's listener: that listener only listens, so every key i
 reaches the app in front. That is right for Fn and right Option, and wrong here: the app in front
 would act on Control-Command-Z too, or beep at it. A hot key registered with RegisterEventHotKey
 is taken by macOS for Sayso, needs no permission (no Accessibility, no Input Monitoring), and is
-registered exclusively: when another app already holds the same keys, registration fails, Sayso
-does not take them, and Settings says so.
+registered exclusively: when another app already holds the same keys as its own hot key,
+registration fails, Sayso does not take them, and Settings says so. Once registered, the keys go
+to Sayso in every app while it is ready: an app's own menu shortcut on the same keys, or one set
+under App Shortcuts in System Settings, no longer gets them, and Sayso cannot tell.
 
 Everything here runs on the main thread: `set` is called from the app's tick, and macOS delivers
 the press to the main run loop, which the app runs. A press only calls `on_press`, which hands the
@@ -160,7 +162,8 @@ class GlobalShortcut:
         return self.problem
 
     def close(self) -> None:
-        """Let go of the keys and the handler (the app is quitting)."""
+        """Let go of the keys and the handler: the app is quitting (AppKitShell.quit). macOS
+        would also let them go when the process ends."""
         self._unregister()
         handler, self._handler = self._handler, None
         if handler is not None and self._carbon is not None:
@@ -176,7 +179,9 @@ class GlobalShortcut:
         try:
             parsed = parse_shortcut(chord)
         except ValueError:
-            return REFUSED   # config_problem refuses it first; never registered half-read
+            # The controller never asks for a value it cannot use (shortcut_issue); never
+            # registered half-read all the same.
+            return REFUSED
         if parsed is None:
             return OFF
         modifiers, key = parsed

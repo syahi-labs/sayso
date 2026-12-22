@@ -6,6 +6,7 @@ import unicodedata
 
 import pytest
 
+from fakes import FakeLater as Later
 from sayso import original as o
 from sayso.original import FieldView, UseOriginal
 
@@ -15,11 +16,11 @@ BEFORE = "Hi Kavya. "   # what the field held before the paste
 
 
 class FakeField:
-    """original.Field as data: what `look` answers and whether `select` works. Records each
-    call; reads nothing real."""
+    """original.Field as data: what `look` answers, whether `select` works and whether the
+    selection is still there right before Command-V. Records each call; reads nothing real."""
 
-    def __init__(self, view=None, *, select_ok=True, target="field-1"):
-        self.view, self.select_ok, self.target = view, select_ok, target
+    def __init__(self, view=None, *, select_ok=True, target="field-1", still=True):
+        self.view, self.select_ok, self.target, self.still = view, select_ok, target, still
         self.calls = []
 
     def capture(self):
@@ -40,8 +41,19 @@ class FakeField:
             raise self.select_ok
         return self.select_ok
 
+    def still_selected(self, target, start, length):
+        self.calls.append(("still", target, start, length))
+        if callable(self.still):
+            return self.still()
+        if isinstance(self.still, Exception):
+            raise self.still
+        return self.still
+
     def place_caret(self, target, offset):
         self.calls.append(("caret", target, offset))
+
+    def captures(self):
+        return self.calls.count("capture")
 
     def selected(self):
         return [c for c in self.calls if c[0] == "select"]
@@ -51,14 +63,19 @@ class FakeField:
 
 
 class FakeInjector:
-    """The injector's two ways out: a paste (Command-V) and a copy. Sends no key."""
+    """The injector's two ways out: a paste (Command-V) and a copy. Sends no key. As the real
+    one, it asks `send_if` right before Command-V, and when that says no it sends nothing,
+    leaves the text on the clipboard (`kept`) and answers "copied_no_field"."""
 
     def __init__(self, outcome="pasted"):
-        self.outcome, self.pasted, self.copied = outcome, [], []
+        self.outcome, self.pasted, self.copied, self.kept = outcome, [], [], []
 
-    def inject(self, text):
+    def inject(self, text, *, send_if=None):
         if isinstance(self.outcome, Exception):
             raise self.outcome
+        if send_if is not None and send_if() is not True:
+            self.kept.append(text)
+            return "copied_no_field"
         self.pasted.append(text)
         return self.outcome
 
@@ -84,12 +101,16 @@ IN_PLACE = object()   # make()'s default view: the paste right before the caret
 
 
 def make(view=IN_PLACE, *, select_ok=True, text=TEXT, original=ORIGINAL, in_field=True,
-         target="field-1"):
+         target="field-1", still=True, front_app=None, settle=True):
+    """A UseOriginal right after a paste. `settle`: the timer's look at the field has run."""
     field = FakeField(in_place(text) if view is IN_PLACE else view, select_ok=select_ok,
-                      target=target)
-    clock = Clock()
-    uo = UseOriginal(field, clock=clock)
+                      target=target, still=still)
+    clock, later = Clock(), Later()
+    uo = UseOriginal(field, clock=clock, front_app=front_app, later=later)
     uo.remember(text, original, in_field=in_field)
+    if settle:
+        later.run()
+    uo.later = later   # for the tests that run it themselves
     return uo, field, clock
 
 
@@ -102,11 +123,12 @@ def test_the_original_replaces_the_paste_still_just_before_the_caret():
     assert used == o.Used(o.SWAPPED, 6) and uo.last_reason == ""
     length = o.utf16_len(TEXT)
     caret = o.utf16_len(BEFORE + TEXT)
-    # Exactly the pasted text is read and selected, then the original is pasted over it.
-    assert field.looked() == [("look", "field-1", length)]
-    assert field.selected() == [("select", "field-1", caret - length, length)]
-    assert inj.pasted == [ORIGINAL] and inj.copied == []
-    assert not [c for c in field.calls if c[0] == "caret"]
+    # Exactly the pasted text is read and selected, looked at once more right before
+    # Command-V, then the original is pasted over it.
+    assert field.calls == ["capture", ("look", "field-1", length),
+                           ("select", "field-1", caret - length, length),
+                           ("still", "field-1", caret - length, length)]
+    assert inj.pasted == [ORIGINAL] and inj.copied == [] and inj.kept == []
 
 
 def test_a_second_request_finds_the_original_already_in_place():
@@ -249,13 +271,21 @@ def test_a_command_v_that_could_not_be_sent_copies_and_puts_the_caret_back():
     assert inj.copied == [ORIGINAL]
 
 
-def test_a_focus_that_left_the_field_at_the_paste_is_reported_as_copied():
-    uo, field, _ = make()
-    inj = FakeInjector(outcome="copied_no_field")
-    assert uo.use(inj).outcome == o.COPIED and uo.last_reason == o.NOT_PASTED
-    assert field.calls[-1][0] == "caret"
-    # Still the last paste's original: a later request may try again.
-    assert uo.original_of(TEXT) == ORIGINAL
+@pytest.mark.parametrize("still", [False, RuntimeError("ax")])
+def test_a_field_that_lost_the_focus_or_the_selection_before_command_v_gets_none(still):
+    """The focus moved to another field (or the selection went) between the selection and
+    Command-V: no Command-V is sent, the selection goes back to the caret, and the original is
+    on the clipboard with the words that say to paste it."""
+    uo, field, _ = make(still=still)
+    inj = FakeInjector()
+    assert uo.use(inj) == o.Used(o.COPIED, 6) and uo.last_reason == o.LOST
+    assert inj.pasted == [] and inj.copied == [ORIGINAL]
+    caret, length = o.utf16_len(BEFORE + TEXT), o.utf16_len(TEXT)
+    assert [c[0] for c in field.calls[-3:]] == ["select", "still", "caret"]
+    assert field.calls[-1] == ("caret", "field-1", caret)
+    # Still the last paste, not used: a later request may try again.
+    assert uo.original_of(TEXT) == ORIGINAL and not uo.already_in_place(TEXT, ORIGINAL)
+    assert ("still", "field-1", caret - length, length) in field.calls
 
 
 def test_keys_still_held_copy_without_reading_the_field():
@@ -375,7 +405,7 @@ def test_original_of_finds_the_last_paste_by_its_text():
 # ---- check, has_original ------------------------------------------------------------------------
 
 def test_check_is_pure_and_names_the_first_reason():
-    last = o.LastPaste(TEXT, ORIGINAL, 0.0, "field-1")
+    last = o.LastPaste(TEXT, ORIGINAL, 0.0, target="field-1", looked=True)
     assert o.check(last, in_place()) == ""
     assert o.check(last, None) == o.UNREADABLE
     assert o.check(last, FieldView(False, 40, TEXT)) == o.ELSEWHERE
@@ -421,14 +451,24 @@ def test_parse_shortcut(chord, parsed):
 def test_a_shortcut_that_cannot_work_is_refused_with_the_reason(chord, why):
     with pytest.raises(ValueError, match=why):
         o.parse_shortcut(chord)
-    assert why in o.shortcut_problem(chord)
-    assert o.shortcut_problem(chord).startswith("hotkey.use_original")
+    assert o.shortcut_issue(chord) == o.UNUSABLE
+
+
+@pytest.mark.parametrize("value", [5, None, ["<ctrl>", "z"]])
+def test_a_setting_that_is_not_text_is_unusable_and_never_raises(value):
+    assert o.shortcut_issue(value, "<fn>") == o.UNUSABLE
+    with pytest.raises(ValueError):
+        o.parse_shortcut(value)
+    assert o.describe_shortcut(value) == ""
 
 
 def test_the_shortcut_may_not_be_the_dictation_shortcut():
-    assert o.shortcut_problem(o.DEFAULT_SHORTCUT, "<fn>|<alt_r>") is None
-    assert "dictation shortcut" in o.shortcut_problem("<cmd>+<ctrl>+z", "<fn>|<ctrl>+<cmd>+z")
-    assert o.shortcut_problem("", "<fn>") is None
+    assert o.shortcut_issue(o.DEFAULT_SHORTCUT, "<fn>|<alt_r>") == ""
+    assert o.shortcut_issue("<cmd>+<ctrl>+z", "<fn>|<ctrl>+<cmd>+z") == o.DICTATION_KEYS
+    # A dictation shortcut may name the left or right key; the registered one takes either.
+    assert o.shortcut_issue(o.DEFAULT_SHORTCUT, "<ctrl_l>+<cmd_r>+z") == o.DICTATION_KEYS
+    assert o.shortcut_issue(o.DEFAULT_SHORTCUT, "<ctrl>+<shift>+<cmd>+z") == ""
+    assert o.shortcut_issue("", "<ctrl>+<cmd>+z") == ""   # off is never a clash
 
 
 def test_describe_shortcut_in_the_order_macos_writes_it():
@@ -442,3 +482,171 @@ def test_the_default_is_the_config_default():
     from sayso.config import HotkeyCfg
 
     assert HotkeyCfg().use_original == o.DEFAULT_SHORTCUT == "<ctrl>+<cmd>+z"
+
+
+# ---- a swap keeps which dictation the last paste was ---------------------------------------------
+
+def test_after_a_swap_deleting_that_dictation_drops_it():
+    uo, _, _ = make()
+    assert uo.use(FakeInjector()).outcome == o.SWAPPED
+    uo.forget(" " + TEXT, ORIGINAL)   # its History row deleted
+    assert uo.original_of(TEXT) is None and not uo.already_in_place(TEXT, ORIGINAL)
+    assert uo.use(FakeInjector()) == o.Used(o.NO_ORIGINAL)
+
+
+def test_after_a_swap_the_last_paste_is_still_that_dictation():
+    uo, _, _ = make()
+    uo.use(FakeInjector())
+    assert uo.original_of(TEXT) == ORIGINAL   # so Paste Last Transcript keeps its original
+    assert uo.already_in_place(TEXT, ORIGINAL) and not uo.can_try(TEXT, ORIGINAL)
+    inj = FakeInjector()
+    assert uo.use(inj, TEXT, ORIGINAL) == o.Used(o.SAME)   # its History row says so too
+    assert inj.copied == inj.pasted == []
+
+
+def test_delete_all_during_a_swap_stays_in_effect_and_nothing_is_pasted_or_copied():
+    uo, field, _ = make()
+    real_select = field.select
+
+    def select_then_delete_all(target, start, length):
+        uo.forget()   # Delete All History, from the Sayso window, while the swap selects
+        return real_select(target, start, length)
+
+    field.select = select_then_delete_all
+    inj = FakeInjector()
+    assert uo.use(inj) == o.Used(o.NO_ORIGINAL) and uo.last_reason == o.FORGOTTEN
+    assert inj.pasted == inj.copied == inj.kept == []
+    assert field.calls[-1] == ("caret", "field-1", o.utf16_len(BEFORE + TEXT))
+    assert uo.original_of(TEXT) is None
+
+
+def test_a_delete_while_the_clipboard_is_written_sends_no_command_v():
+    uo, field, _ = make()
+
+    class Deleting(FakeInjector):
+        def inject(self, text, *, send_if=None):
+            uo.forget(TEXT, ORIGINAL)   # the row deleted while the injector writes
+            return super().inject(text, send_if=send_if)
+
+    inj = Deleting()
+    assert uo.use(inj) == o.Used(o.NO_ORIGINAL)
+    assert inj.pasted == [] and inj.copied == []
+    # Already written when the drop landed: left on the clipboard, as a no-field paste leaves it.
+    assert inj.kept == [ORIGINAL]
+    assert not [c for c in field.calls if c[0] == "still"]   # it was not even asked
+    assert uo.original_of(TEXT) is None
+
+
+def test_a_swap_that_ends_after_a_delete_never_brings_the_paste_back():
+    uo, field, _ = make()
+
+    def delete_then_yes():
+        uo.forget()   # past the last check: this Command-V was already on its way
+        return True
+
+    field.still = delete_then_yes
+    assert uo.use(FakeInjector()).outcome == o.SWAPPED
+    assert uo.original_of(TEXT) is None and not uo.already_in_place(TEXT, ORIGINAL)
+    assert uo.use(FakeInjector()) == o.Used(o.NO_ORIGINAL)
+
+
+# ---- the field is looked at once the paste has settled ------------------------------------------
+
+def test_remember_asks_nothing_and_the_field_is_looked_at_once_the_paste_settles():
+    uo, field, _ = make(settle=False)
+    assert field.calls == []   # nothing on the dictation's path
+    assert [seconds for seconds, _ in uo.later.pending] == [o.SETTLE_S]
+    uo.later.run()
+    assert field.captures() == 1
+    assert uo.use(FakeInjector()).outcome == o.SWAPPED
+    assert field.captures() == 1   # looked at once
+
+
+def test_a_request_before_the_paste_settled_looks_itself_and_the_timer_then_does_nothing():
+    uo, field, _ = make(settle=False)
+    assert uo.use(FakeInjector()).outcome == o.SWAPPED and field.captures() == 1
+    uo.later.run()
+    assert field.captures() == 1
+
+
+def test_a_newer_paste_or_a_forget_before_the_timer_means_nothing_is_looked_at():
+    uo, field, _ = make(settle=False)
+    (_, first), = uo.later.pending
+    uo.remember("Kavya Labs ko mail karo.", "kavya labs ko mail karo", in_field=True)
+    first()
+    assert field.captures() == 0   # never for a paste that is no longer the last one
+    uo.forget()
+    uo.later.run()
+    assert field.captures() == 0
+
+
+@pytest.mark.parametrize("original", [None, "", TEXT])
+def test_with_no_original_to_use_the_field_is_never_looked_at(original):
+    uo, field, _ = make(original=original, settle=False)
+    assert uo.later.pending == [] and field.calls == []
+
+
+def test_a_timer_that_cannot_start_leaves_the_look_to_the_request():
+    def broken(seconds, fn):
+        raise RuntimeError("no thread")
+
+    field = FakeField(in_place())
+    uo = UseOriginal(field, clock=Clock(), later=broken)
+    uo.remember(TEXT, ORIGINAL, in_field=True)
+    assert field.calls == [] and uo.use(FakeInjector()).outcome == o.SWAPPED
+
+
+def test_can_try_is_false_once_the_field_could_not_be_named():
+    uo, _, _ = make(target=None, settle=False)
+    assert uo.can_try(TEXT, ORIGINAL)   # not looked at yet: worth stepping back for
+    uo.later.run()
+    assert not uo.can_try(TEXT, ORIGINAL)
+    assert not UseOriginal(None, clock=Clock()).can_try(TEXT, ORIGINAL)
+
+
+# ---- terminals ----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("bundle", ["com.apple.Terminal", "com.googlecode.iterm2",
+                                    "dev.warp.Warp-Stable", "com.mitchellh.ghostty",
+                                    "net.kovidgoyal.kitty", "org.alacritty",
+                                    "com.github.wez.wezterm"])
+def test_with_a_terminal_in_front_it_only_copies_and_reads_nothing(bundle):
+    uo, field, _ = make(front_app=lambda: bundle, settle=False)
+    inj = FakeInjector()
+    assert uo.use(inj) == o.Used(o.COPIED, 6) and uo.last_reason == o.TERMINAL
+    assert inj.pasted == [] and inj.copied == [ORIGINAL]
+    assert field.calls == []   # not even which field has the focus
+
+
+def test_any_other_front_app_or_none_known_goes_on_to_the_checks():
+    def unknown():
+        raise RuntimeError("window server")
+
+    for front in (lambda: "com.apple.TextEdit", lambda: None, unknown):
+        uo, _, _ = make(front_app=front)
+        assert uo.use(FakeInjector()).outcome == o.SWAPPED
+
+
+def test_a_terminal_is_matched_on_whole_parts_of_its_bundle_id():
+    assert o.is_terminal_app("COM.APPLE.TERMINAL") and o.is_terminal_app("dev.warp.Warp-Preview")
+    assert not o.is_terminal_app("com.apple.TerminalHelper")
+    assert not o.is_terminal_app(None) and not o.is_terminal_app("")
+
+
+# ---- the minute counts time asleep --------------------------------------------------------------
+
+def test_the_window_is_timed_on_a_clock_that_counts_sleep(monkeypatch):
+    """On macOS time.monotonic stops while the Mac sleeps; CLOCK_MONOTONIC does not."""
+    assert UseOriginal()._clock is o.clock_with_sleep
+    asked = []
+    monkeypatch.setattr(o.time, "clock_gettime", lambda which: asked.append(which) or 5000.0)
+    assert o.clock_with_sleep() == 5000.0 and asked == [o.time.CLOCK_MONOTONIC]
+
+
+def test_without_that_clock_it_falls_back_to_monotonic(monkeypatch):
+    def missing(which):
+        raise OSError("no such clock")
+
+    monkeypatch.setattr(o.time, "clock_gettime", missing)
+    monkeypatch.setattr(o.time, "monotonic", lambda: 42.0)
+    assert o.clock_with_sleep() == 42.0

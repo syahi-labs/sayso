@@ -97,6 +97,17 @@ def test_build_session_hands_the_retention_window_to_history(tmp_path, monkeypat
                              sounds=NullSounds()).history.keep_audio_days == 7
 
 
+def test_sayso_run_keeps_no_last_paste_for_use_original(tmp_path, monkeypatch):
+    """Only the menu bar app has a way to ask for the original, so only its engine adds a
+    UseOriginal; the session `sayso run` builds keeps none of it."""
+    monkeypatch.setattr(cli, "make_transcriber", lambda cfg: FakeT())
+    monkeypatch.setattr(cli, "make_refiner", lambda cfg: FakeR())
+    monkeypatch.setattr(cli, "Recorder", StubRecorder)
+    cfg = cli.load_config(tmp_path / "none.toml")
+    assert cli.build_session(cfg, injector=cli.PrintInjector(),
+                             sounds=NullSounds()).originals is None
+
+
 def test_read_wav_resamples_to_16k(tmp_path):
     wav = tmp_path / "b.wav"
     write_wav(wav, seconds=0.5, sr=44100)

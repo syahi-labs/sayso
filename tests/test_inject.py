@@ -696,12 +696,63 @@ def test_copy_leaves_the_text_on_the_clipboard_marked_and_sends_no_command_v():
 
 
 def test_copy_drops_a_restore_still_waiting_as_a_no_field_paste_does():
-    cb = FakeClipboard()
+    # No change count: only the cancel itself keeps the restore from putting "old stuff" back.
+    cb = FakeClipboard(counts=False)
     inj, sched = injector(cb)
     inj.inject("Meera ko call karna.")
+    (_, _, handle), = sched.pending
     inj.copy("umm meera ko call karna")
+    assert handle.cancelled
     sched.run()   # the restore timer was cancelled: the original stays for Command-V
     assert cb.text == "umm meera ko call karna" and cb.restores == 0
+
+
+@pytest.mark.parametrize("answer", [False, None, 1])
+def test_a_swap_whose_last_look_says_no_sends_no_command_v_and_leaves_the_text(answer):
+    """Use Original's `send_if` is asked once the clipboard holds the text, right before Cmd+V.
+    Anything but True: no Cmd+V, the text stays for the person to paste, nothing is put back,
+    and COPIED_NO_FIELD then means that no keystroke went out."""
+    cb = FakeClipboard()
+    inj, sched = injector(cb, focus=lambda: True)
+    seen = []
+    outcome = inj.inject("umm meera ko call karna", send_if=lambda: seen.append(cb.text) or answer)
+    assert outcome == status.COPIED_NO_FIELD
+    assert seen == ["umm meera ko call karna"]   # asked after the write
+    assert inj.paster.pasted == [] and cb.writes == [("umm meera ko call karna", True)]
+    assert sched.pending == [] and cb.text == "umm meera ko call karna"
+
+
+def test_a_last_look_that_raises_counts_as_no():
+    def broken():
+        raise RuntimeError("accessibility")
+
+    cb = FakeClipboard()
+    inj, sched = injector(cb)
+    assert inj.inject("umm meera", send_if=broken) == status.COPIED_NO_FIELD
+    assert inj.paster.pasted == [] and sched.pending == []
+
+
+def test_a_swap_that_may_go_on_pastes_and_restores_and_asks_no_focus_question():
+    asked = []
+    cb = FakeClipboard()
+    inj, sched = injector(cb, focus=lambda: asked.append("focus") or False)
+    assert inj.inject("umm meera", send_if=lambda: True) == status.PASTED
+    assert asked == []   # the caller checked the field itself
+    assert inj.paster.pasted == ["umm meera"]
+    sched.run()
+    assert cb.text == "old stuff"
+
+
+def test_a_swap_that_says_no_drops_a_restore_still_waiting():
+    cb = FakeClipboard(counts=False)
+    inj, sched = injector(cb)
+    inj.inject("Meera ko call karna.")
+    (_, _, handle), = sched.pending
+    assert inj.inject("umm meera", send_if=lambda: False) == status.COPIED_NO_FIELD
+    assert handle.cancelled
+    sched.run()
+    assert cb.text == "umm meera" and cb.restores == 0
+    assert inj.paster.pasted == ["Meera ko call karna."]   # the dictation's own Cmd+V only
 
 
 def test_copy_of_blank_text_does_nothing():

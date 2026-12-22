@@ -11,6 +11,9 @@ from sayso.app.global_shortcut import GlobalShortcut
 
 KEYS = {"z": 6, "x": 7}
 OURS = (gs.SIGNATURE, gs.HOTKEY_ID)
+# The class itself, taken at import: conftest puts a stand-in in its place for every test, so a
+# test can only build one with a stand-in library (below), never load the real Carbon.
+REAL_CARBON_CLASS = gs._Carbon
 
 
 class FakeCarbon:
@@ -152,6 +155,25 @@ def test_carbon_values_match_the_sdk_headers():
     assert ctypes.sizeof(gs.EventHotKeyID) == 8 and ctypes.sizeof(gs.EventTypeSpec) == 8
 
 
+def test_registration_is_exclusive_on_the_apps_own_event_target():
+    """Exclusive is what makes macOS refuse the keys when another app's hot key holds them."""
+    calls = []
+
+    class Lib:
+        def GetApplicationEventTarget(self):
+            return "this app's target"
+
+        def RegisterEventHotKey(self, keycode, modifiers, hotkey_id, target, options, out):
+            calls.append((keycode, modifiers, (hotkey_id.signature, hotkey_id.id), target,
+                          options))
+            return gs.EXISTS_ERR
+
+    carbon = REAL_CARBON_CLASS.__new__(REAL_CARBON_CLASS)   # no library loaded
+    carbon._lib = Lib()
+    assert carbon.register(6, CTRL_CMD)[0] == gs.EXISTS_ERR
+    assert calls == [(6, CTRL_CMD, OURS, "this app's target", gs.EXCLUSIVE)]
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="Carbon is macOS only")
 def test_the_self_check_finds_every_carbon_function_and_registers_nothing():
     assert gs.self_check() == []
@@ -166,7 +188,7 @@ class _ShellProbe:
         from types import SimpleNamespace
 
         self.wanted = wanted
-        self.controller = SimpleNamespace(use_original=lambda: None, shortcut_problem="",
+        self.controller = SimpleNamespace(use_original=lambda: None, use_original_status="",
                                           shortcut_wanted=lambda: self.wanted)
         self.shortcut, self._shortcut_failed = None, False
 
@@ -187,14 +209,14 @@ def test_each_tick_registers_what_the_controller_wants_and_reports_why_not(monke
     ui.AppKitShell.sync_shortcut(probe)
     ui.AppKitShell.sync_shortcut(probe)
     assert made == [probe.controller.use_original] and carbon.registered == [(6, CTRL_CMD)]
-    assert probe.controller.shortcut_problem == gs.OK
+    assert probe.controller.use_original_status == gs.OK
     probe.wanted = ""   # not ready, or set to Off
     ui.AppKitShell.sync_shortcut(probe)
-    assert carbon.unregistered == ["ref-1"] and probe.controller.shortcut_problem == gs.OFF
+    assert carbon.unregistered == ["ref-1"] and probe.controller.use_original_status == gs.OFF
     carbon.status = gs.EXISTS_ERR
     probe.wanted = "<ctrl>+<cmd>+x"
     ui.AppKitShell.sync_shortcut(probe)
-    assert probe.controller.shortcut_problem == gs.TAKEN
+    assert probe.controller.use_original_status == gs.TAKEN
 
 
 def test_a_shortcut_that_fails_says_so_once_and_leaves_the_tick_running(capsys):
@@ -210,3 +232,46 @@ def test_a_shortcut_that_fails_says_so_once_and_leaves_the_tick_running(capsys):
     for _ in range(3):
         ui.AppKitShell.sync_shortcut(probe)   # never raises into the timer
     assert capsys.readouterr().err.count("use original shortcut: RuntimeError") == 1
+
+
+def test_quit_lets_go_of_the_shortcut_before_the_app_ends(monkeypatch):
+    pytest.importorskip("AppKit")
+    from types import SimpleNamespace
+
+    from sayso.app import ui
+
+    events = []
+
+    class App:
+        def terminate_(self, sender):
+            events.append("terminate")
+
+    monkeypatch.setattr(ui, "NSApplication", SimpleNamespace(sharedApplication=App))
+
+    class Shortcut:
+        def close(self):
+            events.append("close")
+
+    class Probe:
+        release_shortcut = ui.AppKitShell.release_shortcut
+
+    probe = Probe()
+    probe.shortcut = Shortcut()
+    ui.AppKitShell.quit(probe)
+    assert events == ["close", "terminate"] and probe.shortcut is None
+
+
+def test_letting_go_never_stops_the_quit():
+    pytest.importorskip("AppKit")
+    from types import SimpleNamespace
+
+    from sayso.app import ui
+
+    class Broken:
+        def close(self):
+            raise RuntimeError("Carbon")
+
+    probe = SimpleNamespace(shortcut=Broken())
+    ui.AppKitShell.release_shortcut(probe)   # no raise
+    assert probe.shortcut is None
+    ui.AppKitShell.release_shortcut(probe)   # none registered: nothing to do

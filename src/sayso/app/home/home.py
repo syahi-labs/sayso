@@ -199,7 +199,7 @@ class Home:
                                login_status=self.app.login.status(),
                                smart_present=self.app.smart.present(),
                                smart_view=self.app.smart.view(), smart_size=settings.smart_size(),
-                               shortcut_problem=getattr(self.app, "shortcut_problem", ""))
+                               use_original_status=getattr(self.app, "use_original_status", ""))
 
     def sidebar(self) -> m.Sidebar:
         words = len(self._words) if self._words is not None else None
@@ -300,16 +300,23 @@ class Home:
         """The row's original, before clean-up. When this row is Sayso's last paste, made in the
         last minute, Sayso steps back (as for Paste) and the session puts the original in its
         place, by the same checks as the shortcut (original.py), or copies it when it cannot be
-        sure. Any other row's original is copied at once: there is no paste of it to replace."""
+        sure. When its original already replaced that paste, it says so. Any other row's
+        original is copied at once, the way the Copy button copies: there is no paste of it to
+        replace."""
         from ..controller import use_original_message
 
         d = self._dictation(did)
         if d is None or not original_module.has_original(d.text, d.original):
-            return False
+            return False   # the row shows no original, so no Use Original either
         session = self._session()
         use = getattr(session, "use_original", None)
         originals = getattr(session, "originals", None)
-        if (use is None or originals is None or self.app.state.snapshot().phase != "ready"
+        ready = self.app.state.snapshot().phase == "ready"
+        if use is not None and originals is not None and ready \
+                and originals.already_in_place(d.text, d.original):
+            self._notice(t.TAB_HISTORY, t.ORIGINAL_IN_PLACE)
+            return
+        if (use is None or originals is None or not ready
                 or not originals.can_try(d.text, d.original)):
             self.app.shell.copy_text(d.original)
             self._notice(t.TAB_HISTORY, t.ORIGINAL_COPIED)
@@ -521,7 +528,7 @@ class Home:
         hotkey = self.cfg.hotkey
         if chord == hotkey.use_original:
             return
-        if original_module.shortcut_problem(chord, hotkey.chord):
+        if original_module.shortcut_issue(chord, hotkey.chord):
             self._notice(t.TAB_SETTINGS, t.USE_ORIGINAL_CANNOT)
             return
         self._write("hotkey", "use_original", chord)

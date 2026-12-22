@@ -12,7 +12,8 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-from ..original import COPIED as ORIGINAL_COPIED, SWAPPED as ORIGINAL_SWAPPED, has_original
+from ..original import (COPIED as ORIGINAL_COPIED, FAILED as ORIGINAL_FAILED, NO_ORIGINAL,
+                        SAME as ORIGINAL_SAME, SWAPPED as ORIGINAL_SWAPPED, has_original)
 from ..session import IDLE, PROCESSING, RECORDING
 from ..status import COPIED_NO_FIELD
 from .errors import FriendlyError, friendly_error, record_error, record_notice
@@ -247,18 +248,31 @@ class AppState:
                                     code if isinstance(code, str) else "", words, original)
 
     def observe_use_original(self, outcome: str, words: int = 0, notice: str = "") -> None:
-        """What came of a Use Original (original.py), from a worker. The recording bar shows it
-        as a dictation's result: Pasted with the original's word count when it replaced the
-        paste (with no Use Original button now: it is used), or "Copied. Press Command-V to
-        paste" when it is on the clipboard. `notice` is the status line's sentence, "" for
-        none. Only counts and codes are kept, never the text."""
+        """What came of a Use Original (original.py), from a worker. `notice` is the status
+        line's sentence, "" for none. Only counts and codes are kept, never the text.
+
+        - In place: the bar shows Pasted with the original's word count (and no Use Original
+          button: it is used), and the status line goes back to its usual words.
+        - On the clipboard: the bar shows "Copied. Press Command-V to paste", and the status
+          line keeps that sentence until the next dictation, as after one that found no field.
+        - Nothing to use (no original, or it is already in place), or it failed: the bar says
+          so briefly, held as long as Nothing pasted, and the status line for
+          `BUSY_NOTICE_SECONDS`.
+        - A dictation under way: the status line for that long, over "Transcribing…". The bar
+          is showing that dictation, and a result there could take the place of its own."""
         with self._lock:
-            self._transient = ""
-            self._no_speech = False
-            self._notice = notice
             if outcome in (ORIGINAL_SWAPPED, ORIGINAL_COPIED):
+                self._transient = ""
+                self._no_speech = False
+                self._notice = notice
                 code = COPIED_NO_FIELD if outcome == ORIGINAL_COPIED else ""
                 self._outcome = Outcome(self._outcome.seq + 1, "ok", True, code, words)
+                return
+            if notice:
+                self._transient = notice
+                self._transient_until = self._clock() + BUSY_NOTICE_SECONDS
+            if outcome in (NO_ORIGINAL, ORIGINAL_SAME, ORIGINAL_FAILED):
+                self._outcome = Outcome(self._outcome.seq + 1, "ok", False, outcome)
 
     def outcome(self) -> Outcome:
         """What came of the last dictation, with a number that goes up once per dictation."""

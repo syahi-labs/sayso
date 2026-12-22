@@ -106,6 +106,35 @@ def test_after_use_original_pasted_shows_again_with_the_originals_word_count():
     assert v.state == bm.COPIED
 
 
+@pytest.mark.parametrize("code, label", [
+    ("no_original", "No original to use"),
+    ("same", "Original already in place"),
+    ("failed", "Could not use the original"),
+])
+def test_use_original_with_nothing_to_use_says_so_briefly_and_is_never_silent(code, label):
+    """The hot key takes the keys from the app in front, so a press must show something. Said in
+    the Nothing pasted capsule, held as long, in its own words."""
+    m = bm.BarModel()
+    m.update(inp(), 0)
+    nothing = out(injected=False, code=code)   # AppState.observe_use_original
+    v = m.update(inp(outcome=nothing), 5.0)
+    assert v.state == bm.NOTHING_PASTED and v.label == label and v.spoken == label
+    assert v.meta == "" and v.action == "" and v.lamp == bm.LAMP_NO_SPEECH
+    assert m.update(inp(outcome=nothing), 5.0 + bm.NO_SPEECH_HOLD_S - 0.01).state == \
+        bm.NOTHING_PASTED
+    assert m.update(inp(outcome=nothing), 5.0 + bm.NO_SPEECH_HOLD_S + 0.001).state == bm.RESTING
+    # A dictation that pastes nothing afterwards says its own words again.
+    v = dictate(m, outcome=out("low_confidence", False), start=10)
+    assert v.state == bm.NOTHING_PASTED and v.label == bm.LABEL_NOTHING_PASTED
+
+
+def test_nothing_to_use_follows_the_outcome_codes_use_original_records():
+    from sayso import original
+
+    assert set(bm.LABELS_NOTHING_TO_USE) == {original.NO_ORIGINAL, original.SAME,
+                                             original.FAILED}
+
+
 def test_hover_while_listening_shows_cancel_and_hands_free_shows_cancel_and_done():
     m = bm.BarModel()
     m.update(inp(R), 0)
@@ -354,10 +383,12 @@ def test_every_word_on_the_bar_follows_the_wording_standard():
              bm.LABEL_NOTHING_PASTED, bm.LABEL_COPIED, bm.ACTION_DONE_TITLE, bm.ACTION_FIX_TITLE,
              bm.ACTION_CANCEL_TITLE,
              bm.ACTION_USE_ORIGINAL_TITLE, bm.HIDE_FOR_AN_HOUR, bm.HOVER_META,
-             *bm.SHOW_TITLES.values()]
+             *bm.SHOW_TITLES.values(), *bm.LABELS_NOTHING_TO_USE.values()]
     for w in words:
         assert "..." not in w and chr(0x2014) not in w and chr(0x2013) not in w
         assert "pill" not in w.lower() and "hud" not in w.lower()
+    for label in bm.LABELS_NOTHING_TO_USE.values():   # a label, like Nothing pasted: no stop
+        assert label[0].isupper() and not label.endswith(".") and len(label) <= 30
     assert bm.LINE_TRANSCRIBING.endswith("…") and bm.ACTION_FIX_TITLE.endswith("…")
     # The bar says Transcribing… with the menu's own word, not a copy of it.
     from sayso.app import state

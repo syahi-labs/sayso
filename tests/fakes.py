@@ -105,16 +105,41 @@ class YieldingRefiner(FakeRefiner):
 
 
 class FakeInjector:
+    """Sends no key. As the real injector, it asks `send_if` (Use Original's last look at the
+    field) right before Command-V; when that says no, the text stays on the clipboard (`kept`),
+    nothing is pasted and the answer is "copied_no_field"."""
+
     def __init__(self):
         self.texts = []
         self.copied = []   # Use Original's fallback: on the clipboard, no Command-V
+        self.kept = []     # on the clipboard because send_if said no: no Command-V
 
-    def inject(self, text):
+    def inject(self, text, *, send_if=None):
+        if send_if is not None and send_if() is not True:
+            self.kept.append(text)
+            return "copied_no_field"
         self.texts.append(text)
 
     def copy(self, text):
         self.copied.append(text)
         return "copied_no_field"
+
+
+class FakeLater:
+    """Use Original's `later`: holds what it asks to run once a paste has settled (the look at
+    the field) instead of starting a timer thread; `run()` runs it, as the timer would."""
+
+    def __init__(self):
+        self.pending = []
+
+    def __call__(self, seconds, fn):
+        self.pending.append((seconds, fn))
+        return object()
+
+    def run(self):
+        due, self.pending = self.pending, []
+        for _, fn in due:
+            fn()
 
 
 class FakeHistory:
