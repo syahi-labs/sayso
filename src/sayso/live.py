@@ -40,7 +40,10 @@ How it stays the same decode:
   final chunks and nothing has ruled the background out; otherwise it is cut short. Esc, or any
   other end of the recording without a transcript, cuts it short at once. whisper.cpp stops
   through its abort callback, after the encoder pass or decoder step it is in; faster-whisper
-  cannot stop part way, so its decode runs on and the result is dropped.
+  cannot stop part way, so its decode runs on and the result is dropped, and key-up's own decodes
+  wait for it to end, as the model runs one decode at a time. `latency_ms.live_wait` does not
+  count that wait (it counts only a wait for a piece key-up could use); the time to the
+  transcript does.
 
 Only counts, timings and short reason words go to history (`rec["live"]`, `latency_ms.live_wait`),
 never text. A dictation's pieces are let go when it ends, transcribed or not.
@@ -53,9 +56,9 @@ piece decoded early is then another draw of the same decode, as a second run wit
 off would be. So there is no promise of the same text, only of the same decode.
 
 Off by default (`stt.transcribe_while_talking`) until `scripts/live_parity.py` has shown on a real
-model that reuse is exact under repeatable decoding, that under the default decoding the text
-with the setting on is no farther from today's than today's runs are from each other, and that
-the background thread does not hold up the audio callback.
+model that reuse is exact under repeatable decoding, that under the default decoding the
+transcripts with the setting on are no farther from today's than chance explains, and that the
+background thread does not hold up the audio callback.
 """
 from __future__ import annotations
 

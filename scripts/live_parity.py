@@ -10,7 +10,7 @@ in the test suite: it loads the model.
     uv run python scripts/live_parity.py /tmp/live-clips --real /tmp/live-real \\
         --decoding deterministic --out /tmp/live-exact.json
     uv run python scripts/live_parity.py /tmp/live-clips --real /tmp/live-real \\
-        --out /tmp/live-spread.json
+        --out /tmp/live-default.json
 
 What the setting promises is the same decode, of the same audio with the same settings, that
 key-up would run: not the same text. Sayso's default decoding is not repeatable. whisper.cpp's
@@ -21,9 +21,9 @@ differ. Hence two checks, one run of this script each (`--decoding`):
 
 - `deterministic`: greedy decoding (beam size 1) at temperature 0 with the fallback ladder off, so
   the same audio always decodes to the same text. Reuse must then be exact: the mechanism check.
-- `default`: the decoding Sayso ships (`stt.beam_size`, 5, and the fallback ladder). The text
-  with the setting on is judged against the model's own spread: over the set it may differ from
-  today's runs by no more than today's runs differ from each other, plus `--spread-margin`.
+- `default`: the decoding Sayso ships (`stt.beam_size`, 5, and the fallback ladder). The
+  transcripts with the setting on must look like more draws of today's decode: no farther from
+  today's than the transcripts of each side are from each other, beyond what chance explains.
 
 For every clip, every language in `--languages` (`hi` and `auto` by default) and every repeat:
 
@@ -32,13 +32,18 @@ For every clip, every language in `--languages` (`hi` and `auto` by default) and
 - A baseline playback: the clip is played in real time with no background decoder while a ticker
   thread wakes every 5 ms, as the audio callback would. How late it woke is the machine's own
   noise.
-- The new path: the clip is played into the background decoder in real time, block by block, as
-  a recording arrives (`--speed 2` plays it twice as fast), with the same ticker. Key-up comes at
-  the end of the clip: `finish` transcribes the clip with the pieces that match, timed from
-  key-up.
-- Its text is compared with each of today's runs: which ones it equals field for field (`same
-  as`), and how far it is from them (`on vs today`), next to how far today's runs are from each
-  other (`spread`). A difference is the edit distance in characters as a share of the longer text.
+- The new path, `--on-runs` times (3 by default), each a row of the table: the clip is played
+  into the background decoder in real time, block by block, as a recording arrives (`--speed 2`
+  plays it twice as fast), with the same ticker. Key-up comes at the end of the clip: `finish`
+  transcribes the clip with the pieces that match, timed from key-up (`live s`).
+- Every transcript is compared with every other, as the edit distance in characters over the
+  longer text: today's runs with each other (`spread %`), the runs with the setting on with each
+  other (`on spread %`), and each run with the setting on with today's (`on vs today %`: mean and
+  nearest). `same as` says which of today's runs a transcript with the setting on equals, field
+  for field. `gap` is how much farther apart the two sides are than the transcripts within each
+  side: the mean difference between a transcript of one side and one of the other, less the mean
+  difference between two of the same side. If the setting changes nothing, the gap is 0 on
+  average.
 - Every piece the new path took from the background is decoded again on its own and compared with
   the piece used (`re-decode`).
 - With `--decoding deterministic` only, a decode right after one stopped part way: the clip's
@@ -60,28 +65,31 @@ Pass, with either decoding:
 
 - no errors, and no background decode that raised (`failed`: in the app the background stops
   there and key-up decodes the rest itself);
-- on every run the ticker's worst lateness is at most the larger of `--max-stall-ms` (100 by
-  default) and twice the baseline playback's, and it was late by more than `--max-stall-ms` at
-  most once more often than in the baseline;
-- at least `--min-reuse-share` (0.75) of the runs that could reuse a piece (`reusable` 1 or more)
-  used one, at least one on real speech (`--real`) and at least one with `stt.language = auto`.
-  A piece is rightly left unused when key-up detects another language in it or a guard flags it;
-  the runs that could reuse and did not are listed with their reasons.
+- on every run with the setting on, the ticker's worst lateness is at most the larger of
+  `--max-stall-ms` (100 by default) and twice the baseline playback's, and it was late by more
+  than `--max-stall-ms` on at most one more tick than in the baseline;
+- of the chunks that could have been reused (`reusable`, counted once for each run with the
+  setting on), at least `--min-chunk-share` (0.5) were, with reuse on real speech (`--real`) and
+  with `stt.language = auto`. A piece is rightly left unused when key-up detects another language
+  in it or a guard flags it; the runs that used fewer than they could are listed with the
+  reasons.
 
 With `--decoding deterministic`, also:
 
-- on every run the text with the setting on equals today's field for field, and today's runs
-  gave the same transcript every time (`stable`);
+- every transcript with the setting on equals today's field for field, and today's runs gave the
+  same transcript every time (`stable`);
 - every piece used, decoded again, is the same piece;
 - the decode right after a stopped one gave the same piece as before it;
 - nothing was sampled (`sampled`, where the backend says) and Sayso's repeat retry never ran.
 
 With `--decoding default`, also:
 
-- over the set, the mean difference between the text with the setting on and today's runs (`on
-  vs today`) is at most the mean difference between today's runs (`spread`) plus
-  `--spread-margin` points (1 by default). `same as`, `stable` and `re-decode` are shown, not
-  judged.
+- the set fails when its mean gap is over `--spread-margin` points (1 by default) and a gap that
+  large is rare by chance: it comes up in under 5% of 9,999 shuffles, each of which deals every
+  run's transcripts out to the two sides at random, as they could fall if the setting changed
+  nothing. Both thresholds are fixed before any run, and the shuffles use a fixed seed, so a
+  report always gives the same answer. With no change, a set fails at most one time in 20.
+  `same as`, `stable` and `re-decode` are shown, not judged.
 
 The exit status is 0 on a pass, 1 on a fail. A pass of both decodings, on each backend, is what
 turning the setting on by default needs, with the tables in the PR that does it.
@@ -92,7 +100,10 @@ segment; whisper.cpp does not, and at a beam size above 1 its beam search draws 
 every decode anyway); and how often Sayso's own repeat retry ran (`retries`, a second decode at a
 higher temperature, whisper.cpp backend only). A backend that cannot stop a decode part way
 (faster-whisper) runs the stopped decode to the end; the table says so (`not cut`), and the check
-after an abort then shows nothing about it.
+after an abort then shows nothing about it. `wait ms` is key-up waiting for a background decode
+whose piece it can use; on faster-whisper, key-up's decodes also queue behind a background
+decode it did not wait for, as the model runs one call at a time: `live s` includes that wait,
+`wait ms` does not.
 
 Clips: 16-bit PCM WAV, any rate (resampled to 16 kHz). `--make-clips DIR` writes made-up long
 dictations with the macOS `say` command (a Hindi voice when one is installed), with pauses of
@@ -121,7 +132,9 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
+import math
 import statistics
 import subprocess
 import sys
@@ -164,11 +177,21 @@ DEFAULT_DECODING, DETERMINISTIC = "default", "deterministic"
 DECODINGS = (DEFAULT_DECODING, DETERMINISTIC)
 # Today's path decodes every clip this many times per run: two at least, to see its spread.
 TODAY_RUNS = 3
-# Under the default decoding, how many points of character difference the text with the setting
-# on may be farther from today's runs than they are from each other, on average over the set.
+# And the clip is played into the background decoder this many times per run, each time with its
+# own key-up, so the runs with the setting on have a spread of their own.
+ON_RUNS = 3
+# Under the default decoding a set fails only when both hold, each fixed before any run (and
+# written in docs/maintainers.md): its mean gap is over this many points of character
+# difference...
 SPREAD_MARGIN = 1.0
-# The share of the runs that could reuse a piece that must have used one.
-MIN_REUSE_SHARE = 0.75
+# ...and a gap that large comes up in under this share of the shuffles (`shuffle_p`). With no
+# change a set fails at most this often.
+SIGNIFICANCE = 0.05
+SHUFFLES = 9999
+SHUFFLE_SEED = 0
+# The share of the reusable chunks (`reusable`, once per run with the setting on) that must have
+# been reused.
+MIN_CHUNK_SHARE = 0.5
 
 # Made-up sentences: no real person, place or company.
 HI_SENTENCES = (
@@ -196,32 +219,15 @@ PAUSES_MS = (400, 900, 1300, 2000, 700, 1600, 500)
 
 
 @dataclass
-class Run:
-    clip: str
-    language: str
-    repeat: int
-    seconds: float
-    real: bool = False
-    today_s: float = 0.0           # the median of today's runs
+class OnRun:
+    """One playback into the background decoder and its key-up: `--on-runs` of them per run."""
     live_s: float = 0.0
-    today_runs: int = 0            # how many times today's path transcribed the clip
-    # Which of today's runs (from 1) the text with the setting on equals, field for field, and
-    # whether it equals one at all.
+    # Which of today's runs (from 1) its transcript equals, field for field.
     same_as: list[int] = field(default_factory=list)
-    identical: bool = False
-    baseline_stable: bool = True   # today's runs all gave the same transcript
-    # Character differences, in percent (`diff_pct`): between today's runs, pair by pair (mean
-    # and largest), and between the text with the setting on and each of today's (mean and
-    # nearest).
-    spread_pct: float = 0.0
-    spread_max_pct: float = 0.0
+    # Its character difference from today's runs, in percent: mean and nearest.
     on_vs_today_pct: float = 0.0
     on_vs_nearest_pct: float = 0.0
-    decodes: int = 0               # decodes the run made, every path
-    sampled: int | None = None     # of them, decodes that fell back to sampling; None: not shown
-    hindi: bool = False            # today's path came out in Hindi
-    chunks: int = 0                # chunks today's path split the clip into (0: not split)
-    reusable: int = 0              # final chunks a correct build could reuse (`reusable_chunks`)
+    chunks: int = 0                # chunks key-up split the clip into (0: not split)
     reused: int = 0
     decoded: int = 0
     background: int = 0
@@ -233,6 +239,40 @@ class Run:
     plan_ms_total: int = 0
     redecoded: int = 0
     redecode_mismatches: int = 0
+    max_stall_ms: float = 0.0      # the ticker's worst lateness during this playback
+    late: int = 0                  # and how many of its ticks were late past the floor
+    live_chars: int = 0            # never text in the report: its length only
+
+
+@dataclass
+class Run:
+    """One clip in one language, once: today's runs, a baseline playback and the runs with the
+    setting on (`on`)."""
+    clip: str
+    language: str
+    repeat: int
+    seconds: float
+    real: bool = False
+    today_s: float = 0.0           # the median of today's runs
+    live_s: float = 0.0            # the median of the runs with the setting on
+    today_runs: int = 0            # how many times today's path transcribed the clip
+    on: list[OnRun] = field(default_factory=list)
+    identical: bool = False        # every run with the setting on equals one of today's
+    baseline_stable: bool = True   # today's runs all gave the same transcript
+    # The character difference (`diff_pct`) between every two transcripts, today's runs first,
+    # then the runs with the setting on: what the check under the default decoding reads.
+    diffs: list[list[float]] = field(default_factory=list)
+    # From `diffs`, in percent: between today's runs (mean and largest), between the runs with
+    # the setting on (mean), between the two sides (mean), and the run's `gap`.
+    spread_pct: float = 0.0
+    spread_max_pct: float = 0.0
+    on_spread_pct: float = 0.0
+    on_vs_today_pct: float = 0.0
+    gap_pct: float = 0.0
+    decodes: int = 0               # decodes the run made, every path
+    sampled: int | None = None     # of them, decodes that fell back to sampling; None: not shown
+    hindi: bool = False            # today's path came out in Hindi
+    reusable: int = 0              # final chunks a correct build could reuse (`reusable_chunks`)
     # The check after an abort (`abort_check`, deterministic decoding only): whether the decode
     # told to stop really stopped part way (None: not run), and 1 when the decode after it gave
     # another piece.
@@ -241,18 +281,41 @@ class Run:
     retries: int | None = None     # Sayso's own repeat retries; None: not measured
     baseline_stall_ms: float = 0.0
     baseline_late: int = 0
-    max_stall_ms: float = 0.0
-    late: int = 0
     error: str = ""
-    # Never text in the report: only whether it matched, and the lengths for a quick look.
     today_chars: int = 0
-    live_chars: int = 0
 
 
 def could_reuse(run: Run) -> bool:
     """A run that could reuse: at least one of its final chunks settled in time to be decoded
     early, in the language the background decodes in (`reusable_chunks`)."""
     return not run.error and run.reusable >= 1
+
+
+def chunk_share(runs: list[Run]) -> tuple[int, int]:
+    """`(reused, reusable)` chunks over the runs that could reuse: each run with the setting on
+    could have reused its run's `reusable` chunks, and a run that reused more counts as that
+    many."""
+    could = [r for r in runs if could_reuse(r)]
+    return (sum(min(o.reused, r.reusable) for r in could for o in r.on),
+            sum(r.reusable * len(r.on) for r in could))
+
+
+def short_of_reusable(runs: list[Run]) -> list[tuple[Run, int, OnRun]]:
+    """The runs with the setting on that reused fewer chunks than their run could have, with
+    their run and number (from 1)."""
+    return [(r, i, o) for r in runs if could_reuse(r) for i, o in enumerate(r.on, 1)
+            if o.reused < r.reusable]
+
+
+def why_short(o: OnRun) -> str:
+    """Why a run with the setting on reused fewer chunks than it could, as far as it says."""
+    if o.fallback:
+        return o.fallback
+    if o.failed:
+        return "a background decode raised"
+    if o.wait_unused:
+        return f"timed out: key-up waited {o.wait_ms} ms, then decoded the chunk itself"
+    return "no reason"
 
 
 @dataclass
@@ -262,7 +325,7 @@ class Report:
     max_stall_ms: float = DEFAULT_MAX_STALL_MS
     reuse_margin_s: float = REUSE_MARGIN_S
     spread_margin: float = SPREAD_MARGIN
-    min_reuse_share: float = MIN_REUSE_SHARE
+    min_chunk_share: float = MIN_CHUNK_SHARE
     # What ran: backend, model, beam size, the fallback ladder. Names and numbers only.
     settings: dict = field(default_factory=dict)
     passed: bool = False
@@ -271,9 +334,12 @@ class Report:
 
     def summary(self) -> dict:
         ok = [r for r in self.runs if not r.error]
+        ons = [o for r in ok for o in r.on]
         could = [r for r in ok if could_reuse(r)]
         checked = [r for r in ok if r.abort_cut is not None]
-        unused = [r for r in could if not r.reused]
+        short = short_of_reusable(ok)
+        reused, reusable = chunk_share(ok)
+        gap = gap_check(ok, shuffle=self.decoding != DETERMINISTIC)
 
         def median(values):
             return round(statistics.median(values), 2) if values else None
@@ -283,29 +349,33 @@ class Report:
 
         retries = [r.retries for r in ok if r.retries is not None]
         sampled = [r.sampled for r in ok if r.sampled is not None]
-        reusable = sum(r.reusable for r in could)
         return {
             "decoding": self.decoding,
-            "check": "exact" if self.decoding == DETERMINISTIC else "spread",
+            "check": "exact" if self.decoding == DETERMINISTIC else "gap",
             "runs": len(self.runs),
+            "setting_on_runs": len(ons),
             "errors": sum(1 for r in self.runs if r.error),
-            "failed": sum(1 for r in ok if r.failed),
-            "identical": sum(1 for r in ok if r.identical),
+            "failed": sum(1 for o in ons if o.failed),
+            "identical": sum(1 for o in ons if o.same_as),
             "baseline_unstable": sum(1 for r in ok if not r.baseline_stable),
             "spread_pct": mean([r.spread_pct for r in ok]),
+            "on_spread_pct": mean([r.on_spread_pct for r in ok]),
             "on_vs_today_pct": mean([r.on_vs_today_pct for r in ok]),
+            "gap_pct": round(gap[0], 2) if gap else None,
+            "gap_p": None if gap is None or gap[1] is None else round(gap[1], 4),
             "spread_margin": self.spread_margin,
+            "significance": SIGNIFICANCE,
+            "shuffles": SHUFFLES,
             "decodes": sum(r.decodes for r in ok),
             "sampled": sum(sampled) if sampled else None,
             "reuse_margin_s": self.reuse_margin_s,
             "reusable_runs": len(could),
-            "reusable_runs_with_reuse": len(could) - len(unused),
-            "reuse_share": round((len(could) - len(unused)) / len(could), 3) if could else None,
-            "min_reuse_share": self.min_reuse_share,
-            "reused_chunk_share": round(sum(min(r.reused, r.reusable) for r in could) / reusable, 3)
-            if reusable else None,
-            "unused_where_reusable": {f: sum(1 for r in unused if (r.fallback or "none") == f)
-                                      for f in sorted({r.fallback or "none" for r in unused})},
+            "reusable_chunks": reusable,
+            "reused_chunks": reused,
+            "reused_chunk_share": round(reused / reusable, 3) if reusable else None,
+            "min_chunk_share": self.min_chunk_share,
+            "short_where_reusable": {why: sum(1 for *_, o in short if why_short(o) == why)
+                                     for why in sorted({why_short(o) for *_, o in short})},
             "real_reusable_runs": sum(1 for r in could if r.real),
             "auto_reusable_runs": sum(1 for r in could if r.language == "auto"),
             "median_today_s": median([r.today_s for r in ok]),
@@ -313,20 +383,20 @@ class Report:
             "median_speedup": median([r.today_s / r.live_s for r in ok if r.live_s > 0]),
             "median_speedup_reusable": median([r.today_s / r.live_s for r in could
                                                if r.live_s > 0]),
-            "worst_stall_ms": round(max((r.max_stall_ms for r in ok), default=0.0), 1),
+            "worst_stall_ms": round(max((o.max_stall_ms for o in ons), default=0.0), 1),
             "worst_baseline_stall_ms": round(max((r.baseline_stall_ms for r in ok), default=0.0),
                                              1),
-            "reused": sum(r.reused for r in ok),
-            "redecoded": sum(r.redecoded for r in ok),
-            "redecode_mismatches": sum(r.redecode_mismatches for r in ok),
+            "reused": sum(o.reused for o in ons),
+            "redecoded": sum(o.redecoded for o in ons),
+            "redecode_mismatches": sum(o.redecode_mismatches for o in ons),
             "abort_checks": len(checked),
             "abort_checks_cut": sum(1 for r in checked if r.abort_cut),
             "abort_mismatches": sum(r.abort_mismatches for r in ok),
             "retries": sum(retries) if retries else None,
-            "plan_ms_max": max((r.plan_ms_max for r in ok), default=0),
-            "median_plan_ms_total": median([r.plan_ms_total for r in ok]),
-            "fallbacks": {f: sum(1 for r in ok if r.fallback == f)
-                          for f in sorted({r.fallback for r in ok if r.fallback})},
+            "plan_ms_max": max((o.plan_ms_max for o in ons), default=0),
+            "median_plan_ms_total": median([o.plan_ms_total for o in ons]),
+            "fallbacks": {f: sum(1 for o in ons if o.fallback == f)
+                          for f in sorted({o.fallback for o in ons if o.fallback})},
             "passed": self.passed,
         }
 
@@ -627,6 +697,62 @@ def diff_pct(a: str, b: str) -> float:
     return round(100.0 * edit_distance(a, b) / longest, 2) if longest else 0.0
 
 
+def text_diffs(texts: list[str]) -> list[list[float]]:
+    """`diff_pct` between every two of `texts`, as a matrix."""
+    n = len(texts)
+    diffs = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(i + 1, n):
+            diffs[i][j] = diffs[j][i] = diff_pct(texts[i], texts[j])
+    return diffs
+
+
+def gap(diffs: list[list[float]], side: set[int]) -> float:
+    """How much farther apart two sides of a run's transcripts are than the transcripts within
+    each side: the mean difference between a transcript in `side` and one outside it, less the
+    mean difference between two on the same side. 0 on average when both sides are draws of the
+    same decode; above 0 when one side has moved."""
+    between, within = [], []
+    for i in range(len(diffs)):
+        for j in range(i + 1, len(diffs)):
+            (between if (i in side) != (j in side) else within).append(diffs[i][j])
+    return statistics.fmean(between) - statistics.fmean(within)
+
+
+def gaps(diffs: list[list[float]], on_runs: int) -> list[float]:
+    """`gap` of a run for every way of picking `on_runs` of its transcripts as the side with the
+    setting on: the real pick (the last `on_runs`) first."""
+    n = len(diffs)
+    real = tuple(range(n - on_runs, n))
+    picks = [real] + [c for c in itertools.combinations(range(n), on_runs) if c != real]
+    return [gap(diffs, set(c)) for c in picks]
+
+
+def shuffle_p(tables: list[list[float]], *, shuffles: int = SHUFFLES,
+              seed: int = SHUFFLE_SEED) -> float:
+    """How often a mean gap at least as large as the real one comes up when every run's
+    transcripts are dealt out to the two sides at random, as they could fall if the setting
+    changed nothing. `tables` holds the `gaps` of each run, the real pick first. A Monte Carlo
+    p-value, (1 + as large) / (1 + shuffles), with a fixed seed, so the same report always gives
+    the same answer."""
+    rng = np.random.default_rng(seed)
+    real = statistics.fmean(table[0] for table in tables)
+    total = np.zeros(shuffles)
+    for table in tables:
+        total += np.asarray(table)[rng.integers(0, len(table), size=shuffles)]
+    as_large = int(np.count_nonzero(total / len(tables) >= real - 1e-9))
+    return (1 + as_large) / (1 + shuffles)
+
+
+def gap_check(runs: list[Run], *, shuffle: bool = True) -> tuple[float, float | None] | None:
+    """The mean gap over the runs without an error, and its `shuffle_p` (None when `shuffle` is
+    off). None when no run has transcripts to compare."""
+    tables = [gaps(r.diffs, len(r.on)) for r in runs if not r.error and r.on and r.diffs]
+    if not tables:
+        return None
+    return statistics.fmean(t[0] for t in tables), shuffle_p(tables) if shuffle else None
+
+
 def redecode(transcriber, audio: np.ndarray, used: list, prompt: str) -> tuple[int, int]:
     """Decode each piece the new path took from the background again, on its own, and count the
     ones that come out different. Returns `(decoded, different)`."""
@@ -683,16 +809,53 @@ def abort_check(transcriber, audio: np.ndarray, chunk, chunk_language: str | Non
     return cut, int(after != before)
 
 
+def setting_on(decoder, audio: np.ndarray, transcriber, language: str, *, speed: float,
+               sleep: Callable[[float], None], late_after_s: float, prompt: str):
+    """One run with the setting on: the clip played into the background decoder in real time
+    (times `speed`) with the ticker running, then key-up. Returns `(transcript, OnRun)`; the
+    differences from today's runs are filled in by `run_clip`."""
+    playback = Playback(audio, speed, sleep)
+    take = decoder.begin(playback.blocks_since, language)
+    if take is None:
+        raise RuntimeError("the background decoder would not start: the model is not on the GPU "
+                           "(see --chunk-on-cpu), the language never splits, or the backend "
+                           "cannot decode pieces")
+    used: list = []
+    cache = getattr(take, "cache", None)
+    if cache is not None:
+        cache.on_reuse = lambda chunk, chunk_language, piece: used.append(
+            (chunk, chunk_language, piece))
+    with Ticker(late_after_s) as ticker:
+        playback.play()
+    t0 = time.perf_counter()
+    got, stats = take.finish(audio, SR, transcriber, language)
+    on = OnRun(live_s=round(time.perf_counter() - t0, 3),
+               max_stall_ms=round(ticker.worst * 1000, 1), late=ticker.late,
+               chunks=stats.chunks, reused=stats.reused, decoded=stats.decoded,
+               background=stats.background, fallback=stats.fallback, failed=stats.failed,
+               wait_ms=stats.wait_ms, wait_unused=stats.wait_unused,
+               plan_ms_max=stats.plan_ms_max, plan_ms_total=stats.plan_ms_total,
+               live_chars=len(got.text))
+    on.redecoded, on.redecode_mismatches = redecode(transcriber, audio, used, prompt)
+    return got, on
+
+
 def run_clip(name: str, audio: np.ndarray, transcriber, language: str, repeat: int, *,
              real: bool = False, speed: float = 1.0, sleep: Callable[[float], None] = time.sleep,
              max_stall_ms: float = DEFAULT_MAX_STALL_MS, reuse_margin_s: float = REUSE_MARGIN_S,
-             today_runs: int = TODAY_RUNS, decoding: str = DEFAULT_DECODING,
-             decoder_factory: Callable | None = None) -> Run:
+             today_runs: int = TODAY_RUNS, on_runs: int = ON_RUNS,
+             decoding: str = DEFAULT_DECODING, decoder_factory: Callable | None = None) -> Run:
+    """Today's path `today_runs` times, a baseline playback, then `on_runs` runs with the setting
+    on, each with its own playback and key-up. `main` asks for two of each at least; a single
+    run with the setting on is allowed here, for a quick look (the gap then has no spread of the
+    runs with the setting on to weigh, only today's)."""
     from sayso.live import LiveDecoder
     from sayso.stt.chunking import CHUNK_THRESHOLD_S, get_chunks
 
     if today_runs < 2:
         raise ValueError("today's path must run at least twice to show its spread")
+    if on_runs < 1:
+        raise ValueError("the setting must be on for at least one run")
     run = Run(clip=name, language=language, repeat=repeat, real=real,
               seconds=round(len(audio) / SR, 2), today_runs=today_runs)
     late_after_s = max_stall_ms / 1000
@@ -710,9 +873,7 @@ def run_clip(name: str, audio: np.ndarray, transcriber, language: str, repeat: i
             run.today_s = statistics.median(took)
             run.baseline_stable = all(t == today for t in todays[1:])
             run.hindi = today.language == "hi"
-            texts = [t.text for t in todays]
-            pairs = [diff_pct(a, b) for i, a in enumerate(texts) for b in texts[i + 1:]]
-            run.spread_pct, run.spread_max_pct = round(statistics.fmean(pairs), 2), max(pairs)
+            run.today_chars = len(today.text)
 
             decoder = (decoder_factory or LiveDecoder)(transcriber)
             # Worked out before anything runs in the background: the playback below goes at
@@ -726,36 +887,19 @@ def run_clip(name: str, audio: np.ndarray, transcriber, language: str, repeat: i
                 Playback(audio, speed, sleep).play()
             run.baseline_stall_ms, run.baseline_late = round(ticker.worst * 1000, 1), ticker.late
 
-            playback = Playback(audio, speed, sleep)
-            take = decoder.begin(playback.blocks_since, language)
-            if take is None:
-                raise RuntimeError("the background decoder would not start: the model is not on "
-                                   "the GPU (see --chunk-on-cpu), the language never splits, or "
-                                   "the backend cannot decode pieces")
-            used: list = []
-            cache = getattr(take, "cache", None)
-            if cache is not None:
-                cache.on_reuse = lambda chunk, chunk_language, piece: used.append(
-                    (chunk, chunk_language, piece))
-            with Ticker(late_after_s) as ticker:
-                playback.play()
-            run.max_stall_ms, run.late = round(ticker.worst * 1000, 1), ticker.late
-            t0 = time.perf_counter()
-            got, stats = take.finish(audio, SR, transcriber, language)
-            run.live_s = time.perf_counter() - t0
+            ons = []
+            for _ in range(on_runs):
+                got, on = setting_on(decoder, audio, transcriber, language, speed=speed,
+                                     sleep=sleep, late_after_s=late_after_s, prompt=prompt)
+                ons.append(got)
+                run.on.append(on)
+            run.live_s = statistics.median(o.live_s for o in run.on)
             # Against every one of today's runs: under sampled decoding they differ themselves.
-            run.same_as = [i for i, t in enumerate(todays, 1) if got == t]
-            run.identical = bool(run.same_as)
-            to_today = [diff_pct(got.text, text) for text in texts]
-            run.on_vs_today_pct = round(statistics.fmean(to_today), 2)
-            run.on_vs_nearest_pct = min(to_today)
-            run.chunks, run.reused, run.decoded = stats.chunks, stats.reused, stats.decoded
-            run.background, run.fallback = stats.background, stats.fallback
-            run.failed = stats.failed
-            run.wait_ms, run.wait_unused = stats.wait_ms, stats.wait_unused
-            run.plan_ms_max, run.plan_ms_total = stats.plan_ms_max, stats.plan_ms_total
-            run.today_chars, run.live_chars = len(today.text), len(got.text)
-            run.redecoded, run.redecode_mismatches = redecode(transcriber, audio, used, prompt)
+            for got, on in zip(ons, run.on):
+                on.same_as = [i for i, t in enumerate(todays, 1) if got == t]
+            run.identical = all(on.same_as for on in run.on)
+            run.diffs = text_diffs([t.text for t in todays] + [t.text for t in ons])
+            fill_differences(run)
             if decoding == DETERMINISTIC and final:
                 # Only where a decode is repeatable: otherwise the third decode can differ from
                 # the first with no abort at all. In the language the background decodes in, as
@@ -773,24 +917,47 @@ def run_clip(name: str, audio: np.ndarray, transcriber, language: str, repeat: i
     return run
 
 
-def stalled(run: Run, floor_ms: float) -> bool:
-    """True when the ticker was held up more than the machine alone explains: later than the
-    floor and than twice the baseline playback's worst, or late past the floor at least twice
-    more often than in the baseline."""
+def fill_differences(run: Run) -> None:
+    """The run's spreads, each run with the setting on against today's, and the run's `gap`,
+    from `run.diffs` (today's runs first, then the runs with the setting on)."""
+    d, t = run.diffs, run.today_runs
+    n = len(d)
+    today = [d[i][j] for i in range(t) for j in range(i + 1, t)]
+    on = [d[i][j] for i in range(t, n) for j in range(i + 1, n)]
+    run.spread_pct, run.spread_max_pct = round(statistics.fmean(today), 2), max(today)
+    run.on_spread_pct = round(statistics.fmean(on), 2) if on else 0.0
+    run.on_vs_today_pct = round(statistics.fmean(d[i][j] for i in range(t, n)
+                                                 for j in range(t)), 2)
+    for k, o in enumerate(run.on):
+        to_today = d[t + k][:t]
+        o.on_vs_today_pct, o.on_vs_nearest_pct = round(statistics.fmean(to_today), 2), min(to_today)
+    run.gap_pct = round(gaps(d, n - t)[0], 2)
+
+
+def stalled(run: Run, on: OnRun, floor_ms: float) -> bool:
+    """True when the ticker was held up during `on`'s playback more than the machine alone
+    explains: later than the floor and than twice the baseline playback's worst, or late past the
+    floor on at least two more ticks than in the baseline."""
     allowed = max(floor_ms, BASELINE_FACTOR * run.baseline_stall_ms)
-    return run.max_stall_ms > allowed or run.late > run.baseline_late + 1
+    return on.max_stall_ms > allowed or on.late > run.baseline_late + 1
 
 
 def _names(rows) -> str:
     return ", ".join(f"{r.clip} {r.language} #{r.repeat}" for r in rows)
 
 
+def _shortfall(short: list[tuple[Run, int, OnRun]]) -> str:
+    return ", ".join(f"{r.clip} {r.language} #{r.repeat} on {i}: {o.reused} of {r.reusable} "
+                     f"({why_short(o)})" for r, i, o in short)
+
+
 def evaluate(report: Report) -> Report:
     runs = report.runs
     ok = [r for r in runs if not r.error]
     could = [r for r in ok if could_reuse(r)]
-    unused = [r for r in could if not r.reused]
+    short = short_of_reusable(ok)
     exact = report.decoding == DETERMINISTIC
+    found = gap_check(ok, shuffle=not exact)
     failures: list[str] = []
 
     def count(rows, what: str) -> None:
@@ -800,7 +967,7 @@ def evaluate(report: Report) -> Report:
     if not runs:
         failures.append("no runs")
     count([r for r in runs if r.error], "ended in an error")
-    count([r for r in ok if r.failed],
+    count([r for r in ok if any(o.failed for o in r.on)],
           "had a background decode that raised: in the app the background stops there for the "
           "rest of the dictation and key-up decodes the rest itself")
     if exact:
@@ -809,7 +976,7 @@ def evaluate(report: Report) -> Report:
         count([r for r in ok if not r.baseline_stable],
               "had a model that gave two transcripts for the same clip under deterministic "
               "decoding; no reuse can be exact there until that is understood")
-        count([r for r in ok if r.redecode_mismatches],
+        count([r for r in ok if any(o.redecode_mismatches for o in r.on)],
               "used a piece that came out different when decoded again: the model does not "
               "decode a piece the same way every time")
         count([r for r in ok if r.abort_mismatches],
@@ -818,15 +985,16 @@ def evaluate(report: Report) -> Report:
         count([r for r in ok if r.sampled or r.retries],
               "sampled or retried under deterministic decoding: the decoding was not repeatable, "
               "so the exact checks show nothing")
-    elif ok:
-        spread = statistics.fmean(r.spread_pct for r in ok)
-        on = statistics.fmean(r.on_vs_today_pct for r in ok)
-        if on > spread + report.spread_margin:
+    elif found is not None:
+        mean_gap, p = found
+        if mean_gap > report.spread_margin and p < SIGNIFICANCE:
             failures.append(
-                f"the text with the setting on is farther from today's runs than they are from "
-                f"each other: {on:.2f}% on average against {spread:.2f}%, over the "
-                f"{report.spread_margin:g}-point margin (--spread-margin)")
-    count([r for r in ok if stalled(r, report.max_stall_ms)],
+                f"the transcripts with the setting on are farther from today's than chance "
+                f"explains: a mean gap of {mean_gap:.2f} points, over the "
+                f"{report.spread_margin:g}-point margin (--spread-margin), came up as large in "
+                f"only {p:.2%} of {SHUFFLES} shuffles of the transcripts between the two sides, "
+                f"under {SIGNIFICANCE:.0%}")
+    count([r for r in ok if any(stalled(r, o, report.max_stall_ms) for o in r.on)],
           "held up a thread that needs the GIL more than the machine alone does: something the "
           "background thread calls keeps the GIL, and would stall the audio callback")
     if not could:
@@ -835,14 +1003,13 @@ def evaluate(report: Report) -> Report:
             "before key-up: the set shows nothing about reuse (use longer clips with longer "
             "pauses)")
     else:
-        did = [r for r in could if r.reused]
-        if len(did) < report.min_reuse_share * len(could) - 1e-9:
+        reused, reusable = chunk_share(ok)
+        if reused < report.min_chunk_share * reusable - 1e-9:
             failures.append(
-                f"{len(unused)} of {len(could)} runs that could reuse a piece used no background "
-                f"piece, more than the {1 - report.min_reuse_share:.0%} allowed "
-                f"(--min-reuse-share {report.min_reuse_share:g}): "
-                + ", ".join(f"{r.clip} {r.language} #{r.repeat} ({r.fallback or 'no reason'})"
-                            for r in unused))
+                f"{reused} of the {reusable} chunks that could have been reused were used, under "
+                f"the {report.min_chunk_share:g} share required (--min-chunk-share); runs that "
+                f"used fewer than they could: {_shortfall(short)}")
+        did = [r for r in could if any(o.reused for o in r.on)]
         if not any(r.real for r in did):
             failures.append("no run on real speech used a background piece: give a folder of "
                             "real clips with --real")
@@ -857,16 +1024,20 @@ def evaluate(report: Report) -> Report:
                      "judged on exact equality")
     else:
         notes.append(
-            "decoding: default (as Sayso ships); judged against the model's own spread. `same "
-            "as`, `stable` and `re-decode` are shown, not judged: sampled decoding makes them "
-            "differ. The check after an abort runs only with --decoding deterministic")
+            "decoding: default (as Sayso ships); judged by the gap between the transcripts with "
+            "the setting on and today's, against chance"
+            + (f" (a mean gap of {found[0]:.2f} points, as large in {found[1]:.2%} of "
+               f"{SHUFFLES} shuffles)" if found else "")
+            + ". `same as`, `stable` and `re-decode` are shown, not judged: sampled decoding "
+            "makes them differ. The check after an abort runs only with --decoding deterministic")
     sampled = [r for r in ok if r.sampled is not None]
     if sampled:
         notes.append(f"{sum(r.sampled for r in sampled)} of {sum(r.decodes for r in sampled)} "
                      "decodes fell back to sampling")
     elif ok:
-        notes.append("sampled decodes are not shown by this backend; at a beam size above 1 "
-                     "whisper.cpp's beam search draws at random in every decode")
+        notes.append("sampled decodes are not shown by this backend" + (
+            "" if exact else "; at a beam size above 1 whisper.cpp's beam search draws at random "
+            "in every decode"))
     measured = [r.retries for r in ok if r.retries is not None]
     if measured:
         notes.append(
@@ -880,70 +1051,77 @@ def evaluate(report: Report) -> Report:
         notes.append(
             f"the decode told to stop ran to the end on {len(ran_on)} run(s): this backend "
             "cannot stop a decode part way, so the check after an abort shows nothing there")
-    if unused and not any("used no background piece" in f for f in failures):
-        notes.append(
-            f"{len(unused)} of {len(could)} runs that could reuse a piece used none, within the "
-            "share allowed: " + ", ".join(
-                f"{r.clip} {r.language} #{r.repeat} ({r.fallback or 'no reason'})"
-                for r in unused))
+    if short and not any("chunks that could have been reused were used" in f for f in failures):
+        notes.append(f"{len(short)} run(s) with the setting on used fewer chunks than they "
+                     f"could, within the share allowed: {_shortfall(short)}")
     report.notes = notes
     return report
 
 
-def _same_as(run: Run, exact: bool) -> str:
-    if run.today_runs and len(run.same_as) == run.today_runs:
+def _same_as(on: OnRun, today_runs: int, exact: bool) -> str:
+    if today_runs and len(on.same_as) == today_runs:
         return "all"
-    if run.same_as:
-        return ",".join(f"#{i}" for i in run.same_as)
+    if on.same_as:
+        return ",".join(f"#{i}" for i in on.same_as)
     return "NO" if exact else "none"
 
 
 def format_table(report: Report) -> str:
+    """One row for each run with the setting on; the columns of its run (today's path, the
+    spreads, `gap`, the baseline playback) repeat on each of the run's rows."""
     exact = report.decoding == DETERMINISTIC
-    head = ("clip", "lang", "real", "s", "today s", "live s", "same as", "stable", "spread %",
-            "on vs today %", "sampled", "chunks", "reusable", "reused", "decoded", "bg",
-            "fallback", "failed", "wait ms", "plan ms max/total", "re-decode", "after abort",
-            "retries", "base stall ms", "stall ms")
+    head = ("clip", "lang", "real", "s", "on", "today s", "live s", "same as", "stable",
+            "spread %", "on spread %", "on vs today %", "gap", "sampled", "chunks", "reusable",
+            "reused", "decoded", "bg", "fallback", "failed", "wait ms", "plan ms max/total",
+            "re-decode", "after abort", "retries", "base stall ms", "stall ms")
     lines = ["| " + " | ".join(head) + " |", "|" + " --- |" * len(head)]
     for r in report.runs:
         lead = f"| {r.clip} #{r.repeat} | {r.language} | {'yes' if r.real else 'no'} | {r.seconds}"
         if r.error:
             lines.append(f"{lead} | error: {r.error} |" + " |" * (len(head) - 5))
             continue
-        wait = f"{r.wait_ms}{' unused' if r.wait_unused else ''}"
-        redo = f"{r.redecoded - r.redecode_mismatches}/{r.redecoded} same"
         if r.abort_cut is None:
             after = "-"
         else:
             after = ("DIFFERENT" if r.abort_mismatches else "same") + (
                 "" if r.abort_cut else ", not cut")
-        lines.append(
-            f"{lead} | {r.today_s} | {r.live_s} | {_same_as(r, exact)} | "
-            f"{'yes' if r.baseline_stable else ('NO' if exact else 'no')} | "
-            f"{r.spread_pct} (max {r.spread_max_pct}) | "
-            f"{r.on_vs_today_pct} (nearest {r.on_vs_nearest_pct}) | "
-            f"{'-' if r.sampled is None else f'{r.sampled}/{r.decodes}'} | {r.chunks} | "
-            f"{r.reusable} | {r.reused} | {r.decoded} | {r.background} | {r.fallback or '-'} | "
-            f"{'YES' if r.failed else '-'} | {wait} | {r.plan_ms_max}/{r.plan_ms_total} | "
-            f"{redo} | {after} | {'-' if r.retries is None else r.retries} | "
-            f"{r.baseline_stall_ms} ({r.baseline_late} late) | {r.max_stall_ms} ({r.late} late) |")
+        stable = "yes" if r.baseline_stable else ("NO" if exact else "no")
+        sampled = "-" if r.sampled is None else f"{r.sampled}/{r.decodes}"
+        for i, o in enumerate(r.on, 1):
+            wait = f"{o.wait_ms}{' unused' if o.wait_unused else ''}"
+            redo = f"{o.redecoded - o.redecode_mismatches}/{o.redecoded} same"
+            lines.append(
+                f"{lead} | {i}/{len(r.on)} | {r.today_s} | {o.live_s} | "
+                f"{_same_as(o, r.today_runs, exact)} | {stable} | "
+                f"{r.spread_pct} (max {r.spread_max_pct}) | {r.on_spread_pct} | "
+                f"{o.on_vs_today_pct} (nearest {o.on_vs_nearest_pct}) | {r.gap_pct} | "
+                f"{sampled} | {o.chunks} | {r.reusable} | {o.reused} | {o.decoded} | "
+                f"{o.background} | {o.fallback or '-'} | {'YES' if o.failed else '-'} | {wait} | "
+                f"{o.plan_ms_max}/{o.plan_ms_total} | {redo} | {after} | "
+                f"{'-' if r.retries is None else r.retries} | "
+                f"{r.baseline_stall_ms} ({r.baseline_late} late) | "
+                f"{o.max_stall_ms} ({o.late} late) |")
     s = report.summary()
-    done = s["runs"] - s["errors"]
+    done, ons = s["runs"] - s["errors"], s["setting_on_runs"]
     if exact:
-        check = (f"decoding deterministic, exact: identical {s['identical']}/{done}, stable "
+        check = (f"decoding deterministic, exact: identical {s['identical']}/{ons}, stable "
                  f"{done - s['baseline_unstable']}/{done}, re-decoded the same "
                  f"{s['redecoded'] - s['redecode_mismatches']}/{s['redecoded']}, same after an "
                  f"abort {s['abort_checks'] - s['abort_mismatches']}/{s['abort_checks']}")
     else:
-        check = (f"decoding default, against the spread: on vs today {s['on_vs_today_pct']}% "
-                 f"against today vs today {s['spread_pct']}% (margin {report.spread_margin:g} "
-                 f"points), same as one of today's {s['identical']}/{done}, stable "
-                 f"{done - s['baseline_unstable']}/{done}")
+        p = s["gap_p"]
+        check = (f"decoding default, the gap against chance: gap {s['gap_pct']} points (on vs "
+                 f"today {s['on_vs_today_pct']}%, today vs today {s['spread_pct']}%, on vs on "
+                 f"{s['on_spread_pct']}%), as large in {'-' if p is None else f'{p:.2%}'} of "
+                 f"{SHUFFLES} shuffles (a fail needs over {report.spread_margin:g} points and "
+                 f"under {SIGNIFICANCE:.0%}), same as one of today's {s['identical']}/{ons}, "
+                 f"stable {done - s['baseline_unstable']}/{done}")
+    share = s["reused_chunk_share"]
     lines.append("")
     lines.append(
-        f"{check}; runs that could reuse and did {s['reusable_runs_with_reuse']}/"
-        f"{s['reusable_runs']} (at least {report.min_reuse_share:g}; real "
-        f"{s['real_reusable_runs']}, auto {s['auto_reusable_runs']}; margin "
+        f"{check}; reused {s['reused_chunks']} of {s['reusable_chunks']} reusable chunks "
+        f"({'-' if share is None else share}, at least {report.min_chunk_share:g}; runs that "
+        f"could reuse: real {s['real_reusable_runs']}, auto {s['auto_reusable_runs']}; margin "
         f"{report.reuse_margin_s:g} s), median today {s['median_today_s']} s, median live "
         f"{s['median_live_s']} s, speed-up {s['median_speedup']}x (where it could reuse "
         f"{s['median_speedup_reusable']}x), worst stall {s['worst_stall_ms']} ms (baseline "
@@ -1060,6 +1238,15 @@ def gpu_rules_on_cpu(transcriber) -> None:
     transcriber._rule_device = lambda: "cuda"
 
 
+def _number(text: str) -> float:
+    """A float option's value: a finite number, since nan or inf would quietly switch a rule
+    off (no gap is over a nan margin)."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(f"{text} is not a finite number")
+    return value
+
+
 def main(argv: list[str] | None = None, transcriber=None,
          decoder_factory: Callable | None = None) -> int:
     from sayso.stt.chunking import warm_voice_detection
@@ -1075,30 +1262,34 @@ def main(argv: list[str] | None = None, transcriber=None,
                     help="join the short WAV utterances in SRC into 30 to 60 s clips in DST and "
                          "stop")
     ap.add_argument("--decoding", choices=DECODINGS, default=DEFAULT_DECODING,
-                    help="default: Sayso's own decoding, judged against the model's spread; "
+                    help="default: Sayso's own decoding, judged by the gap against chance; "
                          "deterministic: greedy, temperature 0, no fallback ladder, judged on "
                          "exact equality")
     ap.add_argument("--languages", default=",".join(LANGUAGES),
                     help="stt.language values to run every clip in: hi, auto, or both (default)")
-    ap.add_argument("--repeats", type=int, default=2)
+    ap.add_argument("--repeats", type=int, default=2,
+                    help="how many runs of every clip in every language (default 2)")
     ap.add_argument("--today-runs", type=int, default=TODAY_RUNS,
                     help="how many times today's path transcribes a clip in each run (at least "
                          "2; default 3)")
-    ap.add_argument("--speed", type=float, default=1.0,
+    ap.add_argument("--on-runs", type=int, default=ON_RUNS,
+                    help="how many times each run plays the clip with the setting on, each with "
+                         "its own key-up (at least 2; default 3)")
+    ap.add_argument("--speed", type=_number, default=1.0,
                     help="playback speed of the simulated recording (1.0 = real time)")
-    ap.add_argument("--max-stall-ms", type=float, default=DEFAULT_MAX_STALL_MS,
+    ap.add_argument("--max-stall-ms", type=_number, default=DEFAULT_MAX_STALL_MS,
                     help="the stall floor, in ms; a run may also be twice as late as its "
                          "baseline playback")
-    ap.add_argument("--reuse-margin-s", type=float, default=REUSE_MARGIN_S,
+    ap.add_argument("--reuse-margin-s", type=_number, default=REUSE_MARGIN_S,
                     help="a final chunk counts as reusable when it settled this many seconds of "
                          "playback before key-up (default 5)")
-    ap.add_argument("--min-reuse-share", type=float, default=MIN_REUSE_SHARE,
-                    help="the share of the runs that could reuse a piece that must have used "
-                         "one (default 0.75)")
-    ap.add_argument("--spread-margin", type=float, default=SPREAD_MARGIN,
-                    help="default decoding: how many points of character difference the text "
-                         "with the setting on may be farther from today's runs than they are "
-                         "from each other, on average over the set (default 1)")
+    ap.add_argument("--min-chunk-share", type=_number, default=MIN_CHUNK_SHARE,
+                    help="the share of the reusable chunks that must have been reused, counted "
+                         "once for each run with the setting on (default 0.5)")
+    ap.add_argument("--spread-margin", type=_number, default=SPREAD_MARGIN,
+                    help="default decoding: a set fails only when its mean gap is over this many "
+                         "points of character difference (default 1) and a gap that large is "
+                         "rare by chance (under 5%% of the shuffles)")
     ap.add_argument("--chunk-on-cpu", action="store_true",
                     help="apply the GPU-only rules (the split at pauses, the English retry) on a "
                          "machine without the GPU; its timings then say nothing about the GPU")
@@ -1121,12 +1312,21 @@ def main(argv: list[str] | None = None, transcriber=None,
         return 0
     if args.reuse_margin_s < 0:
         ap.error("--reuse-margin-s cannot be negative")
+    if args.repeats < 1:
+        ap.error("--repeats must be 1 or more")
     if args.today_runs < 2:
         ap.error("--today-runs must be 2 or more: today's spread needs two of its runs")
+    if args.on_runs < 2:
+        ap.error("--on-runs must be 2 or more: the runs with the setting on need a spread of "
+                 "their own")
+    if args.speed <= 0:
+        ap.error("--speed must be above 0")
+    if args.max_stall_ms <= 0:
+        ap.error("--max-stall-ms must be above 0")
     if args.spread_margin < 0:
         ap.error("--spread-margin cannot be negative")
-    if not 0.0 <= args.min_reuse_share <= 1.0:
-        ap.error("--min-reuse-share is a share, from 0 to 1")
+    if not 0.0 <= args.min_chunk_share <= 1.0:
+        ap.error("--min-chunk-share is a share, from 0 to 1")
     if args.ggml is not None and not args.ggml.is_file():
         ap.error(f"--ggml: {args.ggml} is not a file")
     languages = [x.strip() for x in args.languages.split(",") if x.strip()]
@@ -1151,7 +1351,7 @@ def main(argv: list[str] | None = None, transcriber=None,
                                                   ggml=args.ggml)
     if args.chunk_on_cpu:
         gpu_rules_on_cpu(transcriber)
-    settings.update(decoding=args.decoding, today_runs=args.today_runs,
+    settings.update(decoding=args.decoding, today_runs=args.today_runs, on_runs=args.on_runs,
                     chunk_on_cpu=args.chunk_on_cpu, speed=args.speed)
     if built:
         print(f"loading the model and warming up: {transcriber.warmup():.1f} s", file=sys.stderr)
@@ -1160,7 +1360,7 @@ def main(argv: list[str] | None = None, transcriber=None,
 
     report = Report(decoding=args.decoding, max_stall_ms=args.max_stall_ms,
                     reuse_margin_s=args.reuse_margin_s, spread_margin=args.spread_margin,
-                    min_reuse_share=args.min_reuse_share, settings=settings)
+                    min_chunk_share=args.min_chunk_share, settings=settings)
     for path, real in clips:
         audio = load_clip(path)
         for language in languages:
@@ -1168,13 +1368,13 @@ def main(argv: list[str] | None = None, transcriber=None,
                 run = run_clip(path.stem, audio, transcriber, language, repeat, real=real,
                                speed=args.speed, max_stall_ms=args.max_stall_ms,
                                reuse_margin_s=args.reuse_margin_s, today_runs=args.today_runs,
-                               decoding=args.decoding, decoder_factory=decoder_factory)
+                               on_runs=args.on_runs, decoding=args.decoding,
+                               decoder_factory=decoder_factory)
                 report.runs.append(run)
                 print(f"{run.clip} {language} #{repeat}: today {run.today_s} s, live "
-                      f"{run.live_s} s, same as {_same_as(run, False)}, on vs today "
-                      f"{run.on_vs_today_pct}% (spread {run.spread_pct}%), reused {run.reused} "
-                      f"(reusable {run.reusable}){', ' + run.error if run.error else ''}",
-                      file=sys.stderr)
+                      f"{run.live_s} s, gap {run.gap_pct} (spread {run.spread_pct}%, on spread "
+                      f"{run.on_spread_pct}%), reused {[o.reused for o in run.on]} (reusable "
+                      f"{run.reusable}){', ' + run.error if run.error else ''}", file=sys.stderr)
     evaluate(report)
     print(format_table(report))
     if args.out:
