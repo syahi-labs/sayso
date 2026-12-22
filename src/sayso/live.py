@@ -57,8 +57,8 @@ off would be. So there is no promise of the same text, only of the same decode.
 
 Off by default (`stt.transcribe_while_talking`) until `scripts/live_parity.py` has shown on a real
 model that reuse is exact under repeatable decoding, that under the default decoding the
-transcripts with the setting on are no farther from today's than chance explains, and that the
-background thread does not hold up the audio callback.
+transcripts with the setting on are no farther from today's than today's are from each other,
+beyond what chance explains, and that the background thread does not hold up the audio callback.
 """
 from __future__ import annotations
 

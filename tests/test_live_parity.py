@@ -55,8 +55,9 @@ ON_ONLY = ({f.name for f in dataclasses.fields(lp.OnRun)}
 def _run(on_runs=1, **kw):
     """A run that passes on its own, under either decoding: Hindi, split, could reuse and did,
     on real speech, the same text as both of today's runs. It has `on_runs` runs with the
-    setting on, all alike; a keyword only they have (`reused`, `fallback`, `max_stall_ms`...)
-    goes to each of them."""
+    setting on, all alike; a keyword only they have (`reused`, `missed`, `max_stall_ms`...)
+    goes to each of them. Unless given, their `missed` is the reusable chunks they did not
+    reuse, with no reason."""
     on = {"live_s": 3.0, "same_as": [1, 2], "chunks": 3, "reused": 2, "decoded": 1,
           "background": 2, "redecoded": 2, "max_stall_ms": 30.0}
     on.update({k: kw.pop(k) for k in list(kw) if k in ON_ONLY})
@@ -64,7 +65,10 @@ def _run(on_runs=1, **kw):
               "today_s": 8.0, "live_s": 3.0, "today_runs": 2, "identical": True, "hindi": True,
               "reusable": 2, "abort_cut": True, "baseline_stall_ms": 20.0, "decodes": 5}
     fields.update(kw)
-    fields.setdefault("on", [lp.OnRun(**{**on, "same_as": list(on["same_as"])})
+    left = fields["reusable"] - on["reused"]
+    on.setdefault("missed", {lp.NO_REASON: left} if left > 0 else {})
+    fields.setdefault("on", [lp.OnRun(**{**on, "same_as": list(on["same_as"]),
+                                         "missed": dict(on["missed"])})
                              for _ in range(on_runs)])
     n = fields["today_runs"] + len(fields["on"])
     fields.setdefault("diffs", [[0.0] * n for _ in range(n)])
@@ -129,11 +133,11 @@ def test_a_pass_has_reuse_where_it_could_real_speech_and_an_auto_run(monkeypatch
         assert r["baseline_stable"] and r["hindi"] and r["reusable"] >= 1
         assert r["diffs"] == [[0.0] * 5] * 5     # today's three and the two with the setting on
         assert r["spread_pct"] == r["on_spread_pct"] == r["on_vs_today_pct"] == 0.0
-        assert r["gap_pct"] == 0.0 and r["retries"] is None
+        assert r["excess_pct"] == r["gap_pct"] == 0.0 and r["retries"] is None
         assert r["decodes"] > 0 and r["sampled"] is None     # fake segments carry no temperature
         for o in r["on"]:
             assert o["same_as"] == [1, 2, 3] and o["chunks"] >= 2 and not o["failed"]
-            assert o["reused"] >= 1 and o["redecoded"] == o["reused"]
+            assert o["reused"] >= 1 and o["redecoded"] == o["reused"] and o["missed"] == {}
             assert o["redecode_mismatches"] == 0 and o["live_s"] > 0
         if exact:
             assert r["abort_cut"] is True and r["abort_mismatches"] == 0
@@ -141,7 +145,7 @@ def test_a_pass_has_reuse_where_it_could_real_speech_and_an_auto_run(monkeypatch
             assert r["abort_cut"] is None and r["abort_mismatches"] == 0
     summary = report["summary"]
     assert summary["decoding"] == decoding and summary["setting_on_runs"] == 8
-    assert summary["check"] == ("exact" if exact else "gap")
+    assert summary["check"] == ("exact" if exact else "chance")
     assert summary["reusable_runs"] == 4 and summary["identical"] == 8
     assert summary["reused_chunk_share"] == 1.0 and summary["short_where_reusable"] == {}
     assert summary["reused_chunks"] == summary["reusable_chunks"] > 0
@@ -149,8 +153,9 @@ def test_a_pass_has_reuse_where_it_could_real_speech_and_an_auto_run(monkeypatch
     assert summary["abort_checks"] == summary["abort_checks_cut"] == (4 if exact else 0)
     assert summary["abort_mismatches"] == 0 and summary["reuse_margin_s"] == FAST_MARGIN
     assert summary["failed"] == 0 and summary["spread_pct"] == summary["on_vs_today_pct"] == 0.0
-    assert summary["gap_pct"] == 0.0
-    assert summary["gap_p"] == (None if exact else 1.0)    # every shuffle as large: no gap at all
+    assert summary["excess_pct"] == summary["gap_pct"] == 0.0
+    # Every shuffle as large: no difference at all.
+    assert summary["excess_p"] == summary["gap_p"] == (None if exact else 1.0)
     assert report["settings"] == {"decoding": decoding, "today_runs": 3, "on_runs": 2,
                                   "chunk_on_cpu": False, "speed": 30.0}
     printed = capsys.readouterr().out
@@ -163,8 +168,8 @@ def test_a_pass_has_reuse_where_it_could_real_speech_and_an_auto_run(monkeypatch
         assert "decoding deterministic, exact: identical 8/8" in printed
         assert "same after an abort 4/4" in printed
     else:
-        assert "decoding default, the gap against chance: gap 0.0 points" in printed
-        assert "as large in 100.00% of 9999 shuffles" in printed
+        assert ("decoding default, against chance: excess 0.0 points, as large in 100.00%, "
+                "and gap 0.0 points, as large in 100.00%, of 9999 shuffles") in printed
         assert "runs only with --decoding deterministic" in printed
     # Lengths only: the report never carries the text itself.
     assert all("text" not in key for r in runs for key in r)
@@ -192,6 +197,18 @@ class Liar:
         self.inner.close()
 
 
+class LiarFromTheSecond(Liar):
+    """Says what today's path says at the first key-up, and lies from the second on."""
+
+    def __init__(self, t):
+        super().__init__(t)
+        self.takes = 0
+
+    def begin(self, source, language):
+        self.takes += 1
+        return (self.inner if self.takes == 1 else super()).begin(source, language)
+
+
 @pytest.mark.parametrize("decoding", lp.DECODINGS)
 def test_a_different_text_is_a_fail(monkeypatch, decoding):
     install_vad(monkeypatch)
@@ -204,7 +221,7 @@ def test_a_different_text_is_a_fail(monkeypatch, decoding):
         assert not run.error and run.identical is False
         assert [o.same_as for o in run.on] == [[], []]
         assert run.spread_pct == run.on_spread_pct == 0.0 and run.on_vs_today_pct > 1.0
-        assert run.gap_pct == run.on_vs_today_pct
+        assert run.excess_pct == run.gap_pct == run.on_vs_today_pct
     report = _evaluate(*runs, decoding=decoding)
     assert report.passed is False
     table = lp.format_table(report)
@@ -212,10 +229,40 @@ def test_a_different_text_is_a_fail(monkeypatch, decoding):
         assert any("different from today's" in f for f in report.failures)
         assert "| NO |" in table
     else:
-        assert any("farther from today's than chance explains" in f for f in report.failures)
+        assert sum("by more than chance explains" in f for f in report.failures) == 2
         assert "| none |" in table
-        assert report.summary()["gap_p"] < lp.SIGNIFICANCE
+        s = report.summary()
+        assert max(s["excess_p"], s["gap_p"]) < lp.SIGNIFICANCE / 2
     assert "FAIL" in table
+
+
+def test_a_different_text_at_a_later_key_up_is_a_fail(monkeypatch):
+    """Review round 4, nit 4, and validation round 4, finding 4: every playback with the setting
+    on is judged, not the first alone."""
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    run = lp.run_clip("c", dictation(3, 25), t, "hi", 1, speed=100, on_runs=2, decoding=EXACT,
+                      decoder_factory=LiarFromTheSecond)
+    assert not run.error and [o.same_as for o in run.on] == [[1, 2, 3], []]
+    assert run.identical is False
+    report = _evaluate(run, _run(language="auto"), decoding=EXACT,
+                       max_stall_ms=BUSY_MACHINE_MS)
+    assert any("different from today's under deterministic decoding: c hi #1" in f
+               for f in report.failures), report.failures
+
+
+@pytest.mark.parametrize("fault,decoding,why", [
+    ({"failed": True}, lp.DEFAULT_DECODING, "had a background decode that raised: "),
+    ({"redecode_mismatches": 1}, EXACT, "came out different when decoded again: "),
+])
+def test_a_fault_on_the_last_playback_only_is_a_fail(fault, decoding, why):
+    """Review round 4, nit 4, and validation round 4, finding 4: a background decode that raised,
+    or a piece that decoded differently again, on the third playback only, fails its run."""
+    good = {"same_as": [1, 2], "reused": 2, "redecoded": 2, "max_stall_ms": 30.0}
+    bad = _run(clip="late", on=[lp.OnRun(**good), lp.OnRun(**good), lp.OnRun(**good, **fault)])
+    report = _evaluate(bad, _run(language="auto"), decoding=decoding)
+    assert report.passed is False
+    assert any(why in f and f.endswith("late hi #1") for f in report.failures), report.failures
 
 
 def test_an_error_on_any_clip_is_a_fail_and_named():
@@ -277,16 +324,20 @@ def test_too_few_reused_chunks_is_a_fail():
     """Validation round 3, finding 2: reuse is counted in chunks, each reusable chunk once for
     every run with the setting on, so a build that reuses one piece a run does not pass."""
     report = _evaluate(_run(), _run(language="auto", reused=1, redecoded=1),
-                       _run(clip="b", reusable=4, reused=0, redecoded=0,
-                            fallback="other_language"))
+                       _run(clip="b", reusable=4, reused=0, redecoded=0, fallback="guard",
+                            missed={"other_language": 3, "not_decoded": 1}))
     assert report.passed is False
     assert report.failures == [(
         "3 of the 8 chunks that could have been reused were used, under the 0.5 share required "
-        "(--min-chunk-share); runs that used fewer than they could: a auto #1 on 1: 1 of 2 (no "
-        "reason), b hi #1 on 1: 0 of 4 (other_language)")]
+        "(--min-chunk-share); runs that used fewer than they could: a auto #1 on 1: 1 of 2 (1 "
+        "no_reason), b hi #1 on 1: 0 of 4 (1 not_decoded, 3 other_language)")]
     s = report.summary()
     assert (s["reused_chunks"], s["reusable_chunks"], s["reused_chunk_share"]) == (3, 8, 0.375)
-    assert s["short_where_reusable"] == {"no reason": 1, "other_language": 1}
+    # Counted by chunk and by reason, whatever the take's first reason (`fallback`) was.
+    assert s["short_where_reusable"] == {"no_reason": 1, "not_decoded": 1, "other_language": 3}
+    # A piece reused for a chunk outside the reusable ones makes up for none of them.
+    outside = _evaluate(_run(), _run(language="auto", reused=2, missed={"not_decoded": 1}))
+    assert outside.summary()["reused_chunks"] == 3
     # More reused than could be counts only as many as could: no run makes up for another.
     over = _evaluate(_run(reused=5, redecoded=5), _run(language="auto", reused=0, redecoded=0),
                      _run(clip="b", language="auto"), min_chunk_share=0.75)
@@ -316,7 +367,12 @@ def test_a_run_with_nothing_reusable_needs_no_reuse_and_does_not_count():
 
 def test_real_speech_is_required():
     report = _evaluate(_run(real=False), _run(language="auto", real=False))
-    assert report.passed is False and any("real speech" in f for f in report.failures)
+    assert report.passed is False
+    assert report.failures == ["no run was on real speech: give a folder of real clips with --real"]
+    # Real clips given, none of whose runs used a piece: not told to give them again.
+    unused = _evaluate(_run(real=False), _run(language="auto", real=False),
+                       _run(clip="r", reused=0, redecoded=0))
+    assert unused.failures == ["no run on real speech used a background piece"]
 
 
 def test_an_auto_run_is_required():
@@ -518,11 +574,13 @@ def test_reusable_counts_hindi_chunks_settled_before_the_margin(monkeypatch):
     assert len(final) == 4
 
     def count(t, margin_s=0.0, start_after_s=0.0, language="hi"):
-        return lp.reusable_chunks(t, audio, language, final, margin_s=margin_s,
-                                  start_after_s=start_after_s)
+        return len(lp.reusable_chunks(t, audio, language, final, margin_s=margin_s,
+                                      start_after_s=start_after_s))
 
     hindi = PieceTranscriber(odd=False, hindi_share=1.0)
-    assert count(hindi) == 3                         # the last chunk runs to key-up
+    # The chunks themselves, from key-up's split: the last one runs to key-up.
+    assert lp.reusable_chunks(hindi, audio, "hi", final, margin_s=0.0,
+                              start_after_s=0.0) == final[:3]
     assert count(hindi, margin_s=11.0) == 2          # the third settled under 11 s before it
     assert count(hindi, margin_s=11.0, start_after_s=30.0) == 0   # nothing had started yet
     assert count(hindi, margin_s=len(audio) / SR) == 0
@@ -711,8 +769,12 @@ def test_the_gap_is_how_much_farther_apart_the_sides_are_than_within_them():
     assert lp.gap(d, {0, 1}) == 4.0               # the same two sides, named the other way
     table = lp.gaps(d, 2)
     assert len(table) == 6 and table[0] == 4.0 and sorted(table)[-2:] == [4.0, 4.0]
+    # The excess weighs today's spread only, so named the other way it is another number.
+    assert lp.excess(d, {2, 3}) == 7.0 - 4.0 and lp.excess(d, {0, 1}) == 7.0 - 2.0
+    assert lp.gaps(d, 2, lp.excess)[0] == 3.0
     # Three of today's and one with the setting on: no spread of its own, today's alone.
-    assert lp.gaps([[0, 2, 2, 5], [2, 0, 2, 5], [2, 2, 0, 5], [5, 5, 5, 0]], 1)[0] == 3.0
+    alone = [[0, 2, 2, 5], [2, 0, 2, 5], [2, 2, 0, 5], [5, 5, 5, 0]]
+    assert lp.gaps(alone, 1)[0] == lp.gaps(alone, 1, lp.excess)[0] == 3.0
     rng = random.Random(2)
     texts = ["".join(rng.choice("कलआज ") for _ in range(30)) for _ in range(5)]
     d = lp.text_diffs(texts)
@@ -728,6 +790,15 @@ def test_the_shuffle_test_counts_how_often_chance_gives_a_gap_as_large():
     assert lp.shuffle_p([moved]) == pytest.approx(0.1, abs=0.01)
     assert lp.shuffle_p([moved, moved]) == pytest.approx(0.01, abs=0.003)
     assert lp.shuffle_p([still]) == lp.shuffle_p([still, still]) == 1.0
+    # (1 + as large) / (1 + shuffles): eight moved runs are never all dealt out the real way (or
+    # its mirror) in one shuffle, and still give 1 in 10,000, not 0.
+    assert lp.shuffle_p([moved] * 8) == 1 / (1 + lp.SHUFFLES)
+    # The excess of one run whose own side alone spread: the real way is the largest of the 20,
+    # one time in 20, over the 2.5% each check fails under.
+    spread = lp.gaps(_diffs([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], 5.0), 3, lp.excess)
+    assert spread[0] == 5.0 and sorted(spread)[-2] < 5.0
+    assert lp.shuffle_p([spread]) == pytest.approx(0.05, abs=0.01)
+    assert lp.shuffle_p([spread]) > lp.SIGNIFICANCE / 2
     # A run with no differences at all adds nothing either way.
     assert lp.shuffle_p([moved, moved, still]) == pytest.approx(0.01, abs=0.003)
     # The seed is fixed: the same tables always give the same answer.
@@ -743,32 +814,67 @@ def _drawn(gap, spread=4.0, **kw):
 
 def test_default_decoding_fails_a_gap_over_the_margin_that_chance_does_not_explain():
     far = _evaluate(_drawn(1.5), _drawn(1.5, language="auto"), _drawn(1.5, clip="b"))
-    assert far.passed is False and len(far.failures) == 1
-    assert re.fullmatch(
-        r"the transcripts with the setting on are farther from today's than chance explains: a "
-        r"mean gap of 1\.50 points, over the 1-point margin \(--spread-margin\), came up as large "
-        r"in only 0\.\d\d% of 9999 shuffles of the transcripts between the two sides, under 5%",
-        far.failures[0]), far.failures
+    assert far.passed is False and len(far.failures) == 2
+    for name, what, failure in zip(
+            ("excess", "gap"),
+            ("are farther from today's than today's are from each other",
+             "and today's are farther apart than the transcripts within each side"),
+            far.failures):
+        assert re.fullmatch(
+            rf"the transcripts with the setting on {what}, by more than chance explains: a mean "
+            rf"{name} of 1\.50 points, over the 1-point margin \(--spread-margin\), came up as "
+            r"large in only 0\.\d\d% of 9999 shuffles of the transcripts between the two sides, "
+            r"under 2\.5%", failure), far.failures
     s = far.summary()
     # Three runs moved all the way: chance deals the texts out so in (2 in 20) cubed.
-    assert s["check"] == "gap" and s["gap_pct"] == 1.5
+    assert s["check"] == "chance" and s["excess_pct"] == s["gap_pct"] == 1.5
+    assert s["excess_p"] == pytest.approx(0.001, abs=0.001)
     assert s["gap_p"] == pytest.approx(0.001, abs=0.001)
     assert s["spread_pct"] == s["on_spread_pct"] == 4.0 and s["on_vs_today_pct"] == 5.5
-    assert "a fail needs over 1 points and under 5%" in lp.format_table(far)
+    assert "either fails over 1 points and under 2.5%" in lp.format_table(far)
     # Under the margin: shown, not a fail, however sure the shuffles are.
     near = _evaluate(_drawn(0.9), _drawn(0.9, language="auto"), _drawn(0.9, clip="b"))
-    assert near.passed is True and near.summary()["gap_p"] < lp.SIGNIFICANCE
+    s = near.summary()
+    assert near.passed is True and max(s["excess_p"], s["gap_p"]) < lp.SIGNIFICANCE / 2
     assert _evaluate(_drawn(1.5), _drawn(1.5, language="auto"), _drawn(1.5, clip="b"),
                      spread_margin=2.0).passed is True
-    # Over the margin on one run only: chance deals the texts out that way one time in ten.
-    lone = _evaluate(_drawn(6.0), _drawn(0.0, language="auto"))
-    assert lone.passed is True and lone.summary()["gap_p"] > lp.SIGNIFICANCE
-    assert any("a mean gap of 3.00 points, as large in" in n for n in lone.notes)
     # The same runs fail the exact check: under deterministic decoding any difference is a bug.
     exact = _evaluate(_drawn(0.9), _drawn(0.9, language="auto"), decoding=EXACT)
     assert exact.passed is False and any("under deterministic decoding" in f
                                          for f in exact.failures)
-    assert exact.summary()["gap_p"] is None
+    assert exact.summary()["excess_p"] is exact.summary()["gap_p"] is None
+
+
+def test_the_margin_the_level_and_the_runs_are_the_documented_ones(monkeypatch):
+    """Validation round 4, nit 5: a mean exactly at the margin passes, as does a p exactly at
+    2.5%; the defaults are those docs/maintainers.md gives."""
+    assert (lp.SPREAD_MARGIN, lp.SIGNIFICANCE, lp.SHUFFLES) == (1.0, 0.05, 9999)
+    assert (lp.TODAY_RUNS, lp.ON_RUNS) == (3, 3)
+    at = (_drawn(1.0), _drawn(1.0, language="auto"), _drawn(1.0, clip="b"))
+    s = _evaluate(*at).summary()
+    assert s["excess_pct"] == s["gap_pct"] == 1.0 and s["gap_p"] < lp.SIGNIFICANCE / 2
+    assert _evaluate(*at).passed is True
+    over = (_drawn(1.01), _drawn(1.01, language="auto"), _drawn(1.01, clip="b"))
+    assert _evaluate(*over).passed is False
+    monkeypatch.setattr(lp, "shuffle_p", lambda tables, **kw: lp.SIGNIFICANCE / 2)
+    assert _evaluate(*over).passed is True
+    monkeypatch.setattr(lp, "shuffle_p", lambda tables, **kw: lp.SIGNIFICANCE / 2 - 1e-6)
+    assert _evaluate(*over).passed is False
+
+
+def test_a_set_of_one_run_cannot_fail_but_one_run_can_tip_a_larger_set():
+    """Validation round 4, finding 2, and review round 4, nit 3: with three runs a side, chance
+    deals one run's transcripts out the real way one time in 20, so a set of one run passes
+    however far it moved. In a larger set one run that moved far fails it when chance has the
+    others lean the same way, and not when they lean the other way or not at all."""
+    moved = _drawn(30.0, language="auto")
+    alone = _evaluate(moved)
+    s = alone.summary()
+    assert alone.passed is True and s["excess_pct"] == s["gap_pct"] == 30.0
+    assert min(s["excess_p"], s["gap_p"]) > lp.SIGNIFICANCE / 2
+    assert any("a mean excess of 30.00 points, as large in" in n for n in alone.notes)
+    for other, passed in ((_drawn(0.0), True), (_drawn(-0.5), True), (_drawn(0.5), False)):
+        assert _evaluate(moved, other).passed is passed, other.diffs
 
 
 WORDS = ("कृपया", "आज", "दोपहर", "से", "पहले", "मीटिंग", "के", "नोट्स", "पूरी", "टीम", "को",
@@ -777,13 +883,14 @@ OTHERS = ("कृप्या", "आझ", "दुपहर", "सें", "प�
           "भेजो", "दीजिये", "हमे", "तिमाहि", "रिर्पोट", "आकडे", "इक", "वार", "जाँचने")
 
 
-def _simulated_set(seed, shift=False):
+def _simulated_set(seed, shift=None):
     """A made-up set of eight runs (four clips, hi and auto), each with three of today's
     transcripts and three with the setting on, all drawn from the clip's own sampled decode: each
     word comes out another way with the clip's chance (0 for a clip that always decodes the same,
-    up to 1 in 4). With `shift`, every transcript with the setting on also has one word of its
-    first half changed, as a build whose background pieces all decode a little differently
-    would give."""
+    up to 1 in 4). With `shift="same"`, every transcript with the setting on also has the same
+    word of its first half changed, at the same place, as a build whose background pieces all
+    decode a little differently would give; with `shift="each"`, each has one word changed at a
+    place of its own, as a build that slips once in every dictation, somewhere, would give."""
     rng = random.Random(seed)
     runs = []
     for clip in range(4):
@@ -794,8 +901,10 @@ def _simulated_set(seed, shift=False):
         for language in lp.LANGUAGES:
             def draw(on, words=words, others=others, noise=noise, moved=moved):
                 out = [o if rng.random() < noise else w for w, o in zip(words, others)]
-                if on and shift:
+                if on and shift == "same":
                     out[moved] = "ज़रा"
+                elif on and shift == "each":
+                    out[rng.randrange(len(out))] = "ज़रा"
                 return " ".join(out)
             texts = [draw(False) for _ in range(3)] + [draw(True) for _ in range(3)]
             runs.append(_run(clip=f"c{clip}", language=language, on_runs=3, today_runs=3,
@@ -814,11 +923,21 @@ def test_with_no_change_a_set_passes_at_the_stated_rate():
 
 
 def test_a_real_shift_fails():
-    """One word changed in every transcript with the setting on, the kind of change a broken
-    build makes to every piece it decodes early, fails nearly every set of eight runs, against
-    today's runs that differ from each other by up to a few words."""
-    assert sum(not _evaluate(*_simulated_set(seed, shift=True)).passed
+    """The same word changed at the same place in every transcript with the setting on, the
+    kind of change a broken build makes to every piece it decodes early, fails nearly every set
+    of eight runs, against today's runs that differ from each other by up to a few words."""
+    assert sum(not _evaluate(*_simulated_set(seed, shift="same")).passed
                for seed in range(100)) >= 95
+
+
+def test_a_change_of_its_own_in_each_transcript_fails():
+    """Review round 4, finding 1, and validation round 4, finding 1: a word changed at a place
+    of its own in each transcript with the setting on spreads that side out twice as far as it
+    moves it from today's, so the gap stays near 0 (judged on the gap alone, 2 of these 100 sets
+    failed); the excess sees it."""
+    sets = [_simulated_set(seed, shift="each") for seed in range(100)]
+    assert sum(not _evaluate(*runs).passed for runs in sets) >= 95
+    assert sum(lp.gap_check(runs).gap > lp.SPREAD_MARGIN for runs in sets) <= 10
 
 
 @pytest.mark.parametrize("odd", [{"sampled": 1}, {"retries": 2}])
@@ -898,6 +1017,7 @@ def test_a_background_decode_that_raised_is_a_fail(monkeypatch):
                       max_stall_ms=BUSY_MACHINE_MS, on_runs=1, decoder_factory=_fast)
     (on,) = run.on
     assert not run.error and on.failed is True and run.identical and on.reused == 0
+    assert on.missed == {"background_failed": run.reusable} and run.reusable >= 1
     report = _evaluate(run, _run(), _run(language="auto"), max_stall_ms=BUSY_MACHINE_MS)
     assert report.passed is False
     assert any("had a background decode that raised" in f and "c hi #1" in f
@@ -910,18 +1030,19 @@ def test_reuse_is_judged_over_the_set():
     """Validation round 2, finding 5: a guard can rightly keep a piece from being used (it did
     on a joined clip with noise, on a real model), so reuse is judged over the set, and the runs
     that used fewer chunks than they could are listed with their reasons."""
-    guarded = _run(clip="noisy", reused=0, redecoded=0, fallback="guard")
+    guarded = _run(clip="noisy", reused=0, redecoded=0, fallback="guard", missed={"guard": 2})
     report = _evaluate(_run(), _run(language="auto"), _run(repeat=2), guarded)
     assert report.passed is True, report.failures
     assert any("1 run(s) with the setting on used fewer chunks than they could" in n
-               and "noisy hi #1 on 1: 0 of 2 (guard)" in n for n in report.notes)
+               and "noisy hi #1 on 1: 0 of 2 (2 guard)" in n for n in report.notes)
     s = report.summary()
-    assert s["reused_chunk_share"] == 0.75 and s["short_where_reusable"] == {"guard": 1}
-    other = _run(clip="b", reused=0, redecoded=0, fallback="other_language")
+    assert s["reused_chunk_share"] == 0.75 and s["short_where_reusable"] == {"guard": 2}
+    other = _run(clip="b", reused=0, redecoded=0, fallback="other_language",
+                 missed={"other_language": 2})
     rare = _evaluate(_run(), _run(language="auto", reused=1, redecoded=1), guarded, other)
     assert rare.passed is False
-    assert any("3 of the 8 chunks" in f and "noisy hi #1 on 1: 0 of 2 (guard)" in f
-               and "b hi #1 on 1: 0 of 2 (other_language)" in f for f in rare.failures)
+    assert any("3 of the 8 chunks" in f and "noisy hi #1 on 1: 0 of 2 (2 guard)" in f
+               and "b hi #1 on 1: 0 of 2 (2 other_language)" in f for f in rare.failures)
     assert _evaluate(_run(), _run(language="auto", reused=1, redecoded=1), guarded, other,
                      min_chunk_share=0.3).passed is True
 
@@ -945,28 +1066,97 @@ def test_reuse_that_stops_after_the_first_piece_is_a_fail(monkeypatch):
 
     stopped = runs(one_piece)
     assert all(r.reusable >= 3 and [o.reused for o in r.on] == [1] for r in stopped)
+    # The background never reached the others: each is named so, not by the take's reason.
+    assert all(o.missed == {"not_decoded": r.reusable - 1} for r in stopped for o in r.on)
     report = _evaluate(*stopped, max_stall_ms=BUSY_MACHINE_MS)
     assert report.passed is False
     assert any("chunks that could have been reused were used, under the 0.5 share" in f
                for f in report.failures), report.failures
+    assert any("no playback reused more than one chunk" in f for f in report.failures)
     assert report.summary()["reused_chunk_share"] < 0.5
     whole = runs(_fast)
-    assert all(o.reused >= r.reusable for r in whole for o in r.on)
+    assert all(o.reused >= r.reusable and o.missed == {} for r in whole for o in r.on)
     assert _evaluate(*whole, max_stall_ms=BUSY_MACHINE_MS).passed is True
 
 
+def test_reuse_that_stops_after_the_first_piece_fails_whatever_the_mix_of_clips():
+    """Review round 4, finding 2: on runs with one or two reusable chunks, as on a real run, a
+    build that reuses one piece a dictation keeps three quarters of the chunks, over the floor;
+    the rule over the set still fails it, and passes a build that reuses them all."""
+    shape = [("a", "hi", 1), ("a", "auto", 1), ("b", "hi", 2), ("b", "auto", 2), ("c", "hi", 1),
+             ("c", "auto", 1)]
+
+    def runs(per_playback):
+        return [_run(on_runs=3, clip=clip, language=language, reusable=n,
+                     reused=per_playback(n), redecoded=per_playback(n))
+                for clip, language, n in shape]
+
+    one = _evaluate(*runs(lambda n: 1))
+    assert one.summary()["reused_chunk_share"] == 0.75
+    assert one.passed is False and one.failures == [(
+        "no playback reused more than one chunk, though 2 run(s) could reuse two or more: reuse "
+        "stops after the first piece (b hi #1, b auto #1)")]
+    assert _evaluate(*runs(lambda n: n)).passed is True
+    # A set where no run could reuse two shows nothing about it, and is not held to it.
+    assert _evaluate(*runs(lambda n: 1)[:2], *runs(lambda n: 1)[4:]).passed is True
+
+
+def test_each_reusable_chunk_left_unused_gets_its_own_reason():
+    """Validation round 4, finding 3: the reason is found chunk by chunk among the reusable ones,
+    not the take's first reason, which can be about a chunk that was never reusable."""
+    chunks = [Chunk(0, 10), Chunk(20, 30), Chunk(40, 50), Chunk(60, 70), Chunk(80, 90)]
+    seen = {"decoded": {(0, 10), (20, 30), (35, 45), (100, 110)}, "used": {(0, 10)},
+            "reasons": {(20, 30): "other_language", (100, 110): "guard"}, "dropped": "",
+            "read": True}
+    # Used; set aside as another language; only a piece with other bounds; waited for until the
+    # wait ran out; never reached. The guard's piece is of a chunk that was not reusable.
+    assert lp.missed_chunks(chunks, seen, waited=(60, 70), failed=False) == {
+        "other_language": 1, "boundary_moved": 1, "timed_out": 1, "not_decoded": 1}
+    assert lp.missed_chunks(chunks[3:], seen, waited=None, failed=True) == {
+        "background_failed": 2}
+    # Every piece dropped at once (a setting changed by key-up, or a guard's second pass): a
+    # chunk set aside for a reason of its own first keeps that reason.
+    assert lp.missed_chunks(chunks[:2], {**seen, "dropped": "setting_changed", "used": set()},
+                            waited=None, failed=False) == {"other_language": 1,
+                                                           "setting_changed": 1}
+    # What is read off a take's own cache as key-up lets go of the pieces, without changing what
+    # the cache does.
+    from sayso.live import PieceCache
+
+    cache = PieceCache("hi", "")
+    seen = lp.watch_cache(cache)
+    cache.background[(0, 10)] = cache.background[(20, 30)] = (b"", "hi", None)
+    cache.final = [(Chunk(0, 10), None, True), (Chunk(40, 50), None, False)]
+    cache._set_aside((20, 30), "boundary_moved")
+    cache.drop_all("guard")
+    cache.clear()
+    assert seen == {"decoded": {(0, 10), (20, 30)}, "used": {(0, 10)},
+                    "reasons": {(20, 30): "boundary_moved"}, "dropped": "guard", "read": True}
+    assert cache.fallback == "boundary_moved" and cache.use_background is False
+    assert cache.background == {} and cache.final == []
+
+
 def test_a_wait_that_ran_out_is_named_and_the_beam_note_fits_the_decoding():
-    """Validation round 3, nit 4: a run whose only usable piece was dropped after key-up waited
-    the full time is listed as a timeout, not "no reason"; and the note on whisper.cpp's beam
-    search, which draws at random only above beam size 1, is left out of a deterministic run."""
-    slow = _run(clip="slow", reused=0, redecoded=0, wait_ms=30000, wait_unused=True)
-    report = _evaluate(_run(), _run(language="auto"), _run(repeat=2), slow)
-    assert any("slow hi #1 on 1: 0 of 2 (timed out: key-up waited 30000 ms, then decoded the "
-               "chunk itself)" in n for n in report.notes), report.notes
-    assert "30000 unused" in lp.format_table(report)
-    assert lp.why_short(lp.OnRun(fallback="guard", wait_unused=True)) == "guard"
-    assert lp.why_short(lp.OnRun(failed=True)) == "a background decode raised"
-    assert lp.why_short(lp.OnRun()) == "no reason"
+    """Validation round 3, nit 4: a chunk dropped after key-up waited the full time for its
+    decode is listed as a timeout, not "no reason"; and the note on whisper.cpp's beam search,
+    which draws at random only above beam size 1, is left out of a deterministic run. Review
+    round 4, nit 5, and validation round 4, nit 6: the summary counts reasons by word, so two
+    waits of different lengths are one reason; the wait itself is in the list of playbacks."""
+    slow = _run(clip="slow", reused=0, redecoded=0, wait_ms=30000, wait_unused=True,
+                missed={"timed_out": 1, "not_decoded": 1})
+    slower = _run(clip="slower", reused=0, redecoded=0, wait_ms=30004, wait_unused=True,
+                  missed={"timed_out": 1, "not_decoded": 1})
+    report = _evaluate(_run(), _run(language="auto"), _run(repeat=2), _run(repeat=3), slow,
+                       slower)
+    assert any("slow hi #1 on 1: 0 of 2 (1 not_decoded, 1 timed_out after a 30000 ms wait)" in n
+               and "slower hi #1 on 1: 0 of 2 (1 not_decoded, 1 timed_out after a 30004 ms "
+               "wait)" in n for n in report.notes), report.notes
+    assert report.summary()["short_where_reusable"] == {"not_decoded": 2, "timed_out": 2}
+    table = lp.format_table(report)
+    assert "30000 unused" in table and "| 1 not_decoded, 1 timed_out |" in table
+    assert lp.why_short(lp.OnRun(missed={"guard": 1, "boundary_moved": 2})) == (
+        "2 boundary_moved, 1 guard")
+    assert lp.why_short(lp.OnRun(fallback="guard", wait_unused=True)) == "nothing missed"
     beam = "at a beam size above 1 whisper.cpp's beam search draws at random"
     default = _evaluate(_run(), _run(language="auto"))
     assert any(beam in n for n in default.notes)
@@ -997,16 +1187,17 @@ class Drifts(PieceTranscriber):
 def test_a_build_that_changes_every_background_piece_fails_both_decodings(monkeypatch,
                                                                          tmp_path):
     """Validation round 3, finding 1 (d): the whole script on a model that decodes every
-    background piece a little differently fails the gap check, and a run of it fails the exact
-    check."""
+    background piece a little differently fails both checks against chance, and a run of it
+    fails the exact check."""
     install_vad(monkeypatch)
     made, real = _clip_folders(tmp_path)
     out = tmp_path / "drift.json"
     assert _main(made, real, out, transcriber=Drifts(odd=False, hindi_share=1.0)) == 1
     report = json.loads(out.read_text(encoding="utf-8"))
     s = report["summary"]
-    assert s["gap_pct"] > s["spread_margin"] and s["gap_p"] < lp.SIGNIFICANCE
-    assert any("farther from today's than chance explains" in f for f in report["failures"])
+    for name in ("excess", "gap"):
+        assert s[f"{name}_pct"] > s["spread_margin"] and s[f"{name}_p"] < lp.SIGNIFICANCE / 2
+    assert sum("by more than chance explains" in f for f in report["failures"]) == 2
     assert all(r["spread_pct"] == 0.0 and r["gap_pct"] > 0 for r in report["runs"])
     run = lp.run_clip("c", dictation(1, 30), Drifts(odd=False, hindi_share=1.0), "hi", 1,
                       speed=30, reuse_margin_s=FAST_MARGIN, max_stall_ms=BUSY_MACHINE_MS,
@@ -1044,11 +1235,16 @@ assert lp.load_settings(["stt.beam_size=1"]).stt.beam_size == 1
 t, settings = lp.build_transcriber(["stt.backend=whisper"], decoding="deterministic")
 assert settings["backend"] == "whisper" and t.beam_size == 1
 code = lp.main(["--real", clips, "--speed", "30", "--repeats", "1", "--max-stall-ms", "2000",
-                "--reuse-margin-s", "0.2"],
+                "--reuse-margin-s", "0.2", "--out", clips + "/report.json"],
                transcriber=PieceTranscriber(odd=False, hindi_share=1.0),
                decoder_factory=lambda t: LiveDecoder(t, plan_every_s=0.002, start_after_s=0.0,
                                                      low_priority=lambda: None))
 assert "sayso.cli" not in sys.modules and sys.modules["pynput"] is None
+import json
+report = json.load(open(clips + "/report.json", encoding="utf-8"))
+# The defaults the docs give: three runs of today's path and three with the setting on.
+assert report["settings"]["today_runs"] == report["settings"]["on_runs"] == 3
+assert all(len(r["on"]) == 3 for r in report["runs"])
 print("exit", code)
 """
 
@@ -1193,6 +1389,7 @@ def test_deterministic_decoding_on_faster_whisper_is_greedy_with_no_fallback():
     (["--speed", "nan"], "nan is not a finite number"),
     (["--repeats", "0"], "--repeats must be 1 or more"),
     (["--max-stall-ms", "0"], "--max-stall-ms must be above 0"),
+    (["--max-stall-ms", "nan"], "nan is not a finite number"),      # review round 4, nit 4
     (["--reuse-margin-s", "-1"], "--reuse-margin-s cannot be negative"),
     (["--decoding", "greedy"], "invalid choice"),
     (["--ggml", "{tmp}/missing.bin"], "missing.bin is not a file"),
