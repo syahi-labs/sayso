@@ -9,6 +9,7 @@ Any failure becomes a friendly error on the state, and `start()` can be called a
 Try again)."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import threading
 from pathlib import Path
@@ -46,6 +47,23 @@ def prepare_config(config_path: Path | None = None) -> Config:
     return cfg
 
 
+# refine settings that `factories.make_refiner` does not read, so a change to them needs no new
+# refiner and is handed to `session.cfg` as it is. The mode and the per-app styles a recording
+# uses come from `session.styles`, built when the session starts, so a change to those two takes
+# effect at the next start.
+_NOT_REFINER_INPUTS = ("mode", "apps", "hindi_script")
+
+
+def _refiner_inputs(cfg: Config) -> tuple:
+    """What the running refiner is built from: the tier that runs (after refine.strength) and
+    every refine setting but the ones above."""
+    from ..factories import refine_backend
+
+    fields = {f.name: getattr(cfg.refine, f.name) for f in dataclasses.fields(cfg.refine)
+              if f.name not in _NOT_REFINER_INPUTS}
+    return refine_backend(cfg), tuple(sorted(fields.items()))
+
+
 class Engine:
     def __init__(self, state: AppState, *,
                  load_cfg: Callable[[], Config] = prepare_config,
@@ -62,6 +80,8 @@ class Engine:
         self._lock = threading.Lock()
         self._running = False
         self.session = None
+        # The settings the running session was built with. Only the clean-up part changes while it
+        # runs (apply_refine_backend); everything else here is what runs until the next start.
         self.cfg: Config | None = None
 
     @staticmethod
@@ -89,16 +109,33 @@ class Engine:
 
     # ---- live changes ------------------------------------------------------------------------
 
-    def apply_refine_backend(self, cfg: Config) -> None:
-        """Switch the clean-up tier on the running session, with no restart."""
+    def apply_refine_backend(self, cfg: Config, *, rebuild: bool = False) -> None:
+        """Switch the clean-up tier on the running session, with no restart. Only `cfg.refine` is
+        taken: a shortcut or speech setting saved since the start is not running yet, and
+        `self.cfg` must keep saying so. The refiner is rebuilt (the old one closed, a new Smart
+        one warmed up) when something it is built from changed, or when `rebuild` asks for it
+        with the same settings (the Smart model file has just arrived, and the running Smart
+        refiner still remembers it missing); any other refine setting is handed over with the
+        running refiner kept as it is."""
         session = self.session
         if session is None:
             return
-        from ..factories import make_refiner
+        from ..factories import make_refiner, refine_backend
 
-        old, session.refiner = session.refiner, make_refiner(cfg)
-        session.cfg = cfg
-        self.cfg = cfg
+        rebuild = rebuild or _refiner_inputs(session.cfg) != _refiner_inputs(cfg)
+        old = session.refiner
+        if rebuild:
+            session.refiner = make_refiner(cfg)
+        session.cfg = dataclasses.replace(session.cfg, refine=cfg.refine)
+        if self.cfg is not None:
+            self.cfg = dataclasses.replace(self.cfg, refine=cfg.refine)
+        transcriber = getattr(session, "transcriber", None)
+        if isinstance(getattr(transcriber, "refine", None), bool):
+            # A speech server that also cleans up is told whether to, as the session's own
+            # refiner is (only a remote transcriber has this flag).
+            transcriber.refine = refine_backend(cfg) != "none"
+        if not rebuild:
+            return   # the same refiner keeps running, warm (a Hindi script change, say)
         if session.refiner is not old:
             close = getattr(old, "close", None)
             if close is not None:
@@ -164,10 +201,15 @@ class Engine:
             raise MemoryError(f"{free:.1f} GB free, need {cfg.safety.min_free_ram_gb:.1f} GB")
         seed_vocabulary(cfg.stt.vocabulary_path)
         build = self._build_session or cli.build_session
-        # Decided per start from this run's settings, so Try again after turning history off
-        # stops counting at once.
+        # Counted only while the session saves history: turning history off in the Sayso window
+        # stops the counting at once, as it stops the saving.
+        holder: list = []
         session = build(cfg, on_record=fixcounts.for_config(cfg).chain(
-            self.state.observe_record, enabled=cfg.history.enabled))
+            self.state.observe_record,
+            enabled=lambda: bool(getattr(getattr(holder[0], "history", None), "enabled",
+                                         cfg.history.enabled)) if holder
+            else cfg.history.enabled))
+        holder.append(session)
         self.session = session
         session.transcriber.warmup()
         cli.warm_voice_detection(session.transcriber)   # the speech warm-up skips the VAD

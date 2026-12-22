@@ -68,7 +68,7 @@ def make_transcriber(cfg: Config):
         return RemoteTranscriber(cfg.stt.remote_url, cfg.stt.remote_timeout_s,
                                  prompt, cfg.stt.beam_size, fallback=fallback,
                                  model=cfg.stt.remote_model, mode=cfg.refine.mode,
-                                 refine=cfg.refine.backend != "none",
+                                 refine=refine_backend(cfg) != "none",
                                  timeout_per_audio_s=cfg.stt.remote_timeout_per_audio_s,
                                  timeout_max_s=cfg.stt.remote_timeout_max_s,
                                  ready_wait_s=cfg.stt.remote_ready_wait_s,
@@ -76,8 +76,16 @@ def make_transcriber(cfg: Config):
     raise ValueError(f"unknown stt backend: {cfg.stt.backend!r} (expected 'auto', 'whisper', 'whispercpp' or 'remote')")
 
 
+def refine_backend(cfg: Config) -> str:
+    """The clean-up backend that runs: none when the clean-up strength is off, whatever tier
+    refine.backend names otherwise."""
+    from .config import CLEANUP_OFF
+
+    return "none" if cfg.refine.strength == CLEANUP_OFF else cfg.refine.backend
+
+
 def make_refiner(cfg: Config):
-    if cfg.refine.backend == "none":
+    if refine_backend(cfg) == "none":
         from .refine.none import NoneRefiner
 
         return NoneRefiner()

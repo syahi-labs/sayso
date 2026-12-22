@@ -298,12 +298,15 @@ def remote_hosts(cfg: Config) -> list[str]:
         if h and not _is_local(h) and h not in seen:
             hosts.append(h)
             seen.add(h)
-    if cfg.refine.backend == "ollama":
+    from .factories import refine_backend
+
+    backend = refine_backend(cfg)   # clean-up off sends the text to no clean-up server
+    if backend == "ollama":
         h = _hostname_of(cfg.refine.host)
         if h and not _is_local(h) and h not in seen:
             hosts.append(h)
             seen.add(h)
-    elif cfg.refine.backend == "openai":
+    elif backend == "openai":
         # The same test the address validator applies, so the privacy line and the refusal of
         # plain http agree on what "this Mac" means (0.0.0.0 and a .localhost name are not it).
         h = _hostname_of(cfg.refine.base_url)
@@ -419,11 +422,16 @@ def run_checks(cfg: Config, probes: dict | None = None) -> list[Check]:
     out.append(Check("ram", enough, f"{free:.1f} GB free",
                      "" if enough else "close other apps that use a lot of memory"))
 
-    if cfg.refine.backend == "openai":
+    from .factories import refine_backend
+
+    backend = refine_backend(cfg)
+    if backend == "none" and cfg.refine.backend != "none":
+        pass   # clean-up is off (refine.strength): no clean-up server is asked anything
+    elif backend == "openai":
         out.extend(_openai_checks(cfg, p))
     else:
         out.extend(_ollama_checks(cfg, p))
-    if cfg.refine.backend == "smart":
+    if backend == "smart":
         out += _smart_checks(cfg, p)
     return _finish_checks(cfg, p, out)
 

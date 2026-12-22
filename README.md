@@ -52,7 +52,7 @@ Sayso has no Dock icon. It lives in the menu bar as a small microphone.
 
 A soft sound plays when recording starts and another when it stops. A dictation that heard no speech makes no sound, and the menu says "No speech detected". The sounds play at your Mac's alert volume; turn them off with Sound Effects in the menu. If "Play user interface sound effects" is off in System Settings > Sound, Sayso's sounds are off too.
 
-The menu also pastes or copies your last dictation again (Paste Last Transcript, Copy Last Transcript), lets you pick the clean-up tier, says where speech runs, and has Open at Login, Sound Effects, the recording bar setting, Check Setup, the Setup Guide, the settings folder (Command-Comma), About Sayso and Quit Sayso (Command-Q).
+The menu also pastes or copies your last dictation again (Paste Last Transcript, Copy Last Transcript), lets you pick the clean-up tier, says where speech runs, and has Open at Login, Sound Effects, Check Setup, the Setup Guide, Settings… (Command-Comma), About Sayso and Quit Sayso (Command-Q).
 
 ### The recording bar
 
@@ -67,7 +67,18 @@ A small dark bar sits at the bottom of the screen the pointer is on, just above 
 
 Click the resting bar to start hands-free mode. Esc or × cancels, Done or the shortcut finishes. Drag the bar to the left or right of the bottom edge, or back to the centre, and Sayso remembers where. The bar never takes the keyboard focus from the app you are typing in, and it stays out of apps in full screen. With Reduce Motion on (System Settings > Accessibility > Display), the bars stand still. VoiceOver reads out each change once the microphone has closed (Transcribing…, Pasted, a problem), never while it is listening, so it is not recorded; the bar's buttons are in its Actions.
 
-To hide it, right-click the resting bar and choose Hide for 1 Hour (it still appears while you dictate), or, under Recording bar in the menu, choose Only While Dictating or Off. Off removes it completely. The setting is `recording_bar.show` (`always`, `while_dictating` or `off`) in the settings file, where the bar's place is `recording_bar.position` (`centre`, `left` or `right`). Set `recording_bar.hide_from_screen_sharing = true` to leave it out of screen sharing and screen recordings. The bar reads the microphone level only to draw it: the level is worked out on this Mac and never saved.
+To hide it, right-click the resting bar and choose Hide for 1 Hour (it still appears while you dictate), or, under Recording bar and sound effects in the Settings page of the Sayso window, choose Only While Dictating or Off. Off removes it completely. The setting is `recording_bar.show` (`always`, `while_dictating` or `off`) in the settings file, where the bar's place is `recording_bar.position` (`centre`, `left` or `right`). Set `recording_bar.hide_from_screen_sharing = true` to leave it out of screen sharing and screen recordings. The bar reads the microphone level only to draw it: the level is worked out on this Mac and never saved.
+
+### The Sayso window
+
+Choose Settings… in the menu (Command-Comma), or open Sayso again from Finder or Spotlight while it runs, and the Sayso window opens. It is a normal Mac window: resize it and move it, and it opens the same size and in the same place next time. Command-1 to Command-4 switch between its four pages.
+
+- **History.** This week's numbers (words, time saved and dictations, all counted on this Mac from your history file), a search box, and your dictations grouped by day. Each one has Copy, Paste (Sayso steps back so the text goes to the app you were in), Show Original (the words before clean-up, when the history has them) and Delete. Time saved is the time typing the words would take at 40 words a minute, less the time you spent speaking them. With history off the page says so and shows nothing else.
+- **Dictionary.** The words and names in your [custom vocabulary](#custom-vocabulary). Type one and press Add: Sayso uses it from your next dictation, with no restart and no file to edit. Remove takes one away, and Remove All Learned Words… takes away every word listed (it asks first). The starter words Sayso puts in a new file are not listed and stay.
+- **Styles.** The clean-up strength and the [per-app styles](#per-app-styles) you have set, each under the app's name (point at a name to see its bundle id). Off, Light and Polished: Off runs no clean-up at all (`refine.strength = "off"`, with your tier kept for when you turn it back on), Light is Basic, and Polished is Smart (it downloads Smart once if needed) or keeps your Custom Server. Choosing a tier in the menu turns clean-up back on.
+- **Settings.** The shortcut key and how it works, where speech runs (On This Mac, or Your Server… with its address), the Smart clean-up download (not offered while a Custom Server does the clean-up), the recording bar and sound effects, Open at Login, how long history is kept, Delete All History… (it asks first) and Open Settings Folder. The line at the bottom of the sidebar says where your audio and text go: it names every server in use now or after the next start, so it changes when you choose a server and keeps naming the old one until Sayso is reopened.
+
+Every change is written to `~/.config/sayso/config.toml` at once, keeping your comments. Clean-up, the recording bar, sound effects, the Dictionary and history (off, or how long it is kept) apply at once: History Off stops saving dictations, and counting them in `sayso stats`, from the next one. The shortcut and where speech runs are read when Sayso starts, and the window says "Quit and reopen Sayso to use this." until the Sayso that runs uses them. A server address set in the settings file is kept as it is when you choose it again in the window, even one the window would not accept as new (a plain `http` address on your network, say). If the settings file has a mistake, the Styles and Settings pages say so and offer only Open Settings Folder until it is fixed. How Hindi words are written joins the Styles page, as it joins the setup guide, once dictation can write them in Roman script.
 
 ## Clean-up: three tiers
 
@@ -115,7 +126,7 @@ The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-
 
 ## The menu bar app
 
-You can also start it from a terminal with `uv run sayso app`. The menu has Paste Last Transcript and Copy Last Transcript (from your history, or with history off, the last dictation since Sayso started), the clean-up tier (Basic, Smart or Custom Server), where speech runs, Open at Login, Sound Effects (it writes `audio.sound_effects` in the settings file), Recording bar (Always, Only While Dictating or Off; it writes `recording_bar.show`), Check Setup (it does not touch the microphone unless you click Test Microphone), the Setup Guide, Open Settings Folder (Command-Comma), About Sayso and Quit Sayso (Command-Q). When something goes wrong the menu says so in plain words and offers the fix. How often you said a dictation again is in `sayso stats`, not the menu.
+You can also start it from a terminal with `uv run sayso app`. The menu has Paste Last Transcript and Copy Last Transcript (from your history, or with history off, the last dictation since Sayso started), the clean-up tier (Basic, Smart or Custom Server), where speech runs, Open at Login, Sound Effects (it writes `audio.sound_effects` in the settings file), Check Setup (it does not touch the microphone unless you click Test Microphone), the Setup Guide, Settings… (Command-Comma, it opens [the Sayso window](#the-sayso-window), where the recording bar setting and Open Settings Folder now live), About Sayso and Quit Sayso (Command-Q). When something goes wrong the menu says so in plain words and offers the fix. How often you said a dictation again is in `sayso stats`, not the menu.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-problems-dark.png">
@@ -173,6 +184,8 @@ After speech becomes text, Sayso cleans it up. There are three tiers, picked wit
   - **Any OpenAI-compatible server.** `refine.backend = "openai"`. Works with [LM Studio](https://lmstudio.ai) (start its local server, default `http://localhost:1234/v1`), a llama.cpp server, vLLM, or a hosted API: anything that answers `POST {base_url}/chat/completions`. Set `refine.base_url` and `refine.model` to the model id the server lists; Sayso refuses to start while `refine.model` is still the Ollama default tag. There is no default address. A server on this Mac may use `http://`; any other host must use `https://`, and Sayso refuses to start with `http://` to a host that is not on this Mac. **This sends the text you dictate to that server.** If it needs a key, put it in the `SAYSO_REFINE_API_KEY` environment variable (or name another variable in `refine.api_key_env`; set it to `""` to never use a key). The key is never read from the config file, never printed, and never written to history. A local server needs no key. Proxy settings are ignored. A request that has not finished within `refine.timeout_s` is dropped and the plain text is pasted. `sayso doctor` lists the server's models to check it is up, without sending any dictation text.
 - **Off.** `refine.backend = "none"` pastes what the speech model wrote, plus spacing fixes and the repetition trim.
 
+`refine.strength` (`off`, `light` or `polished`, default `light`) is the clean-up strength from the Sayso window's Styles page. `off` runs no clean-up, whatever `refine.backend` says (a speech server that also cleans up is told not to). Check Setup and `sayso doctor` then check and contact no clean-up server, and the `sayso run` ready line says `refine=off`. `light` and `polished` run the tier `refine.backend` names. Choosing a tier in the menu while it is `off` sets it back to `light` (Basic) or `polished` (Smart or Custom Server).
+
 The settings for Basic, in `~/.config/sayso/config.toml`:
 
     [refine]
@@ -216,6 +229,8 @@ To make a name always come out in Latin letters, even inside a Hindi sentence, u
     @Kavya Labs = काव्य लैब्स !fuzzy
 
 `!fuzzy` also accepts a spelling one edit away. `!before(word)` and `!after(word)` limit an alias to a context. Run `uv run sayso vocab --check` to see problems in the file. Sayso ships with no built-in list of people or companies. The list is yours.
+
+The Dictionary page of the Sayso window edits this same file. A word it adds gets a comment line above it, such as `# sayso: added by you 2026-12-21`, so the page can say where the word came from. Remove the comment and the word stays; it is then listed as added by you.
 
 ## Privacy in detail
 

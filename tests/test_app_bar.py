@@ -1158,26 +1158,14 @@ def test_a_bad_value_is_refused_by_name(tmp_path, key, value):
         config.load_config(path)
 
 
-def test_the_menu_offers_the_three_choices_with_the_current_one_checked():
-    import dataclasses
-
+def test_the_menu_no_longer_carries_the_bar_setting():
+    """It lives in the Sayso window's Settings page (home/model.py), not in the menu."""
     st = AppState("Fn")
     st.ready()
-    cfg = Config()
-    items = mm.build_menu(st.snapshot(), cfg, smart_present=False, login_status=mm.LOGIN_OFF,
+    items = mm.build_menu(st.snapshot(), Config(), smart_present=False, login_status=mm.LOGIN_OFF,
                           setup_complete=True)
-    titles = [i.title for i in items]
-    at = titles.index("Recording bar")
-    assert items[at].kind == mm.KIND_HEADER
-    choices = items[at + 1:at + 4]
-    assert [c.title for c in choices] == ["Always", "Only While Dictating", "Off"]
-    assert [c.checked for c in choices] == [True, False, False]
-    assert [c.action for c in choices] == ["bar:always", "bar:while_dictating", "bar:off"]
-    assert all(c.indent == 1 for c in choices)
-    off = dataclasses.replace(cfg, recording_bar=dataclasses.replace(cfg.recording_bar, show="off"))
-    items = mm.build_menu(st.snapshot(), off, smart_present=False, login_status=mm.LOGIN_OFF,
-                          setup_complete=True)
-    assert next(i for i in items if i.action == "bar:off").checked
+    assert "Recording bar" not in [i.title for i in items]
+    assert not any(i.action.startswith(mm.ACT_BAR) for i in items)
 
 
 def make_controller():
@@ -1204,14 +1192,13 @@ def make_controller():
     return c, shell
 
 
-def test_choosing_a_setting_in_the_menu_writes_it_and_the_running_app_follows():
+def test_choosing_a_setting_writes_it_and_the_running_app_follows():
     c, shell = make_controller()
     c.handle(mm.ACT_BAR + "while_dictating")
     assert c.cfg.recording_bar.show == "while_dictating"
     assert config.load_config(config.DEFAULT_CONFIG_PATH).recording_bar.show == "while_dictating"
     c.handle(mm.ACT_BAR + "nonsense")
     assert c.cfg.recording_bar.show == "while_dictating" and shell.events == []
-    assert next(i for i in c.menu() if i.action == "bar:while_dictating").checked
 
 
 def test_a_drag_to_an_edge_is_remembered():
@@ -1248,3 +1235,72 @@ def test_the_fix_button_runs_the_same_fix_as_the_menu():
     assert fix.action == mm.ACT_FIX_PREFIX + m.fix_action
     c.handle(mm.ACT_FIX_PREFIX + m.fix_action)   # Try Again: setup is not done, so the guide
     assert "guide" in shell.events
+
+
+class _TickProbe:
+    """Just enough of AppKitShell to run its real `tick` and bar sync without AppKit windows."""
+
+    def __init__(self, show, *, bar_fails=False):
+        from types import SimpleNamespace
+
+        self.controller = SimpleNamespace(
+            tick=lambda: None,
+            cfg=SimpleNamespace(recording_bar=SimpleNamespace(show=show)))
+        self._ticks, self._guide, self.bar, self._bar_failed = 0, None, None, False
+        self._home_failed = False
+        self.polls = 0
+        self._home = SimpleNamespace(poll=self._poll)
+        self.bar_fails = bar_fails
+
+    def _poll(self):
+        self.polls += 1
+
+    def update_icon(self):
+        pass
+
+    def poll_home(self):
+        from sayso.app import ui
+
+        return ui.AppKitShell.poll_home(self)
+
+    def sync_bar(self):
+        from sayso.app import ui
+
+        return ui.AppKitShell.sync_bar(self)
+
+    def _sync_bar(self):
+        from sayso.app import ui
+
+        if self.bar_fails:
+            raise RuntimeError("panel")
+        return ui.AppKitShell._sync_bar(self)
+
+
+@pytest.mark.parametrize("show, bar_fails", [("off", False), ("off", True), ("always", True)])
+def test_the_sayso_window_keeps_refreshing_whatever_the_bar_does(show, bar_fails, capsys):
+    pytest.importorskip("AppKit")
+    from sayso.app import ui
+
+    probe = _TickProbe(show, bar_fails=bar_fails)
+    for _ in range(ui.GUIDE_POLL_EVERY * 3):
+        ui.AppKitShell.tick(probe)
+    assert probe.polls == 3 and probe.bar is None
+
+
+def test_a_window_poll_that_raises_never_stops_the_bar_following_its_setting(capsys):
+    pytest.importorskip("AppKit")
+    from sayso.app import ui
+
+    probe = _TickProbe("always")
+    synced = []
+    probe._sync_bar = lambda: synced.append(probe.controller.cfg.recording_bar.show)
+
+    def boom():
+        probe.polls += 1
+        raise ValueError("a bad record")
+
+    probe._home.poll = boom
+    for _ in range(ui.GUIDE_POLL_EVERY * 3):
+        ui.AppKitShell.tick(probe)   # does not raise into the timer
+    assert probe.polls == 3 and len(synced) == ui.GUIDE_POLL_EVERY * 3
+    assert capsys.readouterr().err.count("sayso window: ValueError") == 1

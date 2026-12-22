@@ -95,6 +95,8 @@ _ATTENTION = {"ram", "microphone", "accessibility", "input_monitoring", "secure_
 _POWER_ONLY = {"ollama", "ollama_model"}
 # Only worth a line when Smart clean-up is chosen.
 _SMART_ONLY = {"smart_model", "smart_runtime"}
+# The OpenAI-compatible server's two checks: shown only while that server does the clean-up.
+_OPENAI_ONLY = {"refiner_server", "refiner_model"}
 # Problems first, then notes, then what is fine.
 _ORDER = {ATTENTION: 0, NOTE: 1, OK: 2}
 
@@ -110,13 +112,18 @@ def _label(c: Check, cfg: Config) -> str:
 
 
 def format_report(checks: list[Check], cfg: Config, last_problem: str = "") -> list[ReportLine]:
+    from ..factories import refine_backend
+
+    backend = refine_backend(cfg)   # "none" while clean-up is off, whatever the tier says
     lines: list[ReportLine] = []
     for c in checks:
         if c.name == "mic_rms":
             continue   # the microphone is only opened by the Test Microphone button
-        if c.name in _POWER_ONLY and cfg.refine.backend != "ollama":
+        if c.name in _POWER_ONLY and backend != "ollama":
             continue
-        if c.name in _SMART_ONLY and cfg.refine.backend != "smart":
+        if c.name in _SMART_ONLY and backend != "smart":
+            continue
+        if c.name in _OPENAI_ONLY and backend != "openai":
             continue
         label = _label(c, cfg)
         if c.ok:

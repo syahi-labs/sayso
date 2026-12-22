@@ -30,10 +30,11 @@ STILL_STOPPING = "Sayso is still stopping. Wait a moment, then choose Try Again.
 MIC_IN_USE = "Sayso is using the microphone. To test it, hold your shortcut and say something."
 NOTHING_TO_PASTE = "There is no dictation to paste yet."
 NOTHING_TO_COPY = "There is no dictation to copy yet."
-PASTE_FAILED = ("Sayso could not paste. Click where the text should go, then choose Paste Last "
-                "Transcript again.")
-PASTE_BUSY_TEXT = ("A dictation is in progress, so Sayso did not paste. When it finishes, choose "
-                   "Paste Last Transcript again.")
+# These two follow Paste Last Transcript in the menu and Paste on a History row in the Sayso
+# window alike, so they say what to do without naming either.
+PASTE_FAILED = "Sayso could not paste. Click where the text should go, then try again."
+PASTE_BUSY_TEXT = ("A dictation is in progress, so Sayso did not paste. Try again when it "
+                   "finishes.")
 PASTE_STOPPING = "Sayso is stopping, so it did not paste."
 # No text field had the focus: the transcript is on the clipboard, as after a dictation.
 PASTE_COPIED_TEXT = status.TEXT[status.COPIED_NO_FIELD]
@@ -59,10 +60,20 @@ class Shell(Protocol):
         action was chosen; without it, a plain OK and False."""
         ...
     def open_folder(self, path: Path) -> None: ...
+    def show_home(self) -> None:
+        """Show the Sayso window (History, Dictionary, Styles, Settings)."""
+        ...
     def copy_text(self, text: str) -> None:
         """Put `text` on the clipboard."""
         ...
     def quit(self) -> None: ...
+
+
+def paste_message(outcome: str) -> str | None:
+    """What to tell the person after `Session.paste_text`; None when the text was pasted."""
+    return {PASTED: None, PASTE_BLANK: NOTHING_TO_PASTE, PASTE_BUSY: PASTE_BUSY_TEXT,
+            PASTE_CLOSING: PASTE_STOPPING,
+            PASTE_COPIED: PASTE_COPIED_TEXT}.get(outcome, PASTE_FAILED)
 
 
 class AppController:
@@ -133,16 +144,19 @@ class AppController:
                      hotkey_mode=self.cfg.hotkey.mode, uses_fn=chord_has_fn(self.cfg.hotkey.chord),
                      engine_running=lambda: self.engine.running and self.state.snapshot().phase == "ready",
                      dictation_count=self.state.dictation_count,
-                     script=self.cfg.refine.hindi_script, save_script=self._save_hindi_script,
+                     script=self.cfg.refine.hindi_script, save_script=self.save_hindi_script,
                      store=self._guide_store)
 
-    def _save_hindi_script(self, script: str) -> None:
-        """The guide's Hindi words step: write the choice to config.toml for the output to follow."""
+    def save_hindi_script(self, script: str) -> None:
+        """How Hindi words are written, from the guide's Hindi words step or the Sayso window's
+        Styles page: write the choice to config.toml and give it to the running session, which
+        takes the `refine` settings live, so the next dictation follows it with no restart."""
         settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "hindi_script",
                                   script)
         # Not re-read from disk, for the same reason as a tier switch.
         self.cfg = dataclasses.replace(self.cfg, refine=dataclasses.replace(
             self.cfg.refine, hindi_script=script))
+        self.engine.apply_refine_backend(self.cfg)
 
     def launch(self) -> None:
         """Called once when the app is up. Starts listening when setup is done, and shows the
@@ -294,9 +308,7 @@ class AppController:
                 outcome = paste_text(text) if text else PASTE_BLANK
             except Exception:  # noqa: BLE001 - a worker must end in a message
                 outcome = PASTE_NOT_PASTED
-            message = {PASTED: None, PASTE_BLANK: NOTHING_TO_PASTE, PASTE_BUSY: PASTE_BUSY_TEXT,
-                       PASTE_CLOSING: PASTE_STOPPING,
-                       PASTE_COPIED: PASTE_COPIED_TEXT}.get(outcome, PASTE_FAILED)
+            message = paste_message(outcome)
             if message:
                 self.shell.on_main(lambda: self.shell.alert("Sayso", message))
 
@@ -371,6 +383,8 @@ class AppController:
             folder = settings.settings_dir()
             folder.mkdir(parents=True, exist_ok=True)
             self.shell.open_folder(folder)
+        elif action == mm.ACT_HOME:
+            self.shell.show_home()
         elif action == mm.ACT_ABOUT:
             self.shell.show_about(mm.about_version(), mm.about_credits())
         elif action == mm.ACT_GUIDE or action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_GUIDE:
@@ -436,7 +450,10 @@ class AppController:
             # into an error while dictation is running.
             self.cfg = dataclasses.replace(self.cfg, refine=dataclasses.replace(
                 self.cfg.refine, backend=backend))
+            self.cleanup_on(tier, apply=False)
             self.engine.apply_refine_backend(self.cfg)
+        else:
+            self.cleanup_on(tier)
         if tier == "power":
             if self.cfg.refine.backend == "openai":
                 what = (f"Sayso uses your server ({self.cfg.refine.model}) for clean-up. If "
@@ -445,6 +462,21 @@ class AppController:
                 what = ("Sayso uses Ollama on this Mac for clean-up. If Ollama is not running, "
                         "Sayso uses Basic instead.")
             self.shell.alert("Custom Server", what)
+
+    def cleanup_on(self, tier: str, *, apply: bool = True) -> None:
+        """Choosing a tier turns clean-up back on when the Sayso window turned it off
+        (refine.strength = "off"), writing the strength that tier gives: Basic is light, Smart
+        and Custom Server are polished. Clean-up that is on is left as it is, and the file is
+        not touched. With `apply`, a change reaches the running session."""
+        if self.cfg.refine.strength != config_module.CLEANUP_OFF:
+            return
+        wanted = (config_module.CLEANUP_LIGHT if tier == settings.TIER_BASIC
+                  else config_module.CLEANUP_POLISHED)
+        settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "strength", wanted)
+        self.cfg = dataclasses.replace(self.cfg, refine=dataclasses.replace(
+            self.cfg.refine, strength=wanted))
+        if apply:
+            self.engine.apply_refine_backend(self.cfg)
 
     def _smart_ready(self) -> None:
         """The Smart model is on disk and llama.cpp runs: switch to it, on the main thread, if
@@ -455,9 +487,11 @@ class AppController:
         try:
             if settings.tier_of(self.cfg.refine.backend) == TIER_SMART:
                 # The config already says smart (set by hand, or the model was removed and
-                # fetched again): nothing to write, but the refiner is rebuilt so a remembered
-                # "no model" failure does not linger.
-                self.engine.apply_refine_backend(self.cfg)
+                # fetched again): nothing to write, and nothing the refiner is built from
+                # changed, so the rebuild is asked for. The new refiner is warmed up, and a
+                # remembered "no model" failure does not linger.
+                self.cleanup_on(TIER_SMART, apply=False)
+                self.engine.apply_refine_backend(self.cfg, rebuild=True)
             else:
                 self._apply_tier(TIER_SMART)
         except Exception as exc:  # noqa: BLE001 - called from a callback, not from handle()

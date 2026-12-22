@@ -1,0 +1,161 @@
+"""Every word the Sayso window shows, in one place, so the wording rules (title case for buttons
+and pop-up values, sentence case for labels and descriptions, "…" on a button that asks before it
+acts, no model or file names) can be read and tested together."""
+from __future__ import annotations
+
+WINDOW_TITLE = "Sayso"
+
+# The sidebar.
+TAB_HISTORY, TAB_DICTIONARY, TAB_STYLES, TAB_SETTINGS = "history", "dictionary", "styles", "settings"
+TABS = (TAB_HISTORY, TAB_DICTIONARY, TAB_STYLES, TAB_SETTINGS)
+TAB_TITLES = {TAB_HISTORY: "History", TAB_DICTIONARY: "Dictionary", TAB_STYLES: "Styles",
+              TAB_SETTINGS: "Settings"}
+
+# The privacy line. The first is the canonical one (the About panel and the setup guide carry its
+# second half); the second replaces it while a server on another computer is chosen.
+PRIVACY_LOCAL = ("Runs on this Mac. No account needed. Your audio and text stay on this Mac "
+                 "unless you choose a server on another computer.")
+PRIVACY_SERVER = ("No account needed. Your audio or text goes to {hosts}, the server you chose. "
+                  "Everything else stays on this Mac.")
+PRIVACY_SERVERS = ("No account needed. Your audio or text goes to {hosts}, the servers you "
+                   "chose. Everything else stays on this Mac.")
+
+# History.
+HISTORY_TITLE = "History"
+HISTORY_SUBTITLE = "Your recent dictations. Copy one again, or see the original."
+SEARCH_PLACEHOLDER = "Search History"
+STAT_WORDS = "Words this week"
+STAT_TIME_SAVED = "Time saved"
+STAT_DICTATIONS = "Dictations this week"
+DAY_TODAY, DAY_YESTERDAY = "Today", "Yesterday"
+COPY, PASTE, DELETE = "Copy", "Paste", "Delete"
+SHOW_ORIGINAL, HIDE_ORIGINAL = "Show Original", "Hide Original"
+ORIGINAL = "Original"
+HISTORY_OFF = "History is off. Sayso does not save your dictations."
+HISTORY_OFF_HOW = "To keep them, choose how long under History in Settings."
+HISTORY_EMPTY = "No dictations yet. Hold {keys} and speak, and they appear here."
+HISTORY_NO_MATCH = "No dictations match your search."
+HISTORY_MORE = "Showing the newest {shown}. Search to find older ones."
+HISTORY_LOADING = "Loading…"
+COPIED = "Copied."
+DELETED_ONE = "Deleted."
+DELETE_FAILED = "Sayso could not delete that dictation. Try again in a moment."
+PASTE_NOT_RUNNING = "Sayso is not running, so it cannot paste. Copy the text instead."
+DELETE_ALL = "Delete All History…"
+DELETE_ALL_TITLE = "Delete All History?"
+DELETE_ALL_TEXT = ("This deletes every saved dictation and recording on this Mac. It cannot be "
+                   "undone.")
+DELETE_ALL_BUTTON = "Delete All History"
+DELETED_ALL = "Your history is deleted."
+DELETE_ALL_BUSY = "Sayso could not delete your history right now. Try again in a moment."
+
+# Dictionary.
+DICTIONARY_TITLE = "Dictionary"
+DICTIONARY_SUBTITLE = ("Names and words Sayso should spell your way. When you fix a word, Sayso "
+                       "asks before adding it. Your spelling always wins.")
+ADD_PLACEHOLDER = "Add a word or name, like Koramangala"
+ADD = "Add"
+REMOVE = "Remove"
+REMOVE_ALL = "Remove All Learned Words…"
+REMOVE_ALL_TITLE = "Remove All Learned Words?"
+REMOVE_ALL_TEXT = ("This removes all {count} from your Dictionary. Sayso will stop spelling them "
+                   "your way. It cannot be undone.")
+REMOVE_ALL_BUTTON = "Remove All"
+ADDED_BY_YOU = "Added by you"
+ADDED_FROM_FIX = "Added from your fix · {date}"
+HEARD_AS = "heard as {aliases}"
+KEPT_IN_DEVANAGARI = "kept in Devanagari"
+DICTIONARY_EMPTY = "No words yet. Add a name or a word Sayso gets wrong."
+WORD_ADDED = "Added {word}. Sayso uses it from your next dictation."
+WORD_REMOVED = "Removed {word}."
+WORDS_REMOVED = "Removed {count}."
+WORD_EXISTS = "{word} is already in your Dictionary."
+WORD_EMPTY = "Type a word or name first."
+WORD_TOO_LONG = "Keep it to one word or a short name."
+WORD_BAD_CHARACTERS = "Use letters, numbers, spaces and ' . - & + only."
+WORD_NOT_FOUND = "{word} is not in your Dictionary any more."
+DICTIONARY_WRITE_FAILED = "Sayso could not change your Dictionary. Try again in a moment."
+DICTIONARY_RELOAD_FAILED = ("Your Dictionary is saved. Quit and reopen Sayso to use the "
+                            "change.")
+
+# Styles.
+STYLES_TITLE = "Styles"
+STYLES_SUBTITLE = "Choose how your words are written in each app."
+HINDI_WORDS_IN = "Hindi words in"
+SCRIPT_ROMAN_EXAMPLE, SCRIPT_ROMAN_NOTE = "kal milte hain", "Roman script, like you text"
+SCRIPT_DEVANAGARI_EXAMPLE, SCRIPT_DEVANAGARI_NOTE = "कल मिलते हैं", "Devanagari for Hindi words"
+SCRIPT_APPLIES = "Applies to new dictations."
+CLEANUP = "Clean-up"
+STRENGTH_TITLES = {"off": "Off", "light": "Light", "polished": "Polished"}
+STRENGTH_NOTES = {
+    "off": "Your words as the speech model wrote them, with no clean-up.",
+    "light": "Removes umm and repeats, fixes punctuation and numbers. Never changes your words.",
+    # What Polished does until the grammar step ships: the on-device model, held to the same
+    # word checks.
+    "polished": ("Also removes harder filler words and fixes question marks, on this Mac. Never "
+                 "changes your words."),
+}
+# Polished on a Custom Server: the text goes to that server, so not "on this Mac".
+STRENGTH_POLISHED_SERVER = ("Also removes harder filler words and fixes question marks, using "
+                            "your server. Never changes your words.")
+STRENGTH_DOWNLOADING = "Polished needs a one-time download. {progress}"
+BY_APP = "By app"
+BY_APP_NONE = "Sayso uses the same style in every app."
+BY_APP_ONLY_SERVER = "These styles change the text only with Custom Server clean-up."
+APP_STYLE_TITLES = {"clean": "Default", "formal": "Formal", "hindi": "Hindi", "english": "English"}
+
+# Settings.
+SETTINGS_TITLE = "Settings"
+RESTART_NOTE = "Quit and reopen Sayso to use this."
+SHORTCUT = "Shortcut"
+SHORTCUT_KEY_LABEL = "Shortcut key"
+SHORTCUT_MODE_LABEL = "How the shortcut works"
+SHORTCUT_AUTO = "Hold {keys} to talk. Tap it for hands-free mode. Press Esc to cancel."
+SHORTCUT_HOLD = "Hold {keys} to talk. Press Esc to cancel."
+SHORTCUT_TOGGLE = "Press {keys} to start and again to finish. Press Esc to cancel."
+SHORTCUT_CANNOT = "That shortcut cannot work that way. Choose another key first."
+KEY_TITLES = {"fn_or_right_option": "Fn (Globe) or Right Option", "fn": "Fn (Globe)",
+              "right_option": "Right Option"}
+MODE_TITLES = {"auto": "Hold to Talk, Tap for Hands-Free", "hold": "Push to Talk",
+               "toggle": "Hands-Free Mode"}
+SPEECH = "Speech"
+SPEECH_LOCAL_DESC = "Runs on this Mac and works offline. Cloud speech is invite-only for now."
+SPEECH_SERVER_DESC = "Speech runs on your server at {host}. Your audio is sent there."
+SPEECH_LOCAL, SPEECH_SERVER, SPEECH_SERVER_ASK = "On This Mac", "Your Server", "Your Server…"
+SERVER_ASK_TITLE = "Use Your Server for Speech"
+SERVER_ASK_TEXT = ("Sayso sends your audio to this server to turn it into text. Enter its "
+                   "address. A server on another computer must use https://.")
+SERVER_ASK_PLACEHOLDER = "https://speech.example.com"
+SERVER_ASK_BUTTON = "Use Server"
+SERVER_BAD = ("Enter an address that starts with https://. Only a server on this Mac may use "
+              "http://.")
+SMART = "Smart clean-up"
+SMART_DESC = "Better punctuation and fewer filler words, on this Mac. One download of {size}."
+SMART_DOWNLOAD = "Download…"
+SMART_DOWNLOADED = "Downloaded"
+SMART_CANCEL = "Cancel"
+SMART_PROGRESS = "Downloading… {percent}%"
+SMART_VERIFYING = "Verifying download…"
+SMART_SERVER = "Not needed while your server does the clean-up."
+BAR_AND_SOUNDS = "Recording bar and sound effects"
+BAR_AND_SOUNDS_DESC = ("When the recording bar shows at the bottom of the screen, and soft "
+                       "start and stop sounds.")
+BAR_LABEL = "Recording bar"
+SOUND_EFFECTS_SWITCH = "Sound effects"
+LOGIN = "Open at Login"
+LOGIN_DESC = "Start Sayso when you log in to this Mac."
+LOGIN_NEEDS_APPROVAL = ("To finish, turn on Sayso in System Settings > General > Login Items & "
+                        "Extensions.")
+LOGIN_UNAVAILABLE = "Not available in this version of Sayso."
+HISTORY_SETTING = "History"
+HISTORY_KEPT = "Kept on this Mac only."
+HISTORY_SETTING_OFF = "Sayso does not save your dictations."
+RECORDINGS_NOT_KEPT = "Audio is not kept."
+RECORDINGS_KEPT_DAYS = "Recordings of your voice are kept for {days} days."
+RECORDINGS_KEPT_FOREVER = "Recordings of your voice are kept until you delete them."
+RETENTION_TITLES = {"off": "Off", "7": "7 days", "30": "30 days", "90": "90 days",
+                    "forever": "Forever"}
+RETENTION_OTHER = "{days} days"
+OPEN_SETTINGS_FOLDER = "Open Settings Folder"
+CONFIG_BROKEN = ("Your settings file has a mistake, so these settings cannot be changed here. "
+                 "Open the settings folder to fix it.")

@@ -522,6 +522,45 @@ class _Delegate(NSObject):
     def tick_(self, timer):
         self.shell.tick()
 
+    @objc.typedSelector(b"Z@:@Z")
+    def applicationShouldHandleReopen_hasVisibleWindows_(self, app, has_visible):
+        # Sayso opened again while it runs (from Finder, Launchpad or Spotlight): show its window.
+        self.shell.controller.handle(mm.ACT_HOME)
+        return False
+
+
+def install_main_menu(delegate: "_Delegate") -> "NSMenu":
+    """The app's main menu. Sayso has no Dock icon, so this menu is never on screen, but its keys
+    work while a Sayso window is in front: Settings… (Command-Comma), Quit (Command-Q), Close
+    (Command-W) and the Edit keys (Command-C, Command-V, Command-A, Command-Z), which a text field
+    in an app without them would not get."""
+    main = NSMenu.alloc().init()
+
+    def submenu(title: str, entries) -> None:
+        holder = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, None, "")
+        menu = NSMenu.alloc().initWithTitle_(title)
+        for name, selector, key, extra, action in entries:
+            item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(name, selector, key)
+            if extra:
+                item.setKeyEquivalentModifierMask_(extra)
+            if action:   # a Sayso action, through the same path as the menu bar menu
+                item.setTarget_(delegate)
+                item.setRepresentedObject_(action)
+            menu.addItem_(item)
+        holder.setSubmenu_(menu)
+        main.addItem_(holder)
+
+    command, shift = 1 << 20, 1 << 17
+    submenu("Sayso", [("Settings…", "menuAction:", ",", 0, mm.ACT_HOME),
+                      ("Quit Sayso", "menuAction:", "q", 0, mm.ACT_QUIT)])
+    submenu("Edit", [("Undo", "undo:", "z", 0, ""), ("Redo", "redo:", "z", command | shift, ""),
+                     ("Cut", "cut:", "x", 0, ""), ("Copy", "copy:", "c", 0, ""),
+                     ("Paste", "paste:", "v", 0, ""), ("Select All", "selectAll:", "a", 0, "")])
+    submenu("Window", [("Close", "performClose:", "w", 0, ""),
+                       ("Minimize", "performMiniaturize:", "m", 0, "")])
+    NSApplication.sharedApplication().setMainMenu_(main)
+    return main
+
 
 def build_menu(items: list[mm.MenuItem], delegate: "_Delegate", menu: "NSMenu | None" = None) -> "NSMenu":
     menu = menu or NSMenu.alloc().init()
@@ -559,10 +598,12 @@ class AppKitShell:
         self.menu = None
         self._guide: GuideWindow | None = None
         self._report: ReportWindow | None = None
+        self._home = None   # the Sayso window (home/window.py), made the first time it opens
         self._last_icon = None
         self._ticks = 0
         self.bar = None   # the recording bar (bar.py), when its setting is not Off
         self._bar_failed = False
+        self._home_failed = False   # the Sayso window failed to draw once: said on stderr
 
     def bind(self, controller: AppController) -> None:
         self.controller = controller
@@ -592,7 +633,19 @@ class AppKitShell:
         if self._guide is not None and self._ticks % GUIDE_POLL_EVERY == 0 and self._guide.window.isVisible():
             self.controller.guide.poll()
             self._guide.reload()
+        if self._home is not None and self._ticks % GUIDE_POLL_EVERY == 0:
+            self.poll_home()
         self.sync_bar()
+
+    def poll_home(self) -> None:
+        """Refresh the Sayso window. A page that fails to draw says so once on stderr and the
+        tick goes on, so the recording bar after it still follows its setting."""
+        try:
+            self._home.poll()
+        except Exception as exc:  # noqa: BLE001 - the window must never stop the menu's tick
+            if not self._home_failed:
+                self._home_failed = True
+                print(f"sayso window: {type(exc).__name__}", file=sys.stderr, flush=True)
 
     def sync_bar(self) -> None:
         """Build, change or remove the recording bar to match the setting. Off means no bar at
@@ -679,6 +732,13 @@ class AppKitShell:
     def open_folder(self, path: Path) -> None:
         NSWorkspace.sharedWorkspace().openURL_(NSURL.fileURLWithPath_(str(path)))
 
+    def show_home(self) -> None:
+        if self._home is None:
+            from .home.window import HomeWindow
+
+            self._home = HomeWindow(self.controller)
+        self._home.show()
+
     def copy_text(self, text: str) -> None:
         board = NSPasteboard.generalPasteboard()
         board.clearContents()
@@ -696,6 +756,8 @@ def run_app() -> int:
     controller = AppController(shell)
     shell.bind(controller)
     shell.install_status_item()
+    install_main_menu(shell.delegate)
+    app.setDelegate_(shell.delegate)   # reopening Sayso shows its window
     controller.launch()
     shell.update_icon()
     shell.sync_bar()
@@ -723,6 +785,7 @@ class _QuietShell:
     def alert(self, title, text, button=""): return False
     def open_folder(self, path): ...
     def copy_text(self, text): ...
+    def show_home(self): ...
     def quit(self): ...
 
 
@@ -849,6 +912,22 @@ def build_for_selftest() -> list[str]:
             from .bar import build_for_selftest as build_bar
 
             problems += build_bar(controller)
+            problems += _build_home_for_selftest(controller)
         except Exception as exc:  # noqa: BLE001 - the check must name the failure, not crash
             problems.append(f"{type(exc).__name__}: {exc}")
     return problems
+
+
+def _build_home_for_selftest(controller) -> list[str]:
+    """Make the Sayso window and draw each of its pages, reading no file and showing nothing."""
+    from .home import text as home_text
+    from .home.home import Home
+    from .home.window import HomeWindow
+
+    window = HomeWindow(controller, Home(controller, load=False), autosave=False)
+    for tab in home_text.TABS:
+        window.show_tab(tab)
+    install_main_menu(_Delegate.alloc().initWithShell_(None))
+    if window.window.isVisible():
+        return ["the Sayso window was shown"]
+    return []

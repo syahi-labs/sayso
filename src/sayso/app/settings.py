@@ -91,19 +91,35 @@ def tier_of(backend: str) -> str | None:
     return None
 
 
+def _toml_escape(value: str) -> str:
+    """`value` as the inside of a TOML basic string: a backslash, a quote and every control
+    character escaped, so a value typed in the Sayso window can never end the string early."""
+    out = []
+    for ch in value:
+        if ch in ('"', "\\"):
+            out.append("\\" + ch)
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\u{ord(ch):04X}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 _SECTION = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
 
 
-def set_config_value(path: Path, section: str, key: str, value: str | bool) -> None:
-    """Set `key = "value"` (or `key = true` for a bool) under `[section]` in the TOML file at
-    `path`, creating the file, the section or the key as needed. A string value is a plain
-    string. Other lines are left alone."""
+def set_config_value(path: Path, section: str, key: str, value: str | bool | int) -> None:
+    """Set `key = "value"` (or `key = true` for a bool, `key = 90` for a whole number) under
+    `[section]` in the TOML file at `path`, creating the file, the section or the key as needed.
+    A string value is a plain string. Other lines are left alone."""
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     lines = text.splitlines()
     if isinstance(value, bool):
         rendered = f"{key} = {'true' if value else 'false'}"
+    elif isinstance(value, int):
+        rendered = f"{key} = {value}"
     else:
-        rendered = f'{key} = "{value}"'
+        rendered = f'{key} = "{_toml_escape(value)}"'
     key_line = re.compile(rf"^\s*{re.escape(key)}\s*=")
     in_section, section_end, done, has_section = False, None, False, False
     for i, line in enumerate(lines):

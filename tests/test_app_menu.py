@@ -29,7 +29,7 @@ def test_the_menu_has_every_entry_the_brief_asks_for():
     assert t[0] == "Ready. Hold Fn to talk."
     for needed in ("Paste Last Transcript", "Copy Last Transcript", "Clean-up", "Basic",
                    "Custom Server…", "Speech runs on this Mac", "Open at Login", "Sound Effects",
-                   "Check Setup…", "Setup Guide…", "Open Settings Folder", "About Sayso",
+                   "Check Setup…", "Setup Guide…", "Settings…", "About Sayso",
                    "Quit Sayso"):
         assert needed in t
     assert any(x.startswith("Smart") for x in t)
@@ -48,9 +48,10 @@ def test_the_menu_follows_the_wording_standard():
 def test_quit_and_settings_have_their_mac_keys():
     by = {i.action: i for i in menu()}
     assert by[mm.ACT_QUIT].key == "q" and by[mm.ACT_QUIT].title == "Quit Sayso"
-    assert by[mm.ACT_OPEN_SETTINGS].key == ","
+    assert by[mm.ACT_HOME].key == "," and by[mm.ACT_HOME].title == "Settings…"
+    assert mm.ACT_OPEN_SETTINGS not in by   # the folder is a button on the Settings page now
     assert by[mm.ACT_ABOUT].title == "About Sayso" and by[mm.ACT_ABOUT].key == ""
-    assert all(i.key == "" for i in menu() if i.action not in (mm.ACT_QUIT, mm.ACT_OPEN_SETTINGS))
+    assert all(i.key == "" for i in menu() if i.action not in (mm.ACT_QUIT, mm.ACT_HOME))
 
 
 def test_the_fix_counts_are_not_in_the_menu():

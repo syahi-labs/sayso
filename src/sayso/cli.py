@@ -242,9 +242,13 @@ def format_ready_line(cfg: Config, version: str = __version__) -> str:
 
     The mode name is no use to the person holding the key: `auto` reads as "something clever
     happens" rather than as the two gestures it actually is."""
+    from .factories import refine_backend
+
     history_note = "" if cfg.history.enabled else " history=off"
-    backends = (f"stt={cfg.stt.backend} refine={cfg.refine.backend}/{cfg.refine.mode}"
-                f"{history_note}")
+    # Clean-up turned off in the Sayso window (refine.strength) runs nothing, whatever the tier.
+    refine = ("off" if refine_backend(cfg) == "none" and cfg.refine.backend != "none"
+              else f"{cfg.refine.backend}/{cfg.refine.mode}")
+    backends = f"stt={cfg.stt.backend} refine={refine}{history_note}"
     tail = "Esc cancels a recording. Ctrl+C to quit."
     if cfg.hotkey.mode == "auto":
         return (f"sayso {version} ready: {backends}. "
@@ -716,8 +720,8 @@ def _selftest_ui() -> int:
     if problems:
         print("selftest ui FAILED: " + "; ".join(problems), file=sys.stderr)
         return 1
-    print("selftest ui ok: menu, icons, guide and report windows and the recording bar built, "
-          "nothing shown")
+    print("selftest ui ok: menu, icons, guide, report and Sayso windows and the recording bar "
+          "built, nothing shown")
     return 0
 
 
