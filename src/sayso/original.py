@@ -50,6 +50,9 @@ the paste ended, and only as much of it as was pasted: the characters just befor
 never the rest of the field. It is compared in memory and dropped. Nothing of any text is
 logged.
 
+A dictation that wrote its Hindi words in Roman script keeps its words before clean-up in that
+script too (Session.roman_original): they are compared with the paste, and put back, that way.
+
 The hot key that asks for this lives in the app (app/global_shortcut.py); `parse_shortcut`,
 `shortcut_issue` and `describe_shortcut` here read, check and word its setting,
 `hotkey.use_original`."""

@@ -5,13 +5,13 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Iterable
 
 from .config import HINDI_SCRIPT_ROMAN, RefineCfg
 from .names import NameCorrector
 from .refine.basic import BasicRefiner
 from .roman import Romanized, to_roman
-from .textnorm import normalize
+from .textnorm import fix_sentence_enders, normalize
 from .textstats import (REPETITION_LOOP_REASON, has_whole_repeat_note, is_short_and_clean,
                         trim_repetition_loops)
 
@@ -73,6 +73,21 @@ def roman_step(text: str, cfg: RefineCfg, names: NameCorrector | None,
         return None
     kept = getattr(names, "kept_words", ()) if names is not None else ()
     return to_roman(text, kept=kept, capitalize=capitalize)
+
+
+def roman_original(original: str, kept: Iterable[str] = ()) -> str:
+    """A dictation's words before clean-up as Use Original puts them back (original.py) when that
+    dictation wrote its Hindi words in Roman script: through the same step as the pasted text,
+    with `kept`, the Dictionary's own Devanagari words, as listed, and with no capital, since the
+    original is the words as heard and a capital is the clean-up's. Each sentence then ends in
+    the mark of its last word's script, as in the pasted text (a danda after a word now in Roman
+    script is a full stop). Nothing else changes, not a space and not a name. When the step
+    leaves the text as it was (nothing to write, or it fails closed), the original as it is.
+    The history keeps the words as heard, for Show Original."""
+    roman = to_roman(original, kept=kept, capitalize=False)
+    if roman.text == original:
+        return original
+    return fix_sentence_enders(roman.text)
 
 
 def finalize(raw: str, cfg: RefineCfg, refiner,

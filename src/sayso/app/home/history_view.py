@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from ...history import line_id
+from ...history import line_id, wrote_roman
 from ...original import has_original
 from . import text as t
 
@@ -31,6 +31,7 @@ class Dictation:
     text: str          # what was pasted
     original: str      # the text before clean-up, or "" when the record has none
     audio_s: float
+    roman: bool = False   # it wrote its Hindi words in Roman script (history.wrote_roman)
 
     @property
     def words(self) -> int:
@@ -71,7 +72,8 @@ def read_dictations(path: Path) -> list[Dictation]:
         audio_s = rec.get("audio_s")
         out.append(Dictation(line_id(line), when, text.strip(),
                              original.strip() if isinstance(original, str) else "",
-                             float(audio_s) if isinstance(audio_s, (int, float)) else 0.0))
+                             float(audio_s) if isinstance(audio_s, (int, float)) else 0.0,
+                             wrote_roman(rec)))
     out.sort(key=lambda d: d.when, reverse=True)
     return out
 

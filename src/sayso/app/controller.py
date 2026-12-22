@@ -245,16 +245,17 @@ class AppController:
     def _read_history_text(self) -> str:
         return self._read_history_last()[0]
 
-    def _read_history_last(self) -> tuple[str, str]:
-        """The newest good dictation in the history file whose text is not blank: its text,
-        and its words before clean-up ("" when the record has none), as History shows them."""
-        from ..history import History
+    def _read_history_last(self) -> tuple[str, str, bool]:
+        """The newest good dictation in the history file whose text is not blank: its text, its
+        words before clean-up ("" when the record has none), as History shows them, and whether
+        it wrote its Hindi words in Roman script (history.wrote_roman)."""
+        from ..history import History, wrote_roman
 
         rec = History(self.cfg.history.path, True).last_ok(with_text=True)
         if not rec:
-            return "", ""
+            return "", "", False
         raw = rec.get("raw")
-        return rec["refined"], (raw.strip() if isinstance(raw, str) else "")
+        return rec["refined"], (raw.strip() if isinstance(raw, str) else ""), wrote_roman(rec)
 
     def _refresh_history_cache(self, key: tuple[int, int] | None) -> None:
         cache = self._history_cache
@@ -318,18 +319,20 @@ class AppController:
         on, so call it on a worker."""
         return self.last_dictation()[0]
 
-    def last_dictation(self) -> tuple[str, str]:
-        """The last good dictation's text and its words before clean-up, or ("", ""). The words
-        before clean-up come from the history file only: with history off this run keeps no
-        copy of them here (the session's Use Original keeps its last paste's). Reads the
-        history file when history is on, so call it on a worker."""
+    def last_dictation(self) -> tuple[str, str, bool]:
+        """The last good dictation's text, its words before clean-up and whether it wrote its
+        Hindi words in Roman script, or ("", "", False). The words before clean-up come from the
+        history file only: with history off this run keeps no copy of them here (the session's
+        Use Original keeps its last paste's). Reads the history file when history is on, so call
+        it on a worker."""
+        roman = False
         if self.cfg.history.enabled:
-            text, original = self._read_history_last()
+            text, original, roman = self._read_history_last()
         else:
             text, original = self.state.snapshot().last_text, ""
         if not (isinstance(text, str) and text.strip()):
-            return "", ""
-        return text, (original if isinstance(original, str) else "")
+            return "", "", False
+        return text, (original if isinstance(original, str) else ""), roman
 
     def _copy_last(self) -> None:
         def work() -> None:
@@ -349,15 +352,19 @@ class AppController:
         never after it closes, never during a dictation). On a worker: the paste waits for the
         target app to read the clipboard, and the menu bar must not freeze. With history on it
         hands the session the words before clean-up too, as History's Paste does, so Use
-        Original has the original History shows, also after a restart."""
+        Original has that dictation's original, also after a restart."""
         session = getattr(self.engine, "session", None)
         paste_text = getattr(session, "paste_text", None)
         if paste_text is None:
             return   # the item was greyed out; the engine stopped since
+        convert = getattr(session, "roman_original", None)
 
         def work() -> None:
             try:
-                text, original = self.last_dictation()
+                text, original, roman = self.last_dictation()
+                if roman and original and convert is not None:
+                    # As History's Paste hands it: the original as Use Original puts it back.
+                    original = convert(original)
                 outcome = paste_text(text, original or None) if text else PASTE_BLANK
             except Exception:  # noqa: BLE001 - a worker must end in a message
                 outcome = PASTE_NOT_PASTED

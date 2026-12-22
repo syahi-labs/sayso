@@ -362,6 +362,91 @@ def test_a_remote_text_gets_the_macs_names_first_then_roman_script(tmp_path):
     assert rec["names_corrected"] == 1 and rec["romanized"] == 5
 
 
+# ---- Use Original -----------------------------------------------------------------------------
+
+def app_session(cfg, transcriber, refiner=None, **kw):
+    """A session as the menu bar app leaves it, with a Use Original that sees no field (it only
+    copies), and the bar's state reading each record."""
+    from fakes import FakeLater
+    from sayso.app.state import AppState
+    from sayso.original import UseOriginal
+
+    state = AppState("Fn")
+    state.ready()
+    s, p = build(cfg=cfg, transcriber=transcriber, refiner=refiner or FakeRefiner(),
+                 originals=UseOriginal(None, later=FakeLater()), on_record=state.observe_record,
+                 **kw)
+    s.toggle()
+    s.toggle()
+    return s, p, state
+
+
+def test_use_original_puts_back_the_words_before_clean_up_in_roman_script_with_no_capital():
+    from sayso import original as o
+
+    s, p, state = app_session(roman_cfg(), FakeTranscriber(text=RAW), FakeRefiner(out=REPLY))
+    assert p["injector"].texts == [CLEANED]
+    rec = p["history"].records[0]
+    assert rec["raw"] == RAW and "original_same" not in rec   # Show Original stays Devanagari
+    assert s.originals.original_of(CLEANED) == BARE and state.outcome().original is True
+    assert s.use_original().outcome == o.COPIED and p["injector"].copied == [BARE]
+
+
+def test_the_original_gets_no_capital_where_the_clean_up_gave_the_paste_one():
+    """The clean-up changed nothing but the capital: the original is the words as heard, so it
+    differs from the paste only there, and is still there to use."""
+    from sayso import original as o
+
+    s, p, state = app_session(roman_cfg(), FakeTranscriber(text=LINE + "।"),
+                              FakeRefiner(out=LINE + "।"))
+    assert p["injector"].texts == ["Kal milte hain."]
+    assert s.originals.original_of("Kal milte hain.") == "kal milte hain."
+    assert state.outcome().original is True
+    assert s.use_original().outcome == o.COPIED and p["injector"].copied == ["kal milte hain."]
+
+
+def test_with_clean_up_off_the_original_in_roman_script_is_the_paste_so_none_is_offered():
+    """The same check as in Devanagari, after the step: Off changed nothing but the script, and
+    the danda after the last word is a full stop in both."""
+    from sayso import original as o
+
+    s, p, state = app_session(roman_cfg(), FakeTranscriber(text=LINE + "।"), NoneRefiner())
+    assert p["injector"].texts == ["kal milte hain."]
+    rec = p["history"].records[0]
+    assert rec["raw"] == LINE + "।" and rec["original_same"] is True
+    assert state.outcome().original is False   # the bar offers no Use Original
+    assert s.use_original().outcome == o.SAME and p["injector"].copied == []
+
+
+def test_an_app_with_the_hindi_style_keeps_its_original_in_devanagari_too():
+    cfg = roman_cfg()
+    front = lambda: "com.example.notes"   # noqa: E731
+    resolver = StyleResolver((("com.example.notes", "hindi"),), cfg.refine.mode, provider=front)
+    s, p, _ = app_session(cfg, FakeTranscriber(text=RAW), FakeRefiner(out=REPLY),
+                          styles=resolver)
+    assert p["injector"].texts == [REPLY] and s.originals.original_of(REPLY) == RAW
+
+
+def test_a_bug_writing_the_original_keeps_it_as_heard_and_never_costs_the_paste(monkeypatch):
+    from sayso import session as session_module
+
+    def broken(original, kept=()):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(session_module, "roman_original", broken)
+    s, p, _ = app_session(roman_cfg(), FakeTranscriber(text=RAW), FakeRefiner(out=REPLY))
+    rec = p["history"].records[0]
+    assert rec["status"] == "ok" and p["injector"].texts == [CLEANED]
+    assert s.originals.original_of(CLEANED) == RAW
+
+
+def test_a_remote_dictations_original_is_written_in_roman_script_too(tmp_path):
+    names = NameCorrector.from_path(vocab_file(tmp_path, "सत्संग\n"))
+    s, p, _ = app_session(roman_cfg(), RemoteFinal(REPLY), names=names)
+    assert p["injector"].texts == [CLEANED] and s.originals.original_of(CLEANED) == BARE
+    assert s.roman_original("कल सत्संग में चलेंगे।") == "kal सत्संग mein chalenge."
+
+
 # ---- the terminal line ------------------------------------------------------------------------
 
 def test_the_terminal_line_tags_a_count_or_a_reason_and_never_a_word():

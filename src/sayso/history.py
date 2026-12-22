@@ -591,6 +591,13 @@ def line_id(line: bytes) -> str:
     return hashlib.sha256(line.strip()).hexdigest()
 
 
+def wrote_roman(rec: dict) -> bool:
+    """Whether a record's dictation wrote its Hindi words in Roman script: the session records
+    how many it wrote (`romanized`) only when the step ran, whatever came of it. Use Original
+    then puts that dictation's original back the same way (Session.roman_original)."""
+    return isinstance(rec.get("romanized"), int)
+
+
 def start_prune_loop(prune, interval_s: float = PRUNE_INTERVAL_S) -> threading.Event:
     """Start a daemon that calls prune() every interval_s until the returned Event is set.
 
