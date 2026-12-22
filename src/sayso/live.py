@@ -138,6 +138,13 @@ class LiveStats:
     plan_ms_total: int = 0   # and of all of them
     failed: bool = False     # a background decode raised; key-up decoded the rest
 
+    @property
+    def worked(self) -> bool:
+        """True when there is anything to record: key-up split the clip, or the background
+        looked at the recording, decoded a piece or failed. Never for a dictation under the
+        chunking threshold, which the background does not touch."""
+        return bool(self.chunks or self.background or self.failed or self.plan_ms_total)
+
     def record(self) -> dict:
         return {"reused": self.reused, "decoded": self.decoded, "background": self.background,
                 "chunks": self.chunks, "fallback": self.fallback, "failed": self.failed,
@@ -287,7 +294,8 @@ class PieceCache:
 
 class LiveTake:
     """One dictation's background work. Made by `LiveDecoder.begin`; ended by exactly one of
-    `cancel` (any thread, never waits) or `finish` (the pipeline thread, at key-up)."""
+    `cancel` (any thread, never waits) or `finish` (the pipeline thread, at key-up). Whichever
+    comes first wins: a `cancel` once `finish` has the take does nothing."""
 
     def __init__(self, owner: LiveDecoder, source: Callable[[int], tuple[int, list]],
                  language: str, prompt: str, rec_take: int, blocks: list,
@@ -336,8 +344,14 @@ class LiveTake:
     def cancel(self) -> None:
         """Throw the background work away. Returns at once, whatever the background thread is
         doing; a decode already running is cut short where the backend can, and its result is
-        dropped either way."""
+        dropped either way.
+
+        Does nothing once `finish` has the take (or it was cancelled already): key-up is then
+        reading the pieces, and `finish` lets go of them itself. So a `LiveDecoder.close` that
+        picked the take up just before its key-up started leaves that dictation alone."""
         with self._owner._cv:
+            if self.stopping:
+                return
             self._abandon()
             self._owner._release(self)
 
@@ -530,6 +544,8 @@ class LiveDecoder:
         return take
 
     def close(self) -> None:
+        """Stop for good: the thread ends, and the take being recorded, if any, is cancelled. A
+        take whose key-up has started is left to `finish` (see `LiveTake.cancel`)."""
         with self._cv:
             self._closed = True
             take = self._take

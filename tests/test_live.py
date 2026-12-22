@@ -1075,6 +1075,54 @@ def test_a_background_decode_that_raises_leaves_the_text_alone(monkeypatch):
     assert got == Broken(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
 
 
+def test_a_close_that_lands_during_key_up_leaves_the_dictation_alone(monkeypatch):
+    """Review round 2, S1: `LiveDecoder.close` (the engine stopping) picks the take up, lets go
+    of the lock, then cancels it, and key-up can start in between. That cancel must leave the
+    take to `finish`. On one thread, it lands here at the worst point: while key-up goes over
+    the background pieces."""
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    audio = dictation(5, 60)
+    take, chunks = _prefilled(t, audio)
+    guard_changed = live_mod.guard_changed
+    landed = []
+
+    def cancel_first(piece):
+        if not landed:
+            landed.append(True)
+            take.cancel()
+        return guard_changed(piece)
+
+    monkeypatch.setattr(live_mod, "guard_changed", cancel_first)
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert landed and not take.cancelled
+    assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
+    assert stats.reused == len(chunks) - 1 > 0 and stats.fallback == ""
+
+
+def test_a_take_cancelled_just_before_key_up_still_gives_the_full_path_text(monkeypatch):
+    """The other order of the same race: the cancel lands first. Key-up then uses nothing from
+    the background."""
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    audio = dictation(5, 60)
+    take, chunks = _prefilled(t, audio)
+    take.cancel()
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
+    assert stats.reused == 0 and stats.decoded == len(chunks)
+
+
+def test_close_cancels_a_take_still_recording(monkeypatch):
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    dec = _decoder(t)
+    take = dec.begin(GrowingRecording().blocks_since, "hi")
+    dec.close()
+    assert take.cancelled and take.stopping and dec._take is None
+    assert dec.begin(GrowingRecording().blocks_since, "hi") is None   # closed for good
+
+
 # ---- warm-up (validator F3) ------------------------------------------------------------------
 
 def test_no_background_work_starts_before_the_voice_detector_is_warm(monkeypatch):
@@ -1239,8 +1287,10 @@ def live_session(monkeypatch):
     dec = _decoder(t)
     takes = _keeping_takes(dec)
 
-    def build(audio_s=1.0, ready=True):
-        recorder = LiveRecorder(np.zeros(int(audio_s * SR), dtype=np.float32), ready=ready)
+    def build(audio_s=1.0, ready=True, audio=None):
+        if audio is None:
+            audio = np.zeros(int(audio_s * SR), dtype=np.float32)
+        recorder = LiveRecorder(audio, ready=ready)
         return _plain_session(t, recorder, dec) + (takes,)
 
     yield build
@@ -1300,6 +1350,24 @@ def test_a_press_too_short_to_transcribe_cancels_the_take(live_session):
     rec = parts["history"].records[-1]
     assert rec["status"] == "empty" and "live" not in rec
     assert takes[0].cancelled
+
+
+def test_a_short_dictation_has_no_live_entry(live_session):
+    """Review round 2, N4: under the chunking threshold the background has nothing to do, so a
+    short dictation's history line is as with the setting off, as PRIVACY.md says."""
+    audio = dictation(31, 3)
+    s, parts, takes = live_session(audio=audio)
+    s.start_recording()
+    assert s._live_take is takes[0] is not None   # the take was there
+    s.stop_recording()
+    rec = parts["history"].records[-1]
+    assert rec["status"] == "ok" and rec["raw"]
+    assert rec["raw"] == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(
+        audio, SR, "hi").text
+    assert takes[0].stopping and not takes[0].cancelled   # finished, not thrown away
+    assert "live" not in rec and "live_wait" not in rec["latency_ms"]
+    assert not LiveStats(fallback=NOT_CHUNKED).worked
+    s.close()
 
 
 def test_with_the_setting_on_a_backend_that_cannot_chunk_works_as_today():

@@ -13,8 +13,8 @@ import pytest
 from live_fakes import SR, PieceTranscriber, dictation, install_vad
 
 from sayso.live import LiveDecoder
-from sayso.stt.chunking import Chunk
-from sayso.stt.whisper_local import Piece
+from sayso.stt.chunking import Chunk, get_chunks, settled_chunks
+from sayso.stt.whisper_local import DecodeAborted, Piece
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -30,23 +30,45 @@ def _fast(t):
     return LiveDecoder(t, plan_every_s=0.002, start_after_s=0.0, low_priority=lambda: None)
 
 
+def _idle(t):
+    # Never starts a background decode: in a run with it, the only decode stopped part way is
+    # the check after an abort.
+    return LiveDecoder(t, start_after_s=1e9, low_priority=lambda: None)
+
+
+# At 30 times real time, 0.2 s of playback is 6 s of the clip: a piece that settles earlier is
+# decoded long before key-up, even on a busy test machine.
+FAST_MARGIN = 0.2
+# The stall rule has its own tests; a busy test machine must not fail the others on it.
+BUSY_MACHINE_MS = 2000.0
+
+
 def _run(**kw):
-    """A run that passes on its own: Hindi, split, reused, on real speech."""
+    """A run that passes on its own: Hindi, split, could reuse and did, on real speech."""
     fields = dict(clip="a", language="hi", repeat=1, seconds=40.0, real=True, today_s=8.0,
-                  live_s=3.0, identical=True, hindi=True, chunks=3, reused=2, decoded=1,
-                  background=2, redecoded=2, baseline_stall_ms=20.0, max_stall_ms=30.0)
+                  live_s=3.0, identical=True, hindi=True, chunks=3, reusable=2, reused=2,
+                  decoded=1, background=2, redecoded=2, abort_cut=True, baseline_stall_ms=20.0,
+                  max_stall_ms=30.0)
     fields.update(kw)
     return lp.Run(**fields)
 
 
-def _evaluate(*runs):
-    return lp.evaluate(lp.Report(runs=list(runs)))
+def _speech(*seconds, seed=11):
+    """Speech and pauses taking turns, from speech, in seconds: noise loud enough for the fake
+    voice detector, then near silence."""
+    rng = np.random.default_rng(seed)
+    return np.concatenate([rng.normal(0, 0.2 if i % 2 == 0 else 0.001, int(s * SR))
+                           for i, s in enumerate(seconds)]).astype(np.float32)
+
+
+def _evaluate(*runs, max_stall_ms=lp.DEFAULT_MAX_STALL_MS):
+    return lp.evaluate(lp.Report(runs=list(runs), max_stall_ms=max_stall_ms))
 
 
 # ---- the whole script ---------------------------------------------------------------------------
 
-def test_a_pass_has_reuse_on_every_hindi_run_real_speech_and_an_auto_run(monkeypatch, tmp_path,
-                                                                          capsys):
+def test_a_pass_has_reuse_where_it_could_real_speech_and_an_auto_run(monkeypatch, tmp_path,
+                                                                     capsys):
     install_vad(monkeypatch)
     made, real = tmp_path / "made", tmp_path / "real"
     made.mkdir()
@@ -55,9 +77,9 @@ def test_a_pass_has_reuse_on_every_hindi_run_real_speech_and_an_auto_run(monkeyp
     _write_wav(real / "real1.wav", dictation(2, 30))
     out = tmp_path / "report.json"
     t = PieceTranscriber(odd=False, hindi_share=1.0)
-    # The stall rule has its own tests; a busy test machine must not fail this one on it.
     code = lp.main([str(made), "--real", str(real), "--speed", "30", "--repeats", "1",
-                    "--max-stall-ms", "2000", "--out", str(out)],
+                    "--max-stall-ms", str(BUSY_MACHINE_MS), "--reuse-margin-s", str(FAST_MARGIN),
+                    "--out", str(out)],
                    transcriber=t, decoder_factory=_fast)
     report = json.loads(out.read_text(encoding="utf-8"))
     assert code == 0 and report["summary"]["passed"] is True, report["failures"]
@@ -67,13 +89,18 @@ def test_a_pass_has_reuse_on_every_hindi_run_real_speech_and_an_auto_run(monkeyp
         ("real1", "auto", True)}
     for r in runs:
         assert r["identical"] and r["baseline_stable"] and r["hindi"] and r["chunks"] >= 2
-        assert r["reused"] >= 1 and r["redecoded"] == r["reused"]
+        assert r["reusable"] >= 1 and r["reused"] >= 1 and r["redecoded"] == r["reused"]
         assert r["redecode_mismatches"] == 0 and r["retries"] is None
+        assert r["abort_cut"] is True and r["abort_mismatches"] == 0
     summary = report["summary"]
-    assert summary["hindi_runs"] == summary["hindi_runs_with_reuse"] == 4
-    assert summary["real_hindi_runs"] == summary["auto_hindi_runs"] == 2
+    assert summary["reusable_runs"] == summary["reusable_runs_with_reuse"] == 4
+    assert summary["real_reusable_runs"] == summary["auto_reusable_runs"] == 2
+    assert summary["abort_checks"] == summary["abort_checks_cut"] == 4
+    assert summary["abort_mismatches"] == 0 and summary["reuse_margin_s"] == FAST_MARGIN
     printed = capsys.readouterr().out
     assert "PASS" in printed and "plan ms max/total" in printed and "base stall ms" in printed
+    assert "reusable" in printed and "after abort" in printed and "same after an abort 4/4" \
+        in printed
     assert "retries are not measured for this backend" in printed
     # Lengths only: the report never carries the text itself.
     assert all("text" not in key for r in runs for key in r)
@@ -165,28 +192,33 @@ def test_the_runs_the_rule_needs_pass_together():
     assert report.passed is True and report.failures == []
 
 
-def test_a_hindi_run_that_reused_nothing_is_a_fail():
-    report = _evaluate(_run(), _run(language="auto", reused=0, redecoded=0,
+@pytest.mark.parametrize("reusable", [1, 2])
+def test_a_run_that_could_reuse_and_reused_nothing_is_a_fail(reusable):
+    report = _evaluate(_run(), _run(language="auto", reusable=reusable, reused=0, redecoded=0,
                                     fallback="other_language"))
     assert report.passed is False
     assert any("used no background piece" in f and "a auto #1" in f for f in report.failures)
 
 
-def test_a_set_with_no_hindi_run_is_a_fail():
-    """An English clip decodes nothing early that key-up can use: it shows nothing about reuse,
-    and a set of only those passes nothing."""
-    report = _evaluate(_run(hindi=False, reused=0, redecoded=0, fallback="other_language"),
-                       _run(language="auto", hindi=False, reused=0, redecoded=0))
+def test_a_set_where_nothing_could_be_reused_is_a_fail():
+    """An English clip, or one whose chunks settle only near key-up, decodes nothing early that
+    key-up can use: it shows nothing about reuse, and a set of only those passes nothing."""
+    report = _evaluate(_run(hindi=False, reusable=0, reused=0, redecoded=0,
+                            fallback="other_language"),
+                       _run(language="auto", hindi=False, reusable=0, reused=0, redecoded=0))
     assert report.passed is False
-    assert any("no Hindi run long enough to split" in f for f in report.failures)
+    assert report.failures == [(
+        "no run had a Hindi chunk that settled 5 s of playback before key-up: the set shows "
+        "nothing about reuse (use longer clips with longer pauses)")]
 
 
-def test_a_hindi_clip_of_one_chunk_needs_no_reuse_and_does_not_count():
-    report = _evaluate(_run(), _run(language="auto"), _run(clip="short", chunks=1, reused=0,
-                                                           redecoded=0))
-    assert report.passed is True
-    assert _evaluate(_run(chunks=1, reused=0), _run(language="auto", chunks=1, reused=0)).failures \
-        == ["no Hindi run long enough to split: the set shows nothing about reuse"]
+def test_a_run_with_nothing_reusable_needs_no_reuse_and_does_not_count():
+    """Review round 2, S2: a run is held to reuse only when a chunk of it could have been reused
+    (`reusable`), not for being Hindi and split."""
+    nothing = {"chunks": 2, "reusable": 0, "reused": 0, "redecoded": 0}
+    report = _evaluate(_run(), _run(language="auto"), _run(clip="late", **nothing))
+    assert report.passed is True and report.summary()["reusable_runs"] == 2
+    assert not _evaluate(_run(**nothing), _run(language="auto", **nothing)).passed
 
 
 def test_real_speech_is_required():
@@ -208,6 +240,15 @@ def test_a_piece_that_decodes_differently_again_is_a_fail():
     report = _evaluate(_run(), _run(language="auto", redecode_mismatches=1))
     assert report.passed is False and any("decoded again" in f for f in report.failures)
     assert "1/2 same" in lp.format_table(report)
+
+
+def test_another_piece_after_a_stopped_decode_is_a_fail():
+    report = _evaluate(_run(), _run(language="auto", abort_mismatches=1))
+    assert report.passed is False
+    assert any("stopped part way" in f and "a auto #1" in f for f in report.failures)
+    table = lp.format_table(report)
+    assert "| DIFFERENT |" in table and "same after an abort 1/2" in table
+    assert report.summary()["abort_mismatches"] == 1
 
 
 def test_the_stall_is_judged_against_the_baseline_playback():
@@ -309,11 +350,122 @@ def test_the_repeat_retry_is_counted_and_the_decode_left_as_it_was():
 def test_a_run_records_the_numbers_of_both_playbacks_and_the_background(monkeypatch):
     install_vad(monkeypatch)
     t = PieceTranscriber(odd=False, hindi_share=1.0)
-    run = lp.run_clip("c", dictation(8, 30), t, "auto", 1, speed=30, decoder_factory=_fast)
+    run = lp.run_clip("c", dictation(9, 30), t, "auto", 1, speed=30, reuse_margin_s=FAST_MARGIN,
+                      decoder_factory=_fast)
     assert not run.error and run.language == "auto" and run.hindi and run.chunks >= 2
     assert run.baseline_stall_ms > 0 and run.max_stall_ms > 0
     assert run.background >= run.reused >= 1 and run.redecoded == run.reused
     assert run.plan_ms_total >= run.plan_ms_max >= 0
+    assert run.reusable >= 1 and run.abort_cut is True and run.abort_mismatches == 0
+
+
+# ---- what a run could reuse (review round 2, S2) ---------------------------------------------------
+
+@pytest.mark.parametrize("shape", [
+    (21.0, 1.0, 9.0),                 # one pause, under the merge gap, then speech to the end
+    (12.0, 0.4, 10.0, 0.9, 9.0),      # --join-clips pauses: 0.4 s does not even split a span
+])
+def test_a_run_that_could_not_reuse_is_not_held_to_it(monkeypatch, shape):
+    """Two chunks, but the first settles only once the second span closes at key-up, or a pause
+    after it is past the 1.5 s merge gap: a correct build cannot decode either early."""
+    install_vad(monkeypatch)
+    audio = _speech(*shape)
+    assert len(get_chunks(audio, SR)) == 2 and settled_chunks(audio, SR) == []
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    run = lp.run_clip("late", audio, t, "hi", 1, speed=30, reuse_margin_s=FAST_MARGIN,
+                      max_stall_ms=BUSY_MACHINE_MS, decoder_factory=_fast)
+    assert not run.error and run.identical and run.hindi and run.chunks == 2
+    assert run.reusable == 0 and run.reused == 0
+    report = _evaluate(run, _run(), _run(language="auto"), max_stall_ms=BUSY_MACHINE_MS)
+    assert report.passed is True, report.failures
+    assert not any("used no background piece" in f for f in report.failures)
+
+
+def test_reusable_counts_hindi_chunks_settled_before_the_margin(monkeypatch):
+    install_vad(monkeypatch)
+    audio = _speech(8.0, 2.0, 7.0, 2.5, 6.0, 3.0, 9.0)   # pauses past the merge gap
+    final = get_chunks(audio, SR)
+    assert len(final) == 4
+
+    def count(t, margin_s=0.0, start_after_s=0.0, language="hi"):
+        return lp.reusable_chunks(t, audio, language, final, margin_s=margin_s,
+                                  start_after_s=start_after_s)
+
+    hindi = PieceTranscriber(odd=False, hindi_share=1.0)
+    assert count(hindi) == 3                         # the last chunk runs to key-up
+    assert count(hindi, margin_s=11.0) == 2          # the third settled under 11 s before it
+    assert count(hindi, margin_s=11.0, start_after_s=30.0) == 0   # nothing had started yet
+    assert count(hindi, margin_s=len(audio) / SR) == 0
+    # Key-up detects English in every chunk: the background's Hindi pieces fit none of them.
+    assert count(PieceTranscriber(odd=False, hindi_share=0.0), language="auto") == 0
+    # One language for every chunk: no detection needed, every settled chunk counts.
+    configured = PieceTranscriber(chunk_language="configured", odd=False, hindi_share=0.0)
+    assert count(configured) == 3 and configured.detections == 0
+
+
+# ---- the decode after a stopped one (review round 2, S3) ------------------------------------------
+
+class AbortLeavesAMark(PieceTranscriber):
+    """A backend that a decode stopped part way leaves changed: the next decode comes out
+    different, as if it carried something over from the stopped one."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.marked = False
+
+    def _decode(self, audio16, *, language, prompt, vad_filter, chunk=False, abort=None):
+        if self.marked:
+            self.marked = False
+            audio16 = audio16[1:]
+        try:
+            return super()._decode(audio16, language=language, prompt=prompt,
+                                   vad_filter=vad_filter, chunk=chunk, abort=abort)
+        except DecodeAborted:
+            self.marked = True
+            raise
+
+
+@pytest.mark.parametrize("backend,different", [(PieceTranscriber, 0), (AbortLeavesAMark, 1)])
+def test_a_decode_right_after_a_stopped_one_is_compared(monkeypatch, backend, different):
+    install_vad(monkeypatch)
+    t = backend(odd=False, hindi_share=1.0)
+    run = lp.run_clip("c", dictation(5, 30), t, "hi", 1, speed=100, max_stall_ms=BUSY_MACHINE_MS,
+                      decoder_factory=_idle)
+    assert not run.error and run.identical and run.background == 0
+    assert run.abort_cut is True and run.abort_mismatches == different
+    assert t.aborted == 1
+    report = _evaluate(run, _run(), _run(language="auto"), max_stall_ms=BUSY_MACHINE_MS)
+    assert report.passed is (different == 0), report.failures
+    assert any("stopped part way" in f for f in report.failures) is bool(different)
+
+
+def test_the_check_after_an_abort_stops_the_decode_part_way():
+    asks = []
+
+    class Backend:
+        def decode_piece(self, audio16, language, prompt, abort=None):
+            if abort is not None:
+                while True:   # asks after every step, as whisper.cpp does
+                    asks.append(True)
+                    if abort():
+                        raise DecodeAborted()
+            return Piece(segs=(), text=f"{len(audio16)} {language} {prompt}", language=language)
+
+    audio = np.zeros(3 * SR, dtype=np.float32)
+    assert lp.abort_check(Backend(), audio, Chunk(SR, 3 * SR), "hi", "p") == (True, 0)
+    assert len(asks) == lp.ABORT_ON_ASK
+
+
+def test_a_backend_that_cannot_stop_part_way_is_noted(monkeypatch):
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0, abortable=False)
+    run = lp.run_clip("c", dictation(5, 30), t, "hi", 1, speed=100, max_stall_ms=BUSY_MACHINE_MS,
+                      decoder_factory=_idle)
+    assert not run.error and run.abort_cut is False and run.abort_mismatches == 0
+    report = _evaluate(run, _run(), _run(language="auto"), max_stall_ms=BUSY_MACHINE_MS)
+    assert report.passed is True
+    assert any("ran to the end on 1 run(s)" in n for n in report.notes)
+    assert "same, not cut" in lp.format_table(report)
 
 
 # ---- settings and clips ---------------------------------------------------------------------------
@@ -330,6 +482,13 @@ def test_languages_that_never_split_are_refused(tmp_path, languages):
     _write_wav(tmp_path / "c.wav", dictation(9, 1))
     with pytest.raises(SystemExit) as stop:
         lp.main([str(tmp_path), "--languages", languages], transcriber=PieceTranscriber())
+    assert stop.value.code == 2
+
+
+def test_a_negative_reuse_margin_is_refused(tmp_path):
+    _write_wav(tmp_path / "c.wav", dictation(9, 1))
+    with pytest.raises(SystemExit) as stop:
+        lp.main([str(tmp_path), "--reuse-margin-s", "-1"], transcriber=PieceTranscriber())
     assert stop.value.code == 2
 
 

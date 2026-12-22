@@ -344,9 +344,11 @@ class Session:
                     # if either changed since the recording started, no background piece is used.
                     transcript, stats = live.finish(audio, sr, self.transcriber,
                                                     self.cfg.stt.language)
-                    # Counts and short reason words only, never text.
-                    rec["live"] = stats.record()
-                    rec["latency_ms"]["live_wait"] = stats.wait_ms
+                    if stats.worked:
+                        # Counts and short reason words only, never text. A short dictation,
+                        # which the background does not touch, gets no entry (PRIVACY.md).
+                        rec["live"] = stats.record()
+                        rec["latency_ms"]["live_wait"] = stats.wait_ms
                 else:
                     transcript = self.transcriber.transcribe(audio, sr, self.cfg.stt.language)
             finally:

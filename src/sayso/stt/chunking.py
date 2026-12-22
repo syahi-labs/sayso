@@ -185,12 +185,14 @@ VAD_BATCH = 10000
 
 
 def settled_chunks(audio16: np.ndarray, sample_rate: int = 16000) -> list[Chunk]:
-    """The chunks of a recording that is still growing whose boundaries more audio cannot move.
+    """The chunks of a recording that is still growing whose boundaries more audio cannot move,
+    worked out over the whole recording in one pass. `SpeechTracker` gives the same chunks
+    incrementally and is what `sayso.live` uses; this is the reference it is tested against.
+    scripts/live_parity.py also uses it to count the chunks a run could have reused.
 
-    For transcribe-while-talking (`sayso.live`): a chunk listed here may be decoded before the
-    key comes up. This is a prediction only. At key-up `get_chunks` runs on the whole clip and
-    a piece decoded early is used only where its boundaries, and its audio, match exactly; a
-    wrong prediction costs background work, never text.
+    This is a prediction only. At key-up `get_chunks` runs on the whole clip and a piece decoded
+    early is used only where its boundaries, and its audio, match exactly; a wrong prediction
+    costs background work, never text.
 
     The VAD's speech probability for a window depends only on the audio up to it, and the merge
     in `_merge_spans` is greedy and in time order, so a chunk is fixed once the span after it is

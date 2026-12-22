@@ -126,10 +126,12 @@ class PieceTranscriber(WhisperLocalTranscriber):
     `gate` (an Event) holds every decode until it is set; `delay` adds seconds to each; `busy_s`
     spins pure Python for that long inside each decode, holding the GIL in turns as a decode that
     never releases it would. A decode given `abort` (only the background thread gives one) stops
-    as whisper.cpp's does: it asks while it waits on `gate` or `delay`, and ends with
-    DecodeAborted once told to; with `abortable=False` it cannot stop part way, as
+    as whisper.cpp's does: it asks while it waits on `gate` or `delay`, then once for each of
+    `STEPS` steps (whisper.cpp asks after the encoder pass and after each decoder step), and ends
+    with DecodeAborted once told to; with `abortable=False` it cannot stop part way, as
     faster-whisper's cannot. `background_gate_only` holds only those background decodes at the
     gate. `detections` counts language detections, `aborted` the decodes cut short."""
+    STEPS = 4
     name = "fake-chunked"
 
     def __init__(self, *, chunk_language: str = "auto", prompt: str = PROMPT, odd: bool = True,
@@ -174,6 +176,11 @@ class PieceTranscriber(WhisperLocalTranscriber):
                 end = time.perf_counter() + self.busy_s
                 while time.perf_counter() < end:
                     pass
+            if background and self.abortable:
+                for _ in range(self.STEPS):
+                    if abort():
+                        self.aborted += 1
+                        raise DecodeAborted()
             self.decodes.append(len(audio16))
             return fake_segments(audio16, language, prompt, self.odd), language or "hi"
 
