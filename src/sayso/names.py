@@ -169,8 +169,11 @@ class _Alias:
 
 
 class NameCorrector:
-    def __init__(self, entries: tuple[VocabEntry, ...] = ()) -> None:
+    def __init__(self, entries: tuple[VocabEntry, ...] = (), kept: tuple[str, ...] = ()) -> None:
         self._entries = tuple(entries)
+        # The Dictionary's own Devanagari words (Vocabulary.kept_in_devanagari). This module never
+        # changes them; with Hindi words in Roman script, pipeline.py leaves them as listed too.
+        self.kept_words: tuple[str, ...] = tuple(kept)
         self.problems: tuple[str, ...] = ()
         self._exact: dict[tuple[str, ...], _Alias] = {}
         self._loose: dict[tuple[str, ...], _Alias] = {}
@@ -182,7 +185,7 @@ class NameCorrector:
 
     @classmethod
     def from_vocabulary(cls, vocabulary: Vocabulary) -> "NameCorrector":
-        corrector = cls(vocabulary.entries)
+        corrector = cls(vocabulary.entries, vocabulary.kept_in_devanagari())
         corrector.problems = vocabulary.problems + corrector.problems
         return corrector
 

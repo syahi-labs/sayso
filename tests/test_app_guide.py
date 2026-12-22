@@ -57,15 +57,27 @@ def view_text(view):
     return " ".join([view.heading, view.message, view.detail, view.primary])
 
 
-# ---- the Hindi words step is off until the output follows it ---------------------------------
+# ---- the Hindi words step: on as shipped, since the output follows it ------------------------
 
-def test_the_hindi_words_step_is_off_as_shipped():
-    """Until the dictation output follows refine.hindi_script, the guide never offers the choice.
-    The change that makes the output follow it turns HINDI_SCRIPT_STEP on, and this test with it."""
-    assert g.HINDI_SCRIPT_STEP is False
+def test_the_hindi_words_step_is_on_as_shipped():
+    """The dictation output follows refine.hindi_script (pipeline.wants_roman), so the guide asks
+    for it: a guide with everything else done still has this one question."""
+    assert g.HINDI_SCRIPT_STEP is True
     perms = FakePermissions()
     perms.grant_all()
     guide, _, _ = make(perms, source="present", script_step=None,
+                       store=g.MemoryStore({"welcomed": True, "tried": True}))
+    assert g.SCRIPT in guide.steps() and g.SCRIPT in [r.step for r in guide.rows()]
+    assert guide.status(g.SCRIPT) == "todo"
+    assert not guide.finished() and guide.step == g.SCRIPT
+    guide.primary()                                        # Devanagari, the default, is saved
+    assert guide.status(g.SCRIPT) == "done" and guide.finished()
+
+
+def test_with_the_hindi_words_step_switched_off_nothing_asks_for_it():
+    perms = FakePermissions()
+    perms.grant_all()
+    guide, _, _ = make(perms, source="present", script_step=False,
                        store=g.MemoryStore({"welcomed": True, "tried": True}))
     assert g.SCRIPT not in guide.steps() and g.SCRIPT not in [r.step for r in guide.rows()]
     assert guide.status(g.SCRIPT) == "skipped"
@@ -74,7 +86,7 @@ def test_the_hindi_words_step_is_off_as_shipped():
     assert guide.step == g.FINISHED                         # cannot be shown at all
 
 
-def test_with_the_hindi_words_step_off_globe_key_goes_straight_to_try_it():
+def test_after_the_globe_key_the_guide_asks_about_hindi_words_then_try_it():
     perms = FakePermissions(globe=2)
     perms.grant_all()
     perms.globe = 2
@@ -82,11 +94,25 @@ def test_with_the_hindi_words_step_off_globe_key_goes_straight_to_try_it():
                        store=g.MemoryStore({"welcomed": True}))
     assert guide.step == g.GLOBE_KEY
     guide.skip()
+    assert guide.step == g.SCRIPT
+    assert guide.view().total == len(g.STEPS)
+    guide.primary()
+    assert guide.step == g.TRY_IT
+
+
+def test_with_the_hindi_words_step_off_globe_key_goes_straight_to_try_it():
+    perms = FakePermissions(globe=2)
+    perms.grant_all()
+    perms.globe = 2
+    guide, _, _ = make(perms, source="present", script_step=False,
+                       store=g.MemoryStore({"welcomed": True}))
+    assert guide.step == g.GLOBE_KEY
+    guide.skip()
     assert guide.step == g.TRY_IT
     assert guide.view().total == len(g.STEPS) - 1
 
 
-def test_the_hindi_words_step_and_its_setting_stay_ready_for_the_output_change():
+def test_the_hindi_words_step_saves_a_setting_the_config_file_accepts():
     assert ("refine", "hindi_script") in config.CHOICE_KEYS
     guide, _, _ = make(script_step=True)
     assert g.SCRIPT in guide.steps()

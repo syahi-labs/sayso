@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -38,6 +39,7 @@ SEED_ENTRIES: tuple[str, ...] = (
     "भेज दिए", "भेज दो", "payment", "invoice", "reply", "client", "budget",
     "approve", "meeting", "deadline", "Syahi",
 )
+_SEED_KEYS = frozenset(unicodedata.normalize("NFC", w).casefold() for w in SEED_ENTRIES)
 
 SEED_HEADER = (
     "# sayso custom vocabulary\n"
@@ -48,6 +50,12 @@ SEED_HEADER = (
     "# Names that must come out in Latin letters: `@Name = alias, alias` (see the README).\n"
 )
 
+
+# The comment line the Sayso window writes right above a word it adds (app/home/dictionary.py):
+# `# sayso: added by you 2026-12-21`. Parsing ignores it like any comment; `markers` reads it.
+MARKER = "# sayso: "
+SOURCE_YOU, SOURCE_FIX = "you", "fix"
+MARK_WORDS = {SOURCE_YOU: "added by you", SOURCE_FIX: "added from your fix"}
 
 KNOWN_FLAGS = ("fuzzy", "before", "after")
 # One trailing `!flag` or `!flag(args)` on the right-hand side of an alias line.
@@ -100,6 +108,22 @@ class Vocabulary:
     # file, so show it to the user (`sayso vocab --check`) but never write it to a log: log
     # len(problems).
     problems: tuple[str, ...] = ()
+    # Casefolded canonical spellings with a Sayso window marker right above them (`markers`):
+    # words someone added, as opposed to the starter words Sayso wrote (SEED_ENTRIES).
+    marked: frozenset[str] = frozenset()
+
+    def is_starter(self, entry: VocabEntry) -> bool:
+        """A starter word Sayso wrote that nobody has added: a hint for the speech model, not a
+        word of the person's Dictionary."""
+        key = entry.canonical.casefold()
+        return not entry.aliases and key in _SEED_KEYS and key not in self.marked
+
+    def kept_in_devanagari(self) -> tuple[str, ...]:
+        """The Dictionary's own Devanagari words (no "heard as" spellings, not an unclaimed starter
+        word): the words the Sayso window shows as kept in Devanagari. With Hindi words in Roman
+        script they are still written exactly as listed."""
+        return tuple(e.canonical for e in self.entries
+                     if not e.aliases and has_devanagari(e.canonical) and not self.is_starter(e))
 
     def corrector_only_alias_count(self) -> int:
         """How many distinct aliases are kept out of the prompt: those with no Devanagari whose
@@ -217,6 +241,43 @@ def _parse_line(line: str, number: int, problems: list[str]) -> VocabEntry | Non
                       before=context.get("before", ()), after=context.get("after", ()))
 
 
+def marker(line: str) -> tuple[str, date | None] | None:
+    """(source, date) from a `# sayso: added ...` line, or None when it is not one."""
+    line = line.strip()
+    if not line.startswith(MARKER):
+        return None
+    rest = line[len(MARKER):].strip()
+    for source, words in MARK_WORDS.items():
+        if rest.startswith(words):
+            stamp = rest[len(words):].strip()
+            try:
+                return source, date.fromisoformat(stamp) if stamp else None
+            except ValueError:
+                return source, None
+    return None
+
+
+def markers(lines: list[str]) -> dict[str, tuple[str, date | None]]:
+    """Casefolded canonical spelling -> (source, date), from a marker line right above the
+    word's first line (other comment lines may sit between them; a blank line may not)."""
+    marks: dict[str, tuple[str, date | None]] = {}
+    pending = None
+    for line in lines:
+        mark = marker(line)
+        if mark is not None:
+            pending = mark
+            continue
+        canonical = line_canonical(line)
+        if canonical is None:
+            if not line.strip():
+                pending = None
+            continue
+        if pending is not None:
+            marks.setdefault(unicodedata.normalize("NFC", canonical).casefold(), pending)
+        pending = None
+    return marks
+
+
 def parse_vocabulary(path: Path) -> Vocabulary:
     """Read the vocabulary file into entries: NFC-normalised, stripped, comments and blanks
     dropped. Two lines with the same canonical spelling (case-insensitive) merge: the entry
@@ -229,7 +290,8 @@ def parse_vocabulary(path: Path) -> Vocabulary:
         return Vocabulary()
     merged: dict[str, VocabEntry] = {}
     problems: list[str] = []
-    for number, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for number, raw_line in enumerate(lines, start=1):
         line = unicodedata.normalize("NFC", raw_line).strip()
         if not line or line.startswith("#"):
             continue
@@ -258,7 +320,7 @@ def parse_vocabulary(path: Path) -> Vocabulary:
         merged[key] = VocabEntry(prior.canonical, prior.aliases + extra,
                                  name=prior.name or entry.name, fuzzy=prior.fuzzy or entry.fuzzy,
                                  before=before, after=after)
-    return Vocabulary(tuple(merged.values()), tuple(problems))
+    return Vocabulary(tuple(merged.values()), tuple(problems), frozenset(markers(lines)))
 
 
 def line_canonical(line: str) -> str | None:

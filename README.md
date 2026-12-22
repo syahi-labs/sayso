@@ -4,7 +4,7 @@
 
 Hold a key, speak in English, Hindi or a mix of both, and your words appear at the cursor in any Mac app.
 
-Hindi comes out in Devanagari. English stays in Latin letters. By default your voice never leaves your Mac.
+Hindi comes out in Devanagari, or in Roman script the way you text it, if you choose. English stays in Latin letters. By default your voice never leaves your Mac.
 
 Status: early beta, version 0.1.0.dev0.
 
@@ -23,7 +23,7 @@ Open the dmg and drag Sayso to Applications. The app needs macOS 13 or later. Th
 
 Apple has not checked Sayso (it is not "notarised" yet), so macOS blocks it the first time. You allow it once in System Settings > Privacy & Security with the Open Anyway button. [docs/install.md](docs/install.md) shows each step.
 
-After that, a short guide opens. It asks for the three things macOS wants you to allow (Microphone, Accessibility, Input Monitoring), downloads the speech model if it is not already there, checks that macOS does not use the Fn (Globe) key for something else, and lets you try a dictation.
+After that, a short guide opens. It asks for the three things macOS wants you to allow (Microphone, Accessibility, Input Monitoring), downloads the speech model if it is not already there, checks that macOS does not use the Fn (Globe) key for something else, asks how Hindi words should look (Devanagari or Roman script), and lets you try a dictation.
 
 ## Use it
 
@@ -84,10 +84,10 @@ Choose Settings… in the menu (Command-Comma), or open Sayso again from Finder 
 
 - **History.** This week's numbers (words, time saved and dictations, all counted on this Mac from your history file), a search box, and your dictations grouped by day. Each one has Copy, Paste (Sayso steps back so the text goes to the app you were in), Show Original (the words before clean-up, when the history has them, with [Use Original](#use-original) under them) and Delete. Time saved is the time typing the words would take at 40 words a minute, less the time you spent speaking them. With history off the page says so and shows nothing else.
 - **Dictionary.** The words and names in your [custom vocabulary](#custom-vocabulary). Type one and press Add: Sayso uses it from your next dictation, with no restart and no file to edit. Remove takes one away, and Remove All Learned Words… takes away every word listed (it asks first). The starter words Sayso puts in a new file are not listed and stay.
-- **Styles.** The clean-up strength and the [per-app styles](#per-app-styles) you have set, each under the app's name (point at a name to see its bundle id). Off, Light and Polished: Off runs no clean-up at all (`refine.strength = "off"`, with your tier kept for when you turn it back on), Light is Basic, and Polished is Smart (it downloads Smart once if needed) or keeps your Custom Server. Choosing a tier in the menu turns clean-up back on.
+- **Styles.** Hindi words in: Roman script, like you text (kal milte hain), or Devanagari (कल मिलते हैं, the default); see [Hindi words: Devanagari or Roman script](#hindi-words-devanagari-or-roman-script). Then the clean-up strength and the [per-app styles](#per-app-styles) you have set, each under the app's name (point at a name to see its bundle id). Off, Light and Polished: Off runs no clean-up at all (`refine.strength = "off"`, with your tier kept for when you turn it back on), Light is Basic, and Polished is Smart (it downloads Smart once if needed) or keeps your Custom Server. Choosing a tier in the menu turns clean-up back on.
 - **Settings.** The shortcut key and how it works, the Use Original shortcut, where speech runs (On This Mac, or Your Server… with its address), the Smart clean-up download (not offered while a Custom Server does the clean-up), the recording bar and sound effects, Open at Login, how long history is kept, Delete All History… (it asks first) and Open Settings Folder. The line at the bottom of the sidebar says where your audio and text go: it names every server in use now or after the next start, so it changes when you choose a server and keeps naming the old one until Sayso is reopened.
 
-Every change is written to `~/.config/sayso/config.toml` at once, keeping your comments. Clean-up, the recording bar, sound effects, the Use Original shortcut, the Dictionary and history (off, or how long it is kept) apply at once: History Off stops saving dictations, and counting them in `sayso stats`, from the next one. The shortcut and where speech runs are read when Sayso starts, and the window says "Quit and reopen Sayso to use this." until the Sayso that runs uses them. A server address set in the settings file is kept as it is when you choose it again in the window, even one the window would not accept as new (a plain `http` address on your network, say). If the settings file has a mistake, the Styles and Settings pages say so and offer only Open Settings Folder until it is fixed. How Hindi words are written joins the Styles page, as it joins the setup guide, once dictation can write them in Roman script.
+Every change is written to `~/.config/sayso/config.toml` at once, keeping your comments. Clean-up, how Hindi words are written, the recording bar, sound effects, the Use Original shortcut, the Dictionary and history (off, or how long it is kept) apply at once: History Off stops saving dictations, and counting them in `sayso stats`, from the next one. The shortcut and where speech runs are read when Sayso starts, and the window says "Quit and reopen Sayso to use this." until the Sayso that runs uses them. A server address set in the settings file is kept as it is when you choose it again in the window, even one the window would not accept as new (a plain `http` address on your network, say). If the settings file has a mistake, the Styles and Settings pages say so and offer only Open Settings Folder until it is fixed.
 
 ## Clean-up: three tiers
 
@@ -110,7 +110,7 @@ In local mode, which is the default, your audio and text stay on this Mac. The m
 ## What it does
 
 - Works in any app. Sayso pastes the text where your cursor is, then puts your previous clipboard back. If no text field has the focus, the text stays on the clipboard and the menu says "Copied. Press Command-V to paste."
-- Handles Hinglish. A sentence that mixes Hindi and English keeps each word in its own script.
+- Handles Hinglish. A sentence that mixes Hindi and English keeps each word in its own script, or, if you choose, comes out the way you would text it: Hindi words in Roman letters, English words in English.
 - Runs on your Mac by default. Speech is turned into text on your machine with an open speech model. No account, no key, no server.
 - Guards against bad output. Sayso catches a sentence the speech model said twice, a stock phrase it made up over silence, and a clean-up step that would drop, add or reorder words. When a guard trips, you get the plain transcript, not a made-up one.
 - Keeps your own spellings. A short vocabulary file teaches it names and terms, and can make a name always come out in Latin letters.
@@ -217,6 +217,26 @@ Basic treats every mode as `clean`. The `hindi`, `english` and `formal` modes ne
 
 Known limits of Basic: a brand typed in lower case (git, iphone) gets a capital at the start of a sentence, a lone "i" in code or a list is written "I", and a full stop after an abbreviation such as `a.m.` or `prof.` is read as part of it. When the Custom Server tier yields to other GPU work, Basic cleans the text too (unless `refine.fallback = "raw"`).
 
+## Hindi words: Devanagari or Roman script
+
+`refine.hindi_script` says how the Hindi words of a dictation are written. English words stay in Latin letters either way.
+
+    [refine]
+    hindi_script = "roman"    # devanagari (the default) | roman
+
+- `devanagari`: Hindi words in Devanagari, as the speech model writes them: "कल की मीटिंग कैंसिल हो गई".
+- `roman`: Hindi words the way people type Hinglish in chat, with no accents and without the vowels people skip ("milte", not "milate"): "kal ki meeting cancel ho gayi". An English word the speech model wrote in Devanagari (मीटिंग, कैंसिल) comes back in its English spelling (meeting, cancel).
+
+The setup guide asks for this, and the Styles page of the Sayso window changes it (Hindi words in: Roman script, like you text, or Devanagari). It applies from the next dictation, in every clean-up tier, Off included, and to the text a speech server sends back. Sayso writes the words on this Mac after the clean-up, from spelling rules and two word lists in `src/sayso/roman/`: no model, no download, no network. When a clean-up ran, a sentence that starts with a Hindi word gets a capital, as Basic gives an English one, and a danda after a word now in Roman letters becomes a full stop.
+
+Only the script of a Hindi word changes. Latin words, numbers (Devanagari digits too), punctuation, line breaks, web and email addresses, @handles and anything in backticks are copied as they are, and the number of words never changes. A name your [vocabulary](#custom-vocabulary) writes in Latin letters stays exactly as written there, and so does a Devanagari word in your Dictionary with no "heard as" spelling (the Dictionary page lists it as "kept in Devanagari"). If Sayso cannot write a word cleanly, such as a rare letter it does not know, it pastes the whole dictation in Devanagari rather than guess, and `sayso run` tags the line `devanagari:unknown_letter`. The history keeps how many words were written in Roman script and that reason code, never a word.
+
+An English word comes back only when its Devanagari spelling is on the list: about 1,350 everyday words, apps, months, places and acronyms such as OTP and UPI, with their plurals and common spelling variants. Any other word is spelled by rule, as it sounds. A few words are Hindi and English at once, such as बस (bas, or bus), लेट (let, or late) and सर (sar, or sir): they always come out as the Hindi word.
+
+An app whose [style](#per-app-styles) is `hindi` keeps Devanagari: that style asks for every word in Devanagari, and it wins. Show Original on the History page shows the words as the speech model wrote them.
+
+`uv run python scripts/eval_hindi_script.py` measures it on the made-up lines in `tests/fixtures/hindi_script/`.
+
 ## Per-app styles
 
 Pick a clean-up mode for each app. When a dictation starts, Sayso notes which app is in front and uses the mode you set for it, else `refine.mode`. In `~/.config/sayso/config.toml`:
@@ -228,7 +248,7 @@ Pick a clean-up mode for each app. When a dictation starts, Sayso notes which ap
     "com.apple.mail" = "formal"
     "com.tinyspeck.slackmacgap" = "clean"
 
-Keys are macOS bundle ids. Values are `clean`, `hindi`, `english` or `formal`. Apps not in the table use `refine.mode`. A bad key or value is a config error. The app is read when recording starts, so switching windows before the text lands changes nothing. `sayso styles` lists the table and the app in front now, without recording; `sayso styles --wait 5` waits 5 seconds first so you can switch to the app you want to check. Quote each key, since an unquoted `com.apple.mail = ...` is read as nested tables. `sayso once` always uses `refine.mode`, because no app is involved. Basic treats every mode as `clean`, and Smart does `clean` only (in another mode it steps aside and the fallback cleans the text), so styles change the text only with the Custom Server tier (`refine.backend = "ollama"` or `"openai"`) or a remote server that cleans up the text. `history.jsonl` records the mode that was used, never the app.
+Keys are macOS bundle ids. Values are `clean`, `hindi`, `english` or `formal`. Apps not in the table use `refine.mode`. A bad key or value is a config error. The app is read when recording starts, so switching windows before the text lands changes nothing. `sayso styles` lists the table and the app in front now, without recording; `sayso styles --wait 5` waits 5 seconds first so you can switch to the app you want to check. Quote each key, since an unquoted `com.apple.mail = ...` is read as nested tables. `sayso once` always uses `refine.mode`, because no app is involved. Basic treats every mode as `clean`, and Smart does `clean` only (in another mode it steps aside and the fallback cleans the text), so styles change the text only with the Custom Server tier (`refine.backend = "ollama"` or `"openai"`) or a remote server that cleans up the text. `history.jsonl` records the mode that was used, never the app. With [Hindi words in Roman script](#hindi-words-devanagari-or-roman-script), an app whose style is `hindi` keeps Devanagari.
 
 ## Custom vocabulary
 

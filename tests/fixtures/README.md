@@ -21,3 +21,12 @@ Each clip has a sidecar `NAME.txt`:
 Keywords and transcripts are NFC-normalised before matching, so a nukta typed as one code point matches a model's two-code-point output and the other way round. The slow test asserts every keyword is present in the raw transcript. `sayso bench` reports `latin_ratio` next to `latin_ratio_expected` so script drift is visible.
 
 WAV files are gitignored. Never commit a recording of a real dictation.
+
+## Hindi words in Roman script
+
+`hindi_script/` holds made-up Hinglish lines for the Roman script step (`src/sayso/roman/`), written the way the speech engine outputs them: Hindi in Devanagari, English mostly in Latin letters, some English words in Devanagari. None comes from a real dictation or a real person.
+
+- `dev.tsv` (150 lines) and `heldout.tsv` (100 lines): tab-separated id, the line, and a hand-written Roman reference. In a reference, `|` separates accepted spellings (`hoon|hun`), and `{...}` marks an English word the engine wrote in Devanagari, which should come back in its English spelling. The word lists were built while reading `dev.tsv`. `heldout.tsv` was written separately, without sight of the word lists, and scored once before any word was added for it.
+- `hindi_words.txt`: Hindi words that must never come back as English.
+
+`uv run python scripts/eval_hindi_script.py` prints, for each set, the word accuracy, how many English words came back in English, and the time per line. `tests/test_roman.py` keeps them above a floor.

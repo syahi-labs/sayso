@@ -139,6 +139,13 @@ def format_record(rec: dict) -> str:
         # How many known names were put back into Latin letters: a count, never the names.
         if rec.get("names_corrected"):
             tags.append(f"names:{rec['names_corrected']}")
+        # Hindi words in Roman script: how many words changed script, or, when the text was
+        # left in Devanagari, why (as raw:<reason> says why the text was left bare). A count or
+        # a code, never a word.
+        if rec.get("roman_reason"):
+            tags.append(f"devanagari:{rec['roman_reason']}")
+        elif rec.get("romanized"):
+            tags.append(f"roman:{rec['romanized']}")
         # A skipped paste (the dictation was still PROCESSING when Ctrl+C landed) is otherwise
         # indistinguishable from an ordinary successful dictation in this line: same "ok"
         # status, same refined text shown. Without this tag it reads as a normal paste that

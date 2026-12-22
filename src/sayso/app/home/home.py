@@ -473,7 +473,7 @@ class Home:
 
     def _styles_script(self, script: str):
         if not m.script_supported(self.cfg):
-            return False   # hidden with the guide's step (guide.HINDI_SCRIPT_STEP)
+            return False   # hidden with the guide's step when it is off (guide.HINDI_SCRIPT_STEP)
         from ...config import HINDI_SCRIPTS
 
         if script not in HINDI_SCRIPTS:

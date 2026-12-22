@@ -1,0 +1,276 @@
+"""`refine.hindi_script`, wired in: Hindi words in Roman script in every clean-up tier, the `hindi`
+mode, names the vocabulary file writes in Latin letters, the Dictionary's own Devanagari words, a
+remote server's finished text, and what the record and the terminal line say. Fakes only: no
+model, no microphone, no network."""
+import dataclasses
+from datetime import date
+
+import pytest
+from fakes import FakeRefiner, FakeTranscriber, YieldingRefiner, build, with_ollama_refiner
+
+from sayso import cli
+from sayso.app.home import dictionary as dic, text as t
+from sayso.config import HINDI_SCRIPT_DEVANAGARI, HINDI_SCRIPT_ROMAN, Config, RefineCfg
+from sayso.names import NameCorrector
+from sayso.pipeline import SKIP_SHORT_CLEAN, SKIP_YIELD_GPU_BUSY, finalize, wants_roman
+from sayso.refine.basic import BasicRefiner
+from sayso.refine.none import NoneRefiner
+from sayso.stt.base import Transcript
+from sayso.styles import StyleResolver
+from sayso.vocabulary import SEED_ENTRIES, markers, parse_vocabulary, seed_vocabulary
+
+RAW = "um कल की मीटिंग कैंसिल हो गई, client को बता दो और नया time भेज दो"
+REPLY = "कल की मीटिंग कैंसिल हो गई, client को बता दो और नया time भेज दो।"
+CLEANED = "Kal ki meeting cancel ho gayi, client ko bata do aur naya time bhej do."
+BARE = "um kal ki meeting cancel ho gayi, client ko bata do aur naya time bhej do"
+ROMAN = dict(hindi_script=HINDI_SCRIPT_ROMAN, skip_short_words=0)
+
+
+def named(name):
+    class Named(FakeRefiner):
+        pass
+
+    Named.name = name
+    return Named(out=REPLY)
+
+
+def roman_cfg(**kw):
+    cfg = with_ollama_refiner(Config())
+    return dataclasses.replace(cfg, refine=dataclasses.replace(
+        cfg.refine, hindi_script=HINDI_SCRIPT_ROMAN, **kw))
+
+
+# ---- finalize: every tier ---------------------------------------------------------------------
+
+def test_devanagari_stays_the_default_and_changes_nothing():
+    assert RefineCfg().hindi_script == HINDI_SCRIPT_DEVANAGARI
+    cfg = RefineCfg(backend="basic", skip_short_words=0)
+    fin = finalize(RAW, cfg, BasicRefiner.from_cfg(cfg))
+    assert fin.text == "कल की मीटिंग कैंसिल हो गई, client को बता दो और नया time भेज दो।"
+    assert fin.romanized == 0 and fin.roman_reason == ""
+
+
+@pytest.mark.parametrize("backend", ["basic", "smart", "ollama", "openai"])
+def test_every_clean_up_tier_writes_hindi_words_in_roman_script(backend):
+    cfg = RefineCfg(backend=backend, **ROMAN)
+    refiner = BasicRefiner.from_cfg(cfg) if backend == "basic" else named(backend)
+    fin = finalize(RAW, cfg, refiner)
+    assert fin.text == CLEANED      # the danda became a full stop: the last word is Latin now
+    assert fin.romanized == 13 and fin.roman_reason == ""
+    assert fin.raw == RAW                      # the audit trail keeps what whisper wrote
+
+
+def test_with_clean_up_off_the_words_change_script_and_nothing_else():
+    fin = finalize(RAW, RefineCfg(backend="none", **ROMAN), NoneRefiner())
+    assert fin.text == BARE and fin.romanized == 13    # no capital: no clean-up ran
+
+
+def test_a_rejected_reply_falls_back_to_basic_and_still_comes_out_in_roman_script():
+    fin = finalize(RAW, RefineCfg(backend="ollama", fallback="basic", **ROMAN),
+                   FakeRefiner(fallback=True))
+    assert fin.used_fallback and fin.fallback_basic and fin.text == CLEANED
+
+
+def test_a_raw_fallback_changes_the_script_only():
+    fin = finalize(RAW, RefineCfg(backend="ollama", fallback="raw", **ROMAN),
+                   FakeRefiner(fallback=True))
+    assert fin.used_fallback and not fin.fallback_basic and fin.text == BARE
+
+
+@pytest.mark.parametrize("fallback, text", [("basic", CLEANED), ("raw", BARE)])
+def test_a_refiner_that_yields_still_writes_roman_script(fallback, text):
+    fin = finalize(RAW, RefineCfg(backend="ollama", fallback=fallback, **ROMAN), YieldingRefiner())
+    assert fin.skipped == SKIP_YIELD_GPU_BUSY and fin.text == text
+
+
+def test_a_short_clean_line_skips_the_refiner_and_still_comes_out_in_roman_script():
+    cfg = RefineCfg(backend="ollama", hindi_script=HINDI_SCRIPT_ROMAN, skip_short_words=8)
+    fin = finalize("कल की मीटिंग कैंसिल हो गई", cfg, FakeRefiner(out="SHOULD NOT BE USED"))
+    assert fin.skipped == SKIP_SHORT_CLEAN
+    assert fin.text == "kal ki meeting cancel ho gayi" and fin.romanized == 6
+
+
+def test_the_refiner_is_asked_about_the_devanagari_text_and_its_guards_see_devanagari():
+    """The step runs after the clean-up, so a model's word and script checks compare what it
+    was given with what it wrote, both in Devanagari, exactly as before."""
+    seen = []
+
+    class Seeing(FakeRefiner):
+        def refine(self, text, mode):
+            seen.append(text)
+            return super().refine(text, mode)
+
+    fin = finalize(RAW, RefineCfg(backend="ollama", **ROMAN), Seeing(out=REPLY))
+    assert seen == [RAW] and fin.text == CLEANED
+
+
+def test_the_hindi_mode_asks_for_devanagari_and_wins():
+    cfg = RefineCfg(backend="ollama", mode="hindi", **ROMAN)
+    assert not wants_roman(cfg) and wants_roman(dataclasses.replace(cfg, mode="formal"))
+    reply = "कल की मीटिंग कैंसिल हो गई, क्लाइंट को बता दो और नया टाइम भेज दो।"
+    fin = finalize(RAW, cfg, FakeRefiner(out=reply))
+    assert fin.text == reply and fin.romanized == 0 and fin.roman_reason == ""
+
+
+def test_a_word_it_cannot_spell_leaves_the_dictation_in_devanagari_with_a_reason():
+    cfg = RefineCfg(backend="basic", **ROMAN)
+    fin = finalize("कल ॲप खोलो", cfg, BasicRefiner.from_cfg(cfg))
+    assert fin.text == "कल ॲप खोलो।" and fin.romanized == 0
+    assert fin.roman_reason == "unknown_letter"
+
+
+# ---- names and the Dictionary -----------------------------------------------------------------
+
+def vocab_file(tmp_path, body):
+    path = tmp_path / "vocabulary.txt"
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def test_a_name_the_vocabulary_writes_in_latin_letters_is_kept_byte_for_byte(tmp_path):
+    names = NameCorrector.from_path(vocab_file(tmp_path, "@Meera Iyer = मीरा अय्यर\n"))
+    cfg = RefineCfg(backend="basic", **ROMAN)
+    fin = finalize("मीरा अय्यर से कल बात करो", cfg, BasicRefiner.from_cfg(cfg), names=names)
+    assert fin.text == "Meera Iyer se kal baat karo." and fin.names_corrected == 1
+    assert fin.romanized == 4
+
+
+def test_a_dictionary_word_kept_in_devanagari_stays_as_listed(tmp_path):
+    path = vocab_file(tmp_path, "# sayso: added by you 2026-12-21\nसत्संग\n")
+    names = NameCorrector.from_path(path)
+    assert names.kept_words == ("सत्संग",) and not names   # no alias: nothing to correct
+    cfg = RefineCfg(backend="basic", **ROMAN)
+    fin = finalize("कल सत्संग में चलेंगे", cfg, BasicRefiner.from_cfg(cfg), names=names)
+    assert fin.text == "Kal सत्संग mein chalenge." and fin.romanized == 3
+
+
+def test_an_unclaimed_starter_word_is_not_kept_but_a_claimed_one_is(tmp_path):
+    path = tmp_path / "vocabulary.txt"
+    seed_vocabulary(path)
+    assert NameCorrector.from_path(path).kept_words == ()   # the starter words are hints only
+    dic.add_word(path, "भेज दो", today=date(2026, 12, 21))   # now the person's own word
+    assert NameCorrector.from_path(path).kept_words == ("भेज दो",)
+    assert "भेज दिए" in SEED_ENTRIES and "भेज दिए" not in NameCorrector.from_path(path).kept_words
+
+
+def test_kept_in_devanagari_is_what_the_dictionary_page_shows_as_kept(tmp_path):
+    path = tmp_path / "vocabulary.txt"
+    seed_vocabulary(path)
+    for word in ("सत्संग", "Kavya Labs", "भेज दिए"):
+        dic.add_word(path, word, today=date(2026, 12, 21))
+    with path.open("a", encoding="utf-8") as f:
+        f.write("@Meera Iyer = मीरा अय्यर\nशुक्रिया\n")
+    shown = [w.word for w in dic.read_words(path) if w.heard == t.KEPT_IN_DEVANAGARI]
+    assert shown == ["भेज दिए", "सत्संग", "शुक्रिया"]   # file order: a claimed seed stays put
+    assert list(parse_vocabulary(path).kept_in_devanagari()) == shown
+
+
+def test_the_marker_reader_moved_to_vocabulary_and_reads_as_before(tmp_path):
+    lines = ["# sayso: added from your fix 2026-12-18", "# a note", "@Meera = Mira",
+             "# sayso: added by you", "", "Kavya Labs", "# sayso: added by you 2026-12-20",
+             "सत्संग"]
+    assert markers(lines) == {"meera": ("fix", date(2026, 12, 18)),
+                              "सत्संग": ("you", date(2026, 12, 20))}
+    assert dic.MARKER == "# sayso: " and dic.SOURCE_YOU == "you" and dic.SOURCE_FIX == "fix"
+
+
+# ---- the session ------------------------------------------------------------------------------
+
+def test_the_session_pastes_roman_script_and_records_a_count(tmp_path):
+    s, p = build(cfg=roman_cfg(), transcriber=FakeTranscriber(text=RAW),
+                 refiner=FakeRefiner(out=REPLY))
+    s.toggle()
+    s.toggle()
+    assert p["injector"].texts == [CLEANED]
+    rec = p["history"].records[0]
+    assert rec["refined"] == CLEANED and rec["raw"] == RAW     # Show Original stays Devanagari
+    assert rec["romanized"] == 13 and rec["roman_reason"] == ""
+    assert cli.format_record(rec).endswith(f"roman:13] {CLEANED}")
+
+
+def test_with_the_default_the_record_carries_no_roman_fields():
+    s, p = build(transcriber=FakeTranscriber(text=RAW), refiner=FakeRefiner(out=REPLY))
+    s.toggle()
+    s.toggle()
+    assert p["injector"].texts == [REPLY]
+    assert "romanized" not in p["history"].records[0]
+
+
+def test_an_app_with_the_hindi_style_keeps_devanagari():
+    cfg = roman_cfg()
+    front = lambda: "com.example.notes"   # noqa: E731
+    resolver = StyleResolver((("com.example.notes", "hindi"),), cfg.refine.mode, provider=front)
+    s, p = build(cfg=cfg, styles=resolver, transcriber=FakeTranscriber(text=RAW),
+                 refiner=FakeRefiner(out=REPLY))
+    s.toggle()
+    s.toggle()
+    assert p["refiner"].modes == ["hindi"] and p["injector"].texts == [REPLY]
+    assert "romanized" not in p["history"].records[0]
+
+
+def test_a_failed_conversion_pastes_devanagari_and_says_why_without_the_words():
+    raw = "कल ॲप खोलो और देखो कि उसमें क्या हुआ है"
+    s, p = build(cfg=roman_cfg(), transcriber=FakeTranscriber(text=raw),
+                 refiner=FakeRefiner(out=raw + "।"))
+    s.toggle()
+    s.toggle()
+    assert p["injector"].texts == [raw + "।"]
+    rec = p["history"].records[0]
+    assert rec["romanized"] == 0 and rec["roman_reason"] == "unknown_letter"
+    assert "devanagari:unknown_letter]" in cli.format_record(rec)
+
+
+class RemoteFinal:
+    """A server that finished the text itself: it writes Hindi in Devanagari."""
+    name = "remote"
+    last_reason = ""
+
+    def __init__(self, final, **kw):
+        self.final, self.kw = final, kw
+
+    def transcribe(self, audio, sr, language):
+        return Transcript(RAW, "hi", 2.0, "remote", final_text=self.final,
+                          refine_backend="ollama", **self.kw)
+
+    def warmup(self):
+        return 0.0
+
+
+def test_a_remote_servers_finished_text_is_written_in_roman_script_on_the_mac():
+    s, p = build(cfg=roman_cfg(), transcriber=RemoteFinal(REPLY))
+    s.toggle()
+    s.toggle()
+    assert p["injector"].texts == [CLEANED]
+    rec = p["history"].records[0]
+    assert rec["romanized"] == 13 and rec["roman_reason"] == ""
+
+
+@pytest.mark.parametrize("kw", [{"used_fallback": True}, {"refine_skipped": SKIP_SHORT_CLEAN}])
+def test_a_remote_text_the_server_did_not_clean_gets_no_capitals(kw):
+    s, p = build(cfg=roman_cfg(), transcriber=RemoteFinal("कल की मीटिंग कैंसिल हो गई", **kw))
+    s.toggle()
+    s.toggle()
+    assert p["injector"].texts == ["kal ki meeting cancel ho gayi"]
+
+
+def test_a_remote_text_gets_the_macs_names_first_then_roman_script(tmp_path):
+    names = NameCorrector.from_path(vocab_file(tmp_path, "@Meera Iyer = मीरा अय्यर\n"))
+    s, p = build(cfg=roman_cfg(), transcriber=RemoteFinal("मीरा अय्यर से कल बात करो।"), names=names)
+    s.toggle()
+    s.toggle()
+    assert p["injector"].texts == ["Meera Iyer se kal baat karo."]
+    rec = p["history"].records[0]
+    assert rec["names_corrected"] == 1 and rec["romanized"] == 4
+
+
+# ---- the terminal line ------------------------------------------------------------------------
+
+def test_the_terminal_line_tags_a_count_or_a_reason_and_never_a_word():
+    base = {"status": "ok", "refined": "Kal milte hain.", "latency_ms": {"total": 1300}}
+    assert cli.format_record({**base, "romanized": 3, "roman_reason": ""}) == \
+        "[ok 1.3s roman:3] Kal milte hain."
+    assert cli.format_record({**base, "romanized": 0, "roman_reason": "guard"}) == \
+        "[ok 1.3s devanagari:guard] Kal milte hain."
+    assert cli.format_record({**base, "romanized": 0, "roman_reason": ""}) == \
+        "[ok 1.3s] Kal milte hain."
+    assert cli.format_record(base) == "[ok 1.3s] Kal milte hain."   # the setting off

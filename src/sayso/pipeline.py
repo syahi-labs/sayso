@@ -7,9 +7,10 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-from .config import RefineCfg
+from .config import HINDI_SCRIPT_ROMAN, RefineCfg
 from .names import NameCorrector
 from .refine.basic import BasicRefiner
+from .roman import Romanized, kept_phrases, to_roman
 from .textnorm import normalize
 from .textstats import (REPETITION_LOOP_REASON, has_whole_repeat_note, is_short_and_clean,
                         trim_repetition_loops)
@@ -49,6 +50,27 @@ class Finalized:
     # True when the refiner's answer was rejected (or never came) and the pasted text is the
     # Basic tier's cleaning of the transcript rather than the transcript itself.
     fallback_basic: bool = False
+    # With refine.hindi_script = "roman": how many Devanagari words were written in Roman script
+    # (a count only), and the reason code when the text was left as it was (see roman/).
+    romanized: int = 0
+    roman_reason: str = ""
+
+
+def wants_roman(cfg: RefineCfg) -> bool:
+    """Whether this dictation's Hindi words are written in Roman script: the setting says so and
+    the mode is not `hindi`, which asks for every word in Devanagari and wins."""
+    return getattr(cfg, "hindi_script", "") == HINDI_SCRIPT_ROMAN and cfg.mode != "hindi"
+
+
+def romanize(text: str, cfg: RefineCfg, names: NameCorrector | None,
+             capitalize: bool) -> Romanized | None:
+    """The Roman script step (see `wants_roman`), or None when this dictation does not take it.
+    Runs after names.py, so a name it wrote in Latin letters is already Latin and stays exactly
+    as it is, and before `normalize`, so a sentence whose last word is now Latin ends in "."."""
+    if not wants_roman(cfg):
+        return None
+    kept = kept_phrases(getattr(names, "kept_words", ())) if names is not None else ()
+    return to_roman(text, kept=kept, capitalize=capitalize)
 
 
 def finalize(raw: str, cfg: RefineCfg, refiner,
@@ -63,6 +85,19 @@ def finalize(raw: str, cfg: RefineCfg, refiner,
         # text the refiner is asked about: the model sees exactly what whisper wrote. Run it
         # before normalize, so the final danda or full stop is chosen after a name is fixed.
         return names.correct(text) if names else (text, 0)
+
+    def finish(text: str, capitalize: bool) -> tuple[str, int, dict]:
+        # Names, then the Roman script step, then normalize: the same order on every path, and
+        # never on the text the refiner is asked about (its guards compare scripts). Capitals
+        # only where a clean-up ran on the text, as that clean-up capitalises a Latin word.
+        # Returns the text, the names count and the Finalized fields of the Roman script step.
+        text, corrected = named(text)
+        roman = romanize(text, cfg, names, capitalize)
+        fields = {}
+        if roman is not None:
+            text = roman.text
+            fields = {"romanized": roman.words, "roman_reason": roman.reason}
+        return normalize(text), corrected, fields
 
     # A hallucinated repetition loop is whisper's own failure, not the refiner's, and can
     # already be sitting in `raw` before anything else here sees it: the short-clean skip below
@@ -89,10 +124,11 @@ def finalize(raw: str, cfg: RefineCfg, refiner,
     if cfg.backend not in ("none", "basic") and is_short_and_clean(trimmed_raw, cfg.skip_short_words):
         # Already clean and short enough that the refiner could only hurt or waste time. Cheaper
         # than the yield check below too (no /api/ps round trip), so it runs first.
-        text, corrected = named(trimmed_raw)
-        return Finalized(normalize(text), raw, SKIP_SHORT_CLEAN, False, loop_reason, 0,
+        text, corrected, roman_fields = finish(trimmed_raw, capitalize=False)
+        return Finalized(text, raw, SKIP_SHORT_CLEAN, False, loop_reason, 0,
                          backend, loop_trimmed=raw_loop_trimmed,
-                         collapsed_implausible_rate=collapsed_rate, names_corrected=corrected)
+                         collapsed_implausible_rate=collapsed_rate, names_corrected=corrected,
+                         **roman_fields)
     # Optional: only OllamaRefiner (or a double standing in for it) defines this. A refiner
     # that gives way to other GPU work rather than fight it for the refiner's slot is skipped
     # here exactly like the short-clean case above -- not a guardrail fallback, since it was
@@ -109,12 +145,12 @@ def finalize(raw: str, cfg: RefineCfg, refiner,
             if cfg.fallback == "basic":
                 basic = BasicRefiner.from_cfg(cfg).refine(trimmed_raw, cfg.mode)
                 yield_text, yield_basic = basic.text, not basic.used_fallback
-            text, corrected = named(yield_text)
-            return Finalized(normalize(text), raw, SKIP_YIELD_GPU_BUSY, False, loop_reason,
+            text, corrected, roman_fields = finish(yield_text, capitalize=yield_basic)
+            return Finalized(text, raw, SKIP_YIELD_GPU_BUSY, False, loop_reason,
                              0, backend, loop_trimmed=raw_loop_trimmed,
                              collapsed_implausible_rate=collapsed_rate,
                              yield_holding=tuple(holding), names_corrected=corrected,
-                             fallback_basic=yield_basic)
+                             fallback_basic=yield_basic, **roman_fields)
     t0 = clock()
     result = refiner.refine(trimmed_raw, cfg.mode)
     refine_ms = int((clock() - t0) * 1000)
@@ -131,8 +167,9 @@ def finalize(raw: str, cfg: RefineCfg, refiner,
         # they trip, so this can never be worse than the raw fallback it replaces.
         basic = BasicRefiner.from_cfg(cfg).refine(result.text, cfg.mode)
         result_text, fallback_basic = basic.text, not basic.used_fallback
-    text, corrected = named(result_text)
-    return Finalized(normalize(text), raw, "", result.used_fallback, reason,
+    cleaned = backend != "none" and (not result.used_fallback or fallback_basic)
+    text, corrected, roman_fields = finish(result_text, capitalize=cleaned)
+    return Finalized(text, raw, "", result.used_fallback, reason,
                      refine_ms, result.backend or backend, loop_trimmed=loop_trimmed,
                      collapsed_implausible_rate=collapsed_rate, names_corrected=corrected,
-                     fallback_basic=fallback_basic)
+                     fallback_basic=fallback_basic, **roman_fields)

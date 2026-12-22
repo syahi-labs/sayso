@@ -4,7 +4,7 @@ The entry point for anyone, person or software agent, who works on this reposito
 
 ## What this is
 
-Syahi Sayso is a Mac dictation app. Hold a key, speak English, Hindi or a mix, and the text is pasted at the cursor. Hindi comes out in Devanagari, English in Latin letters. Speech is turned into text on the Mac by default. The Python package is `sayso` (distribution `syahi-sayso`, command `sayso`), licensed Apache-2.0.
+Syahi Sayso is a Mac dictation app. Hold a key, speak English, Hindi or a mix, and the text is pasted at the cursor. Hindi comes out in Devanagari, or in Roman script if the user chooses (`refine.hindi_script`), English in Latin letters. Speech is turned into text on the Mac by default. The Python package is `sayso` (distribution `syahi-sayso`, command `sayso`), licensed Apache-2.0.
 
 Users install the app from a DMG. Developers run it from source. An optional remote backend sends audio to a speech server the user names, such as the invite-only Syahi API. No server is part of this repository; [docs/maintainers.md](docs/maintainers.md) describes the API contract the app speaks.
 

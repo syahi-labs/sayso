@@ -148,9 +148,8 @@ def privacy_line(saved: Config, running: Config | None = None) -> str:
 
 def script_supported(cfg: Config) -> bool:
     """Whether Styles offers "Hindi words in" (refine.hindi_script). It follows the setup guide's
-    Hindi words step (guide.HINDI_SCRIPT_STEP): both stay hidden until the dictation output
-    follows the setting, so neither offers a choice that changes nothing, and the change that
-    turns the step on turns this row on with it."""
+    Hindi words step (guide.HINDI_SCRIPT_STEP), so the two always offer the same choice, and
+    the dictation output follows it (pipeline.wants_roman)."""
     from .. import guide
 
     return bool(guide.HINDI_SCRIPT_STEP) and hasattr(cfg.refine, "hindi_script")

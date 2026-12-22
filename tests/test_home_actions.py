@@ -568,19 +568,22 @@ def test_polished_on_a_custom_server_keeps_the_server_and_says_so(paths):
     assert "on this Mac" not in page.strength_note
 
 
-def test_the_hindi_script_choice_is_hidden_and_refused_while_the_guide_step_is_off(paths):
+def test_the_hindi_script_choice_is_hidden_and_refused_while_the_guide_step_is_off(
+        paths, monkeypatch):
     from sayso.app import guide
 
+    monkeypatch.setattr(guide, "HINDI_SCRIPT_STEP", False)
     home, app, _, _ = make(paths)
-    assert guide.HINDI_SCRIPT_STEP is False and home.styles_page().script_supported is False
+    assert home.styles_page().script_supported is False
     assert home.act(m.A_SCRIPT, "roman") is False and not paths["config"].exists()
 
 
-def test_once_the_guide_step_is_on_the_choice_writes_refine_hindi_script(paths, monkeypatch):
+def test_the_choice_writes_refine_hindi_script_and_the_session_follows(paths):
     from sayso.app import guide
 
-    monkeypatch.setattr(guide, "HINDI_SCRIPT_STEP", True)
+    assert guide.HINDI_SCRIPT_STEP is True   # on as shipped
     home, app, _, engine = make(paths)
+    assert home.styles_page().script_supported is True
     assert home.act(m.A_SCRIPT, "roman")
     assert saved()["refine"]["hindi_script"] == "roman" and app.cfg.refine.hindi_script == "roman"
     assert engine.session.cfg.refine.hindi_script == "roman"   # the running session follows

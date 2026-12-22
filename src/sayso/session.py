@@ -17,7 +17,7 @@ from .config import Config
 from .live import make_live
 from .names import NameCorrector
 from .original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, UseOriginal, Used
-from .pipeline import finalize
+from .pipeline import finalize, romanize, wants_roman
 from . import status
 from .recorder import (MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT, MicOpenAborted,
                        MicOpenTimeout)
@@ -434,6 +434,14 @@ class Session:
                         final = normalize(final)
                         names_corrected += local
                 rec["names_corrected"] = names_corrected
+                # The server writes Hindi in Devanagari whatever this Mac's setting is: the Roman
+                # script step runs here, after the names, as finalize runs it for a local one.
+                roman = romanize(final, refine_cfg, self.names, capitalize=not (
+                    transcript.used_fallback or transcript.refine_skipped))
+                if roman is not None:
+                    if roman.words:
+                        final = normalize(roman.text)
+                    rec["romanized"], rec["roman_reason"] = roman.words, roman.reason
             else:
                 fin = finalize(transcript.text, refine_cfg, self.refiner, self.clock,
                                audio_s=audio_s, names=self.names)
@@ -445,6 +453,8 @@ class Session:
                 rec["fallback_basic"] = fin.fallback_basic
                 collapsed_rate = fin.collapsed_implausible_rate
                 rec["names_corrected"] = fin.names_corrected
+                if wants_roman(refine_cfg):
+                    rec["romanized"], rec["roman_reason"] = fin.romanized, fin.roman_reason
                 if fin.skipped:
                     rec["refine_skipped"] = fin.skipped
                 final = fin.text

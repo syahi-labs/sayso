@@ -58,11 +58,11 @@ def test_off_strength_notes_say_what_happens():
 def test_the_hindi_script_row_follows_the_setup_guides_hindi_words_step(monkeypatch):
     from sayso.app import guide
 
-    assert guide.HINDI_SCRIPT_STEP is False
-    assert m.script_supported(Config()) is False and not m.styles_page(Config()).script_supported
-    monkeypatch.setattr(guide, "HINDI_SCRIPT_STEP", True)
+    assert guide.HINDI_SCRIPT_STEP is True   # on as shipped
     page = m.styles_page(cfg_with(refine={"hindi_script": "roman"}))
     assert page.script_supported and page.script == "roman"
+    monkeypatch.setattr(guide, "HINDI_SCRIPT_STEP", False)
+    assert m.script_supported(Config()) is False and not m.styles_page(Config()).script_supported
 
 
 def test_the_styles_page_offers_off_light_polished_with_the_current_one():
