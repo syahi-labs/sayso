@@ -854,6 +854,20 @@ def test_a_command_v_that_could_not_be_sent_keeps_no_start():
     assert inj.paste_start is None
 
 
+def test_a_restore_that_cannot_be_scheduled_keeps_no_start():
+    """Command-V went out, then the restore's timer could not start: `inject` raises, so the
+    session never takes the start, and none may be left on the injector."""
+    def no_thread(seconds, fn):
+        raise RuntimeError("can't start new thread")
+
+    cb = FakeClipboard()
+    inj = Injector(cb, FakePaster(cb), restore_clipboard=True, paste_delay_ms=750,
+                   focus=lambda: Focus(True, 9), schedule=no_thread)
+    with pytest.raises(RuntimeError):
+        inj.inject("Hello there.")
+    assert inj.paste_start is None
+
+
 def test_a_swap_keeps_no_start():
     """A swap asks no focus question, so it has no start: Use Original's own paste is never
     taken for a dictation's."""

@@ -301,14 +301,18 @@ def test_a_field_named_without_an_insertion_point_is_only_copied_and_never_read(
 # ---- where the paste ended comes from the paste itself -------------------------------------------
 
 EARLIER = FieldView(True, o.utf16_len(TEXT), TEXT)   # the caret after the same words, earlier
+LATER = FieldView(True, END + o.utf16_len(" " + TEXT), TEXT)   # after the same words, later
 
 
-def test_a_click_just_after_the_same_words_before_the_field_is_named_is_only_copied():
-    """Round 3 review, Low 1: the click comes in the half second before the field is named, so
-    the insertion point found then is not where the paste ended (the selection's start right
-    before the paste, plus its length). Only copied: nothing is read at the request and the
-    person's own words stay as they are."""
-    uo, field, _ = make(EARLIER, at=o.utf16_len(TEXT))
+@pytest.mark.parametrize("view", [EARLIER, LATER],
+                         ids=["same-words-before-the-paste", "same-words-after-the-paste"])
+def test_a_click_just_after_the_same_words_before_the_field_is_named_is_only_copied(view):
+    """Round 3 review, Low 1, and its mirror: the click comes in the half second before the
+    field is named, just after the same words, before the paste or after it. Neither caret is
+    where the paste ended (the selection's start right before the paste, plus its length), so
+    it is only copied: nothing is read at the request and the person's own words stay as they
+    are."""
+    uo, field, _ = make(view, at=view.caret)
     inj = FakeInjector()
     assert uo.use(inj) == o.Used(o.COPIED, 6)
     assert_copied_only(uo, field, inj, o.NO_CARET, looked=False)

@@ -438,9 +438,9 @@ class Injector:
     clipboard, read no app and start no timer. `last_snapshot_ms` is how long the last snapshot
     took (None when none was taken), for the history record: it is the one clipboard step on the
     paste's path. `paste_start` is where the focused element's selection started when the focus
-    question was asked (`Focus.start`), set once Cmd+V went out and None otherwise, for the
-    caller to take: a paste ends that far plus its own length, which is all Use Original needs
-    to know."""
+    question was asked (`Focus.start`), set once Cmd+V went out and nothing after it raised,
+    and None otherwise, for the caller to take: a paste ends that far plus its own length, which
+    is all Use Original needs to know."""
 
     def __init__(self, clipboard, paster, restore_clipboard: bool, paste_delay_ms: int,
                  focus: Callable[[], Focus | bool | None] | None = None,
@@ -502,7 +502,12 @@ class Injector:
         """Paste `text`. `send_if`, for a caller that has checked the field itself (Use
         Original's swap), replaces the focus question: it is asked right before Cmd+V, and
         anything but True (or an error) sends nothing, keeps `text` on the clipboard, puts
-        nothing back and returns `status.COPIED_NO_FIELD`."""
+        nothing back and returns `status.COPIED_NO_FIELD`. Known limit: the focus question, and
+        so `paste_start`, comes before the clipboard snapshot and write, so a click that moves
+        the selection in that moment makes the recorded paste end wrong, which matters only if
+        the caret is then put exactly there within half a second with the same words just
+        before it; closing it would take a request after Cmd+V or an early text read, and this
+        design rules out both."""
         if not text.strip():
             return None
         self.paste_start = None
@@ -535,12 +540,12 @@ class Injector:
             # Raises when Cmd+V cannot be sent; the dictation then stays on the clipboard,
             # which is the way to get it back.
             self.paster.paste()
-            self.paste_start = focus.start
             if previous is not None:
                 waiting = _PendingRestore(previous, count)
                 self._pending = waiting
                 waiting.handle = self._schedule(self.paste_delay_ms / 1000.0,
                                                 lambda: self._restore(waiting))
+            self.paste_start = focus.start   # only once Command-V went out and nothing raised
         return status.COPIED_NO_FIELD if keep else status.PASTED
 
     @staticmethod
