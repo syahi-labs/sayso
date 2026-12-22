@@ -4,7 +4,15 @@ import re
 _EM_DASH = "—"  # em-dash U+2014; en-dash U+2013 is deliberately left alone
 _WRAPPING = [('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’")]
 _QUOTE_CHARS = set("\"'“”‘’")
-_SPACE_BEFORE_PUNCT = re.compile(r"[ \t]+([।,.!?;:])")
+# A full stop that starts a number (.5) or a name (.env, .MD, ../src) is part of it, not the end
+# of the sentence before it. Before a capitalised word (" .Then") it does end a sentence.
+# The recording bar goes by a wider rule of its own: `_words` in original.py.
+_OWN_POINT = r"\.(?=\d|[a-z]|[A-Z]{2}|\.?/)"
+# A number, such a name or a path starts right here: 5, .5, -5, ₹.50, .env, /usr/bin.
+_NUMBER_OR_NAME = re.compile(rf"/|[-+₹$€£]?(?:\d|{_OWN_POINT})")
+# A comma right before a digit keeps its space too: "5 ,600" is not 5,600. So does a colon (:30),
+# but not after a digit: "5 :30" is one time.
+_SPACE_BEFORE_PUNCT = re.compile(rf"[ \t]+(?!{_OWN_POINT}|,\d|(?<!\d[ \t]):\d)([।,.!?;:])")
 _EM_DASH_WITH_SPACES = re.compile(rf"[ \t]*{_EM_DASH}[ \t]*")
 _HSPACE = re.compile(r"[ \t]+")
 
@@ -67,6 +75,9 @@ def fix_sentence_enders(text: str) -> str:
     (`e.g.`) is not a sentence end at all. A last word that mixes both scripts, and a sentence
     with no letters in either script, are left unchanged.
 
+    A danda needs no space after it, but a full stop does: "this।5" becomes "this. 5", since
+    "this.5" reads as .5. Only a number, a name such as .env or a path gets that space.
+
     A stray Devanagari danda that follows a Latin "?" or "!" (possibly with spaces before the
     punctuation) is dropped: the Latin punctuation already closes the sentence and the danda was
     never appropriate for a Latin-ending sentence. This only applies when the last letter token
@@ -88,6 +99,8 @@ def fix_sentence_enders(text: str) -> str:
                     while j < n and text[j] == "।":
                         chars[j] = ""
                         j += 1
+                    if _NUMBER_OR_NAME.match(text, j):
+                        chars[i] = ". "
             if char in "?!":
                 # Drop every trailing danda when the sentence's last word is Latin-script.
                 has_latin, has_devanagari = _last_letter_token_scripts(text[sentence_start:i])

@@ -128,6 +128,29 @@ def test_on_basic_an_abbreviation_and_a_double_danda_read_as_written():
     assert finalize("कल ५ बजे मिलेंगे", cfg, basic).text == "Kal 5 baje milenge."
 
 
+@pytest.mark.parametrize("line, off, basic", [
+    ("दवाई है।५ गोली लेना", "dawai hai. 5 goli lena", "Dawai hai. 5 goli lena."),
+    # Not 4.5. Basic's own check takes 4।5 for one number and gives up: no capital, no end mark.
+    ("कल 4।5 बजे आना", "kal 4. 5 baje aana", "kal 4. 5 baje aana"),
+])
+def test_a_number_right_after_a_danda_does_not_become_a_decimal(line, off, basic):
+    """The danda becomes a full stop after a Latin word, and "hai.5" would read as .5. The original
+    for Use Original takes the same step, so it could not put such a number right."""
+    from sayso.pipeline import roman_original
+
+    assert finalize(line, RefineCfg(backend="none", **ROMAN), NoneRefiner()).text == off
+    cfg = RefineCfg(backend="basic", **ROMAN)
+    assert finalize(line, cfg, BasicRefiner.from_cfg(cfg)).text == basic
+    assert roman_original(line) == off
+
+
+def test_on_basic_a_name_right_after_a_danda_leaves_no_word_in_devanagari():
+    """With no space between them the Roman script step takes "है।.OTP" for a web address."""
+    cfg = RefineCfg(backend="basic", **ROMAN)
+    line = "यह API ठीक है।.OTP आ गया"
+    assert finalize(line, cfg, BasicRefiner.from_cfg(cfg)).text == "Yeh API theek hai. .OTP aa gaya."
+
+
 def test_the_refiner_is_asked_about_the_devanagari_text_and_its_guards_see_devanagari():
     """The step runs after the clean-up, so a model's word and script checks compare what it
     was given with what it wrote, both in Devanagari, exactly as before."""
@@ -412,6 +435,30 @@ def test_the_bar_offers_no_original_for_an_end_mark_the_clean_up_added():
     assert p["injector"].texts == ["Kal milte hain."]
     assert s.originals.original_of("Kal milte hain.") == "kal milte hain"
     assert state.outcome().original is False
+
+
+@pytest.mark.parametrize("line, hindi_script, pasted, original", [
+    ("ek .Md file chahiye", HINDI_SCRIPT_DEVANAGARI,
+     "Ek. Md file chahiye.", "ek .Md file chahiye"),
+    ("ek .Md file chahiye", HINDI_SCRIPT_ROMAN,
+     "Ek. Md file chahiye.", "ek .Md file chahiye"),
+    ("फाइल देखो .पीडीएफ में", HINDI_SCRIPT_DEVANAGARI,
+     "फाइल देखो। पीडीएफ में।", "फाइल देखो .पीडीएफ में"),
+    ("फाइल देखो .पीडीएफ में", HINDI_SCRIPT_ROMAN,
+     "File dekho. PDF mein.", "file dekho .PDF mein"),
+])
+def test_the_bar_offers_the_original_when_basic_took_a_names_full_stop(
+        line, hindi_script, pasted, original):
+    """Nothing in the text tells .Md from a slipped full stop (" .Then"), so Basic ends a sentence
+    there, and the bar offers the original."""
+    from sayso import original as o
+
+    cfg = dataclasses.replace(Config(), refine=dataclasses.replace(
+        Config().refine, hindi_script=hindi_script))
+    s, p, state = app_session(cfg, FakeTranscriber(text=line), BasicRefiner.from_cfg(cfg.refine))
+    assert p["injector"].texts == [pasted]
+    assert state.outcome().original is True
+    assert s.use_original().outcome == o.COPIED and p["injector"].copied == [original]
 
 
 def test_with_clean_up_off_the_original_in_roman_script_is_the_paste_so_none_is_offered():
