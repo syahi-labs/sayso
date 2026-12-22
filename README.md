@@ -195,6 +195,8 @@ After speech becomes text, Sayso cleans it up. There are three tiers, picked wit
   - **Any OpenAI-compatible server.** `refine.backend = "openai"`. Works with [LM Studio](https://lmstudio.ai) (start its local server, default `http://localhost:1234/v1`), a llama.cpp server, vLLM, or a hosted API: anything that answers `POST {base_url}/chat/completions`. Set `refine.base_url` and `refine.model` to the model id the server lists; Sayso refuses to start while `refine.model` is still the Ollama default tag. There is no default address. A server on this Mac may use `http://`; any other host must use `https://`, and Sayso refuses to start with `http://` to a host that is not on this Mac. **This sends the text you dictate to that server.** If it needs a key, put it in the `SAYSO_REFINE_API_KEY` environment variable (or name another variable in `refine.api_key_env`; set it to `""` to never use a key). The key is never read from the config file, never printed, and never written to history. A local server needs no key. Proxy settings are ignored. A request that has not finished within `refine.timeout_s` is dropped and the plain text is pasted. `sayso doctor` lists the server's models to check it is up, without sending any dictation text.
 - **Off.** `refine.backend = "none"` pastes what the speech model wrote, with only the small fixes every tier makes: names are corrected, spacing and end marks are tidied, a repetition is trimmed, a long dash becomes a comma, and quotes around the whole text are removed.
 
+In every tier, a full stop after a sentence that ends in Devanagari becomes a danda. The full stop of an abbreviation (`डॉ.`, `रु.`, `कि.मी.`) stays, and so does the one after each number of a list that counts up from 1 (`1. दूध 2. ब्रेड`). So a sentence that ends in `रु.` gets no danda, and two sentences that end in 1 and in 2 are taken for a list.
+
 `refine.strength` (`off`, `light` or `polished`, default `light`) is the clean-up strength from the Sayso window's Styles page. `off` runs no clean-up, whatever `refine.backend` says (a speech server that also cleans up is told not to). Check Setup and `sayso doctor` then check and contact no clean-up server, and the `sayso run` ready line says `refine=off`. `light` and `polished` run the tier `refine.backend` names. Choosing a tier in the menu while it is `off` sets it back to `light` (Basic) or `polished` (Smart or Custom Server).
 
 The settings for Basic, in `~/.config/sayso/config.toml`:
@@ -215,7 +217,7 @@ An LM Studio setup, for the Custom Server tier:
 
 Basic treats every mode as `clean`. The `hindi`, `english` and `formal` modes need a model, so under Basic they get the same four steps and no translation.
 
-Known limits of Basic: a brand typed in lower case (git, iphone) gets a capital at the start of a sentence, a lone "i" in code or a list is written "I", and a full stop after an abbreviation such as `a.m.` or `prof.` is read as part of it. When the Custom Server tier yields to other GPU work, Basic cleans the text too (unless `refine.fallback = "raw"`).
+Known limits of Basic: a brand typed in lower case (git, iphone) gets a capital at the start of a sentence, a lone "i" in code or a list is written "I", and a full stop after an abbreviation such as `a.m.`, `prof.` or `रु.` is read as part of it. When the Custom Server tier yields to other GPU work, Basic cleans the text too (unless `refine.fallback = "raw"`).
 
 ## Hindi words: Devanagari or Roman script
 
