@@ -29,9 +29,20 @@ class FakeHistory:
 
 
 class FakeTranscriber:
-    def __init__(self):
+    def __init__(self, graphics=True):
         self.initial_prompt = ""
         self.refine = True   # a speech server that also cleans up
+        self.graphics = graphics
+
+    # Speech on this Mac, its model loaded, as live.ruled_out_by asks it.
+    def decode_piece(self, *args, **kwargs):
+        raise AssertionError("the window decodes nothing")
+
+    def live_language(self, language):
+        return "hi"
+
+    def live_ready(self, language):
+        return self.graphics
 
 
 class FakeOriginals:
@@ -79,6 +90,7 @@ class FakeSession:
 class FakeEngine:
     def __init__(self, state, cfg):
         self.state, self.cfg, self.session, self.applied = state, cfg, FakeSession(), []
+        self.talking = []
 
     def start(self):
         self.state.ready()
@@ -96,6 +108,13 @@ class FakeEngine:
         self.cfg = dataclasses.replace(self.cfg, refine=cfg.refine)
         self.session.cfg = dataclasses.replace(self.session.cfg, refine=cfg.refine)
         self.session.transcriber.refine = refine_backend(cfg) != "none"
+
+    def apply_transcribe_while_talking(self, cfg):
+        """As the real one: only this one speech setting reaches the running session."""
+        on = cfg.stt.transcribe_while_talking
+        self.talking.append(on)
+        self.cfg = dataclasses.replace(self.cfg, stt=dataclasses.replace(
+            self.cfg.stt, transcribe_while_talking=on))
 
 
 class FakeSmart:
@@ -181,6 +200,7 @@ def test_every_action_the_pages_send_has_a_check():
     (m.A_USE_ORIGINAL, "abc"), (m.A_USE_ORIGINAL, None), (m.A_ORIGINAL_KEY, "<ctrl>+<cmd>+x"),
     (m.A_ORIGINAL_KEY, "custom"),
     (m.A_SERVER, "x" * 301), (m.A_SOUNDS, "yes"), (m.A_SOUNDS, 1), (m.A_LOGIN, None),
+    (m.A_TALKING, "on"), (m.A_TALKING, 1), (m.A_TALKING, None),
     (m.A_HISTORY, "12"), (m.A_DELETE_ALL, "now"), (m.A_FOLDER, "/etc"), (None, None),
 ])
 def test_a_value_that_fails_its_check_does_nothing(paths, action, value):
@@ -883,6 +903,95 @@ def test_the_privacy_line_names_the_server_the_running_session_still_uses(paths)
     assert {r.id: r for r in home.settings_rows()}["speech"].note == t.RESTART_NOTE
 
 
+def talking_row(home):
+    return {r.id: r for r in home.settings_rows()}["talking"]
+
+
+def stt_with(**stt):
+    return dataclasses.replace(Config(), stt=dataclasses.replace(Config().stt, **stt))
+
+
+def test_transcribe_while_talking_is_off_until_it_is_turned_on_and_needs_no_restart(paths):
+    home, app, _, engine = make(paths)
+    assert talking_row(home).switch == m.Switch(m.A_TALKING, t.TALKING, on=False)
+    assert home.act(m.A_TALKING, False) and not paths["config"].exists()   # already off
+    for on in (True, False):
+        assert home.act(m.A_TALKING, on) is True
+        assert saved()["stt"] == {"transcribe_while_talking": on}
+        assert app.cfg.stt.transcribe_while_talking is on and engine.talking[-1] is on
+        row = talking_row(home)
+        assert row.switch.on is on and row.note == ""
+    assert engine.talking == [True, False]
+
+
+def test_a_saved_on_stays_saved_while_speech_runs_on_a_server_and_comes_back(paths):
+    home, app, _, _ = make(paths)
+    home.act(m.A_TALKING, True)
+    home.act(m.A_SERVER, "https://speech.kavyalabs.example")
+    row = talking_row(home)
+    assert row.note == t.TALKING_RULED_OUT["server"] and not row.switch.enabled and row.switch.on
+    assert home.act(m.A_TALKING, False) is False   # a dimmed switch changes nothing
+    assert saved()["stt"]["transcribe_while_talking"] is True
+    home.act(m.A_SPEECH, m.SPEECH_LOCAL)
+    row = talking_row(home)
+    assert row.switch.on and row.switch.enabled and row.note == ""
+    assert app.cfg.stt.transcribe_while_talking is True
+
+
+def test_speech_that_still_runs_on_a_server_is_not_asked_about_this_mac(paths):
+    """Back on this Mac after a start on a server: what runs until Sayso is reopened cannot use
+    it, so the row asks for a restart, as the Speech row does, and the switch can be set."""
+    home, _, _, engine = make(paths, cfg=stt_with(
+        backend="remote", remote_url="https://speech.kavyalabs.example"))
+    engine.session.transcriber = object()   # a server's decodes no piece on its own
+    assert talking_row(home).note == t.TALKING_RULED_OUT["server"]
+    home.act(m.A_SPEECH, m.SPEECH_LOCAL)
+    row = talking_row(home)
+    assert row.switch.enabled and row.note == t.RESTART_NOTE
+    assert home.act(m.A_TALKING, True) is True and talking_row(home).switch.on
+
+
+@pytest.mark.parametrize("transcriber", [FakeTranscriber(graphics=False), object()])
+def test_running_speech_that_cannot_transcribe_while_talking_dims_the_switch(paths, transcriber):
+    home, _, _, engine = make(paths)
+    engine.session.transcriber = transcriber
+    row = talking_row(home)
+    assert row.note == t.TALKING_RULED_OUT["graphics"] and not row.switch.enabled
+    assert home.act(m.A_TALKING, True) is False
+    assert engine.talking == [] and not paths["config"].exists()
+
+
+def test_speech_still_loading_is_not_judged_yet(paths):
+    home, _, _, engine = make(paths, ready=False)
+    engine.session.transcriber = FakeTranscriber(graphics=False)   # so it says until it is loaded
+    engine.state.starting()
+    row = talking_row(home)
+    assert row.note == "" and row.switch.enabled
+    engine.state.ready()
+    assert not talking_row(home).switch.enabled
+
+
+@pytest.mark.parametrize("stt", [{"language": "en"},
+                                 {"language": "auto", "chunk_language": "configured"}])
+def test_language_settings_that_rule_it_out_dim_the_switch(paths, stt):
+    home, *_ = make(paths, cfg=stt_with(**stt))
+    row = talking_row(home)
+    assert row.note == t.TALKING_RULED_OUT["language"] and not row.switch.enabled
+    assert home.act(m.A_TALKING, True) is False and not paths["config"].exists()
+
+
+def test_a_talking_switch_that_cannot_be_saved_changes_nothing_that_runs(paths, monkeypatch):
+    home, _, shell, engine = make(paths)
+
+    def denied(*args, **kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(home_module.settings, "set_config_value", denied)
+    home.act(m.A_TALKING, True)
+    assert shell.events[-1][0] == "alert"
+    assert engine.talking == [] and talking_row(home).switch.on is False
+
+
 def test_two_servers_are_named_together(paths):
     remote = dataclasses.replace(Config(), stt=dataclasses.replace(
         Config().stt, backend="remote", remote_url="https://a.kavyalabs.example"))
@@ -937,7 +1046,8 @@ def test_a_broken_settings_file_refuses_every_setting_but_the_folder(paths):
     app.state.fail(errors.ConfigError("hotkey.mode is 'x'"))
     assert home.config_broken()
     for action, value in ((m.A_STRENGTH, "off"), (m.A_KEY, "fn"), (m.A_SOUNDS, False),
-                          (m.A_HISTORY, "off"), (m.A_BAR, "off"), (m.A_LOGIN, True)):
+                          (m.A_HISTORY, "off"), (m.A_BAR, "off"), (m.A_LOGIN, True),
+                          (m.A_TALKING, True)):
         assert home.act(action, value) is False
     assert not paths["config"].exists()
     assert home.act(m.A_FOLDER) and shell.events[-1][0] == "folder"

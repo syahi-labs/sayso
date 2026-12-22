@@ -98,6 +98,12 @@ BOUNDARY_MOVED = "boundary_moved"
 GUARD = "guard"
 OTHER_LANGUAGE = "other_language"
 
+# Why none of this can be done with the settings, or the speech, in use (`ruled_out_by`).
+SERVER = "server"
+LANGUAGE = "language"
+AUDIO = "audio"
+GRAPHICS = "graphics"
+
 
 def lower_thread_priority() -> None:
     """Ask macOS to run the calling thread at utility quality of service. Best effort: anywhere
@@ -565,6 +571,14 @@ class LiveDecoder:
         if take is not None:
             take.cancel()
 
+    def retire(self) -> None:
+        """Start nothing new: the setting was turned off. The thread ends at once when no
+        recording is under way, else with that recording, whose work goes on (`close` cancels
+        it)."""
+        with self._cv:
+            self._closed = True
+            self._cv.notify_all()
+
     def _release(self, take: LiveTake) -> None:
         """Forget `take` once it has stopped, so its audio is freed as soon as the background
         thread lets go of it. Called under the condition."""
@@ -651,3 +665,22 @@ def make_live(cfg, transcriber) -> LiveDecoder | None:
     if not decodes_pieces(transcriber):
         return None
     return LiveDecoder(transcriber, sample_rate=cfg.audio.sample_rate)
+
+
+def ruled_out_by(cfg, transcriber=None) -> str:
+    """Why the setting can do nothing here, whether it is on or off: SERVER, LANGUAGE, AUDIO or
+    GRAPHICS, or "" when it can. What `LiveDecoder.begin` would refuse, for the Settings page to
+    say beside the switch. `transcriber` is the one that runs, once its model is loaded; without
+    one only the settings are judged. Loads nothing."""
+    stt = cfg.stt
+    if stt.backend == "remote":
+        return SERVER
+    if stt.language not in ("hi", "auto") or (stt.language == "auto"
+                                              and stt.chunk_language != "auto"):
+        return LANGUAGE   # never split at pauses, or no one language to decode a piece in
+    if cfg.audio.sample_rate != WHISPER_SR:
+        return AUDIO
+    if transcriber is not None and not (decodes_pieces(transcriber)
+                                        and transcriber.live_ready(stt.language)):
+        return GRAPHICS
+    return ""

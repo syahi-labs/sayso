@@ -23,6 +23,7 @@ from typing import Callable
 from ... import config as config_module, original as original_module, session as session_module
 from ...config import CLEANUP_OFF, CLEANUP_POLISHED, CLEANUP_STRENGTHS
 from ...history import History, WipeLockError
+from ...live import ruled_out_by
 from ...pipeline import roman_original
 from ...vocabulary import parse_vocabulary
 from .. import errors, menu_model as mm, settings
@@ -68,6 +69,7 @@ ACTIONS: dict[str, Callable[[object], bool]] = {
     m.A_KEY: _one_of(tuple(m.KEY_CHORDS)), m.A_MODE: _one_of(m.MODES),
     m.A_ORIGINAL_KEY: _one_of(tuple(m.USE_ORIGINAL_CHORDS)),
     m.A_SPEECH: _one_of((m.SPEECH_LOCAL,)), m.A_SERVER: _text(MAX_URL_CHARS),
+    m.A_TALKING: _is_bool,
     m.A_SMART: _none, m.A_SMART_CANCEL: _none, m.A_BAR: _one_of(SHOW_CHOICES),
     m.A_SOUNDS: _is_bool, m.A_LOGIN: _is_bool, m.A_HISTORY: _one_of(tuple(m.RETENTION)),
     m.A_FOLDER: _none,
@@ -75,7 +77,8 @@ ACTIONS: dict[str, Callable[[object], bool]] = {
 # With a settings file that does not load, the app runs on defaults that are not the person's:
 # these would write one more line into the broken file, so they wait until it is fixed.
 NEEDS_GOOD_CONFIG = {m.A_SCRIPT, m.A_STRENGTH, m.A_KEY, m.A_MODE, m.A_SPEECH, m.A_SERVER,
-                     m.A_SMART, m.A_BAR, m.A_SOUNDS, m.A_LOGIN, m.A_HISTORY, m.A_ORIGINAL_KEY}
+                     m.A_SMART, m.A_BAR, m.A_SOUNDS, m.A_LOGIN, m.A_HISTORY, m.A_ORIGINAL_KEY,
+                     m.A_TALKING}
 
 
 def _stat_key(path) -> tuple[int, int] | None:
@@ -203,7 +206,18 @@ class Home:
                                login_status=self.app.login.status(),
                                smart_present=self.app.smart.present(),
                                smart_view=self.app.smart.view(), smart_size=settings.smart_size(),
-                               use_original_status=getattr(self.app, "use_original_status", ""))
+                               use_original_status=getattr(self.app, "use_original_status", ""),
+                               talking_ruled_out=self._talking_ruled_out())
+
+    def _talking_ruled_out(self) -> str:
+        """Why transcribe while talking can do nothing here, or "". The speech that runs is asked
+        only once its model is loaded, and only while the settings still name it: after a change
+        of where speech runs, what counts is what runs from the next start."""
+        running, transcriber = self.running_cfg(), None
+        if (running is not None and running.stt.backend == self.cfg.stt.backend
+                and self.app.state.snapshot().phase == "ready"):
+            transcriber = getattr(self._session(), "transcriber", None)
+        return ruled_out_by(self.cfg, transcriber)
 
     def sidebar(self) -> m.Sidebar:
         words = len(self._words) if self._words is not None else None
@@ -591,6 +605,15 @@ class Home:
             self._write("stt", "remote_url", url)
         if self.cfg.stt.backend != "remote":
             self._write("stt", "backend", "remote")
+
+    def _settings_talking(self, on: bool):
+        """Transcribe while talking: written at once, and used from the next dictation. Refused
+        where it can do nothing, as its dimmed switch says."""
+        if self._talking_ruled_out():
+            return False
+        if on != self.cfg.stt.transcribe_while_talking:
+            self._write("stt", "transcribe_while_talking", on)
+            self.app.engine.apply_transcribe_while_talking(self.cfg)
 
     def _settings_smart(self, _value):
         """Download Smart clean-up and switch to it, also when the settings already say Smart and

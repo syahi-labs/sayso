@@ -4,7 +4,7 @@ import dataclasses
 import pytest
 
 from app_fakes import run_now
-from fakes import FakeRecorder, FakeRefiner, FakeTranscriber
+from fakes import FakeRecorder, FakeRefiner, FakeTranscriber, build as real_session
 from sayso import cli
 from sayso.app import engine as eng, errors
 from sayso.app.state import AppState
@@ -307,6 +307,23 @@ def test_a_refine_setting_the_refiner_is_not_built_from_keeps_the_running_refine
                                                                       basic_keep=("matlab",)))
     engine.apply_refine_backend(model)   # something the refiner is built from
     assert engine.session.refiner is not running
+
+
+def test_only_transcribe_while_talking_reaches_the_running_session_from_the_speech_settings():
+    engine = eng.Engine(AppState(), load_cfg=Config, run_async=lambda fn: None)
+    saved = dataclasses.replace(Config(), stt=dataclasses.replace(
+        Config().stt, transcribe_while_talking=True, backend="remote",
+        remote_url="https://speech.kavyalabs.example", language="en"))
+    engine.apply_transcribe_while_talking(saved)     # nothing runs: the next start reads the file
+    assert engine.cfg is None
+    engine.cfg = Config()
+    engine.session, _ = real_session(cfg=Config())
+    engine.apply_transcribe_while_talking(saved)
+    want = dataclasses.replace(Config(), stt=dataclasses.replace(
+        Config().stt, transcribe_while_talking=True))
+    assert engine.cfg == want and engine.session.cfg == want
+    engine.apply_transcribe_while_talking(Config())
+    assert engine.cfg == engine.session.cfg == Config()
 
 
 def test_the_app_gives_its_session_use_original_with_the_text_field():

@@ -80,8 +80,9 @@ class Engine:
         self._lock = threading.Lock()
         self._running = False
         self.session = None
-        # The settings the running session was built with. Only the clean-up part changes while it
-        # runs (apply_refine_backend); everything else here is what runs until the next start.
+        # The settings the running session was built with. Only the clean-up part
+        # (apply_refine_backend) and transcribe while talking (apply_transcribe_while_talking)
+        # change while it runs; everything else here is what runs until the next start.
         self.cfg: Config | None = None
 
     @staticmethod
@@ -145,6 +146,19 @@ class Engine:
             # dry run, so the first dictation after the switch does not pay for it. A dictation
             # made while it loads does not wait: it gets Basic, recorded with reason "loading".
             self._run_async(session.refiner.warmup)
+
+    def apply_transcribe_while_talking(self, cfg: Config) -> None:
+        """Turn transcribing while talking on or off on the running session, from its next
+        recording. Only this one speech setting is taken: any other one saved since the start is
+        not running yet, and `self.cfg` must keep saying so."""
+        session = self.session
+        if session is None:
+            return
+        on = cfg.stt.transcribe_while_talking
+        session.set_transcribe_while_talking(on)
+        if self.cfg is not None:
+            self.cfg = dataclasses.replace(self.cfg, stt=dataclasses.replace(
+                self.cfg.stt, transcribe_while_talking=on))
 
     def stop(self) -> None:
         """Give the microphone back. Called as the app quits."""
