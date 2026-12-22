@@ -97,6 +97,9 @@ def _free_sentinels(text: str) -> tuple[str, str]:
 @functools.lru_cache(maxsize=8)
 def _hole_rules(hole: str):
     gap = rf"[ \t\n,;:.?!।॥…{hole}]*"
+    # A removed filler takes the marks after it, but not the full stop of .5 or .env. The last full
+    # stop of "um ...then" is not one of those.
+    not_own = rf"(?!(?<!\.){_OWN_POINT})"
     pairs = [
         (re.compile(re.escape(o) + gap + hole + gap + re.escape(c)), hole) for o, c in _PAIRS
     ] + [
@@ -115,12 +118,13 @@ def _hole_rules(hole: str):
         # keeps its comma, as it always did.
         (re.compile(rf"{hole}[ \t]*[,;:]+(?![,;:]|[ \t]*{_ANY_CLOSE})"), hole),
         (re.compile(rf"[,;:]+[ \t]*({hole})(?=[.?!।॥])"), r"\1"),  # "ship; um?" is "ship?"
-        (re.compile(rf"(?m)^[ \t]*{hole}[ \t,;:.?!।…{hole}]*"), ""),  # a line led by one
+        (re.compile(rf"(?m)^[ \t]*{hole}(?:{not_own}[ \t,;:.?!।…{hole}])*"), ""),  # a line led by one
         (re.compile(rf"([(\[{{“‘]|{_OPEN_CTX}[\"'])[ \t\n]*{hole}"), dangling),
-        (re.compile(rf"([(\[{{“‘]|{_OPEN_CTX}[\"'])[ \t\n]*{hole}[ \t\n,;:.?!।…]*"), r"\1"),
+        (re.compile(rf"([(\[{{“‘]|{_OPEN_CTX}[\"'])[ \t\n]*{hole}(?:{not_own}[ \t\n,;:.?!।…])*"),
+         r"\1"),
         (re.compile(rf"[ \t]*[,;:]*[ \t]*{hole}[ \t]*{_BRACKET_CLOSE}"), ""),
         (re.compile(rf"[ \t]*{hole}[ \t]*{_QUOTE_CLOSE}"), ""),
-        (re.compile(rf"([{_DEVA}][)\]}}”’\"']*)[ \t,;:]*{hole}[ \t]*\.(?!\.)"), r"\1।"),
+        (re.compile(rf"([{_DEVA}][)\]}}”’\"']*)[ \t,;:]*{hole}[ \t]*{not_own}\.(?!\.)"), r"\1।"),
     ]
     return pairs, rules
 

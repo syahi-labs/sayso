@@ -62,6 +62,29 @@ def test_a_filler_that_carried_the_full_stop_hands_it_back():
     assert clean("क्या तुम आओगे, हम्म?") == "क्या तुम आओगे?"
 
 
+@pytest.mark.parametrize("raw,want", [
+    ("um .env file", ".env file."),
+    ("um ../src is here", "../src is here."),
+    ("um , .5 mg", ".5 mg."),
+    ("um ... .5 mg", ".5 mg."),
+    ("(um , .5 mg)", "(.5 mg)."),
+    ("हम उम्म , .5 गोली लेते हैं", "हम .5 गोली लेते हैं।"),
+    ("खोलो um .env फ़ाइल", "खोलो .env फ़ाइल।"),
+])
+def test_a_removed_filler_never_takes_the_full_stop_of_a_number_or_a_name(raw, want):
+    assert clean(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("um .Then we go", "Then we go."),
+    ("um ...then we go", "Then we go."),   # the last full stop of an ellipsis starts no name
+    ("(um ...then we go)", "(Then we go)."),
+    ("हम उम्म . फिर चलेंगे", "हम। फिर चलेंगे।"),
+])
+def test_a_removed_filler_still_takes_a_full_stop_of_its_own(raw, want):
+    assert clean(raw) == want
+
+
 def test_filler_heavy_input_is_judged_without_the_fillers():
     assert clean("um um um um um भाई") == "भाई।"
 

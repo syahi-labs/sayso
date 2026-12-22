@@ -18,32 +18,36 @@ NUMBERS = [".5", "0.5", "-5", "-.5", "50%", ".5%", "₹.50", "₹500", "1,000", 
            "482913", "4 8 2 9 1 3", "४८२९१३",                  # a one-time code
            "5 .6", "5 ,600", "५ ,६००", "5 :30"]               # two numbers stay two
 NAMES = [".env", ".gitignore", ".NET", "./build.sh", "../src"]
-# For each script: the words of a first sentence, then those after the number.
-WORDS = {"latin": ("take this", "mg twice a day"), "devanagari": ("यह दवाई लेना", "गोली रोज़")}
+# For each script: the words of a first sentence, those after the number, and a filler sound.
+WORDS = {"latin": ("take this", "mg twice a day", "um"),
+         "devanagari": ("यह दवाई लेना", "गोली रोज़", "उम्म")}
+FILLERS = ("um", "उम्म", "umm")   # Basic removes them, but not beside a digit; the last is Roman
 # Those Hindi words as hindi_script = "roman" writes them. It writes the digits ० to ९ as 0 to 9.
 ROMAN = {"यह": "yeh", "दवाई": "dawai", "लेना": "lena", "गोली": "goli", "रोज़": "roz"}
 DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
 
 
 def lines(item, script):
-    """`item` at the start, in the middle and at the end of a line, after each mark and before it.
-    Each mark is written both ways, with no space in front of it and with one. A dash has a space on
-    both sides: it must not become a minus sign."""
-    before, after = WORDS[script]
+    """`item` at the start, in the middle and at the end of a line, after each mark and before it,
+    and after a filler that has the mark. Each mark is written both ways, with no space in front of
+    it and with one. A dash has a space on both sides: it must not become a minus sign."""
+    before, after, filler = WORDS[script]
     yield f"{item} {after}"
     for mark in ("", ",", " ,", ".", " .", "?", " ?", "!", " !", "।", " ।", " -"):
         yield f"{before}{mark} {item} {after}"
         yield f"{before}{mark} {item}"
         yield f"{before} {item}{mark}"
+        yield f"{filler}{mark} {item} {after}"
+        yield f"{before} {filler}{mark} {item} {after}"
     if item in NUMBERS:   # "लेना।.env" is one address to the Roman script step, copied as it is
         yield f"{before}।{item} {after}"
 
 
 def words(text):
-    """The words of a line, but for a capital first letter and the sentence mark after a word. A
-    danda parts two words with or without a space, and is never part of a number."""
+    """The words of a line, but for the fillers, a capital first letter and the sentence mark after a
+    word. A danda parts two words with or without a space, and is never part of a number."""
     bare = [token.rstrip(",.?!।") for token in text.replace("।", "। ").split()]
-    return [w[0].lower() + w[1:] for w in bare if w]
+    return [w for w in (b[0].lower() + b[1:] for b in bare if b) if w not in FILLERS]
 
 
 @pytest.mark.parametrize("hindi_script", ["devanagari", "roman"])
