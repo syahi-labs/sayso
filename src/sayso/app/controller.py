@@ -487,10 +487,11 @@ class AppController:
         try:
             if settings.tier_of(self.cfg.refine.backend) == TIER_SMART:
                 # The config already says smart (set by hand, or the model was removed and
-                # fetched again): nothing to write, but the refiner is rebuilt so a remembered
-                # "no model" failure does not linger.
+                # fetched again): nothing to write, and nothing the refiner is built from
+                # changed, so the rebuild is asked for. The new refiner is warmed up, and a
+                # remembered "no model" failure does not linger.
                 self.cleanup_on(TIER_SMART, apply=False)
-                self.engine.apply_refine_backend(self.cfg)
+                self.engine.apply_refine_backend(self.cfg, rebuild=True)
             else:
                 self._apply_tier(TIER_SMART)
         except Exception as exc:  # noqa: BLE001 - called from a callback, not from handle()

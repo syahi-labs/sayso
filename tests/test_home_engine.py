@@ -10,11 +10,15 @@ import pytest
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from test_app_engine import FakeSession
 from test_home_actions import FakeSmart, saved
+from test_smart_refiner import FakeLlama
+from sayso import factories
 from sayso.app import controller as ctl, engine as eng
 from sayso.app.home import model as m, text as t
 from sayso.app.home.home import Home
 from sayso.app.state import AppState
 from sayso.config import Config
+from sayso.pipeline import finalize
+from sayso.refine import smart as smart_mod, smart_model
 
 SERVER = "https://speech.kavyalabs.example"
 
@@ -145,3 +149,32 @@ def test_a_hindi_script_change_keeps_the_warm_refiner_and_a_tier_change_rebuilds
     assert engine.session.refiner.name == "none"
     assert queued == [warm.close]
     assert engine.session.cfg.refine.hindi_script == "roman"   # kept through the rebuild
+
+
+def test_a_smart_download_when_the_settings_already_say_smart_warms_up_a_new_refiner(
+        running, monkeypatch, tmp_path):
+    """The settings say Smart but the model file was missing at the start, and the running Smart
+    refiner remembers that for a minute. Download (nothing in the settings changes) still brings
+    in a new Smart refiner and warms it up, so the next dictation uses Smart."""
+    on_disk = []   # the model file, once the download has put it there
+    monkeypatch.setattr(smart_model, "ready_path",
+                        lambda folder=None: on_disk[0] if on_disk else None)
+    monkeypatch.setattr(smart_mod, "_default_loader", lambda *a: FakeLlama("Hello there."))
+    cfg = dataclasses.replace(Config(), refine=dataclasses.replace(
+        Config().refine, backend="smart", strength="polished"))
+    home, app, engine = running(cfg)
+    stale = engine.session.refiner = factories.make_refiner(engine.session.cfg)   # as at the start
+    first = finalize("um hello there", engine.session.cfg.refine, engine.session.refiner)
+    assert first.used_fallback and first.reason == smart_mod.REASON_NO_MODEL
+    on_disk.append(tmp_path / smart_model.FILENAME)   # the download lands
+    queued = []
+    engine._run_async = queued.append
+    home.act(m.A_SMART, None)                          # Settings, Smart, Download
+    fresh = engine.session.refiner
+    assert fresh is not stale and fresh.name == "smart"
+    assert queued == [stale.close, fresh.warmup]
+    for job in queued:
+        job()
+    assert fresh.last_warmup_error == ""               # the model is loaded
+    after = finalize("um hello there", engine.session.cfg.refine, engine.session.refiner)
+    assert not after.used_fallback and after.reason == "" and after.refine_backend == "smart"

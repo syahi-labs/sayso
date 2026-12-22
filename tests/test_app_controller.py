@@ -28,7 +28,7 @@ class FakeEngine:
     def session_state(self):
         return self.session_state_value
 
-    def apply_refine_backend(self, cfg):
+    def apply_refine_backend(self, cfg, *, rebuild=False):
         self.applied.append(cfg.refine.backend)
 
 

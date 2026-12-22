@@ -47,9 +47,10 @@ def prepare_config(config_path: Path | None = None) -> Config:
     return cfg
 
 
-# refine settings that `factories.make_refiner` does not read: the session reads them per
-# dictation (the mode, the per-app styles, how Hindi words are written), so a change to them
-# reaches it without building, closing or warming up a refiner.
+# refine settings that `factories.make_refiner` does not read, so a change to them needs no new
+# refiner and is handed to `session.cfg` as it is. The mode and the per-app styles a recording
+# uses come from `session.styles`, built when the session starts, so a change to those two takes
+# effect at the next start.
 _NOT_REFINER_INPUTS = ("mode", "apps", "hindi_script")
 
 
@@ -108,18 +109,20 @@ class Engine:
 
     # ---- live changes ------------------------------------------------------------------------
 
-    def apply_refine_backend(self, cfg: Config) -> None:
+    def apply_refine_backend(self, cfg: Config, *, rebuild: bool = False) -> None:
         """Switch the clean-up tier on the running session, with no restart. Only `cfg.refine` is
         taken: a shortcut or speech setting saved since the start is not running yet, and
         `self.cfg` must keep saying so. The refiner is rebuilt (the old one closed, a new Smart
-        one warmed up) only when something it is built from changed; any other refine setting
-        is handed over with the running refiner kept as it is."""
+        one warmed up) when something it is built from changed, or when `rebuild` asks for it
+        with the same settings (the Smart model file has just arrived, and the running Smart
+        refiner still remembers it missing); any other refine setting is handed over with the
+        running refiner kept as it is."""
         session = self.session
         if session is None:
             return
         from ..factories import make_refiner, refine_backend
 
-        rebuild = _refiner_inputs(session.cfg) != _refiner_inputs(cfg)
+        rebuild = rebuild or _refiner_inputs(session.cfg) != _refiner_inputs(cfg)
         old = session.refiner
         if rebuild:
             session.refiner = make_refiner(cfg)

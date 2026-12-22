@@ -163,10 +163,12 @@ def test_with_no_download_there_is_no_cancel_row():
 
 class FakeEngine:
     def __init__(self):
-        self.applied, self.running = [], False
+        self.applied, self.rebuilt, self.running = [], [], False
 
-    def apply_refine_backend(self, cfg):
+    def apply_refine_backend(self, cfg, *, rebuild=False):
         self.applied.append(cfg.refine.backend)
+        if rebuild:   # a new refiner asked for although the settings did not change
+            self.rebuilt.append(cfg.refine.backend)
 
     def session_state(self):
         return "IDLE"
@@ -406,7 +408,7 @@ def test_a_download_when_the_config_already_says_smart_rebuilds_the_refiner(publ
     c, shell = controller(hook(tmp_path, opener=net()), tmp_path)
     c.handle("tier:smart")
     assert (tmp_path / sm.FILENAME).exists()
-    assert c.engine.applied == ["smart"]
+    assert c.engine.applied == ["smart"] and c.engine.rebuilt == ["smart"]
 
 
 def test_a_404_says_the_smart_model_is_not_available_not_that_the_connection_dropped(tmp_path):
