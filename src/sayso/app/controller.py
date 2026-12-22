@@ -568,8 +568,8 @@ class AppController:
         if settings.tier_of(self.cfg.refine.backend) != tier:
             settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "backend",
                                       backend)
-            # Not re-read from disk: a typo elsewhere in the file must not turn a tier switch
-            # into an error while dictation is running.
+            # Not re-read from disk: a misspelled setting elsewhere in the file must not turn a
+            # tier switch into an error while dictation is running.
             self.cfg = dataclasses.replace(self.cfg, refine=dataclasses.replace(
                 self.cfg.refine, backend=backend))
             self.cleanup_on(tier, apply=False)

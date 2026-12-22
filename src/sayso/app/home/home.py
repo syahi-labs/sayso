@@ -252,7 +252,8 @@ class Home:
 
     def _write(self, section: str, key: str, value) -> None:
         """Write one setting to config.toml and keep it. Not re-read from disk, for the same reason
-        as a tier switch in the menu: a typo elsewhere must not turn a click into an error."""
+        as a tier switch in the menu: a misspelled setting elsewhere must not turn a click into an
+        error. (A file that is not TOML at all does: `set_config_value` leaves it alone.)"""
         settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, section, key, value)
         part = dataclasses.replace(getattr(self.app.cfg, section), **{key: value})
         self.app.cfg = dataclasses.replace(self.app.cfg, **{section: part})
