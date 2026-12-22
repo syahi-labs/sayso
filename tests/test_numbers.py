@@ -16,8 +16,8 @@ NUMBERS = [".5", "0.5", "-5", "-.5", "50%", ".5%", "₹.50", "₹500", "1,000", 
            "5", "५", ".५", "५.५", "-५", "५०%", "₹.५०", "१,०००", "५:३०", "५-६",
            "98765 43210", "+91 98765 43210", "९८७६५ ४३२१०",   # a phone number
            "482913", "4 8 2 9 1 3", "४८२९१३",                  # a one-time code
-           "5 .6", "5 ,600", "५ ,६००", "5 :30"]               # two numbers stay two
-NAMES = [".env", ".gitignore", ".NET", "./build.sh", "../src"]
+           "5 .6", "5 ,600", "५ ,६००"]                        # two numbers stay two
+NAMES = [".env", ".gitignore", ".MD", "./build.sh", "../src"]
 # For each script: the words of a first sentence, those after the number, and a filler sound.
 WORDS = {"latin": ("take this", "mg twice a day", "um"),
          "devanagari": ("यह दवाई लेना", "गोली रोज़", "उम्म")}

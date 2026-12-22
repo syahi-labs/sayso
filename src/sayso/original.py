@@ -198,7 +198,7 @@ def same_words(text: str | None, original: str | None) -> bool:
     after a comma, a danda or a question mark included. A space missing after a full stop still
     counts, since "p.m." and "example.com" are one word each. A number is a word: its point,
     minus and percent sign, and a sign such as ₹ or #, are part of it. So is a full stop right
-    before a word (.env, .Net). The recording bar offers Use Original only when the words differ
+    before a word (.env, .Md). The recording bar offers Use Original only when the words differ
     (app/state.py); the shortcut and History use any original that `has_original` finds."""
     if not isinstance(text, str) or not isinstance(original, str):
         return False
@@ -216,13 +216,15 @@ _PARTS = re.compile(r"[;?!\u2026\u0964\u0965\u2014]|,(?!\d)")
 def _words(text: str) -> list[str]:
     """`text` after NFC, cut at spaces and at the marks that part two words, each piece without
     the sentence marks, quotes and brackets at its ends and in lower case. A full stop right
-    before a letter or a digit stays (.5, .env, .Net). It may be a slip (" .Then"), but nothing
-    in the text tells the two apart. A piece of such marks only is no word."""
+    before a letter or a digit stays (.5, .env, .Md). It may be a slip (" .Then"), but nothing
+    in the text tells the two apart. The last point of an ellipsis stays only before a digit
+    (...5 may be .5). A piece of such marks only is no word."""
     words = []
     for token in _PARTS.sub(r"\g<0> ", _nfc(text)).split():
         i, j = 0, len(token)
         while i < j and token[i] in _AROUND:
-            if token[i] == "." and token[i + 1:i + 2].isalnum():
+            after = token[i + 1:i + 2]
+            if token[i] == "." and after.isalnum() and (after.isdigit() or token[i - 1:i] != "."):
                 break
             i += 1
         while j > i and token[j - 1] in _AROUND:

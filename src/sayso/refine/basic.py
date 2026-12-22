@@ -184,10 +184,12 @@ def _collapse_run(match: re.Match) -> str:
     if a > 0 and b < len(text) and text[a - 1].isdigit() and text[b].isdigit():
         return run  # 1..10 is a range, not a slip
     after = text[b:b + 1]
+    if run[-1] == "." and run[-2] in "।?!" and _STARTS_WITH_POINT.match(text, b - 1):
+        return run[:-1] + " ."  # "।.5" and "?.env" keep their own full stop, after a space
     if "." in run and (after.isdigit() or after == "/"):
-        return run  # "।.5" and "../src" keep their own full stop, and ".,5" must not become .5
+        return run  # so do "..5" and "../src", and ".,5" must not become .5
     if run[-2] != "." and _STARTS_WITH_POINT.match(text, b - 1):
-        return run  # so does "।.env"; "ok..then" is a slip
+        return run  # so does ",.env"; "ok..then" is a slip
     if len(set(run)) == 1:
         if run[0] != ".":
             return run[0]

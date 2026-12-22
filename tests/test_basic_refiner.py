@@ -285,7 +285,7 @@ def test_doubled_punctuation_collapses_but_numbers_and_ellipsis_survive():
     ("take .5 mg twice a day", "Take .5 mg twice a day."),
     ("open .env and .gitignore", "Open .env and .gitignore."),
     ("यह .env में है", "यह .env में है।"),
-    ("we use .NET here", "We use .NET here."),
+    ("open the .MD file", "Open the .MD file."),
     ("run ./build.sh in ../src", "Run ./build.sh in ../src."),
     ("take .5 mg .", "Take .5 mg."),
     ("room 5 .6, room 5 ,600", "Room 5 .6, room 5 ,600."),   # closed up, two numbers would read as one
@@ -295,12 +295,14 @@ def test_a_mark_that_is_part_of_a_number_or_a_name_keeps_the_space_before_it(raw
 
 
 @pytest.mark.parametrize("raw,want", [
-    ("दवाई छोटी है।.5 mg लेना", "दवाई छोटी है।.5 mg लेना।"),
-    ("is it small?.5 mg is", "Is it small?.5 mg is."),
+    ("दवाई छोटी है।.5 mg लेना", "दवाई छोटी है। .5 mg लेना।"),
+    ("um take this ।.5 mg now", "Take this। .5 mg now."),
+    ("is it small?.5 mg is", "Is it small? .5 mg is."),
+    ("yes!.5 mg is fine", "Yes! .5 mg is fine."),
     ("take this,.5 mg", "Take this,.5 mg."),
     ("take this..5 mg", "Take this..5 mg."),
     ("take this.,5 mg", "Take this.,5 mg."),   # nor does it give a number one: 5 is not .5
-    ("फ़ाइल यहाँ है।.env खोलो", "फ़ाइल यहाँ है।.env खोलो।"),
+    ("फ़ाइल यहाँ है।.env खोलो", "फ़ाइल यहाँ है। .env खोलो।"),
     ("open this,.env first", "Open this,.env first."),
     ("../src is the folder", "../src is the folder."),
 ])

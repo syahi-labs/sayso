@@ -44,9 +44,10 @@ def test_no_space_before_danda_or_period():
     "रोज़ .५ गोली लेना",
     "open .env and .gitignore",
     "यह .env में है",
-    "we use .NET here",
+    "open the .MD file",
     "run ./build.sh in ../src",
-    "room 5 .6, room 5 ,600, at 5 :30",   # closed up, two numbers would read as one
+    "room 5 .6, room 5 ,600",   # closed up, two numbers would read as one
+    "the timer is at :30 now",
 ])
 def test_a_mark_that_is_part_of_a_number_or_a_name_keeps_the_space_before_it(line):
     assert normalize(line) == line
@@ -58,6 +59,8 @@ def test_a_mark_that_is_part_of_a_number_or_a_name_keeps_the_space_before_it(lin
     ("है .", "है।"),
     ("हम ।5 लोग", "हम।5 लोग"),   # a danda is never part of a number
     ("5 .", "5."),
+    ("we meet at 5 :30 today", "we meet at 5:30 today"),   # one time
+    ("कल ५ :३० बजे आना", "कल ५:३० बजे आना"),
     ("wait ... what", "wait... what"),
     ("we ship .Then we rest", "we ship.Then we rest"),
 ])
@@ -73,9 +76,13 @@ def test_a_mark_that_ends_a_sentence_still_loses_the_space_before_it(raw, want):
     ("call me at 4।5 pm", "call me at 4. 5 pm"),
     ("it was cold।-5 at night", "it was cold. -5 at night"),
     ("pay now।₹500 only", "pay now. ₹500 only"),
+    ("pay now।$5 only", "pay now. $5 only"),
+    ("pay now।€5 only", "pay now. €5 only"),
+    ("pay now।£.50 only", "pay now. £.50 only"),
     ("open this।.env is there", "open this. .env is there"),
+    ("look here।/usr/bin is a folder", "look here. /usr/bin is a folder"),   # not ./usr/bin
 ])
-def test_a_full_stop_in_place_of_a_danda_never_joins_the_number_after_it(raw, want):
+def test_a_full_stop_in_place_of_a_danda_never_joins_the_number_or_name_after_it(raw, want):
     assert normalize(raw) == want
     assert normalize(want) == want
 

@@ -4,14 +4,15 @@ import re
 _EM_DASH = "—"  # em-dash U+2014; en-dash U+2013 is deliberately left alone
 _WRAPPING = [('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’")]
 _QUOTE_CHARS = set("\"'“”‘’")
-# A full stop that starts a number (.5) or a name (.env, .NET, ../src) is part of it, not the end
+# A full stop that starts a number (.5) or a name (.env, .MD, ../src) is part of it, not the end
 # of the sentence before it. Before a capitalised word (" .Then") it does end a sentence.
-# The recording bar (original.py) goes by any full stop right before a letter or a digit.
+# The recording bar goes by a wider rule of its own: `_words` in original.py.
 _OWN_POINT = r"\.(?=\d|[a-z]|[A-Z]{2}|\.?/)"
-# A number or such a name starts right here: 5, .5, -5, ₹.50, .env.
-_NUMBER_OR_NAME = re.compile(rf"[-+₹$]?(?:\d|{_OWN_POINT})")
-# A comma or a colon right before a digit keeps its space too: "5 ,600" is not 5,600.
-_SPACE_BEFORE_PUNCT = re.compile(rf"[ \t]+(?!{_OWN_POINT}|[,:]\d)([।,.!?;:])")
+# A number, such a name or a path starts right here: 5, .5, -5, ₹.50, .env, /usr/bin.
+_NUMBER_OR_NAME = re.compile(rf"/|[-+₹$€£]?(?:\d|{_OWN_POINT})")
+# A comma right before a digit keeps its space too: "5 ,600" is not 5,600. So does a colon (:30),
+# but not after a digit: "5 :30" is one time.
+_SPACE_BEFORE_PUNCT = re.compile(rf"[ \t]+(?!{_OWN_POINT}|,\d|(?<!\d[ \t]):\d)([।,.!?;:])")
 _EM_DASH_WITH_SPACES = re.compile(rf"[ \t]*{_EM_DASH}[ \t]*")
 _HSPACE = re.compile(r"[ \t]+")
 
@@ -75,7 +76,7 @@ def fix_sentence_enders(text: str) -> str:
     with no letters in either script, are left unchanged.
 
     A danda needs no space after it, but a full stop does: "this।5" becomes "this. 5", since
-    "this.5" reads as .5. Only a number or a name such as .env gets that space.
+    "this.5" reads as .5. Only a number, a name such as .env or a path gets that space.
 
     A stray Devanagari danda that follows a Latin "?" or "!" (possibly with spaces before the
     punctuation) is dropped: the Latin punctuation already closes the sentence and the danda was

@@ -144,6 +144,13 @@ def test_a_number_right_after_a_danda_does_not_become_a_decimal(line, off, basic
     assert roman_original(line) == off
 
 
+def test_on_basic_a_name_right_after_a_danda_leaves_no_word_in_devanagari():
+    """With no space between them the Roman script step takes "है।.OTP" for a web address."""
+    cfg = RefineCfg(backend="basic", **ROMAN)
+    line = "यह API ठीक है।.OTP आ गया"
+    assert finalize(line, cfg, BasicRefiner.from_cfg(cfg)).text == "Yeh API theek hai. .OTP aa gaya."
+
+
 def test_the_refiner_is_asked_about_the_devanagari_text_and_its_guards_see_devanagari():
     """The step runs after the clean-up, so a model's word and script checks compare what it
     was given with what it wrote, both in Devanagari, exactly as before."""
@@ -431,10 +438,10 @@ def test_the_bar_offers_no_original_for_an_end_mark_the_clean_up_added():
 
 
 @pytest.mark.parametrize("line, hindi_script, pasted, original", [
-    ("ek .Net developer chahiye", HINDI_SCRIPT_DEVANAGARI,
-     "Ek. Net developer chahiye.", "ek .Net developer chahiye"),
-    ("ek .Net developer chahiye", HINDI_SCRIPT_ROMAN,
-     "Ek. Net developer chahiye.", "ek .Net developer chahiye"),
+    ("ek .Md file chahiye", HINDI_SCRIPT_DEVANAGARI,
+     "Ek. Md file chahiye.", "ek .Md file chahiye"),
+    ("ek .Md file chahiye", HINDI_SCRIPT_ROMAN,
+     "Ek. Md file chahiye.", "ek .Md file chahiye"),
     ("फाइल देखो .पीडीएफ में", HINDI_SCRIPT_DEVANAGARI,
      "फाइल देखो। पीडीएफ में।", "फाइल देखो .पीडीएफ में"),
     ("फाइल देखो .पीडीएफ में", HINDI_SCRIPT_ROMAN,
@@ -442,7 +449,7 @@ def test_the_bar_offers_no_original_for_an_end_mark_the_clean_up_added():
 ])
 def test_the_bar_offers_the_original_when_basic_took_a_names_full_stop(
         line, hindi_script, pasted, original):
-    """Nothing in the text tells .Net from a slipped full stop (" .Then"), so Basic ends a sentence
+    """Nothing in the text tells .Md from a slipped full stop (" .Then"), so Basic ends a sentence
     there, and the bar offers the original."""
     from sayso import original as o
 
