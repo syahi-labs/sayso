@@ -1,13 +1,24 @@
 """The check that a model's answer keeps every number, and every name that starts with a full stop,
-exactly as it was heard (refine/guards.py)."""
+exactly as it was heard (refine/guards.py), and scripts/eval_number_check.py, which counts how often
+it says no."""
+import re
+import sys
 import time
+from pathlib import Path
 
 import pytest
 
-from sayso.config import RefineCfg
-from sayso.pipeline import finalize
-from sayso.refine.base import GUARDRAIL_REASONS
-from sayso.refine.guards import guard_reply, number_changed
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import eval_number_check as script  # noqa: E402
+
+from sayso.config import RefineCfg  # noqa: E402
+from sayso.pipeline import finalize  # noqa: E402
+from sayso.refine.basic import BasicRefiner  # noqa: E402
+from sayso.refine.base import GUARDRAIL_REASONS  # noqa: E402
+from sayso.refine.guards import guard_reply, number_changed  # noqa: E402
+from sayso.textstats import is_short_and_clean  # noqa: E402
 
 
 class Model:
@@ -135,3 +146,59 @@ def test_the_basic_clean_up_is_pasted_instead_with_the_number_as_heard():
     fin = finalize(heard, RefineCfg(backend="smart"), model)
     assert fin.text == "The otp is 4 4 8 2 and take .5 mg twice a day."
     assert (fin.reason, fin.fallback_basic) == ("number_changed", True)
+
+
+LINES = script.LINES.read_text(encoding="utf-8").splitlines()
+# A number with a decimal point, a comma, a minus or a percent sign.
+MARKED = re.compile(r"(?<!\S)-?[₹$]?\.\d|(?<!\S)-\d|\d[.,]\d|%")
+
+
+def test_the_made_up_lines_are_ones_a_model_is_asked_about():
+    assert len(LINES) == len(set(LINES)) == 150
+    marked = [line for line in LINES if MARKED.search(line)]
+    assert len(marked) >= 75
+    skip = RefineCfg().skip_short_words
+    assert [line for line in LINES if is_short_and_clean(line, skip)] == []
+
+
+@pytest.mark.parametrize("mode", ["clean", "formal"])
+def test_the_check_accepts_the_basic_clean_up_of_every_made_up_line(mode):
+    basic = BasicRefiner()
+    model = Model({line: basic.refine(line, "clean").text for line in LINES})
+    assert [line for line in LINES if model.refine(line, mode).used_fallback] == []
+
+
+def test_the_script_prints_counts_and_shows_lines_only_when_asked(tmp_path, monkeypatch, capsys):
+    lines = tmp_path / "lines.txt"
+    lines.write_text("take .5 mg\n\nroom 7 is free\ncall Meera at 5\nopen .env\n", encoding="utf-8")
+
+    class Half(Model):
+        def refine(self, text, mode):
+            if text == "open .env":
+                return guard_reply(text, "", mode, self.name, False)
+            return super().refine(text, mode)
+
+    model = Half({"take .5 mg": "Take 5 mg.", "call Meera at 5": "Call at 5."})
+    monkeypatch.setattr(script, "make_refiner", lambda cfg: model)
+    argv = [str(lines), "--set", "refine.backend=smart"]
+    assert script.main(argv) == 0
+    out = capsys.readouterr().out
+    assert [line.split(":")[1].split()[0] for line in out.splitlines()] == ["4", "1", "1", "1", "1"]
+    assert "(empty 1)" in out
+    assert not any(word in out for word in ("mg", "Meera", "room", "env"))
+    assert script.main([*argv, "--show"]) == 0
+    assert capsys.readouterr().out == out + "    take .5 mg -> Take 5 mg.\n"
+
+
+def test_the_script_fails_when_no_line_got_an_answer(tmp_path, monkeypatch, capsys):
+    lines = tmp_path / "lines.txt"
+    lines.write_text("take .5 mg\n", encoding="utf-8")
+    monkeypatch.setattr(script, "make_refiner", lambda cfg: Model({"take .5 mg": ""}))
+    assert script.main([str(lines), "--set", "refine.backend=smart"]) == 1
+
+
+@pytest.mark.parametrize("tier", [[], ["--set", "refine.backend=none"]])
+def test_the_script_asks_for_a_tier_with_a_model(tier, capsys):
+    with pytest.raises(SystemExit):
+        script.main(tier)
+    assert "refine.backend" in capsys.readouterr().err

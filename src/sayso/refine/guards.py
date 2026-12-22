@@ -147,7 +147,7 @@ def guard_reply(trimmed_text: str, reply: str, mode: str, backend: str,
         return fallback_result(trimmed_text, REASON_LENGTH_RATIO, backend, input_loop_trimmed)
     if script_flipped(mode, trimmed_text, out):
         return fallback_result(trimmed_text, REASON_SCRIPT_FLIP, backend, input_loop_trimmed)
-    # Last, so this reason means that no other check saw it.
+    # Last, so this reason means that no other check saw it (scripts/eval_number_check.py counts it).
     if number_changed(mode, trimmed_text, out):
         return fallback_result(trimmed_text, REASON_NUMBER_CHANGED, backend, input_loop_trimmed)
     if out_notes:
