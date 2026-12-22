@@ -1308,6 +1308,26 @@ def test_a_discarded_press_cancels_the_take(live_session):
     assert s.live._closed
 
 
+@pytest.mark.parametrize("end", ["cancel", "discard"])
+def test_the_take_is_cancelled_even_when_the_microphone_fails_to_stop(live_session, end):
+    """Esc and a discard stop the recorder before they let go of the take, as key-up does:
+    when stop() raises, the take is still there for the recovery to cancel, so the
+    dictation's audio and pieces never outlive it."""
+    s, _, takes = live_session()
+    s.start_recording()
+    take = s._live_take
+    assert take is takes[0]
+
+    def stop():
+        raise RuntimeError("the stream would not close")
+
+    s.recorder.stop = stop
+    getattr(s, end)()
+    assert s.state == "IDLE" and s._live_take is None
+    assert take.cancelled and s.live._take is None
+    s.close()
+
+
 def test_a_dead_press_cancels_the_take(live_session):
     """No block ever arrives: the first-block wait ends the press."""
     s, parts, takes = live_session(ready=False)

@@ -838,8 +838,10 @@ class Session:
         with self._lock:
             if self.state != RECORDING:
                 return
-            live, self._live_take = self._live_take, None
+            # stop() first, as key-up does: if it raises, the take is still in _live_take
+            # and _guarded's recovery cancels it.
             audio = self.recorder.stop()
+            live, self._live_take = self._live_take, None
             self.state = IDLE
         self._cancel_take(live)   # Esc throws the background work away at once
         self.sounds.error()
@@ -849,8 +851,8 @@ class Session:
         with self._lock:
             if self.state != RECORDING:
                 return
+            self.recorder.stop()   # first, for the same reason as in _cancel
             live, self._live_take = self._live_take, None
-            self.recorder.stop()
             self.state = IDLE
         self._cancel_take(live)
 
