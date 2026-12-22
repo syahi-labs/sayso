@@ -97,6 +97,13 @@ class FakeEngine:
         self.session.cfg = dataclasses.replace(self.session.cfg, refine=cfg.refine)
         self.session.transcriber.refine = refine_backend(cfg) != "none"
 
+    def apply_sounds(self, cfg):
+        pass   # this session has none
+
+    def apply_history(self, cfg):
+        history = self.session.history
+        history.enabled, history.history_days = cfg.history.enabled, cfg.history.history_days
+
 
 class FakeSmart:
     def __init__(self, present=False):
@@ -921,8 +928,10 @@ def test_history_off_stops_saving_now_and_a_number_of_days_turns_it_back_on(path
     assert engine.session.history.history_days == 30 and engine.session.history.pruned == 1
     home.act(m.A_HISTORY, "forever")
     assert saved()["history"]["history_days"] == 0
+    pruned = engine.session.history.pruned
     home.act(m.A_HISTORY, "off")
     assert saved()["history"]["enabled"] is False and engine.session.history.enabled is False
+    assert engine.session.history.pruned == pruned   # Off deletes nothing
     row = {r.id: r for r in home.settings_rows()}["history"]
     assert row.popups[0].selected == "off" and row.note == ""   # nothing waits for a restart
     home.act(m.A_HISTORY, "7")

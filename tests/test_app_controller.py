@@ -16,7 +16,7 @@ from sayso.config import Config
 class FakeEngine:
     def __init__(self, state):
         self.state, self.running, self.starts, self.stopped, self.applied = state, False, 0, 0, []
-        self.session_state_value = "IDLE"
+        self.session, self.session_state_value = None, "IDLE"
 
     def start(self):
         self.starts += 1
@@ -32,6 +32,10 @@ class FakeEngine:
 
     def apply_refine_backend(self, cfg, *, rebuild=False):
         self.applied.append(cfg.refine.backend)
+
+    def apply_sounds(self, cfg):
+        if self.session is not None:
+            self.session.sounds.set_enabled(cfg.audio.sound_effects)
 
 
 def fake_model(present=True):
@@ -263,9 +267,38 @@ def test_the_guide_item_shows_the_guide():
     assert shell.events == ["guide", "guide"]
 
 
-def test_try_again_after_an_error_restarts_the_engine():
-    c, shell, engine, state, _ = make(granted())
+def test_try_again_after_a_failed_start_reads_the_settings_again_and_starts():
+    c, shell, engine, state, _ = make(
+        granted(), load_cfg=lambda: config.load_config(config.DEFAULT_CONFIG_PATH))
     state.fail("boom", engine_stopped=True)
+    config.DEFAULT_CONFIG_PATH.write_text("[audio]\nmax_seconds = 60.0\n", encoding="utf-8")
+    c.handle("retry")
+    assert engine.starts == 1 and state.snapshot().error is None and shell.events == []
+    assert c.cfg.audio.max_seconds == 60.0
+
+
+@pytest.mark.parametrize("phase", ["starting", "ready"])
+def test_try_again_while_sayso_runs_starts_nothing_and_reads_nothing(phase):
+    """A failed dictation leaves Sayso running. Try Again took that for one that is stopping."""
+    reads = []
+    c, shell, engine, state, _ = make(granted(), load_cfg=lambda: reads.append(1) or Config())
+    engine.running = True
+    getattr(state, phase)()
+    if phase == "ready":
+        state.fail("no microphone")   # one dictation: the phase stays ready
+    reads.clear()
+    c.handle("retry")
+    snap = state.snapshot()
+    assert snap.error is None and snap.phase == phase
+    assert shell.events == [] and reads == [] and engine.starts == 0
+
+
+def test_try_again_starts_a_sayso_that_ended_after_a_failed_dictation():
+    """The message of the dictation was still up when the run ended, so the phase still says ready."""
+    c, shell, engine, state, _ = make(granted())
+    state.ready()
+    state.fail("no microphone")
+    assert not engine.running and state.snapshot().phase == "ready"
     c.handle("retry")
     assert engine.starts == 1 and state.snapshot().error is None
 
@@ -367,9 +400,11 @@ def test_quit_stops_the_engine_on_a_worker_and_quits_through_on_main():
 
 def test_try_again_while_the_old_run_is_still_closing_says_so():
     c, shell, engine, state, _ = make(granted())
-    engine.start = lambda: False
+    engine.running = True
+    engine.start = lambda: False   # as Engine.start while a run has not ended yet
+    state.fail("boom", engine_stopped=True)
     c.handle("retry")
-    assert shell.events[-1] == ("alert", "Sayso", ctl.STILL_STOPPING)
+    assert shell.events == [("alert", "Sayso", ctl.STILL_STOPPING)]
 
 
 def test_a_tier_switch_does_not_reread_a_file_that_has_a_typo_elsewhere():
