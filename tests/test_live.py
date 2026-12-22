@@ -16,6 +16,7 @@ import pytest
 from fakes import (
     FakeHistory,
     FakeInjector,
+    FakeLater,
     FakeRecorder,
     FakeRefiner,
     FakeSounds,
@@ -32,6 +33,7 @@ from live_fakes import (
 )
 
 from sayso import live as live_mod
+from sayso import original
 from sayso.config import Config, load_config
 from sayso.live import (
     BOUNDARY_MOVED,
@@ -47,6 +49,7 @@ from sayso.live import (
     lower_thread_priority,
     make_live,
 )
+from sayso.original import FieldView, UseOriginal
 from sayso.recorder import Recorder
 from sayso.session import Session
 from sayso.stt import chunking
@@ -1197,6 +1200,66 @@ def test_a_dictation_with_the_setting_on_pastes_the_same_text_and_records_number
     assert rec["live"]["reused"] >= 1 and rec["live"]["fallback"] == ""
     assert all(isinstance(v, (int, bool)) for k, v in rec["live"].items() if k != "fallback")
     assert {"keyup_to_paste", "live_wait", "stt"} <= set(rec["latency_ms"])
+    s.close()
+
+
+class _PasteStillThere:
+    """Use Original's look at the field: the paste is still right before the caret, where
+    `FakeInjector(ends_at=40)` says each paste ends. No field is read and no key is sent."""
+
+    def __init__(self, text: str) -> None:
+        self.text, self.selected = text, []
+
+    def capture(self):
+        return "field-1"
+
+    def caret(self, target):
+        return 40
+
+    def look(self, target, length, caret):
+        return FieldView(True, 40, self.text)
+
+    def select(self, target, start, length):
+        self.selected.append((start, length))
+        return True
+
+    def still_selected(self, target, start, length):
+        return (start, length) == self.selected[-1]
+
+    def place_caret(self, target, offset):
+        pass
+
+
+def test_use_original_puts_back_the_words_of_a_dictation_decoded_while_talking(monkeypatch):
+    """With the setting on, the paste and the words before its clean-up are kept for Use
+    Original as with it off: the original is the transcript the background pieces went into,
+    and it goes in place of the paste."""
+    install_vad(monkeypatch)
+    gate = threading.Event()
+    t = PieceTranscriber(odd=False, hindi_share=1.0, gate=gate)
+    streams = []
+    recorder = _recorder(streams)
+    dec = _decoder(t, plan_every_s=0.01, start_after_s=0.0)
+    field, later = _PasteStillThere("Hello there."), FakeLater()   # FakeRefiner's text
+    s, parts = _session(t, recorder, dec, injector=FakeInjector(ends_at=40),
+                        originals=UseOriginal(field, later=later))
+    s.start_recording()
+    audio = dictation(17, 50)
+    fed = _feed_until(streams[0], audio, t.entered)
+    for i in range(fed, len(audio), BLOCK):
+        streams[0].feed(audio[i:i + BLOCK])
+    s.stop_recording()
+    gate.set()
+    assert s.wait_idle(10.0)
+    rec = parts["history"].records[-1]
+    assert rec["status"] == "ok" and rec["live"]["reused"] >= 1
+    assert parts["injector"].texts == ["Hello there."] and rec["raw"] != "Hello there."
+    assert s.originals.original_of("Hello there.") == rec["raw"]
+    later.run()   # the look at the field once the paste has settled
+    used = s.use_original()
+    assert used.outcome == original.SWAPPED and used.words == len(rec["raw"].split())
+    assert parts["injector"].texts == ["Hello there.", rec["raw"]]
+    assert field.selected == [(40 - len("Hello there."), len("Hello there."))]
     s.close()
 
 
