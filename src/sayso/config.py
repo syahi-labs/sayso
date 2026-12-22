@@ -143,10 +143,13 @@ class SttCfg:
     beam_size: int = 5
     # Decode the finished pieces of a long dictation (20 s or more, Hindi or auto, on the Mac GPU)
     # while the key is still held, so the wait after key-up is mostly the last piece. A piece is
-    # used at key-up only where it matches the final split exactly, so the text is the same as
-    # with this off. Off until `scripts/live_parity.py` passes on a real model: see
-    # docs/maintainers.md. Local backends only; the remote backend ignores it, and so does
-    # chunk_language = "configured" with language = "auto" (no fixed language to decode in).
+    # used at key-up only where it matches the final split exactly: the same decode, of the same
+    # audio with the same settings, that key-up would run. That is not the same text where the
+    # decoding samples (whisper.cpp's beam search, the temperature fallback): such a decode can
+    # come out differently on another run, with this on or off. Off until
+    # `scripts/live_parity.py` passes on a real model: see docs/maintainers.md. Local backends
+    # only; the remote backend ignores it, and so does chunk_language = "configured" with
+    # language = "auto" (no fixed language to decode in).
     transcribe_while_talking: bool = False
     # backend = "whispercpp" only. Which ggml model: large-v3-turbo-q5_0 (the default, 574 MB),
     # large-v3-turbo (16-bit, 1.6 GB) or medium-q5_0 (539 MB). Downloaded from the official
@@ -455,6 +458,29 @@ def load_config(path: Path | None = None, overrides: dict[str, Any] | None = Non
                              f"({RefineCfg.model!r}); set refine.model to a model id your "
                              "OpenAI-compatible server lists")
     return cfg
+
+
+def parse_overrides(items: list[str]) -> dict:
+    """`--set key=value` items as `load_config` overrides: true and false as booleans, then an
+    int, then a float, else the text. Here and not in cli.py, so a script can parse them without
+    the key listener cli.py imports (pynput needs a display)."""
+    out: dict = {}
+    for item in items:
+        key, sep, val = item.partition("=")
+        if not sep:
+            raise SystemExit(f"--set expects key=value, got {item!r}")
+        low = val.lower()
+        if low in ("true", "false"):
+            out[key] = low == "true"
+        else:
+            try:
+                out[key] = int(val)
+            except ValueError:
+                try:
+                    out[key] = float(val)
+                except ValueError:
+                    out[key] = val
+    return out
 
 
 def seed_config(path: Path | None = None) -> bool:

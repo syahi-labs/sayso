@@ -186,6 +186,13 @@ class WhisperLocalTranscriber:
     # limit.
     # whisper.cpp has no no_speech_prob, so there only the logprob counts.
     whole_clip_doubt_logprob: float = -1.1
+    # True (what Sayso ships): faster-whisper's own temperature fallback, which decodes again by
+    # sampling (temperature 0.2, 0.4, ...) when a decode fails its compression or logprob check,
+    # so the same audio can give another text on another run. False: one decode at temperature
+    # 0 and no fallback, so the same audio always gives the same text; scripts/live_parity.py
+    # checks reuse for exactness that way. Never a setting. The whisper.cpp transcriber takes
+    # the same switch for its own fallback and its repeat retry.
+    fallback_ladder: bool = True
 
     def __init__(
         self,
@@ -350,6 +357,8 @@ class WhisperLocalTranscriber:
         if chunk:
             kwargs.update(compression_ratio_threshold=CHUNK_COMPRESSION_RATIO_THRESHOLD,
                           no_speech_threshold=CHUNK_NO_SPEECH_THRESHOLD)
+        if not self.fallback_ladder:
+            kwargs["temperature"] = 0.0   # one value: no fallback, so nothing is sampled
         segments, info = self._get_model().transcribe(audio16, **kwargs)
         return list(segments), getattr(info, "language", None)
 

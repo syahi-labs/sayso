@@ -16,7 +16,9 @@ gives the model more context, and the experiment never saw the failure on a shor
 from __future__ import annotations
 
 import re
+import sys
 import threading
+import time
 from dataclasses import dataclass
 from typing import Sequence
 
@@ -157,7 +159,7 @@ def speech_spans(audio16: np.ndarray, sample_rate: int = 16000) -> list[dict]:
 
 
 # Set once a voice-detection pass has finished in this process: the start-up warm-up
-# (`cli.warm_voice_detection`) or a dictation's own. Until then the next pass also loads the
+# (`warm_voice_detection` below) or a dictation's own. Until then the next pass also loads the
 # model, which holds Python's GIL for a few hundred ms.
 _VAD_WARM = threading.Event()
 
@@ -171,6 +173,31 @@ def voice_detection_warm() -> bool:
 
 def mark_voice_detection_warm() -> None:
     _VAD_WARM.set()
+
+
+# Transcribers that run the voice-detection model on this machine before each decode.
+LOCAL_VAD_BACKENDS = ("whispercpp", "whisper")
+
+
+def warm_voice_detection(transcriber) -> float:
+    """Load the voice-detection model (Silero, inside faster-whisper) and run it once on half a
+    second of quiet noise, so the first dictation does not pay for the import and the model
+    session. The speech model's own warm-up skips it. Best effort; seconds spent. Here and not in
+    cli.py, so a script can warm up without the key listener cli.py imports."""
+    if getattr(transcriber, "name", "") not in LOCAL_VAD_BACKENDS:
+        return 0.0
+    t0 = time.perf_counter()
+    try:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps, get_vad_model
+
+        get_vad_model()
+        noise = np.random.default_rng(0).normal(0, 0.01, 8000).astype(np.float32)
+        get_speech_timestamps(noise, VadOptions(), sampling_rate=16000)
+        # Transcribe while talking starts no background work before this (`sayso.live`).
+        mark_voice_detection_warm()
+    except Exception as e:  # noqa: BLE001 - a missed warm-up costs the first dictation time only
+        print(f"voice detection warm-up skipped ({type(e).__name__})", file=sys.stderr, flush=True)
+    return time.perf_counter() - t0
 
 
 # The silero VAD judges 512-sample windows, each with the last 64 samples of the window before as

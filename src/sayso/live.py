@@ -4,9 +4,10 @@ held, so the wait after key-up is mostly the last piece.
 A dictation of 20 s or more in Hindi or auto is already split at real pauses and each piece is
 decoded on its own (`stt/chunking.py`, `WhisperLocalTranscriber._transcribe_chunked`), with no
 context carried from one piece to the next. So a piece that is finished before the key comes up
-can be decoded early and give exactly the result the key-up decode would give.
+can be decoded early: the same decode, of the same audio with the same settings, that key-up
+would run for it.
 
-How it stays exact:
+How it stays the same decode:
 
 - While recording, a single background thread (`LiveDecoder`, low priority) reads the audio so
   far from the recorder (`Recorder.blocks_since`, which holds the recorder's lock only to copy a
@@ -44,9 +45,17 @@ How it stays exact:
 Only counts, timings and short reason words go to history (`rec["live"]`, `latency_ms.live_wait`),
 never text. A dictation's pieces are let go when it ends, transcribed or not.
 
-Off by default (`stt.transcribe_while_talking`). It assumes a piece decodes to the same text
-whenever it is decoded, and that the background thread does not hold up the audio callback; both
-are measured on a real model by `scripts/live_parity.py` before the default may change.
+The same decode gives the same text only where decoding is repeatable, and Sayso's default
+decoding is not: whisper.cpp's beam search draws its candidates at random (and one decoder's
+random state runs on from one decode to the next, background decodes included), and on both
+backends a decode that fails its checks is done again by sampling (the temperature fallback). A
+piece decoded early is then another draw of the same decode, as a second run with the setting
+off would be. So there is no promise of the same text, only of the same decode.
+
+Off by default (`stt.transcribe_while_talking`) until `scripts/live_parity.py` has shown on a real
+model that reuse is exact under repeatable decoding, that under the default decoding the text
+with the setting on is no farther from today's than today's runs are from each other, and that
+the background thread does not hold up the audio callback.
 """
 from __future__ import annotations
 

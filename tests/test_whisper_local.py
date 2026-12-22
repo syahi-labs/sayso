@@ -67,6 +67,23 @@ def test_passes_language_prompt_vad_beam_and_no_conditioning(tone_audio):
     assert kw["condition_on_previous_text"] is False
 
 
+def test_the_temperature_fallback_is_left_to_faster_whisper_by_default(tone_audio):
+    """What Sayso ships: faster-whisper's own temperature ladder, so a decode that fails its
+    checks is done again by sampling. Off (`fallback_ladder = False`, scripts/live_parity.py's
+    deterministic check only): one decode at temperature 0, so the same audio gives the same
+    text."""
+    audio, sr = tone_audio
+    fake = FakeModel()
+    make(fake).transcribe(audio, sr, "hi")
+    assert "temperature" not in fake.calls[0][1]
+    assert WhisperLocalTranscriber.fallback_ladder is True
+    fake = FakeModel()
+    t = make(fake)
+    t.fallback_ladder = False
+    t.transcribe(audio, sr, "hi")
+    assert fake.calls[0][1]["temperature"] == 0.0 and fake.calls[0][1]["beam_size"] == 5
+
+
 def test_auto_language_passes_none(tone_audio):
     audio, sr = tone_audio
     fake = FakeModel()
