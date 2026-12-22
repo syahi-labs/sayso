@@ -1,4 +1,4 @@
-"""The Sayso window drawn offscreen, never shown: at its smallest size no text is cut or pushed
+"""The Sayso window drawn offscreen, never shown: at any width no text is cut or pushed
 out of the window, and a History of hundreds of dictations updates fast. Needs AppKit and a
 window server (a logged-in Mac); skipped without them."""
 import json
@@ -11,12 +11,15 @@ AppKit = pytest.importorskip("AppKit")
 if AppKit.NSScreen.mainScreen() is None:
     pytest.skip("no window server", allow_module_level=True)
 
-from test_home_actions import NOW, make, paths, write_history  # noqa: E402,F401  (fixture)
+from test_home_actions import (NOW, FakeSmart, make, paths,  # noqa: E402,F401  (fixture)
+                               write_history)
 
 from sayso.app.home import model as m, text as t  # noqa: E402
 from sayso.app.home import window as w  # noqa: E402
 
 LIMIT_S = 0.4
+WIDEST = 1600
+STEP = 4   # a text measured 4 points too wide is cut at 4 widths in a row, and a step finds one
 LONG = ("Kavya Labs ka quarterly review Friday ko hai, Meera Iyer slides bhejegi aur hum budget, "
         "hiring plan, Koramangala office ka lease aur naya onboarding flow sab ek saath dekhenge.")
 
@@ -73,7 +76,8 @@ def long_everything(paths):
     write_history(paths["history"], LONG, "Chhota sa note.", raw=LONG.lower() + " umm")
     paths["vocab"].write_text(
         "# sayso: added by you 2026-12-20\n"
-        "@Kavya Labs Koramangala Indiranagar Whitefield Research Studio = kavya labs, kavya lab\n"
+        "@Kavya Labs Koramangala Indiranagar Whitefield Research Studio = kavya labs, kavya lab, "
+        "kavia labs, kaavya labs, kavya laps, kabya labs, kavya labz, kavyaa lab, cavya labs\n"
         "Meera Iyer\n", encoding="utf-8")
     cfg = Config()
     return dataclasses.replace(cfg, refine=dataclasses.replace(
@@ -82,17 +86,72 @@ def long_everything(paths):
                                 remote_url="https://speech.kavyalabs.example")), config
 
 
-@pytest.mark.parametrize("tab", t.TABS)
-def test_nothing_is_cut_at_the_smallest_size(paths, tab):
-    cfg, _ = long_everything(paths)
-    home, app, _, _ = make(paths, cfg=cfg)
+@pytest.mark.parametrize("state, tab", [
+    *((state, tab) for state in ("long", "bare") for tab in t.TABS),
+    ("history off", t.TAB_HISTORY), ("broken", t.TAB_SETTINGS)])
+def test_nothing_is_cut_at_any_width(paths, state, tab):
+    """Every page in one open window, from its smallest size to a wide one: with long words and a
+    notice, with nothing saved yet, with history off and with a mistake in the settings file."""
+    from sayso.app import errors
+
+    cfg = long_everything(paths)[0] if state == "long" else None
+    home, app, _, _ = make(paths, cfg=cfg, enabled=state != "history off")
     home.refresh()
-    home.open_ids.add(home._dictations[0].id)
+    if state == "broken":
+        app.state.fail(errors.ConfigError("hotkey.mode is 'x'"))
     window = build(home, app)
     window.show_tab(tab)
-    settle(window)
-    assert window.window.contentView().bounds().size.width == w.MIN_WIDTH   # it did not grow
-    assert cut_labels(window) == []
+    if state == "long":
+        home.open_ids.add(home._dictations[0].id)
+        home.notices[tab] = LONG
+        app.use_original_status = "taken"   # a note under a setting
+        window.reload()
+    cut = {}
+    for width in range(w.MIN_WIDTH, WIDEST + 1, STEP):
+        window.window.setContentSize_((width, w.MIN_HEIGHT))
+        settle(window)
+        assert window.window.contentView().bounds().size.width == width   # it did not grow
+        if bad := cut_labels(window):
+            cut[width] = bad
+    assert cut == {}
+
+
+def test_the_sidebar_is_whole_for_a_server_address_of_any_length(paths):
+    """The sidebar keeps its width, so there the words decide, whatever the window's width: with
+    some addresses the line that says where the audio goes lost its end."""
+    home, app, _, _ = make(paths)
+    window = build(home, app)
+    cut = {}
+    for length in range(1, 40):
+        host = f"{'k' * length}.kavyalabs.example"
+        window.privacy.setStringValue_(t.PRIVACY_SERVER.format(hosts=host))
+        settle(window)
+        if bad := cut_labels(window):
+            cut[host] = bad
+    assert cut == {}
+
+
+def test_a_wrapping_label_is_exactly_as_tall_as_its_text():
+    """No line lost and no empty line under it, made wider and narrower in half points: two cards
+    that share a row are half a point wider for each point of the window."""
+    box = AppKit.NSView.alloc().initWithFrame_(AppKit.NSMakeRect(0, 0, 400, 400))
+    label = w._label(LONG, wrap=True)
+    label.setTranslatesAutoresizingMaskIntoConstraints_(False)
+    box.addSubview_(label)
+    label.topAnchor().constraintEqualToAnchor_(box.topAnchor()).setActive_(True)
+    label.leadingAnchor().constraintEqualToAnchor_(box.leadingAnchor()).setActive_(True)
+    width = label.widthAnchor().constraintEqualToConstant_(200)
+    width.setActive_(True)
+    wrong = {}
+    for half_points in [*range(400, 600), *range(600, 399, -1)]:
+        width.setConstant_(half_points / 2)
+        for _ in range(4):
+            box.layoutSubtreeIfNeeded()
+        size = label.frame().size
+        text = label.cell().cellSizeForBounds_(AppKit.NSMakeRect(0, 0, size.width, 1.0e7)).height
+        if abs(size.height - text) > 1:
+            wrong[half_points / 2] = (size.height, text)
+    assert wrong == {}
 
 
 def test_a_long_word_ends_in_an_ellipsis_with_the_whole_word_in_its_tooltip(paths):
@@ -189,8 +248,9 @@ def test_the_history_background_follows_light_and_dark_after_the_window_is_built
 
 
 def right_edge(view, root):
-    frame = view.convertRect_toView_(view.bounds(), root)
-    return round(frame.origin.x + frame.size.width)
+    """Where the layout puts the end of a view (its alignment rect, without room for a shadow)."""
+    frame = view.superview().convertRect_toView_(view.alignmentRectForFrame_(view.frame()), root)
+    return round(frame.origin.x + frame.size.width, 1)
 
 
 @pytest.mark.parametrize("width", [w.MIN_WIDTH, 1400])
@@ -215,6 +275,44 @@ def test_right_edges_line_up_at_any_width(paths, width):
     assert right_edge(window.search, root) == right_edge(window.stats_row, root)
     assert window.history_subtitle.frame().size.width >= (
         window.stats_row.frame().size.width - window.search.frame().size.width - 17)
+
+
+def leaves(stack):
+    out = []
+    for view in stack.arrangedSubviews():
+        out.extend(leaves(view) if isinstance(view, AppKit.NSStackView) else [view])
+    return out
+
+
+def control_ends(window, home):
+    """How far each control of each setting ends from the right edge of the window. Two pop-ups
+    in one setting sit under its words, from the left, and are left out."""
+    root = window.window.contentView()
+    out = {}
+    for row, card in zip(home.settings_rows(), window.body.arrangedSubviews()):
+        if len(row.popups) < 2:
+            _words, right = card.contentView().subviews()[0].subviews()
+            out[row.title] = [root.bounds().size.width - right_edge(x, root) for x in leaves(right)]
+    return out
+
+
+@pytest.mark.parametrize("downloaded", [False, True])   # a button, or words, at the right
+def test_every_setting_ends_at_the_right_edge_at_any_width(paths, downloaded):
+    """In a window opened at each width, and in one open window made wider and narrower again."""
+    home, app, _, _ = make(paths, smart=FakeSmart(present=downloaded))
+    widths = (w.MIN_WIDTH, w.WIDTH, 1300, WIDEST)
+    one = build(home, app)
+    one.show_tab(t.TAB_SETTINGS)
+    settle(one)
+    first = control_ends(one, home)
+    assert {ends[-1] for ends in first.values()} == {w.PAGE_INSET + 20}   # the card's own margin
+    for width in (*widths, *reversed(widths)):
+        one.window.setContentSize_((width, w.MIN_HEIGHT))
+        new = build(home, app, width=width)
+        new.show_tab(t.TAB_SETTINGS)
+        for how, window in (("resized", one), ("opened", new)):
+            settle(window)
+            assert control_ends(window, home) == first, (how, width)
 
 
 def history_lines(path, count):
