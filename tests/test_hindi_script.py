@@ -467,6 +467,23 @@ def test_the_original_changes_only_in_script_and_in_the_marks_that_follow_it():
     assert roman_original("कल  मिलते हैं , ठीक है ।") == "kal  milte hain , theek hai ."
 
 
+@pytest.mark.parametrize("reason", ["guard", "error"])
+def test_when_the_step_stops_on_its_guard_or_a_bug_the_original_is_as_heard(monkeypatch, reason):
+    """Marks included: no full stop after a Devanagari word becomes a danda."""
+    from sayso.pipeline import roman_original
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("bug")
+
+    if reason == "guard":
+        monkeypatch.setattr(convert, "_convert", lambda segment: ("two words", False))
+    else:
+        monkeypatch.setattr(convert, "_pieces", broken)
+    heard = "कल मिलते हैं. ठीक है."
+    assert convert.to_roman(heard).reason == reason
+    assert roman_original(heard) == heard
+
+
 def test_the_sessions_original_corrects_no_name_and_uses_the_dictionary_it_holds_now(tmp_path):
     """The original is the words as heard, so no name is corrected in it, and the Dictionary is
     the one the session holds when it writes one: the window gives it a new one on every save

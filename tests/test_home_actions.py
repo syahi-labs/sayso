@@ -365,6 +365,20 @@ def test_use_original_on_a_row_with_no_original_does_nothing(paths):
     assert home.act(m.A_USE_ORIGINAL, "0" * 16) is False
 
 
+def test_use_original_puts_back_an_original_that_differs_only_by_capitals(paths):
+    """The recording bar offers no Use Original for such a dictation (app/state.py), but
+    History, like the shortcut, still puts its original back, or copies it."""
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], ROW, "Kavya Labs invoice.")   # raw: in lower case
+    home.refresh()
+    engine.session.originals.last = (ROW, ROW.lower())
+    assert home.act(m.A_USE_ORIGINAL, ids[0])
+    assert home.hidden == [1] and engine.session.used == [(ROW, ROW.lower(), True)]
+    assert home.act(m.A_USE_ORIGINAL, ids[1])
+    assert shell.events == [("copy", "kavya labs invoice.")]
+    assert home.notices[t.TAB_HISTORY] == t.ORIGINAL_COPIED
+
+
 def test_deleting_the_last_pastes_row_also_forgets_it(paths):
     home, _, shell, engine = make(paths)
     ids = write_history(paths["history"], ROW, "Kavya Labs invoice.", raw=ROW_RAW)
@@ -543,6 +557,18 @@ def test_use_original_on_a_roman_row_whose_original_is_its_text_says_so(paths):
     home.act(m.A_USE_ORIGINAL, ids[0])
     assert shell.events == [] and home.hidden == [] and engine.session.used == []
     assert home.notices[t.TAB_HISTORY] == t.ORIGINAL_IN_PLACE
+
+
+def test_use_original_copies_a_roman_rows_original_that_differs_only_by_capitals(paths):
+    """Clean-up changed only a capital and the end mark: the bar offers nothing, but History
+    still has the original, in Roman script."""
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], "Kal milte hain.", raw="कल मिलते हैं", romanized=3)
+    real_session(engine)
+    home.refresh()
+    assert home.act(m.A_USE_ORIGINAL, ids[0])
+    assert shell.events == [("copy", "kal milte hain")]
+    assert home.notices[t.TAB_HISTORY] == t.ORIGINAL_COPIED
 
 
 def test_with_sayso_stopped_a_roman_rows_original_keeps_the_dictionarys_word(paths):
