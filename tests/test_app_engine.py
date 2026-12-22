@@ -307,3 +307,45 @@ def test_a_refine_setting_the_refiner_is_not_built_from_keeps_the_running_refine
                                                                       basic_keep=("matlab",)))
     engine.apply_refine_backend(model)   # something the refiner is built from
     assert engine.session.refiner is not running
+
+
+def test_the_app_gives_its_session_use_original_with_the_text_field():
+    """Only the menu bar app can ask for the original, so only its session keeps the last paste
+    and notes the field it went to (a Session on its own, as `sayso run` builds, keeps nothing).
+    Building the field asks macOS nothing."""
+    from sayso.axfield import AXField
+    from sayso.original import UseOriginal
+
+    built = []
+
+    def build(c, on_record=None):
+        s = FakeSession(c, on_record)
+        s.originals = None   # as Session leaves it
+        built.append(s)
+        return s
+
+    engine, _, _ = make(build=build)
+    engine.start()
+    assert isinstance(built[0].originals, UseOriginal)
+    assert isinstance(built[0].originals.field, AXField)
+    # A terminal in front only copies: the front app comes from the injector's own reader.
+    from sayso import inject, original
+
+    assert built[0].originals._front_app is inject.front_app_bundle_id
+    assert built[0].originals._clock is original.clock_with_sleep
+
+
+def test_a_use_original_already_given_is_kept():
+    from sayso.original import UseOriginal
+
+    mine, built = UseOriginal(), []
+
+    def build(c, on_record=None):
+        s = FakeSession(c, on_record)
+        s.originals = mine
+        built.append(s)
+        return s
+
+    engine, _, _ = make(build=build)
+    engine.start()
+    assert built[0].originals is mine and mine.field is None

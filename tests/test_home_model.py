@@ -2,6 +2,8 @@
 restart is needed."""
 import dataclasses
 
+import pytest
+
 from sayso import config
 from sayso.app import menu_model as mm
 from sayso.app.download import DownloadView
@@ -188,3 +190,85 @@ def test_the_strength_key_is_a_known_choice_in_the_settings_file(tmp_path):
         assert "strength" in str(exc)
     else:
         raise AssertionError("an unknown strength must be refused")
+
+
+def test_the_use_original_row_offers_two_shortcuts_and_off_right_after_the_dictation_key():
+    got = rows(Config())
+    assert list(got).index("use_original") == list(got).index("shortcut") + 1
+    row = got["use_original"]
+    (popup,) = row.popups
+    assert popup.action == m.A_ORIGINAL_KEY and popup.selected == "ctrl_cmd_z"
+    assert [c.title for c in popup.choices] == ["Control-Command-Z", "Control-Shift-Command-Z",
+                                                "Off"]
+    assert row.title == "Use Original shortcut" and "Control-Command-Z" in row.desc
+    assert row.note == ""
+
+
+def test_a_shortcut_set_by_hand_is_shown_but_cannot_be_picked():
+    row = rows(cfg_with(hotkey={"use_original": "<cmd>+<alt>+7"}))["use_original"]
+    (popup,) = row.popups
+    assert popup.selected == "custom"
+    custom = [c for c in popup.choices if c.id == "custom"][0]
+    assert custom.title == "Option-Command-7" and not custom.enabled
+    assert popup.choices[-1].id == "off"
+    # The same keys in another order are still the offered shortcut.
+    (same,) = rows(cfg_with(hotkey={"use_original": "<cmd>+<ctrl>+Z"}))["use_original"].popups
+    assert same.selected == "ctrl_cmd_z"
+
+
+def test_off_says_the_button_and_history_still_work():
+    row = rows(cfg_with(hotkey={"use_original": ""}),
+               use_original_status="taken")["use_original"]
+    assert row.popups[0].selected == "off" and row.desc == t.USE_ORIGINAL_OFF_DESC
+    assert row.note == ""   # nothing registered, nothing to explain
+
+
+def test_the_row_says_why_the_shortcut_is_not_working():
+    for problem, note in t.USE_ORIGINAL_PROBLEMS.items():
+        assert rows(Config(), use_original_status=problem)["use_original"].note == note
+    for fine in ("", "off"):
+        assert rows(Config(), use_original_status=fine)["use_original"].note == ""
+
+
+@pytest.mark.parametrize("hotkey, note", [
+    ({"use_original": "<alt>+z"}, t.USE_ORIGINAL_UNUSABLE),           # macOS would refuse it
+    ({"use_original": "ctrl+cmd+z"}, t.USE_ORIGINAL_UNUSABLE),        # cannot be read
+    ({"chord": "<ctrl>+<cmd>+z"}, t.USE_ORIGINAL_CANNOT),              # also the dictation keys
+    ({"chord": "<fn>|<ctrl_l>+<cmd>+z"}, t.USE_ORIGINAL_CANNOT),
+])
+def test_a_setting_that_cannot_work_shows_as_off_with_the_reason(hotkey, note):
+    """Only this shortcut is off; the reason wins over a registration status, which is about a
+    shortcut that was never asked for."""
+    row = rows(cfg_with(hotkey=hotkey), use_original_status="off")["use_original"]
+    assert row.desc == t.USE_ORIGINAL_OFF_DESC and row.note == note
+
+
+def test_the_dictation_shortcut_sayso_still_listens_for_counts_until_it_is_reopened():
+    running = cfg_with(hotkey={"chord": "<fn>|<ctrl>+<cmd>+z"})
+    row = rows(Config(), running=running, use_original_status="off")["use_original"]
+    assert row.desc == t.USE_ORIGINAL_OFF_DESC and row.note == t.USE_ORIGINAL_CANNOT
+    row = rows(Config(), running=Config())["use_original"]
+    assert "Control-Command-Z" in row.desc and row.note == ""
+
+
+def test_the_use_original_words_follow_the_wording_standard():
+    words = [t.USE_ORIGINAL, t.ORIGINAL_COPIED, t.ORIGINAL_IN_PLACE, t.USE_ORIGINAL_SHORTCUT,
+             t.USE_ORIGINAL_DESC, t.USE_ORIGINAL_OFF_DESC, t.USE_ORIGINAL_CANNOT,
+             t.USE_ORIGINAL_UNUSABLE, *t.USE_ORIGINAL_TITLES.values(),
+             *t.USE_ORIGINAL_PROBLEMS.values()]
+    for w in words:
+        assert chr(0x2014) not in w and chr(0x2013) not in w and "..." not in w
+        for banned in ("Ctrl", "Cmd", "hotkey", "Hotkey", "hot key"):
+            assert banned not in w, (banned, w)
+    assert t.USE_ORIGINAL == "Use Original"
+    assert t.ORIGINAL_COPIED == "Copied. Press Command-V to paste."
+
+
+def test_every_offered_shortcut_can_work_and_none_is_a_dictation_key():
+    from sayso import original
+
+    assert m.USE_ORIGINAL_CHORDS["off"] == ""
+    for uid, chord in m.USE_ORIGINAL_CHORDS.items():
+        assert original.shortcut_issue(chord, Config().hotkey.chord) == "", uid
+        assert uid == "off" or original.describe_shortcut(chord) == t.USE_ORIGINAL_TITLES[uid]
+    assert m.USE_ORIGINAL_CHORDS["ctrl_cmd_z"] == original.DEFAULT_SHORTCUT

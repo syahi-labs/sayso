@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -20,7 +21,7 @@ from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissio
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_NOT_PASTED,
                        PASTED)
-from .. import status
+from .. import original as original_module, status
 from .state import NEEDS_SETUP, AppState
 
 LOGIN_APPROVAL = ("To finish, turn on Sayso in System Settings > General > Login Items & "
@@ -38,6 +39,17 @@ PASTE_BUSY_TEXT = ("A dictation is in progress, so Sayso did not paste. Try agai
 PASTE_STOPPING = "Sayso is stopping, so it did not paste."
 # No text field had the focus: the transcript is on the clipboard, as after a dictation.
 PASTE_COPIED_TEXT = status.TEXT[status.COPIED_NO_FIELD]
+# Use Original (original.py). Copied says the same as a dictation that found no text field.
+NOTHING_TO_USE = "There is no original to use yet."
+ORIGINAL_IN_PLACE = "The original is already in place."
+USE_ORIGINAL_FAILED = "Sayso could not use the original. Try again in a moment."
+# Not "try again": once that dictation pastes, it is the last paste, and Use Original would put
+# back its original instead of the one meant.
+ORIGINAL_BUSY = "A dictation is in progress, so Sayso did not use the original."
+# How long Use Original waits for the shortcut's keys to come up before it pastes, and how often it
+# looks. Still held after that: it copies instead, so no Command-V meets a held key.
+KEYS_UP_WAIT_S = 1.0
+KEYS_UP_POLL_S = 0.01
 
 
 class Shell(Protocol):
@@ -76,6 +88,16 @@ def paste_message(outcome: str) -> str | None:
             PASTE_COPIED: PASTE_COPIED_TEXT}.get(outcome, PASTE_FAILED)
 
 
+def use_original_message(outcome: str) -> str | None:
+    """What to tell the person after `Session.use_original`; None when the original replaced the
+    paste (the text in the app says so) or Sayso is stopping."""
+    return {original_module.SWAPPED: None, PASTE_CLOSING: None,
+            original_module.COPIED: PASTE_COPIED_TEXT,
+            original_module.NO_ORIGINAL: NOTHING_TO_USE,
+            original_module.SAME: ORIGINAL_IN_PLACE,
+            PASTE_BUSY: ORIGINAL_BUSY}.get(outcome, USE_ORIGINAL_FAILED)
+
+
 class AppController:
     def __init__(self, shell: Shell, *, state: AppState | None = None, engine: Engine | None = None,
                  permissions: Permissions | None = None, login: LoginItem | None = None,
@@ -85,7 +107,10 @@ class AppController:
                  mark_guide_seen: Callable[[], None] = settings.mark_guide_seen,
                  check_runner=report.run_setup_checks, mic_tester=report.test_microphone,
                  model_source: Callable[[Config], object] = source_for,
-                 guide_store: GuideStore | None = None) -> None:
+                 guide_store: GuideStore | None = None,
+                 held_keys: Callable[[], int] | None = None,
+                 sleep: Callable[[float], None] = time.sleep,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self.shell = shell
         self.state = state or AppState()
         self._load_cfg = load_cfg
@@ -103,6 +128,13 @@ class AppController:
         # filled on a worker; see _has_last_text.
         self._history_cache: tuple | None = None
         self._history_cache_pending = False
+        # Use Original: whether one is under way (a second press waits for it), what the keys
+        # held down are (inject.held_modifiers, read when asked), and whether its shortcut is
+        # registered (a global_shortcut status, set by the shell's tick) for the Settings row.
+        self._using_original = False
+        self._held_keys = held_keys
+        self._sleep, self._clock = sleep, clock
+        self.use_original_status = ""
         self.cfg = self._read_cfg()
         # After the settings are read: the Smart hook finds its folder from them.
         self.smart = smart or self._default_smart()
@@ -209,10 +241,18 @@ class AppController:
         return (st.st_size, st.st_mtime_ns)
 
     def _read_history_text(self) -> str:
+        return self._read_history_last()[0]
+
+    def _read_history_last(self) -> tuple[str, str]:
+        """The newest good dictation in the history file whose text is not blank: its text,
+        and its words before clean-up ("" when the record has none), as History shows them."""
         from ..history import History
 
         rec = History(self.cfg.history.path, True).last_ok(with_text=True)
-        return rec["refined"] if rec else ""
+        if not rec:
+            return "", ""
+        raw = rec.get("raw")
+        return rec["refined"], (raw.strip() if isinstance(raw, str) else "")
 
     def _refresh_history_cache(self, key: tuple[int, int] | None) -> None:
         cache = self._history_cache
@@ -274,11 +314,20 @@ class AppController:
     def last_transcript(self) -> str:
         """The text of the last good dictation, or "". Reads the history file when history is
         on, so call it on a worker."""
+        return self.last_dictation()[0]
+
+    def last_dictation(self) -> tuple[str, str]:
+        """The last good dictation's text and its words before clean-up, or ("", ""). The words
+        before clean-up come from the history file only: with history off this run keeps no
+        copy of them here (the session's Use Original keeps its last paste's). Reads the
+        history file when history is on, so call it on a worker."""
         if self.cfg.history.enabled:
-            text = self._read_history_text()
+            text, original = self._read_history_last()
         else:
-            text = self.state.snapshot().last_text
-        return text if isinstance(text, str) and text.strip() else ""
+            text, original = self.state.snapshot().last_text, ""
+        if not (isinstance(text, str) and text.strip()):
+            return "", ""
+        return text, (original if isinstance(original, str) else "")
 
     def _copy_last(self) -> None:
         def work() -> None:
@@ -296,7 +345,9 @@ class AppController:
     def _paste_last(self) -> None:
         """Paste into the app in front through the session's own paste path (its paste lock,
         never after it closes, never during a dictation). On a worker: the paste waits for the
-        target app to read the clipboard, and the menu bar must not freeze."""
+        target app to read the clipboard, and the menu bar must not freeze. With history on it
+        hands the session the words before clean-up too, as History's Paste does, so Use
+        Original has the original History shows, also after a restart."""
         session = getattr(self.engine, "session", None)
         paste_text = getattr(session, "paste_text", None)
         if paste_text is None:
@@ -304,8 +355,8 @@ class AppController:
 
         def work() -> None:
             try:
-                text = self.last_transcript()
-                outcome = paste_text(text) if text else PASTE_BLANK
+                text, original = self.last_dictation()
+                outcome = paste_text(text, original or None) if text else PASTE_BLANK
             except Exception:  # noqa: BLE001 - a worker must end in a message
                 outcome = PASTE_NOT_PASTED
             message = paste_message(outcome)
@@ -313,6 +364,68 @@ class AppController:
                 self.shell.on_main(lambda: self.shell.alert("Sayso", message))
 
         self._run_async(work)
+
+    # ---- Use Original ------------------------------------------------------------------------
+
+    def shortcut_wanted(self) -> str:
+        """The Use Original shortcut the shell should register now: the setting while Sayso is
+        ready to act on it, else none, so its keys reach the app in front while Sayso could not
+        do anything with them. A setting that cannot be used, or that is also the dictation
+        shortcut (as saved, or as the running dictation listens for it), is none too: only this
+        shortcut is off, dictation goes on, and its Settings row says why. A change in the Sayso
+        window applies at the next tick."""
+        if self.state.snapshot().phase != "ready" or getattr(self.engine, "session", None) is None:
+            return ""
+        chord = self.cfg.hotkey.use_original
+        running = getattr(getattr(self.engine, "cfg", None), "hotkey", None)
+        for dictation in (self.cfg.hotkey.chord, getattr(running, "chord", "")):
+            if original_module.shortcut_issue(chord, dictation):
+                return ""
+        return chord
+
+    def use_original(self) -> None:
+        """The Use Original shortcut or the recording bar's Use Original button (main thread):
+        the words before clean-up in place of the last paste, or on the clipboard when Sayso
+        cannot see that paste where it left it (original.py). On a worker, one at a time, after
+        the shortcut's keys come up. The bar and the status line show what came of it; nothing
+        of the text is logged."""
+        session = getattr(self.engine, "session", None)
+        use = getattr(session, "use_original", None)
+        if use is None or self.state.snapshot().phase != "ready" or self._using_original:
+            return
+        self._using_original = True
+
+        def work() -> None:
+            try:
+                used = use(in_place=self._keys_up())
+            except Exception:  # noqa: BLE001 - a worker must end in a message
+                used = original_module.Used(original_module.FAILED)
+            finally:
+                self._using_original = False
+            self.state.observe_use_original(used.outcome, used.words,
+                                            use_original_message(used.outcome) or "")
+
+        try:
+            self._run_async(work)
+        except Exception:
+            self._using_original = False
+            raise
+
+    def _keys_up(self) -> bool:
+        """True once no modifier key is held (at once for a click), False when one still is
+        after KEYS_UP_WAIT_S: then Use Original only copies."""
+        if self._held_keys is None:
+            from .. import inject
+
+            read = inject.held_modifiers   # looked up now, so a test's stand-in is the one used
+        else:
+            read = self._held_keys
+        deadline = self._clock() + KEYS_UP_WAIT_S
+        while read():
+            if self._clock() >= deadline:
+                return False
+            self._sleep(KEYS_UP_POLL_S)
+        return True
 
     # ---- sound effects -----------------------------------------------------------------------
 

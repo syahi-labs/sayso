@@ -142,3 +142,41 @@ def test_the_answer_follows_the_input_source_between_calls(capsys):
     answers = iter([("ABC - India", 9), ("Dvorak", 47), ("Hindi - Devanagari", None)])
     got = [resolve_paste_keycode(lookup=lambda: next(answers)).keycode for _ in range(3)]
     assert got == [9, 47, KVK_ANSI_V]
+
+
+# ---- keycode_for: the Use Original shortcut's key ------------------------------------------------
+
+def test_keycode_for_asks_the_layout_for_that_character():
+    asked = []
+
+    def lookup(char):
+        asked.append(char)
+        return "French", 13   # on AZERTY, z is typed by the key in the ANSI W place
+
+    assert keylayout.keycode_for("Z", lookup) == 13 and asked == ["z"]
+
+
+def test_keycode_for_falls_back_to_the_ansi_key_without_a_warning(capsys):
+    def boom(char):
+        raise OSError("no Carbon here")
+
+    assert keylayout.keycode_for("z", lambda char: ("Hindi - Devanagari", None)) == 6
+    assert keylayout.keycode_for("z", boom) == 6
+    assert keylayout.keycode_for("7", boom) == 26
+    assert capsys.readouterr().err == ""
+
+
+def test_keycode_for_knows_every_letter_and_digit_and_nothing_else():
+    import string
+
+    assert set(keylayout.ANSI_KEYCODES) == set(string.ascii_lowercase + string.digits)
+    assert len(set(keylayout.ANSI_KEYCODES.values())) == 36
+    assert keylayout.ANSI_KEYCODES["v"] == KVK_ANSI_V
+    with pytest.raises(KeyError):
+        keylayout.keycode_for("-", lambda char: ("U.S.", 27))
+
+
+def test_the_paste_still_looks_for_v():
+    import inspect
+
+    assert inspect.signature(keylayout._carbon_lookup).parameters["char"].default == "v"

@@ -1,6 +1,7 @@
 """The History list in AppKit: a view-based NSTableView whose rows are reused, so a page of
 hundreds of dictations redraws only the rows on screen. Copy, Show Original, Delete, a search and
-a new dictation each update in a few milliseconds.
+a new dictation each update in a few milliseconds. An open original has its own Use Original
+button, under its text.
 
 Each row is laid out by hand from one measurement (`geometry`), and the same measurement gives
 the table its row height, so the text can never be cut short: the label is exactly as tall as
@@ -25,6 +26,7 @@ BUTTON_GAP = 6.0
 SIDE_GAP = 16.0
 MIN_TEXT_BESIDE = 300.0      # narrower than this, the buttons go under the text
 BOX_PAD_X, BOX_PAD_Y, BOX_TITLE_H = 12.0, 10.0, 14.0
+BOX_GAP = 8.0                # between the original and its Use Original button
 DAY_H, MORE_H = 34.0, 32.0
 WEIGHT_SEMIBOLD = 0.3
 BODY_SIZE, ORIGINAL_SIZE = 14.0, 13.0
@@ -89,17 +91,19 @@ class Geometry:
         body_h = measure.height(measure.body, row.text, text_w)
         self.body = (PAD_X, y, text_w, body_h)
         y += body_h
-        self.box = self.box_title = self.original = None
+        bh = measure.button_h
+        self.box = self.box_title = self.original = self.use_original = None
         if row.original_open:
             y += 8
             orig_h = measure.height(measure.original, row.original, text_w - 2 * BOX_PAD_X)
-            box_h = BOX_PAD_Y + BOX_TITLE_H + 4 + orig_h + BOX_PAD_Y
+            box_h = BOX_PAD_Y + BOX_TITLE_H + 4 + orig_h + BOX_GAP + bh + BOX_PAD_Y
             self.box = (PAD_X, y, text_w, box_h)
             self.box_title = (PAD_X + BOX_PAD_X, y + BOX_PAD_Y, text_w - 2 * BOX_PAD_X, BOX_TITLE_H)
-            self.original = (PAD_X + BOX_PAD_X, y + BOX_PAD_Y + BOX_TITLE_H + 4,
-                             text_w - 2 * BOX_PAD_X, orig_h)
+            orig_y = y + BOX_PAD_Y + BOX_TITLE_H + 4
+            self.original = (PAD_X + BOX_PAD_X, orig_y, text_w - 2 * BOX_PAD_X, orig_h)
+            self.use_original = (PAD_X + BOX_PAD_X, orig_y + orig_h + BOX_GAP,
+                                 min(measure.button_w(t.USE_ORIGINAL), text_w - 2 * BOX_PAD_X), bh)
             y += box_h
-        bh = measure.button_h
         if beside:
             x, by = PAD_X + text_w + SIDE_GAP, PAD_Y - 2
         else:
@@ -361,6 +365,11 @@ class HistoryList:
                                                              else t.SHOW_ORIGINAL, target, "fire:")
             cell.addSubview_(button)
             cell.buttons[name] = button
+        target = _HomeCellAction.alloc().initWithFn_(
+            lambda _s, c=cell: self.act("history.use_original", c.row.id))
+        cell.targets.append(target)
+        cell.use_original = NSButton.buttonWithTitle_target_action_(t.USE_ORIGINAL, target, "fire:")
+        cell.addSubview_(cell.use_original)
         return cell
 
     def place(self, cell) -> None:
@@ -372,13 +381,15 @@ class HistoryList:
         cell.meta.setFrame_(NSMakeRect(*g.meta))
         cell.body.setFrame_(NSMakeRect(*g.body))
         opened = g.box is not None
-        for view in (cell.box, cell.box_title, cell.original):
+        for view in (cell.box, cell.box_title, cell.original, cell.use_original):
             view.setHidden_(not opened)
         cell.background.setHidden_(not opened)
         if opened:
             cell.box.setFrame_(NSMakeRect(*g.box))
             cell.box_title.setFrame_(NSMakeRect(*g.box_title))
             cell.original.setFrame_(NSMakeRect(*g.original))
+            cell.use_original.setFrame_(NSMakeRect(*g.use_original))
+            cell.use_original.setAccessibilityLabel_(f"{t.USE_ORIGINAL}, {row.time}")
             cell.background.setFrame_(NSMakeRect(2, 2, cell.frame().size.width - 4, g.height - 4))
         places = dict(g.buttons)
         original_title = t.HIDE_ORIGINAL if row.original_open else t.SHOW_ORIGINAL

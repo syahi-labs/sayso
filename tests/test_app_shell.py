@@ -110,6 +110,19 @@ def test_config_problem_is_what_run_prints():
     assert "hold_threshold_ms is 40, expected 50 to 2000" in cli.config_problem(cfg)
 
 
+@pytest.mark.parametrize("overrides", [
+    {"hotkey.use_original": "<alt>+z"},                     # macOS would refuse it
+    {"hotkey.use_original": "ctrl-cmd-z"},                  # cannot be read
+    {"hotkey.use_original": 5},                             # not even text
+    {"hotkey.chord": "<ctrl>+<cmd>+z"},                     # valid before Use Original: the
+    {"hotkey.chord": "<fn>|<ctrl>+<cmd>+z",                 # default now clashes with it
+     "hotkey.use_original": "<cmd>+<ctrl>+z"},
+])
+def test_a_use_original_shortcut_that_cannot_work_never_stops_dictation(overrides):
+    """Only that shortcut is off (the app's Settings say why); `sayso run` and the app start."""
+    assert cli.config_problem(cli.load_config(None, overrides)) is None
+
+
 def imported_modules(path: Path) -> set[str]:
     out = set()
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

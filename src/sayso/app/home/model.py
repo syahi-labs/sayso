@@ -14,9 +14,11 @@ from . import text as t
 # Actions. The window sends one of these with at most one value; `home.Home.act` checks both.
 A_COPY, A_PASTE, A_DELETE = "history.copy", "history.paste", "history.delete"
 A_ORIGINAL, A_SEARCH, A_DELETE_ALL = "history.original", "history.search", "history.delete_all"
+A_USE_ORIGINAL = "history.use_original"
 A_ADD, A_REMOVE, A_REMOVE_ALL = "dictionary.add", "dictionary.remove", "dictionary.remove_all"
 A_SCRIPT, A_STRENGTH = "styles.script", "styles.strength"
 A_KEY, A_MODE, A_SPEECH, A_SERVER = "settings.key", "settings.mode", "settings.speech", "settings.server"
+A_ORIGINAL_KEY = "settings.use_original"
 A_SMART, A_SMART_CANCEL = "settings.smart", "settings.smart_cancel"
 A_BAR, A_SOUNDS, A_LOGIN, A_HISTORY = "settings.bar", "settings.sounds", "settings.login", "settings.history"
 A_FOLDER = "settings.folder"
@@ -27,6 +29,12 @@ KEY_CHORDS = {"fn_or_right_option": "<fn>|<alt_r>", "fn": "<fn>", "right_option"
 # auto and hold work with every key above. toggle cannot see Fn or tell right Option from left,
 # so it is listed only when it is already the setting.
 MODES = ("auto", "hold")
+# The Use Original shortcuts offered, as hotkey.use_original values ("" is off). Neither clashes with
+# a shortcut macOS lists or with Command-Z and Shift-Command-Z (undo and redo); Control-Command-V
+# is left for Paste Last Transcript. Any other value set by hand is shown as it is and kept until
+# the person picks one of these.
+USE_ORIGINAL_CHORDS = {"ctrl_cmd_z": "<ctrl>+<cmd>+z", "ctrl_shift_cmd_z": "<ctrl>+<shift>+<cmd>+z",
+                       "off": ""}
 SPEECH_LOCAL, SPEECH_SERVER = "local", "server"
 RETENTION = {"off": None, "7": 7, "30": 30, "90": 90, "forever": 0}
 
@@ -156,6 +164,21 @@ def key_id(chord: str) -> str | None:
     return None
 
 
+def use_original_id(chord: str) -> str | None:
+    """Which offered Use Original shortcut `chord` is, whatever order its keys are written in, or
+    None for one set by hand (or one that cannot be read)."""
+    from ...original import parse_shortcut
+
+    try:
+        wanted = parse_shortcut(chord)
+    except ValueError:
+        return None
+    for uid, value in USE_ORIGINAL_CHORDS.items():
+        if parse_shortcut(value) == wanted:
+            return uid
+    return None
+
+
 def retention_id(cfg: Config) -> str:
     if not cfg.history.enabled:
         return "off"
@@ -221,7 +244,10 @@ def _speech_note(saved: Config, running: Config | None) -> str:
 
 
 def settings_rows(cfg: Config, *, running: Config | None, login_status: str,
-                  smart_present: bool, smart_view=None, smart_size: str = "") -> tuple[SettingRow, ...]:
+                  smart_present: bool, smart_view=None, smart_size: str = "",
+                  use_original_status: str = "") -> tuple[SettingRow, ...]:
+    """`use_original_status` says whether the Use Original shortcut is registered: a
+    global_shortcut status (TAKEN and the like), "" when it is or Sayso is not running."""
     from ...hotkey import describe_chord
     from ..menu_model import LOGIN_NEEDS_APPROVAL, LOGIN_ON, LOGIN_UNAVAILABLE
 
@@ -242,6 +268,9 @@ def settings_rows(cfg: Config, *, running: Config | None, login_status: str,
         note=_restart_note(cfg, running, (("hotkey", "chord"), ("hotkey", "mode"))),
         popups=(Popup(A_KEY, t.SHORTCUT_KEY_LABEL, tuple(keys), kid),
                 Popup(A_MODE, t.SHORTCUT_MODE_LABEL, tuple(modes), cfg.hotkey.mode))))
+
+    # Use Original: its own shortcut, applied at once (no restart).
+    rows.append(_use_original_row(cfg, running, use_original_status))
 
     # Speech: on this Mac, or a server the person runs. Read when Sayso starts.
     on_server = cfg.stt.backend == "remote"
@@ -299,6 +328,31 @@ def settings_rows(cfg: Config, *, running: Config | None, login_status: str,
         "history", t.HISTORY_SETTING, _history_desc(cfg),
         popups=(Popup(A_HISTORY, t.HISTORY_SETTING, tuple(choices), rid),)))
     return tuple(rows)
+
+
+def _use_original_row(cfg: Config, running: Config | None, status: str) -> SettingRow:
+    """A setting Sayso cannot use, or one that is also the dictation shortcut (as saved, or as
+    the running Sayso still listens for it until it is reopened), leaves Use Original with no
+    shortcut, and nothing else: the row says so and why, and dictation goes on as before. The
+    same check as AppController.shortcut_wanted."""
+    from ...original import DICTATION_KEYS, describe_shortcut, shortcut_issue
+
+    chord = cfg.hotkey.use_original
+    uid = use_original_id(chord)
+    choices = [Choice(u, t.USE_ORIGINAL_TITLES[u]) for u in USE_ORIGINAL_CHORDS]
+    if uid is None:
+        uid = "custom"
+        choices.insert(-1, Choice(uid, describe_shortcut(chord) or chord, enabled=False))
+    issue = shortcut_issue(chord, cfg.hotkey.chord) or (
+        shortcut_issue(chord, running.hotkey.chord) if running is not None else "")
+    keys = "" if issue else describe_shortcut(chord)
+    desc = t.USE_ORIGINAL_DESC.format(keys=keys) if keys else t.USE_ORIGINAL_OFF_DESC
+    if issue:
+        note = t.USE_ORIGINAL_CANNOT if issue == DICTATION_KEYS else t.USE_ORIGINAL_UNUSABLE
+    else:
+        note = t.USE_ORIGINAL_PROBLEMS.get(status, "") if keys else ""
+    return SettingRow("use_original", t.USE_ORIGINAL_SHORTCUT, desc, note=note,
+                      popups=(Popup(A_ORIGINAL_KEY, t.USE_ORIGINAL_SHORTCUT, tuple(choices), uid),))
 
 
 def _history_desc(cfg: Config) -> str:

@@ -252,8 +252,9 @@ class RecordingBar:
         self._cfg_position = cfg.position   # the setting as last synced
         self.meter = bm.LevelMeter()
         self.smoother = bm.LevelSmoother()
-        # Use Original ships in a later change; the Pasted state shows its button only when
-        # bar_model.SHOW_USE_ORIGINAL is on, and a click calls this.
+        # The Pasted state's Use Original button (shown when clean-up changed the words) calls
+        # this: the controller's use_original. The panel never takes the keyboard focus, so the
+        # click leaves the app the text went to in front.
         self.on_use_original = on_use_original
         self.current = bm.BarView()
         self.lay = bm.Layout(0.0, 0.0)

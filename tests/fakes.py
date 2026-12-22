@@ -9,6 +9,7 @@ import dataclasses
 import numpy as np
 
 from sayso.config import Config
+from sayso.original import utf16_len
 from sayso.refine.base import RefineResult
 from sayso.session import Session
 from sayso.stt.base import Transcript
@@ -105,11 +106,47 @@ class YieldingRefiner(FakeRefiner):
 
 
 class FakeInjector:
-    def __init__(self):
-        self.texts = []
+    """Sends no key. As the real injector, it asks `send_if` (Use Original's last look at the
+    field) right before Command-V; when that says no, the text stays on the clipboard (`kept`),
+    nothing is pasted and the answer is "copied_no_field". `ends_at`: where each paste ends in
+    the field, as Accessibility counts; it then gives `paste_start`, where the selection began
+    right before the paste, as the real focus question does. None: it cannot tell."""
 
-    def inject(self, text):
+    def __init__(self, ends_at=None):
+        self.texts = []
+        self.copied = []   # Use Original's fallback: on the clipboard, no Command-V
+        self.kept = []     # on the clipboard because send_if said no: no Command-V
+        self.ends_at, self.paste_start = ends_at, None
+
+    def inject(self, text, *, send_if=None):
+        self.paste_start = None
+        if send_if is not None and send_if() is not True:
+            self.kept.append(text)
+            return "copied_no_field"
         self.texts.append(text)
+        if send_if is None and self.ends_at is not None:
+            self.paste_start = self.ends_at - utf16_len(text)
+
+    def copy(self, text):
+        self.copied.append(text)
+        return "copied_no_field"
+
+
+class FakeLater:
+    """Use Original's `later`: holds what it asks to run once a paste has settled (the look at
+    the field) instead of starting a timer thread; `run()` runs it, as the timer would."""
+
+    def __init__(self):
+        self.pending = []
+
+    def __call__(self, seconds, fn):
+        self.pending.append((seconds, fn))
+        return object()
+
+    def run(self):
+        due, self.pending = self.pending, []
+        for _, fn in due:
+            fn()
 
 
 class FakeHistory:

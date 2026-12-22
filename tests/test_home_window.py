@@ -288,3 +288,33 @@ def test_a_broken_settings_file_shows_the_notice_and_the_folder_button_only(path
     settle(window)
     shown = [str(x.stringValue()) for x in labels(window.window.contentView())]
     assert t.CONFIG_BROKEN in shown and t.SHORTCUT not in shown
+
+
+def test_an_open_original_has_its_own_use_original_button_inside_its_box(paths):
+    home, app, shell, _ = make(paths)
+    ids = write_history(paths["history"], "Meera Iyer ko call karo.", "Chhota sa note.",
+                        raw="umm meera iyer ko call karo")
+    home.refresh()
+    window = build(home, app)
+    window.show_tab(t.TAB_HISTORY)
+    settle(window)
+    root = window.window.contentView()
+
+    def use_buttons():
+        return [b for b in controls(root, AppKit.NSButton) if b.title() == t.USE_ORIGINAL]
+
+    assert use_buttons() == []   # only inside an open original
+    home.act(m.A_ORIGINAL, ids[0])
+    settle(window)
+    (button,) = use_buttons()
+    cell = button.superview()
+    box = cell.box.frame()
+    frame = button.frame()
+    assert box.origin.x <= frame.origin.x and frame.origin.x + frame.size.width <= (
+        box.origin.x + box.size.width)
+    assert box.origin.y <= frame.origin.y and frame.origin.y + frame.size.height <= (
+        box.origin.y + box.size.height)
+    assert str(button.accessibilityLabel()).startswith(t.USE_ORIGINAL + ", ")
+    button.performClick_(None)   # an action in this process: no key, no other app
+    assert ("copy", "umm meera iyer ko call karo") in shell.events
+    assert home.notices[t.TAB_HISTORY] == t.ORIGINAL_COPIED

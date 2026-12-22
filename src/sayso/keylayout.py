@@ -12,6 +12,10 @@ character it produces. Scan the keycodes, keep the one that yields `v` (the Comm
 answer first, because that is what Cmd+V will actually send), and fall back to 9 with a single
 stderr warning if any of that fails.
 
+The same scan answers for any letter or digit (`keycode_for`): the menu bar app's Use Original
+shortcut registers the key that types its letter, so Control-Command-Z is the key that types Z on
+an AZERTY or Dvorak layout too.
+
 The ctypes setup lives inside the default lookup, so importing this module costs nothing and
 works on a machine with no Carbon framework at all (Linux CI, a test run).
 """
@@ -22,6 +26,15 @@ from dataclasses import dataclass
 from typing import Callable, Optional, Tuple
 
 KVK_ANSI_V = 9  # the V key on an ANSI keyboard; the fallback and the overwhelmingly common answer
+
+# Where each letter and digit sits on an ANSI keyboard (the kVK_ANSI_ constants): the key tried
+# first for that character, and the answer when the layout cannot be read.
+ANSI_KEYCODES = {
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": KVK_ANSI_V,
+    "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20,
+    "4": 21, "6": 22, "5": 23, "9": 25, "7": 26, "8": 28, "0": 29, "o": 31, "u": 32, "i": 34,
+    "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
+}
 
 # UCKeyTranslate arguments that never vary for this question.
 _KEY_ACTION_DOWN = 3  # kUCKeyActionDisplay: what the key shows, with no dead-key state carried in
@@ -108,11 +121,12 @@ def _pick_source(carbon, cf, getters, layout_data_key):
     return fallback, None
 
 
-def _carbon_lookup() -> tuple[str, int | None]:
-    """Ask Carbon for the active keyboard layout's name and its `v` keycode.
+def _carbon_lookup(char: str = "v") -> tuple[str, int | None]:
+    """Ask Carbon for the active keyboard layout's name and the keycode that types `char` (a
+    lower-case letter or digit; `v` for the paste).
 
     Returns `(name, None)` when the input source carries no `kTISPropertyUnicodeKeyLayoutData`
-    (it can be null) or when no keycode in range produces `v`. Raises if the frameworks are
+    (it can be null) or when no keycode in range produces `char`. Raises if the frameworks are
     not there at all, which the caller turns into the same fallback.
     """
     import ctypes
@@ -168,9 +182,11 @@ def _carbon_lookup() -> tuple[str, int | None]:
         dead_keys = ctypes.c_uint32(0)
         length = ctypes.c_uint32(0)  # UniCharCount
         chars = (ctypes.c_uint16 * 4)()
-        # Keycode 9 first: on the many layouts where more than one key can yield `v`, the
-        # ANSI V key is the one a user means by "Cmd+V". Then the rest, ascending.
-        candidates = [KVK_ANSI_V] + [vk for vk in range(_MAX_KEYCODE) if vk != KVK_ANSI_V]
+        # The ANSI key first (9 for `v`): on the many layouts where more than one key can yield
+        # the character, the ANSI one is the one a user means by "Cmd+V". Then the rest,
+        # ascending.
+        first = ANSI_KEYCODES.get(char, KVK_ANSI_V)
+        candidates = [first] + [vk for vk in range(_MAX_KEYCODE) if vk != first]
         for keycode in candidates:
             # Command first: on a layout where Cmd remaps the key (Cmd+Dvorak-Qwerty does
             # exactly this) the Command-modified answer is the one Cmd+V will actually send.
@@ -179,7 +195,7 @@ def _carbon_lookup() -> tuple[str, int | None]:
                 status = carbon.UCKeyTranslate(
                     layout, keycode, _KEY_ACTION_DOWN, modifiers, _KEYBOARD_TYPE, 0,
                     ctypes.byref(dead_keys), 4, ctypes.byref(length), chars)
-                if status == 0 and length.value == 1 and chars[0] == ord("v"):
+                if status == 0 and length.value == 1 and chars[0] == ord(char):
                     return name, keycode
         return name, None
     finally:
@@ -203,3 +219,17 @@ def resolve_paste_keycode(lookup: Lookup | None = None) -> KeycodeResolution:
     if keycode is None:
         return fallback_resolution(name)
     return KeycodeResolution(name, int(keycode), False)
+
+
+def keycode_for(char: str, lookup: Callable[[str], Tuple[str, Optional[int]]] | None = None) -> int:
+    """The keycode that types `char` (a letter or digit) on the layout macOS matches shortcuts
+    against, as `resolve_paste_keycode` finds the V key. Its ANSI keycode when the layout cannot
+    say, with no warning: a shortcut on the ANSI key is the usual answer anyway. Raises KeyError
+    for a character with no ANSI key, which no setting allows."""
+    char = char.lower()
+    fallback = ANSI_KEYCODES[char]
+    try:
+        _name, keycode = (lookup or _carbon_lookup)(char)
+    except Exception:  # noqa: BLE001 - a dead probe means the ANSI key
+        return fallback
+    return fallback if keycode is None else int(keycode)

@@ -15,6 +15,7 @@ import numpy as np
 
 from .config import Config
 from .names import NameCorrector
+from .original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, UseOriginal, Used
 from .pipeline import finalize
 from . import status
 from .recorder import (MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT, MicOpenAborted,
@@ -62,7 +63,8 @@ class Session:
                  sleep: Callable[[float], None] = time.sleep,
                  names: NameCorrector | None = None,
                  styles: StyleResolver | None = None,
-                 mic_status: Callable[[], str | None] | None = None) -> None:
+                 mic_status: Callable[[], str | None] | None = None,
+                 originals: UseOriginal | None = None) -> None:
         self.cfg = cfg
         # What macOS says about the microphone grant (recorder.mic_authorization), asked only
         # when a press heard nothing, to tell a missing grant from a silent device. None: unknown.
@@ -78,6 +80,10 @@ class Session:
         self.names = names
         self.recorder, self.transcriber, self.refiner = recorder, transcriber, refiner
         self.injector, self.history, self.sounds = injector, history, sounds
+        # The last paste and the words before its clean-up, in memory only, for Use Original
+        # (original.py). Only the menu bar app gives one (app/engine.py), as only it has a way to
+        # ask for the original; without one nothing is kept.
+        self.originals = originals
         self.run_async = run_async or _thread_runner
         self.clock = clock
         self.sleep = sleep
@@ -192,12 +198,16 @@ class Session:
         except Exception:  # noqa: BLE001 - shutdown must not raise; the force-exit is the guarantee
             pass
 
-    def paste_text(self, text: str) -> str:
+    def paste_text(self, text: str, original: str | None = None) -> str:
         """Paste `text` again (the menu's Paste Last Transcript), by the same rules as a
         dictation's own paste: under `_inject_lock`, never after close(), and only while no
         dictation is under way. Returns PASTED, PASTE_COPIED when no text field had the focus
         (the text is on the clipboard, for Command-V), or why not: PASTE_BLANK, PASTE_CLOSING,
-        PASTE_BUSY, or PASTE_NOT_PASTED when the injector says it did not paste."""
+        PASTE_BUSY, or PASTE_NOT_PASTED when the injector says it did not paste.
+
+        `original` is the text before clean-up, when the caller has it (a History row), so Use
+        Original can replace this paste too; without it (Paste Last Transcript), the last
+        paste's original is kept when this is the same text again."""
         if not text.strip():
             return PASTE_BLANK
         with self._inject_lock:
@@ -206,11 +216,53 @@ class Session:
             if self.state != IDLE:
                 return PASTE_BUSY
             outcome = self.injector.inject(text)
-            if outcome == status.COPIED_NO_FIELD:
-                return PASTE_COPIED   # no text field had the focus: on the clipboard, not pasted
             if outcome is False:
                 return PASTE_NOT_PASTED
+            self._remember(text, original, outcome)
+            if outcome == status.COPIED_NO_FIELD:
+                return PASTE_COPIED   # no text field had the focus: on the clipboard, not pasted
             return PASTED
+
+    def use_original(self, text: str | None = None, original: str | None = None, *,
+                     in_place: bool = True) -> Used:
+        """Use Original: the words before clean-up in place of the last paste when Sayso can see
+        that paste is still exactly where it put it, else on the clipboard (original.py has the
+        rules). By the same rules as a paste: under `_inject_lock`, never after close(), and
+        only while no dictation is under way (outcome PASTE_CLOSING or PASTE_BUSY). `text` and
+        `original` name a History row's dictation; `in_place` False only copies. Never raises
+        (outcome original.FAILED) and never logs any text."""
+        try:
+            with self._inject_lock:
+                if self._closing:
+                    return Used(PASTE_CLOSING)
+                if self.state != IDLE:
+                    return Used(PASTE_BUSY)
+                if self.originals is None:
+                    return Used(NO_ORIGINAL)
+                return self.originals.use(self.injector, text, original, in_place=in_place)
+        except Exception:  # noqa: BLE001 - the clipboard could not be written
+            return Used(ORIGINAL_FAILED)
+
+    def _remember(self, text: str, original: str | None, outcome) -> None:
+        """After a paste, under `_inject_lock`: what Use Original may replace. `original` None:
+        the one already kept, when this is the last paste's text again. Where the selection
+        started right before the paste (a number the injector's focus question already read) is
+        taken off the injector here, so nothing else keeps it, and goes with the paste. Takes no
+        time (the field is looked at later, off this path) and is best effort: it must never cost
+        the paste that already happened."""
+        originals = self.originals
+        try:
+            start = getattr(self.injector, "paste_start", None)
+            if start is not None:
+                self.injector.paste_start = None
+            if originals is None:
+                return
+            if original is None:
+                original = originals.original_of(text)
+            originals.remember(text, original, in_field=outcome != status.COPIED_NO_FIELD,
+                               start=start)
+        except Exception:  # noqa: BLE001
+            pass
 
     def wait_idle(self, timeout: float | None = None) -> bool:
         """Block until PROCESSING has cleared, or `timeout` seconds pass; True either way
@@ -393,6 +445,8 @@ class Session:
                         # Cmd+V went out, but no text field had focus: the text is on the
                         # clipboard for the user to paste.
                         rec["code"] = status.COPIED_NO_FIELD
+                    if outcome is not False:
+                        self._remember(final, transcript.text, outcome)
             return self._finish(rec, "ok", t0)
         except Exception as e:  # noqa: BLE001 - must return to IDLE no matter what
             rec["error"] = f"{type(e).__name__}: {e}"

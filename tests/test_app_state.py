@@ -245,3 +245,135 @@ def test_a_dictation_left_on_the_clipboard_is_not_counted_as_landed():
     assert state.snapshot().last_text == "kal milte hain"   # still offered by Paste Last
     state.observe_record({"status": "ok", "refined": "kal milte hain", "code": "pasted"})
     assert state.dictation_count() == 1
+
+
+# ---- Use Original ------------------------------------------------------------------------------
+
+def test_a_pasted_dictation_offers_the_original_only_when_clean_up_changed_the_words():
+    from sayso import status
+
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "ok", "refined": "Meera ko call karo.", "injected": True,
+                       "raw": " umm meera ko call karo"})
+    assert st.outcome().original is True
+    st.observe_record({"status": "ok", "refined": "Meera ko call karo.", "injected": True,
+                       "raw": " Meera ko call karo. "})
+    assert st.outcome().original is False   # clean-up changed nothing
+    st.observe_record({"status": "ok", "refined": "Meera ko call karo.", "injected": True,
+                       "raw": "umm meera", "code": status.COPIED_NO_FIELD})
+    assert st.outcome().original is False   # nothing was pasted to replace
+    st.observe_record({"status": "ok", "refined": "", "injected": False, "raw": "umm"})
+    assert st.outcome().original is False
+    assert "meera" not in repr(st.outcome()).lower()   # only whether there is one
+
+
+def test_use_original_shows_as_a_result_with_its_word_count_and_notice():
+    from sayso import original, status
+
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "ok", "refined": "Meera ko call karo.", "injected": True,
+                       "raw": "umm meera ko call karo"})
+    seq = st.outcome().seq
+    st.observe_use_original(original.SWAPPED, 5)
+    out = st.outcome()
+    assert (out.seq, out.status, out.injected, out.code, out.words, out.original) == (
+        seq + 1, "ok", True, "", 5, False)
+    st.observe_use_original(original.COPIED, 5, "Copied. Press Command-V to paste.")
+    assert st.outcome().code == status.COPIED_NO_FIELD and st.outcome().seq == seq + 2
+    assert st.snapshot().notice == "Copied. Press Command-V to paste."
+
+
+NOTHING_TO_USE_LINE = "There is no original to use yet."
+
+
+def test_use_original_with_nothing_to_use_is_a_result_on_the_bar_and_a_moment_on_the_line():
+    from sayso import original
+    from sayso.app.state import BUSY_NOTICE_SECONDS
+
+    clock = Clock()
+    st = AppState("Fn", clock=clock)
+    st.ready()
+    for outcome in (original.NO_ORIGINAL, original.SAME, original.FAILED):
+        seq = st.outcome().seq
+        st.observe_use_original(outcome, notice=NOTHING_TO_USE_LINE)
+        out = st.outcome()
+        assert (out.seq, out.status, out.injected, out.code, out.words) == (
+            seq + 1, "ok", False, outcome, 0)
+    snap = st.snapshot()
+    assert snap.status_line == NOTHING_TO_USE_LINE and snap.notice == ""
+    clock.now += BUSY_NOTICE_SECONDS
+    assert st.snapshot().status_line == "Ready. Hold Fn to talk."   # not until next dictation
+
+
+def test_use_original_while_a_dictation_is_under_way_leaves_the_bar_to_it():
+    from sayso import original, session
+
+    clock = Clock()
+    st = AppState("Fn", clock=clock)
+    st.ready()
+    st.observe_session(session.PROCESSING)
+    st.observe_use_original(session.PASTE_BUSY, notice="A dictation is in progress.")
+    assert st.outcome().seq == 0   # the dictation's own result is the next one on the bar
+    assert st.snapshot().status_line == "A dictation is in progress."
+    st.observe_use_original(session.PASTE_CLOSING)
+    assert st.outcome().seq == 0
+    st.observe_use_original(original.SWAPPED, 3)
+    assert st.snapshot().notice == "" and st.snapshot().transient == ""
+
+
+BUSY_ORIGINAL_LINE = "A dictation is in progress, so Sayso did not use the original."
+
+
+def test_use_original_while_listening_shows_for_its_time_and_the_ticks_keep_it():
+    """Validator round 2, Low 1: the status line says what came of the press while Listening
+    too, for BUSY_NOTICE_SECONDS; the 200 ms ticks of the recording do not clear it. The icon
+    stays on listening."""
+    from sayso import session
+
+    clock = Clock()
+    st = AppState("Fn", clock=clock)
+    st.ready()
+    st.observe_session(RECORDING)
+    assert st.snapshot().status_line == "Listening…"
+    st.observe_use_original(session.PASTE_BUSY, notice=BUSY_ORIGINAL_LINE)
+    assert st.snapshot().status_line == BUSY_ORIGINAL_LINE
+    for _ in range(9):                                   # 1.8 s of ticks
+        clock.now += 0.2
+        st.observe_session(RECORDING)
+        assert st.snapshot().status_line == BUSY_ORIGINAL_LINE
+        assert st.snapshot().icon == ICON_LISTENING
+    clock.now += 0.3                                     # its 2 s are up
+    st.observe_session(RECORDING)
+    assert st.snapshot().status_line == "Listening…"
+    assert st.outcome().seq == 0                         # nothing for the bar: it shows Listening
+
+
+def test_a_press_that_lands_before_the_tick_sees_the_recording_keeps_its_line():
+    """The session was already recording when the press found it busy, and the tick had not
+    seen the recording start yet: that first tick must not clear a line about this very
+    dictation."""
+    from sayso import session
+
+    clock = Clock()
+    st = AppState("Fn", clock=clock)
+    st.ready()
+    st.observe_use_original(session.PASTE_BUSY, notice=BUSY_ORIGINAL_LINE)
+    st.observe_session(RECORDING)
+    assert st.snapshot().status_line == BUSY_ORIGINAL_LINE
+    st.observe_record({"status": "ok", "refined": "Kal tak bhej dena."})   # its result
+    st.observe_session(IDLE)
+    assert st.snapshot().status_line == "Ready. Hold Fn to talk."
+
+
+def test_a_line_from_before_a_recording_goes_when_the_recording_starts():
+    from sayso import original
+
+    clock = Clock()
+    st = AppState("Fn", clock=clock)
+    st.ready()
+    st.observe_use_original(original.NO_ORIGINAL, notice=NOTHING_TO_USE_LINE)
+    assert st.snapshot().status_line == NOTHING_TO_USE_LINE
+    st.observe_session(RECORDING)
+    assert st.snapshot().status_line == "Listening…"

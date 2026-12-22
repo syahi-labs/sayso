@@ -1,6 +1,8 @@
 """The controller: what each click does, when the engine starts, and that nothing prompts."""
 import dataclasses
 
+import pytest
+
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from sayso import config
 from sayso.app import controller as ctl, errors, menu_model as mm, report
@@ -428,8 +430,10 @@ class SessionWithSounds:
         self.sounds = Sounds(player=lambda path: None)
         self.injector = RecordingInjector()
         self.paste_answer = "pasted"
+        self.given = []   # (text, original) as each paste was asked for
 
-    def paste_text(self, text):
+    def paste_text(self, text, original=None):
+        self.given.append((text, original))
         if self.paste_answer == "pasted":
             self.injector.inject(text)
         return self.paste_answer
@@ -590,6 +594,35 @@ def test_paste_last_transcript_goes_through_the_sessions_paste_path(tmp_path):
     assert shell.events == []
 
 
+def test_paste_last_transcript_hands_the_session_the_words_before_clean_up(tmp_path):
+    """Review round 2, Nit 3: with history on, the newest record's words before clean-up go
+    with its text, as History's Paste hands them over, so Use Original right after it has the
+    original History shows, also after a restart. A record with none, and history off, hand
+    none over."""
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena.",
+                                     "raw": " umm kal tak bhej dena \n"})
+    c, shell, engine, state, _ = make(granted(), cfg=cfg, seen=True)
+    c.launch()
+    engine.session = SessionWithSounds()
+    c.handle(mm.ACT_PASTE_LAST)
+    assert engine.session.given == [("Kal tak bhej dena.", "umm kal tak bhej dena")]
+    write_history(cfg.history.path, {"status": "ok", "refined": "Meera ko call karo."})
+    c.handle(mm.ACT_PASTE_LAST)
+    assert engine.session.given[-1] == ("Meera ko call karo.", None)
+    assert shell.events == []
+
+    off = history_cfg(tmp_path / "off", enabled=False)
+    c2, shell2, engine2, state2, _ = make(granted(), cfg=off, seen=True)
+    c2.launch()
+    engine2.session = SessionWithSounds()
+    state2.observe_record({"status": "ok", "refined": "Kal tak bhej dena.",
+                           "raw": "umm kal tak bhej dena"})
+    c2.handle(mm.ACT_PASTE_LAST)
+    assert engine2.session.given == [("Kal tak bhej dena.", None)]
+    assert not off.history.path.exists()
+
+
 def test_paste_last_transcript_is_off_while_a_dictation_is_running(tmp_path):
     cfg = history_cfg(tmp_path)
     write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})
@@ -621,7 +654,8 @@ def test_a_refused_or_failed_paste_says_why_in_plain_words(tmp_path):
     # Review N13: no text field had the focus, so the transcript is on the clipboard. The
     # message says so, as after a dictation, instead of "could not paste".
     assert ctl.PASTE_COPIED_TEXT == "Copied. Press Command-V to paste."
-    engine.session.paste_text = lambda text: (_ for _ in ()).throw(RuntimeError("secret"))
+    engine.session.paste_text = lambda text, original=None: (_ for _ in ()).throw(
+        RuntimeError("secret"))
     c.handle(mm.ACT_PASTE_LAST)
     assert shell.events[-1] == ("alert", "Sayso", ctl.PASTE_FAILED)
     assert engine.session.injector.pasted == []
@@ -715,3 +749,228 @@ def test_the_guide_keeps_its_progress_in_application_support():
     assert c.guide.store.path == settings.guide_state_path()
     assert settings.guide_state_path().name == "guide-state.json"
     assert settings.guide_state_path().parent == settings.app_support_dir()
+
+
+# ---- Use Original ---------------------------------------------------------------------------------
+
+class OriginalSession:
+    """A session's Use Original, as data: what it answers and how it was asked."""
+
+    def __init__(self, used=None):
+        from sayso import original
+        self.used = used or original.Used(original.SWAPPED, 4)
+        self.asked = []
+
+    def use_original(self, text=None, original=None, *, in_place=True):
+        self.asked.append(in_place)
+        if isinstance(self.used, Exception):
+            raise self.used
+        return self.used
+
+
+class KeyClock:
+    def __init__(self):
+        self.now, self.slept = 0.0, []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def ready_with(session, **kw):
+    c, shell, engine, state, _ = make(granted(), seen=True, **kw)
+    c.launch()
+    engine.session = session
+    return c, shell, engine, state
+
+
+def test_use_original_runs_once_on_a_worker_and_the_bar_shows_the_result():
+    session = OriginalSession()
+    c, shell, _, state = ready_with(session)
+    before = state.outcome().seq
+    c.use_original()
+    assert session.asked == [True]   # no key held: in place
+    out = state.outcome()
+    assert (out.seq, out.status, out.injected, out.words) == (before + 1, "ok", True, 4)
+    assert state.snapshot().notice == "" and shell.events == []
+
+
+def test_a_copy_says_so_on_the_status_line_until_the_next_dictation():
+    from sayso import original
+
+    c, _, _, state = ready_with(OriginalSession(original.Used(original.COPIED, 4)))
+    c.use_original()
+    snap = state.snapshot()
+    assert snap.notice == ctl.PASTE_COPIED_TEXT == "Copied. Press Command-V to paste."
+    assert snap.transient == "" and snap.status_line == ctl.PASTE_COPIED_TEXT
+
+
+@pytest.mark.parametrize("outcome, line, on_the_bar", [
+    ("no_original", ctl.NOTHING_TO_USE, True),
+    ("same", ctl.ORIGINAL_IN_PLACE, True),
+    ("failed", ctl.USE_ORIGINAL_FAILED, True),
+    ("busy", ctl.ORIGINAL_BUSY, False),
+])
+def test_a_press_with_nothing_to_use_is_never_silent(outcome, line, on_the_bar):
+    """The bar says so briefly (test_app_bar has its words); the status line says it for a
+    moment, not until the next dictation. A busy press leaves the bar to the dictation under
+    way."""
+    from sayso import original
+
+    c, _, _, state = ready_with(OriginalSession(original.Used(outcome)))
+    before = state.outcome().seq
+    c.use_original()
+    snap = state.snapshot()
+    assert snap.transient == line and snap.status_line == line and snap.notice == ""
+    out = state.outcome()
+    if on_the_bar:
+        assert (out.seq, out.status, out.injected, out.code) == (before + 1, "ok", False, outcome)
+    else:
+        assert out.seq == before
+
+
+def test_a_busy_press_says_so_without_inviting_a_retry():
+    """Review round 2, Nit 4: once the dictation under way pastes, it is the last paste, so
+    trying again would put back its original, not the one meant. Use Original has its own
+    line; Paste Last Transcript keeps its own."""
+    assert ctl.use_original_message("busy") == ctl.ORIGINAL_BUSY
+    assert ctl.ORIGINAL_BUSY == "A dictation is in progress, so Sayso did not use the original."
+    assert "again" not in ctl.ORIGINAL_BUSY.lower()
+    assert ctl.paste_message("busy") == ctl.PASTE_BUSY_TEXT != ctl.ORIGINAL_BUSY
+
+
+def test_a_press_while_listening_shows_on_the_status_line_and_the_ticks_keep_it():
+    """Validator round 2, Low 1: a press while Listening says so on the status line (the menu's
+    first line) for its few seconds, also across the 200 ms ticks of the recording. The bar
+    gets no result of its own, so it stays on Listening, the sign that the mic is open."""
+    from sayso import original, session as session_module
+
+    c, _, engine, state = ready_with(OriginalSession(original.Used(session_module.PASTE_BUSY)))
+    engine.session_state_value = "RECORDING"
+    c.tick()
+    assert state.snapshot().status_line == "Listening…"
+    before = state.outcome().seq
+    c.use_original()
+    for _ in range(3):
+        c.tick()
+        assert state.snapshot().status_line == ctl.ORIGINAL_BUSY
+    assert c.menu()[0].title == ctl.ORIGINAL_BUSY
+    assert state.outcome().seq == before
+
+
+def test_sayso_stopping_says_nothing():
+    from sayso import original, session as session_module
+
+    c, _, _, state = ready_with(OriginalSession(original.Used(session_module.PASTE_CLOSING)))
+    before = state.outcome().seq
+    c.use_original()
+    snap = state.snapshot()
+    assert snap.transient == snap.notice == "" and state.outcome().seq == before
+
+
+def test_a_session_that_raises_ends_in_the_failed_message():
+    from sayso import original
+
+    c, _, _, state = ready_with(OriginalSession(RuntimeError("boom")))
+    c.use_original()
+    assert state.snapshot().transient == ctl.USE_ORIGINAL_FAILED
+    assert state.outcome().code == original.FAILED
+
+
+def test_nothing_happens_while_sayso_is_not_ready_or_has_no_session():
+    session = OriginalSession()
+    c, _, engine, state = ready_with(session)
+    state.stopped()
+    c.use_original()
+    state.ready()
+    engine.session = None
+    c.use_original()
+    assert session.asked == []
+
+
+def test_keys_still_held_after_the_wait_only_copy():
+    clock = KeyClock()
+    session = OriginalSession()
+    c, *_ = ready_with(session, held_keys=lambda: 0x00040000 | 0x00100000, sleep=clock.sleep,
+                       clock=clock)
+    c.use_original()
+    assert session.asked == [False]
+    assert clock.now >= ctl.KEYS_UP_WAIT_S and set(clock.slept) == {ctl.KEYS_UP_POLL_S}
+
+
+def test_it_waits_for_the_shortcuts_keys_to_come_up_before_pasting():
+    clock = KeyClock()
+    held = iter([0x00100000, 0x00100000, 0x00040000, 0])
+    session = OriginalSession()
+    c, *_ = ready_with(session, held_keys=lambda: next(held), sleep=clock.sleep, clock=clock)
+    c.use_original()
+    assert session.asked == [True] and len(clock.slept) == 3
+
+
+def test_the_default_key_check_is_the_injectors(monkeypatch):
+    from sayso import inject
+
+    reads = []
+    monkeypatch.setattr(inject, "held_modifiers", lambda: reads.append(1) or 0)
+    session = OriginalSession()
+    c, *_ = ready_with(session)
+    c.use_original()
+    assert reads == [1] and session.asked == [True]
+
+
+def test_a_second_press_while_one_is_under_way_is_ignored():
+    queued = []
+    session = OriginalSession()
+    c, *_ = ready_with(session, run_async=queued.append)
+    c.use_original()
+    first = len(queued)   # the launch may have queued its own work: count from here
+    c.use_original()
+    assert len(queued) == first
+    queued.pop()()
+    assert session.asked == [True]
+    c.use_original()
+    assert len(queued) == first
+
+
+def test_the_shortcut_is_wanted_only_while_sayso_can_act_on_it():
+    c, _, engine, state = ready_with(OriginalSession())
+    assert c.shortcut_wanted() == "<ctrl>+<cmd>+z"
+    engine.session = None
+    assert c.shortcut_wanted() == ""
+    engine.session = OriginalSession()
+    state.stopped()
+    assert c.shortcut_wanted() == ""
+    cfg = dataclasses.replace(Config(), hotkey=dataclasses.replace(Config().hotkey,
+                                                                    use_original=""))
+    off, _, engine, _ = ready_with(OriginalSession(), cfg=cfg)
+    assert off.shortcut_wanted() == "" and off.use_original_status == ""
+
+
+@pytest.mark.parametrize("use_original, chord", [
+    ("<alt>+z", "<fn>"),                       # macOS would refuse it
+    ("ctrl-cmd-z", "<fn>"),                    # cannot be read
+    ("<ctrl>+<cmd>+z", "<ctrl>+<cmd>+z"),      # also the dictation shortcut, valid before
+    ("<cmd>+<ctrl>+z", "<fn>|<ctrl_r>+<cmd>+z"),
+])
+def test_a_shortcut_that_cannot_work_is_never_registered_and_dictation_still_starts(
+        use_original, chord):
+    cfg = dataclasses.replace(Config(), hotkey=dataclasses.replace(
+        Config().hotkey, chord=chord, use_original=use_original))
+    c, _, engine, state = ready_with(OriginalSession(), cfg=cfg)
+    assert engine.starts == 1 and state.snapshot().phase == "ready"
+    assert c.shortcut_wanted() == ""
+
+
+def test_a_clash_with_the_dictation_shortcut_still_running_counts_too():
+    """Settings changed the dictation shortcut, but the running dictation still listens for
+    the old one until Sayso is reopened: the Use Original shortcut stays off until then."""
+    from types import SimpleNamespace
+
+    c, _, engine, _ = ready_with(OriginalSession())
+    engine.cfg = SimpleNamespace(hotkey=SimpleNamespace(chord="<fn>|<ctrl>+<cmd>+z"))
+    assert c.shortcut_wanted() == ""
+    engine.cfg = SimpleNamespace(hotkey=SimpleNamespace(chord="<fn>"))
+    assert c.shortcut_wanted() == "<ctrl>+<cmd>+z"
