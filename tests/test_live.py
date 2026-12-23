@@ -48,6 +48,7 @@ from sayso.live import (
     decodes_pieces,
     lower_thread_priority,
     make_live,
+    ruled_out_by,
 )
 from sayso.original import FieldView, UseOriginal
 from sayso.recorder import Recorder
@@ -1328,11 +1329,11 @@ class LiveRecorder(FakeRecorder):
         return 1, []
 
 
-def _plain_session(t, recorder, dec):
+def _plain_session(t, recorder, dec, on=True):
     """A session that runs key-up on the calling thread."""
     parts = dict(refiner=FakeRefiner(), injector=FakeInjector(), history=FakeHistory(),
                  sounds=FakeSounds())
-    return Session(_live_cfg(), recorder, t, live=dec, run_async=lambda fn: fn(), **parts), parts
+    return Session(_live_cfg(on), recorder, t, live=dec, run_async=lambda fn: fn(), **parts), parts
 
 
 def _keeping_takes(dec):
@@ -1494,6 +1495,181 @@ def test_with_the_setting_on_no_audio_goes_to_disk_beyond_today(monkeypatch, tmp
     s.close()
 
 
+# ---- the switch: on and off while Sayso runs -------------------------------------------------
+
+def test_turned_on_while_sayso_runs_it_starts_with_the_next_recording(monkeypatch):
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    s, _ = _plain_session(t, LiveRecorder(np.zeros(SR, dtype=np.float32)), None, on=False)
+    s.start_recording()
+    s.set_transcribe_while_talking(True)
+    assert s.state == "RECORDING" and s._live_take is None   # the one under way is left alone
+    s.cancel()
+    s.start_recording()
+    assert s._live_take is not None and s.cfg.stt.transcribe_while_talking is True
+    s.close()
+
+
+def test_turned_off_during_a_recording_it_ends_with_that_recording(monkeypatch):
+    """The recording under way keeps the early work it started with, down to the decode that was
+    running at that moment. Once it is over the background thread ends, and the next recording
+    starts none."""
+    install_vad(monkeypatch)
+    gate = threading.Event()
+    t = PieceTranscriber(odd=False, hindi_share=1.0, gate=gate)
+    streams = []
+    recorder = _recorder(streams)
+    dec = _decoder(t, plan_every_s=0.01, start_after_s=0.0)
+    s, parts = _session(t, recorder, dec)
+    s.start_recording()
+    take, thread = s._live_take, dec._thread
+    audio = dictation(17, 50)
+    fed = _feed_until(streams[0], audio, t.entered)   # a background decode is running
+    s.set_transcribe_while_talking(False)
+    gate.set()
+    for i in range(fed, len(audio), BLOCK):
+        streams[0].feed(audio[i:i + BLOCK])
+    _wait(lambda: take.background >= 1)
+    assert s._live_take is take and not take.cancelled and t.aborted == 0
+    s.stop_recording()
+    assert s.wait_idle(10.0)
+    rec = parts["history"].records[-1]
+    full = np.concatenate([np.zeros(160, dtype=np.float32), audio])
+    want = PieceTranscriber(odd=False, hindi_share=1.0).transcribe(full, SR, "hi").text
+    assert rec["status"] == "ok" and rec["raw"] == want and rec["live"]["reused"] >= 1
+    thread.join(5.0)
+    assert not thread.is_alive() and not dec.busy
+    s.start_recording()
+    assert s.live is None and s._live_take is None
+    s.close()
+
+
+def test_turned_off_right_after_a_press_that_recording_still_gets_its_early_work(monkeypatch):
+    """The background thread had not looked at the new recording yet. It ended at once, and the
+    recording had to do without the early work it began with."""
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    streams = []
+    dec = _decoder(t, plan_every_s=0.01, start_after_s=0.0)
+    s, _ = _session(t, _recorder(streams), dec)
+    with dec._cv:   # the background thread cannot look before this is let go
+        s.start_recording()
+        s.set_transcribe_while_talking(False)
+    _feed_until(streams[0], dictation(17, 50), t.entered)   # a part is decoded early
+    s.cancel()
+    dec._thread.join(5.0)
+    assert not dec._thread.is_alive()
+    s.close()
+
+
+def test_turned_off_while_a_stopped_decode_still_ends_the_new_recording_keeps_its_early_work(
+        monkeypatch):
+    """Esc during a decode that cannot be cut short, then a new press: the background thread is
+    still at the old recording when the setting goes off."""
+    install_vad(monkeypatch)
+    gate = threading.Event()
+    t = PieceTranscriber(odd=False, hindi_share=1.0, gate=gate, abortable=False)
+    streams = []
+    dec = _decoder(t, plan_every_s=0.01, start_after_s=0.0)
+    s, _ = _session(t, _recorder(streams), dec)
+    s.start_recording()
+    _feed_until(streams[0], dictation(17, 50), t.entered)
+    s.cancel()
+    s.start_recording()
+    s.set_transcribe_while_talking(False)
+    assert dec.busy   # with the old recording
+    t.entered.clear()
+    gate.set()
+    _feed_until(streams[1], dictation(18, 50), t.entered)
+    s.cancel()
+    dec._thread.join(5.0)
+    assert not dec._thread.is_alive()
+    s.close()
+
+
+def test_turned_off_after_an_early_decode_failed_the_background_thread_ends_at_once(monkeypatch):
+    """There is nothing more to do for the recording under way, however long it still goes on."""
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    monkeypatch.setattr(t, "decode_piece", lambda *a, **kw: 1 / 0)
+    dec = _decoder(t, plan_every_s=0.01, start_after_s=0.0)
+    rec = GrowingRecording()
+    rec.add(dictation(17, 50))
+    take = dec.begin(rec.blocks_since, "hi")
+    _wait(lambda: take.done)
+    dec.retire()
+    dec._thread.join(5.0)
+    assert not dec._thread.is_alive() and not take.stopping
+    take.cancel()
+
+
+@pytest.mark.parametrize("quits", ["before the work starts", "before the session knows of it"])
+def test_a_press_still_under_way_as_sayso_quits_leaves_nothing_running(live_session, quits):
+    """`Session.close` looks for the background work to end and finds none: this press is still
+    starting it, on a decoder that is closed already, or that was just turned off."""
+    s, _, takes = live_session()
+    dec, begin = s.live, s.live.begin
+
+    def slow(*args):
+        take = begin(*args)
+        s.set_transcribe_while_talking(False)
+        s.close()
+        return take
+
+    if quits == "before the work starts":
+        dec._ready = lambda: s.close() is None   # `begin` has seen it open
+    else:
+        dec.begin = slow
+    s.start_recording()
+    assert s._live_take is None and takes[0].cancelled
+    dec._thread.join(5.0)
+    assert not dec._thread.is_alive()
+
+
+def test_turned_off_between_recordings_the_background_thread_ends_at_once(live_session):
+    s, _, takes = live_session()
+    s.start_recording()
+    s.cancel()
+    old, thread = s.live, s.live._thread
+    _wait(lambda: old._cv._waiters)   # the thread is asleep until the next recording
+    s.set_transcribe_while_talking(False)
+    thread.join(5.0)
+    assert not thread.is_alive() and s.live is None
+    # A press that had just picked the old decoder up gets no background work from it either.
+    assert old.begin(GrowingRecording().blocks_since, "hi") is None
+    s.start_recording()
+    assert s._live_take is None and len(takes) == 2   # no decoder was asked
+    s.close()
+
+
+def test_off_and_on_again_during_a_recording_leaves_that_recording_alone(live_session):
+    s, _, takes = live_session()
+    first = s.live
+    s.set_transcribe_while_talking(True)
+    assert s.live is first   # already on: nothing changes
+    s.start_recording()
+    take, thread = s._live_take, first._thread
+    s.set_transcribe_while_talking(False)
+    s.set_transcribe_while_talking(True)
+    assert s._live_take is take is takes[0] and not take.cancelled
+    s.cancel()
+    thread.join(5.0)
+    assert not thread.is_alive()
+    s.start_recording()
+    assert s.live is not first and s._live_take is not None
+    s.close()
+    assert s.live._closed
+
+
+def test_turned_on_for_speech_that_cannot_use_it_nothing_is_built():
+    recorder = LiveRecorder(np.zeros(SR, dtype=np.float32))
+    s, _ = _plain_session(FakeTranscriber(), recorder, None, on=False)
+    s.set_transcribe_while_talking(True)
+    s.start_recording()
+    assert s.live is None and s._live_take is None
+    s.close()
+
+
 # ---- small pieces ----------------------------------------------------------------------------
 
 def test_recorder_blocks_since_hands_out_this_takes_blocks():
@@ -1548,6 +1724,44 @@ def test_begin_refuses_what_cannot_pay_off():
     assert _decoder(configured).begin(rec.blocks_since, "auto") is None   # nothing to guess
     t._model = None
     assert _decoder(t).begin(rec.blocks_since, "hi") is None   # nothing loads in the background
+
+
+@pytest.mark.parametrize("overrides, transcriber, reason", [
+    ({}, "gpu", ""),
+    ({"stt.language": "auto"}, "gpu", ""),
+    ({"stt.chunk_language": "configured"}, "gpu", ""),
+    ({"stt.backend": "remote"}, "remote", live_mod.SERVER),
+    ({"stt.language": "en"}, "gpu", live_mod.LANGUAGE),
+    ({"stt.language": "auto", "stt.chunk_language": "configured"}, "gpu", live_mod.LANGUAGE),
+    ({"audio.sample_rate": 44100}, "gpu", live_mod.AUDIO),
+    ({"audio.max_seconds": 20}, "gpu", live_mod.LENGTH),   # over before it is long enough
+    ({"audio.max_seconds": 21}, "gpu", ""),
+    ({}, "cpu", live_mod.GRAPHICS),
+    ({}, "whole clips only", live_mod.GRAPHICS),
+])
+def test_ruled_out_by_names_what_a_recording_would_refuse(monkeypatch, overrides, transcriber,
+                                                          reason):
+    """The reason the Settings page shows, held to what `make_live` and `begin` do with the same
+    settings and the same transcriber. The switch itself makes no difference to it."""
+    install_vad(monkeypatch)
+    cfg = _live_cfg(**overrides)
+    if transcriber in ("gpu", "cpu"):
+        t = PieceTranscriber(chunk_language=cfg.stt.chunk_language)
+        t.device = {"gpu": "cuda", "cpu": "cpu"}[transcriber]
+    else:
+        t = FakeTranscriber()
+    assert ruled_out_by(cfg, t) == ruled_out_by(_live_cfg(on=False, **overrides), t) == reason
+    dec = make_live(cfg, t)
+    take = dec.begin(GrowingRecording().blocks_since, cfg.stt.language) if dec else None
+    assert (take is None) == bool(reason)
+    if dec:
+        dec.close()
+
+
+def test_ruled_out_by_judges_only_the_settings_before_speech_is_loaded():
+    assert ruled_out_by(_live_cfg()) == ""
+    assert ruled_out_by(_live_cfg(**{"stt.backend": "remote"})) == live_mod.SERVER
+    assert ruled_out_by(_live_cfg(**{"stt.language": "en"})) == live_mod.LANGUAGE
 
 
 def test_decode_piece_is_the_chunked_paths_own_per_chunk_work(monkeypatch):
