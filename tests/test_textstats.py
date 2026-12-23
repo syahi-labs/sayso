@@ -396,6 +396,10 @@ def test_hindi_teens_number_words_are_never_collapsed():
     "5 billion 5 billion 5 billion 5 billion",
     "5 crores 5 crores 5 crores 5 crores",
     "5 lakhs 5 lakhs 5 lakhs 5 lakhs",
+    "5 lacs 5 lacs 5 lacs 5 lacs",
+    "add ½ ½ ½ ½ ½ ½ cup",
+    "कप ⅓ ⅓ ⅓ ⅓ ⅓ ⅓",
+    "1 ½ 1 ½ 1 ½ 1 ½",
     "ओटीपी जीरो जीरो जीरो जीरो जीरो जीरो",
 ])
 def test_larger_number_words_are_never_collapsed(text):
@@ -422,6 +426,7 @@ def test_the_hindi_numbers_are_complete_and_known_in_roman_letters_too():
     "फ़ोर्टीन फोर्टीन फ़िफ़्टीन फिफ्टीन सिक्सटीन सेवनटीन एटीन नाइनटीन ट्वेंटी थर्टी",
     "फ़ोर्टी फोर्टी फ़िफ़्टी फिफ्टी सिक्सटी सेवेंटी एटी नाइंटी हंड्रेड थाउज़ेंड थाउजेंड मिलियन बिलियन डबल ट्रिपल",
     "आधा आधे आधी हाफ़ हाफ डेढ़ ढाई सवा half aadha aadhe aadhi dedh dhai sava",
+    "पाव क्वार्टर paav pav quarter",
 ])
 def test_the_lists_have_the_usual_number_words(words):
     words = unicodedata.normalize("NFC", words).split()

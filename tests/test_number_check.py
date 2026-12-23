@@ -57,6 +57,7 @@ CHANGED = [
     ("update to 2.5.1 today", "Update to 2.5 1 today."),
     ("the otp is 4 4 8 2", "The OTP is 4 8 2."),                 # said twice stays twice
     ("take 5 5 mg please", "Take 5 mg please."),
+    ("add ⅓ ⅓ cup of oil", "Add ⅓ cup of oil."),
     ("कमरे का कोड ५ ५ ३ १ है", "कमरे का कोड ५ ३ १ है।"),
     ("the otp is four four eight two", "The OTP is four eight two."),
     ("dial one one two from any phone", "Dial one two from any phone."),
@@ -87,11 +88,14 @@ CHANGED_CLEAN = [
     ("कोड ए ए चार सात है", "कोड ए चार सात है।"),
     ("दोनों को आधा आधा चम्मच देना है", "दोनों को आधा चम्मच देना है।"),
     ("give both of them half half a spoon", "Give both of them half a spoon."),
+    ("आलू पाव पाव किलो ले आना", "आलू पाव किलो ले आना।"),
+    ("add quarter quarter spoon of salt", "Add quarter spoon of salt."),
     ("दोनों को डेढ डेढ गोली देनी है", "दोनों को डेढ गोली देनी है।"),            # no nukta
     # The price: some number words are also ordinary ones, said twice by a slip.
     ("do do we have time", "Do we have time?"),
     ("the one one we saw", "The one we saw."),
 ]
+FRACTIONS = "¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅟↉"      # all that Unicode has
 # In formal mode the words may change, so no other check sees these.
 CHANGED_FORMAL = [
     *[(f"it was {sign}5 yesterday", "It was 5 yesterday.") for sign in "-+\u2013\u2212₹$€£"],
@@ -108,6 +112,7 @@ CHANGED_FORMAL = [
     ("my number is nine eight seven six five", "My number is nine eight seven six four."),
     ("it costs one hundred and twenty five rupees", "It costs one hundred and thirty-five rupees."),
     ("it cost five million two hundred rupees", "It cost five million three hundred rupees."),
+    ("it cost five lacs two hundred rupees", "It cost six lacs two hundred rupees."),
     ("दो सौ पचास रुपये देने हैं", "दो सौ साठ रुपये देने हैं।"),
     ("take three point five mg", "Take thirty five mg."),
     ("take three point five mg", "Take three five mg."),
@@ -122,8 +127,13 @@ CHANGED_FORMAL = [
      "The pin is nine one one five and the code is four four eight two."),
     # A sign right after a number, and a fraction sign.
     ("we need 10+ people", "We need 10 people."),
-    *[(f"add 1{part} cups of milk", "Add 1 cup of milk.") for part in "¼½¾"],
-    *[(f"add {part} cup of milk", "Add a cup of milk.") for part in "¼½¾"],
+    *[(f"add 1{part} cups of milk", "Add 1 cup of milk.") for part in FRACTIONS],
+    *[(f"add {part} cup of milk", "Add a cup of milk.") for part in FRACTIONS],
+    ("take ⅓ cup of oil", "Take ⅔ cup of oil."),
+    ("the flat is 1½ lakh okay", "The flat is 1½ crore."),
+    ("कीमत ¾ लाख है", "कीमत ¾ करोड़ है।"),
+    ("it is minus ½ degree outside", "It is ½ degree outside."),
+    ("पौने ½ कप दूध डालो", "½ कप दूध डालो।"),
     # A word that belongs to a number in digits.
     ("so take point 5 mg twice a day", "Take 5 mg twice a day."),
     ("so it is minus 5 degrees outside", "It is 5 degrees outside."),
@@ -216,8 +226,13 @@ GOOD_FORMAL = [
     ("तो घर की कीमत 5 करोड है ठीक है", "घर की कीमत 5 करोड़ है।"),
     *[(f"so the total is five {size}s two hundred rupees okay",
        f"The total is five {size} two hundred rupees.")
-      for size in ("hundred", "thousand", "million", "billion")],
+      for size in ("hundred", "thousand", "lac", "million", "billion")],
+    *[(f"so add 1{part} cups of milk okay", f"Add 1{part} cups of milk.") for part in FRACTIONS],
     ("so we need 5 um lakh by monday okay", "We need 5 lakh by Monday."),
+    ("so the flat is 1½ lakhs okay", "The flat is 1½ lakh."),
+    ("तो कीमत ¾ करोड है ठीक है", "कीमत ¾ करोड़ है।"),
+    ("so it is minus ½ degree outside okay", "It is minus ½ degree outside."),
+    ("तो माइनस ½ डिग्री है ठीक है", "माइनस ½ डिग्री है।"),
     ("so there are 5 kids okay", "There are 5 children."),
     ("तो मतलब 5 हज़ार और साढ़े 5 बजे ठीक है", "5 हजार और साढ़े 5 बजे।"),
     ("so say example dot com okay", "Say example.com."),
@@ -236,16 +251,19 @@ def test_a_good_answer_with_a_number_is_pasted(mode, heard, reply):
 
 
 # In formal, one row for each meaning, in its spellings. The empty one has no such word.
-AFTER = [["k", "thousand", "हज़ार", "हजार", "hazaar", "hazar"], ["lakh", "lakhs", "lac", "लाख"],
+AFTER = [["k", "thousand", "हज़ार", "हजार", "hazaar", "hazar"],
+         ["lakh", "lakhs", "lac", "lacs", "लाख"],
          ["crore", "crores", "karod", "करोड़"], ["hundred", "सौ", "sau"], ["million"],
          ["billion", "अरब"], ["and a half", "and half"], [""]]
 BEFORE = [["साढ़े", "saadhe", "sadhe"], ["सवा", "sava"], ["पौने", "paune"],
           ["point", "पॉइंट", "पॉइन्ट", "प्वाइंट", "दशमलव"], ["minus", "माइनस"], [""]]
 
 
-@pytest.mark.parametrize("line, meanings", [("it was 5 {} only", AFTER), ("it was {} 5 only", BEFORE)],
+@pytest.mark.parametrize("number", ["5", "५", "1½", *FRACTIONS])
+@pytest.mark.parametrize("line, meanings", [("it was N {} only", AFTER), ("it was {} N only", BEFORE)],
                          ids=["after", "before"])
-def test_a_word_that_belongs_to_a_number_in_digits_keeps_its_meaning(line, meanings):
+def test_a_word_that_belongs_to_a_number_in_digits_keeps_its_meaning(line, meanings, number):
+    line = line.replace("N", number)
     words = [(meaning, word) for meaning, spellings in enumerate(meanings) for word in spellings]
     for (was, heard), (now, said) in itertools.product(words, words):
         changed = number_changed("formal", line.format(heard), line.format(said))
@@ -264,7 +282,7 @@ def test_a_point_and_a_part_count_in_a_number_that_is_read_out(word):
     ("formal", "it is 5 ,600 rupees", "It is 5 600 rupees."),
     ("clean", "we meet in room A A 4", "We meet in room A 4."),
     ("clean", "कोड बी बी चार सात है", "कोड बी चार सात है।"),
-    ("clean", "आलू पाव पाव किलो ले आना", "आलू पाव किलो ले आना।"),             # a quarter of a kilo
+    ("clean", "put a dozen dozen eggs in both boxes", "Put a dozen eggs in both boxes."),
     ("clean", "number das saath saath pachas hai", "Number das saath pachas hai."),   # 10 60 60 50
     ("formal", "so give him two tablets okay", "Give him three tablets."),
     ("formal", "so we owe five hundred rupees okay", "We owe nine hundred rupees."),
