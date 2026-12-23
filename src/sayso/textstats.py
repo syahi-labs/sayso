@@ -269,6 +269,8 @@ _NUMBER_WORDS = {
     "saat", "aath", "aat", "nau", "das",
     *" ".join((*_HINDI_NUMBERS, _ROMAN_NUMBERS, _SAID_IN_HINDI)).replace("/", " ").split(),
 }
+# Many people leave the nukta out: करोड for करोड़, डेढ for डेढ़.
+_NUMBER_WORDS |= {word.replace("\u093c", "") for word in _NUMBER_WORDS}
 
 # Stripped from a token's edges before the number check, so "1," "1." "१," and "एक," are still
 # recognised: a number is often followed by a comma or a danda in real speech-to-text output.

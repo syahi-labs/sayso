@@ -88,6 +88,7 @@ CHANGED_CLEAN = [
     ("कोड ए ए चार सात है", "कोड ए चार सात है।"),
     ("दोनों को आधा आधा चम्मच देना है", "दोनों को आधा चम्मच देना है।"),
     ("give both of them half half a spoon", "Give both of them half a spoon."),
+    ("दोनों को डेढ डेढ गोली देनी है", "दोनों को डेढ गोली देनी है।"),            # no nukta
     # The price: some number words are also ordinary ones, said twice by a slip.
     ("do do we have time", "Do we have time?"),
     ("the one one we saw", "The one we saw."),
@@ -117,6 +118,7 @@ CHANGED_FORMAL = [
     ("ghar do karod bees lakh ka hai", "Ghar teen karod bees lakh ka hai."),
     ("kul teen hazar do sau hue", "Kul chaar hazar do sau hue."),
     ("मेरा नंबर नाइन एट सेवन सिक्स फाइव है", "मेरा नंबर नाइन एट सेवन सिक्स फोर है।"),
+    ("तो कुल पाँच करोड दो लाख रुपये हुए ठीक है", "कुल छह करोड दो लाख रुपये हुए।"),
     ("the pin is four four eight two and the code is nine one one five",
      "The pin is nine one one five and the code is four four eight two."),
     # A sign right after a number, and a fraction sign.
@@ -211,6 +213,11 @@ GOOD_FORMAL = [
     ("तो कमरे दो तीन चार खाली हैं", "कमरे दो, तीन और चार खाली हैं।"),
     ("to kamre do teen chaar khali hain", "Kamre do, teen aur chaar khali hain."),
     ("तो पांच हज़ार दो सौ रुपये बाकी हैं", "पाँच हजार दो सौ रुपये बाकी हैं।"),
+    ("तो हम साढे 5 बजे मिलते हैं ठीक है", "हम साढ़े 5 बजे मिलेंगे।"),
+    ("तो घर की कीमत 5 करोड है ठीक है", "घर की कीमत 5 करोड़ है।"),
+    *[(f"so the total is five {size}s two hundred rupees okay",
+       f"The total is five {size} two hundred rupees.")
+      for size in ("hundred", "thousand", "million", "billion")],
     ("so we need 5 um lakh by monday okay", "We need 5 lakh by Monday."),
     ("so there are 5 kids okay", "There are 5 children."),
     ("तो मतलब 5 हज़ार और साढ़े 5 बजे ठीक है", "5 हजार और साढ़े 5 बजे।"),
@@ -234,7 +241,7 @@ AFTER = [["k", "thousand", "हज़ार", "हजार", "hazaar", "hazar"]
          ["crore", "crores", "karod", "करोड़"], ["hundred", "सौ", "sau"], ["million"],
          ["billion", "अरब"], ["and a half", "and half"], [""]]
 BEFORE = [["साढ़े", "saadhe", "sadhe"], ["सवा", "sava"], ["पौने", "paune"],
-          ["point", "पॉइंट", "दशमलव"], ["minus", "माइनस"], [""]]
+          ["point", "पॉइंट", "पॉइन्ट", "प्वाइंट", "दशमलव"], ["minus", "माइनस"], [""]]
 
 
 @pytest.mark.parametrize("line, meanings", [("it was 5 {} only", AFTER), ("it was {} 5 only", BEFORE)],
@@ -246,8 +253,9 @@ def test_a_word_that_belongs_to_a_number_in_digits_keeps_its_meaning(line, meani
         assert changed == (was != now), (heard, said)
 
 
-@pytest.mark.parametrize("word", ["point", "half", "quarter", "पॉइंट", "दशमलव", "साढ़े", "सवा", "पौने",
-                                  "डेढ़", "ढाई", "saadhe", "sadhe", "sava", "paune", "dedh", "dhai"])
+@pytest.mark.parametrize("word", ["point", "half", "quarter", "पॉइंट", "पॉइन्ट", "प्वाइंट", "दशमलव",
+                                  "साढ़े", "साढे", "सवा", "पौने", "डेढ़", "ढाई", "saadhe", "sadhe",
+                                  "sava", "paune", "dedh", "dhai"])
 def test_a_point_and_a_part_count_in_a_number_that_is_read_out(word):
     assert number_changed("formal", f"लगभग {word} पाँच सौ रुपये", "लगभग पाँच सौ रुपये")
 
@@ -257,6 +265,7 @@ def test_a_point_and_a_part_count_in_a_number_that_is_read_out(word):
     ("formal", "it is 5 ,600 rupees", "It is 5 600 rupees."),
     ("clean", "we meet in room A A 4", "We meet in room A 4."),
     ("clean", "कोड बी बी चार सात है", "कोड बी चार सात है।"),
+    ("clean", "आलू पाव पाव किलो ले आना", "आलू पाव किलो ले आना।"),             # a quarter of a kilo
     ("clean", "number das saath saath pachas hai", "Number das saath pachas hai."),   # 10 60 60 50
     ("formal", "so give him two tablets okay", "Give him three tablets."),
     ("formal", "so we owe five hundred rupees okay", "We owe nine hundred rupees."),

@@ -50,18 +50,20 @@ _ENDING = rf"\.(?i:com|co|org|io)(?![{_WORD}])"
 _DOT_NAME = (rf"(?<![{_WORD}.])(?!{_ENDING}){_OWN_POINT}"
              rf"[{_WORD}_./-]*(?:[{_WORD}_/-]|(?<=/)\.\.)")
 _NUMBER_OR_DOT_NAME = re.compile(f"{_NUMBER}|{_DOT_NAME}")
+# Two spellings of one word: पाँच and पांच, करोड़ and करोड. In formal these marks come off both
+# texts, and off the words below that they are compared with.
+_SPELLING = str.maketrans({"\u0901": "\u0902", "\u093c": None})
 # The words a number is read out in: the number words, a point, a quarter, and साढ़े and पौने, which
 # add a half to the number after them or take a quarter off.
-_READ_OUT = _NUMBER_WORDS | set(unicodedata.normalize("NFC", (
-    "point quarter पॉइंट दशमलव साढ़े पौने saadhe sadhe paune")).split())
+_READ_OUT = {word.translate(_SPELLING) for word in (*_NUMBER_WORDS, *unicodedata.normalize("NFC", (
+    "point quarter पॉइंट पॉइन्ट प्वाइंट दशमलव साढ़े पौने saadhe sadhe paune "
+    "hundreds thousands millions billions")).split())}
 # A word that belongs to a number in digits, one group for each meaning: साढ़े 5, point 5, 5 lakh.
 _BESIDE = re.compile(unicodedata.normalize("NFC", (
-    rf"(?<![{_WORD}])(?:(साढ़े|saa?dhe)|(सवा|sava)|(पौने|paune)|(point|पॉइंट|दशमलव)|(minus|माइनस))"
-    r"(?= \d)|"
-    r"(?<=\d) ?(?:(k|thousand|हज़ार|हजार|hazaa?r)|(lakh|lac|लाख)|(crore|karod|करोड़)|(hundred|सौ|sau)|"
-    rf"(million)|(billion|अरब)|and (?:a )?(half))s?(?![{_WORD}])")))
-# Two spellings of one word: पाँच and पांच, हज़ार and हजार.
-_SPELLING = str.maketrans({"\u0901": "\u0902", "\u093c": None})
+    rf"(?<![{_WORD}])(?:(साढ़े|saa?dhe)|(सवा|sava)|(पौने|paune)|(point|पॉइंट|पॉइन्ट|प्वाइंट|दशमलव)|"
+    r"(minus|माइनस))(?= \d)|"
+    r"(?<=\d) ?(?:(k|thousand|हज़ार|hazaa?r)|(lakh|lac|लाख)|(crore|karod|करोड़)|(hundred|सौ|sau)|"
+    rf"(million)|(billion|अरब)|and (?:a )?(half))s?(?![{_WORD}])")).translate(_SPELLING))
 
 
 def script_flipped(mode: str, text: str, out: str) -> bool:
@@ -103,19 +105,20 @@ def _runs(words: list[str], belongs) -> list[list[str]]:
 
 
 def _number_words(mode: str, text: str) -> list:
-    """The numbers in words. In clean mode that is every one, with the letters beside them if there
-    are two numbers or more, as in a code (A A four seven). Beside a single number, a letter said
-    twice is mostly a slip (a a 10 minute walk). formal may change words, so there it is three or
-    more in a row, as a code or an amount is said, and the words that belong to a number in digits.
-    A nukta, a chandrabindu and a plural s do not count there. Any other spelling does, and what is
-    pasted then is what was said."""
+    """The numbers in words. In clean mode that is every one in the list, with the letters beside
+    them if there are two numbers or more, as in a code (A A four seven). Beside a single number, a
+    letter said twice is mostly a slip (a a 10 minute walk). formal may change words, so there it is
+    three or more in a row, as a code or an amount is said, and the words that belong to a number in
+    digits. A nukta, a chandrabindu and a plural s do not count there. In a row any other spelling
+    does, and what is pasted then is what was said."""
     words = [word for word in _tokenize(text.replace("-", " ")) if word not in DROPPABLE_FILLERS]
     if mode == "clean":
         runs = _runs(words, lambda word: len(word) == 1 or _is_number_token(word))
         numbers = [list(filter(_is_number_token, run)) for run in runs]
         return [run if len(found) > 1 else found for run, found in zip(runs, numbers) if found]
+    words = [word.translate(_SPELLING) for word in words]
     joined = [word for word in words if word not in ("and", "a", "और", "aur")]
-    return ([[word.translate(_SPELLING).removesuffix("s") for word in run]
+    return ([[word.removesuffix("s") for word in run]
              for run in _runs(joined, _READ_OUT.__contains__) if len(run) >= 3]
             + [found.lastindex for found in _BESIDE.finditer(" ".join(words))])
 
@@ -128,8 +131,9 @@ def number_changed(mode: str, text: str, out: str) -> bool:
     Strict on purpose: a tidier way to write a number is a change too, and so is a number that the
     speaker took back ("at 5 no sorry at 6") or that moved past another one. What is pasted then has
     them as heard. Not seen: a mark between two whole numbers ("5 ,600" to "5 600"), a letter said
-    twice beside a single number ("A A 4" to "A 4"), and in formal a number with only one or two
-    number words ("two" to "three") and a word next to a number ("5 pm" to "5 am")."""
+    twice beside a single number ("A A 4" to "A 4"), a number word that is not in the list ("पाव"),
+    and in formal a number with only one or two number words ("two" to "three") and a word next to a
+    number ("5 pm" to "5 am")."""
     if mode not in NUMBER_MODES:
         return False
     return (_numbers(text) != _numbers(out)
