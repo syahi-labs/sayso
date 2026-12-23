@@ -13,6 +13,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from cpp_fakes import CppStandIn, phrase_for
+
 from sayso.stt import whispercpp
 from sayso.stt.guards import NO_SPEECH_PROB_SILENT
 from sayso.stt.whisper_local import DecodeAborted
@@ -390,6 +392,85 @@ def test_the_binding_has_what_top_language_reads():
     assert "detect_language" in Model.get_params_schema()
     source = inspect.getsource(Model)
     assert "self._ctx" in source and "self._params" in source
+
+
+# ---- a failure whisper.cpp reports only in its return code ------------------------------------
+
+@pytest.mark.parametrize("abort", [None, lambda: False])
+def test_a_decode_whisper_cpp_fails_part_way_raises_and_gives_none_of_its_words(
+        monkeypatch, tmp_path, abort):
+    """pywhispercpp drops the code `whisper_full` returns: the words decoded before the failure
+    would come back as if the decode had ended."""
+    c = CppStandIn(monkeypatch, tmp_path, script=[(2, -7)])
+    extra = {"abort_callback": abort} if abort is not None else {}
+    with pytest.raises(whispercpp.WhisperCppFailed) as failed:
+        c.engine.transcribe(tone(), language="hi", **extra)
+    assert failed.value.code == -7 and str(failed.value) == "whisper.cpp failed (code -7)"
+    assert c.decodes == [-7] and len(c.texts[0].split()) == 2   # it had two words when it failed
+    # The code is each call's own: the next decode ends normally and gives all its words.
+    assert [seg.text for seg in c.engine.transcribe(tone(), language="hi")] == [phrase_for(tone())]
+    assert c.decodes == [-7, 0]
+
+
+def test_a_decode_told_to_stop_is_no_failure_and_ends_as_before(monkeypatch, tmp_path):
+    """whisper.cpp ends a call that its abort callback stopped with a code that is not 0 too. That
+    is no failure: the engine hands back what was decoded, and `_decode` ends with
+    `DecodeAborted`, as before."""
+    c = CppStandIn(monkeypatch, tmp_path, script=[(2, -6), (2, -6)])
+    segs = c.engine.transcribe(tone(), language="hi", abort_callback=lambda: True)
+    assert [seg.text for seg in segs] == [" ".join(phrase_for(tone()).split()[:2])]
+    with pytest.raises(DecodeAborted):
+        make(c.engine)._decode(tone(), language="hi", prompt=None, vad_filter=False,
+                               abort=lambda: True)
+    assert c.decodes == [-6, -6]
+
+
+def test_a_dictation_whisper_cpp_fails_on_raises_instead_of_giving_a_text_with_a_hole(
+        monkeypatch, tmp_path):
+    c = CppStandIn(monkeypatch, tmp_path, script=[(2, -7)])
+    tr = make(c.engine)
+    with pytest.raises(whispercpp.WhisperCppFailed):
+        tr.transcribe(tone(), SR, "hi")
+    # The same dictation again, and whisper.cpp does not fail: all of it.
+    assert phrase_for(tone()).split()[-1] in tr.transcribe(tone(), SR, "hi").text
+    assert c.decodes == [-7, 0]
+
+
+def test_a_language_step_whisper_cpp_fails_raises_and_the_background_decodes_as_hindi(
+        monkeypatch, tmp_path, capsys):
+    c = CppStandIn(monkeypatch, tmp_path, detect_codes=[-3])
+    with pytest.raises(whispercpp.WhisperCppFailed):
+        c.engine.top_language(tone())
+    assert c.engine.top_language(tone()) == "hi" and c.detects == [-3, 0]
+    c.detect_codes = [-6]   # told to stop: no failure, and no language
+    assert c.engine.top_language(tone(), lambda: True) is None
+    tr = make(c.engine)
+    c.detect_codes = [-3, -3]
+    assert tr._live_detect(tone()) == "hi" and tr._live_detect(tone()) == "hi"
+    assert capsys.readouterr().err.count(
+        "background language detection failed (WhisperCppFailed)") == 1
+
+
+def test_the_copy_of_pywhispercpps_call_keeps_the_code_of_a_parallel_decode_too(
+        monkeypatch, tmp_path):
+    """Sayso never asks for `n_processors`; the copy still does what pywhispercpp's own does."""
+    c = CppStandIn(monkeypatch, tmp_path, script=[(None, -7)])
+    c.engine.model.transcribe(tone(), n_processors=2)
+    assert c.parallel == 1 and c.engine.last_code == -7
+
+
+def test_pywhispercpp_still_decodes_through_the_call_sayso_replaces():
+    """`PyWhisperCppEngine` keeps `whisper_full`'s code with its own copy of `Model._transcribe`.
+    A pywhispercpp that stops calling it, or a binding that stops returning the code, must fail
+    here and not hide a failed decode in a dictation. Needs the extra."""
+    pytest.importorskip("pywhispercpp")
+    import _pywhispercpp as pw
+    from pywhispercpp.model import Model
+
+    assert "self._transcribe(" in inspect.getsource(Model.transcribe)
+    for call in (pw.whisper_full, pw.whisper_full_parallel):
+        assert call.__doc__.splitlines()[0].endswith("-> int")
+    assert callable(Model._get_segments)
 
 
 # ---- probe, warm-up, load ---------------------------------------------------------------------
