@@ -105,7 +105,8 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
     if snap.error is not None:
         items.append(MenuItem(title=snap.error.action_label,
                               action=ACT_FIX_PREFIX + snap.error.action))
-        if snap.error.action != "retry":
+        # Not twice, and not when Sayso runs and nothing failed: it would only hide the message.
+        if snap.error.action not in ("retry", "dictionary"):
             items.append(MenuItem(title="Try Again", action=ACT_RETRY))
     elif snap.phase == "needs_setup" or not setup_complete:
         items.append(MenuItem(title="Finish Setup…", action=ACT_GUIDE))

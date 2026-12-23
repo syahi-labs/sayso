@@ -2,6 +2,7 @@
 it changes in the running engine, and the confirmations before anything is deleted."""
 import dataclasses
 import json
+import os
 import tomllib
 from datetime import datetime, timedelta
 
@@ -38,7 +39,7 @@ class FakeTranscriber:
     def decode_piece(self, *args, **kwargs):
         raise AssertionError("the window decodes nothing")
 
-    def live_language(self, language):
+    def live_piece_language(self, piece, language, abort=None):
         return "hi"
 
     def live_ready(self, language):
@@ -101,6 +102,9 @@ class FakeEngine:
 
     def session_state(self):
         return "IDLE"
+
+    def look_for_words(self):
+        pass   # the tests about that start the real one (test_dictionary_file.py)
 
     def apply_refine_backend(self, cfg, *, rebuild=False):
         """As the real one: only the clean-up settings reach the running session."""
@@ -266,6 +270,24 @@ def test_a_choice_that_cannot_be_saved_says_so_and_changes_nothing(paths, action
     assert paths["config"].read_text(encoding="utf-8") == "[history\nenabled = true\n"
     assert app.cfg == before and engine.applied == []   # the page goes back to what applies
     assert vars(engine.session.history) == history
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_a_choice_that_the_settings_folder_does_not_take_says_what_to_check(paths):
+    home, app, shell, _ = make(paths)
+    settings_file(paths, "[history]\nenabled = true\n")
+    before = app.cfg
+    folder = paths["config"].parent
+    folder.chmod(0o500)
+    try:
+        assert home.act(m.A_HISTORY, "off") is True
+        assert app.shell.events == [
+            ("alert", "Sayso", "Sayso could not save your choice. Check that your settings folder "
+             "can be written to, then try again.")]
+    finally:
+        folder.chmod(0o700)
+    assert app.cfg == before
+    assert paths["config"].read_text(encoding="utf-8") == "[history]\nenabled = true\n"
 
 
 # ---- History -------------------------------------------------------------------------------------

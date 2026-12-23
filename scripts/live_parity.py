@@ -7,6 +7,8 @@ it in the test suite: it loads the model.
     uv sync --extra whispercpp
     uv run python scripts/live_parity.py --make-clips /tmp/live-clips        # made up, with `say`
     uv run python scripts/live_parity.py --join-clips UTTERANCES /tmp/live-real
+    uv run python scripts/live_parity.py --join-clips UTTERANCES /tmp/live-real \\
+        --english-first ENGLISH_UTTERANCES          # start in English; the same --real folder
     uv run python scripts/live_parity.py /tmp/live-clips --real /tmp/live-real \\
         --decoding deterministic --out /tmp/live-exact.json
     uv run python scripts/live_parity.py /tmp/live-clips --real /tmp/live-real \\
@@ -59,9 +61,11 @@ For every clip, every language in `--languages` (`hi` and `auto` by default) and
   third decode can differ from the first with no abort at all, so the check would show nothing.
 - What a correct build could have reused, worked out without the code under test (`reusable`):
   the final chunks that whole-pass voice detection finds settled in the clip without its last
-  `--reuse-margin-s` seconds of playback (5 by default: a look for finished pieces and a
-  decode), once the background has started, and that key-up decodes in the language the
-  background decodes in (Hindi). A chunk that settles only near key-up cannot be decoded early,
+  `--reuse-margin-s` seconds of playback (5 by default: a look for finished pieces, the piece's
+  language and a decode), once the background has started, and that key-up decodes in Hindi or
+  English, as the background does: it finds each piece's language as key-up does (with
+  `stt.chunk_language = configured`, the language set). Those key-up decodes in English are
+  counted on their own too (`en`). A chunk that settles only near key-up cannot be decoded early,
   for example the first of two when the pause between them is under 1.5 s and the speech runs
   to the end.
 
@@ -75,15 +79,27 @@ Pass, with either decoding:
   `--max-stall-ms` (100 by default) and twice the baseline playback's, and it was late by more
   than `--max-stall-ms` on at most one more tick than in the baseline;
 - of the chunks that could have been reused (`reusable`, counted once for each run with the
-  setting on), at least `--min-chunk-share` (0.5) were, with reuse on real speech (`--real`) and
-  with `stt.language = auto`. A piece is rightly left unused when key-up detects another language
-  in it or a guard flags it; the runs that used fewer than they could are listed with the reason
-  for each reusable chunk they did not use: the app's word for a piece set aside
-  (`other_language`, `guard`, `boundary_moved`...), or `not_decoded` (the background had not
-  reached it by key-up), `timed_out` (key-up waited for its decode until the wait ran out),
+  setting on), at least `--min-chunk-share` (0.5) were (`reused`, with the English ones as
+  `en`), with reuse on real speech (`--real`) and with `stt.language = auto`. A piece is rightly
+  left unused when key-up detects another language in it, a guard flags it, or it came back
+  without text; the runs that used fewer than they could are listed with the reason for each
+  reusable chunk they did not use: the app's word for a piece set aside (`other_language`,
+  `guard`, `empty`, `boundary_moved`...), or `not_decoded` (the background had not reached it by
+  key-up), `timed_out` (key-up waited for its decode until the wait ran out),
   `background_failed`, or `no_reason` when nothing set its piece aside;
 - when some run could reuse two or more chunks, some playback reused two or more: a build whose
-  reuse stops after the first piece of a dictation fails here, whatever the mix of clips.
+  reuse stops after the first piece of a dictation fails here, whatever the mix of clips;
+- some run could reuse a chunk key-up decodes in English (clips that start in English, from
+  `--english-first`), and at least `--min-chunk-share` of those chunks (and one at least) were
+  reused: a build that decodes English pieces in another language than key-up fails here, and
+  so does a set that shows nothing about English pieces;
+- no playback had key-up wait for a background piece and then not use it (`wait ms` says
+  `unused`, with the reason): that wait bought nothing. A piece that came back without text
+  (`empty`) is the exception, listed in a note: its decode failed, which key-up could not know
+  before it waited. Whether key-up had to wait at all is only reported (a note when no playback
+  waited): on a fast machine the background may be done with every piece before the key comes
+  up, and then this rule was not put to the test. The `-short` clips from `--english-first` are
+  made to have key-up wait.
 
 With `--decoding deterministic`, also:
 
@@ -114,17 +130,24 @@ segment; whisper.cpp does not, and at a beam size above 1 its beam search draws 
 every decode anyway); and how often Sayso's own repeat retry ran (`retries`, a second decode at a
 higher temperature, whisper.cpp backend only). A backend that cannot stop a decode part way
 (faster-whisper) runs the stopped decode to the end; the table says so (`not cut`), and the check
-after an abort then shows nothing about it. `wait ms` is key-up waiting for a background decode
-whose piece it can use; on faster-whisper, key-up's decodes also queue behind a background
-decode it did not wait for, as the model runs one call at a time: `live s` includes that wait,
-`wait ms` does not.
+after an abort then shows nothing about it. `wait ms` is key-up waiting for the background's work
+on a piece (its language, then its decode) whose chunk is one of the final chunks; `unused`
+when key-up then did not use the piece, with the reason, which fails the set. On faster-whisper,
+key-up's decodes also queue behind a background decode it did not wait for, as the model runs one
+call at a time: `live s` includes that wait, `wait ms` does not.
 
 Clips: 16-bit PCM WAV, any rate (resampled to 16 kHz). `--make-clips DIR` writes made-up long
 dictations with the macOS `say` command (a Hindi voice when one is installed), with pauses of
 different lengths between sentences; on another system, make them on a Mac and copy them over.
 Real speech goes in its own folder, given with `--real`: a public set with a licence that allows
 commercial use (for example FLEURS Hindi, CC BY 4.0) or your own recordings, joined to 30 to 60 s
-with `--join-clips SRC DST`. Keep real recordings out of the repository; they are never shipped.
+with `--join-clips SRC DST`. With `--english-first EN`, `--join-clips` makes clips that start in
+English instead: 18 to 24 s of the utterances in EN (FLEURS English, for example), a 2.5 s
+pause, then 2 to 8 s of those in SRC, so the English chunk settles in time to be reused. Every
+second pair of them ends 0.5 to 2 s into the Hindi instead (`-short`), so key-up comes while the
+background is still on the English chunk, also on a Mac's GPU, where it rarely does with the
+longer endings. Write them into the `--real` folder, beside the other real clips. Keep real
+recordings out of the repository; they are never shipped.
 
 The speech settings are Sayso's defaults plus `--set key=value`, parsed as `sayso --set` parses
 them (for example `--set stt.backend=whispercpp`). The real config file and vocabulary are not
@@ -137,7 +160,8 @@ from its own Hugging Face cache (`HF_HUB_OFFLINE=1` keeps it from fetching one).
 The split at pauses runs only on a GPU (CUDA, or Metal for whisper.cpp). On a machine without
 one, `--chunk-on-cpu` applies the GPU-only rules (the split, and the English retry) on the CPU,
 so the run decodes as the GPU would; its timings then say nothing about the GPU, and where a
-decode takes longer than the margin, a larger `--reuse-margin-s` keeps `reusable` honest. On
+piece's language and its decode take longer than the margin, a larger `--reuse-margin-s` (15 to
+20 on a CPU) keeps `reusable` honest. On
 Linux `stt.backend = auto` is faster-whisper; `--set stt.backend=whispercpp` (or `--ggml`) picks
 whisper.cpp. The script imports nothing that needs a display, so it runs on a server with no
 screen. The report holds no text: lengths, counts, differences and timings only.
@@ -168,14 +192,15 @@ SR = 16000
 BLOCK_S = 0.01            # what the device hands over at a time
 TICK_S = 0.005            # the stand-in for the audio callback
 # The stall floor. With no decoder at all, the Mac's scheduler alone has woken the ticker up to
-# about 95 ms late; the GIL holds this check exists for run longer (loading the voice detector
-# cold held it for about 330 ms; a language detection holds it for the mel step and an encoder
-# pass).
+# about 95 ms late. The stalls this check is for last longer: loading the voice detector cold
+# held the GIL for about 330 ms, and whisper.cpp's `auto_detect_language` holds it for the mel
+# step and an encoder pass.
 DEFAULT_MAX_STALL_MS = 100.0
 # A run may be this many times as late as its baseline playback before it fails.
 BASELINE_FACTOR = 2.0
 # A final chunk counts as reusable when it had settled this many seconds of playback before
-# key-up: a look for finished pieces (one a second) and one decode, with room to spare.
+# key-up: a look for finished pieces (one a second), the piece's language and one decode, with
+# room to spare.
 REUSE_MARGIN_S = 5.0
 # The check after an abort: the stand-in for the background's abort callback turns true on this
 # ask, so the decode has started (whisper.cpp asks after the encoder pass and after each decoder
@@ -236,6 +261,17 @@ EN_SENTENCES = (
 )
 # Pauses between sentences, in milliseconds: a breath, a short stop, a long think.
 PAUSES_MS = (400, 900, 1300, 2000, 700, 1600, 500)
+# Clips that start in English (`--english-first`): an English part, a pause, a Hindi part, each
+# part between these lengths in seconds. Within a part the pauses stay under the 1.5 s merge gap,
+# so each part is usually one chunk (silence at the ends of the utterances can still split one);
+# the pause between them is well past it, so the English speech is in chunks of its own, settled
+# as soon as the Hindi starts. Every second pair of clips (`-short`) ends this far into the Hindi
+# instead, so key-up comes while the background is still on the English chunk, also on a Mac.
+EN_FIRST_EN_S = (18.0, 24.0)
+EN_FIRST_HI_S = (2.0, 8.0)
+EN_FIRST_SHORT_S = (0.5, 2.0)
+EN_FIRST_PAUSES_MS = tuple(ms for ms in PAUSES_MS if ms < 1500)
+EN_FIRST_SWITCH_S = 2.5
 
 
 @dataclass
@@ -255,6 +291,7 @@ class OnRun:
     failed: bool = False           # a background decode raised: the background stopped there
     wait_ms: int = 0
     wait_unused: bool = False
+    wait_reason: str = ""          # why the piece key-up waited for was not used (`why_unused`)
     plan_ms_max: int = 0
     plan_ms_total: int = 0
     redecoded: int = 0
@@ -267,6 +304,8 @@ class OnRun:
     # ...) for a piece decoded early and set aside, or one of `NOT_DECODED`, `TIMED_OUT` and
     # `BACKGROUND_FAILED` for a chunk the background never had a piece for.
     missed: dict[str, int] = field(default_factory=dict)
+    # The same, for the run's reusable chunks that key-up decodes in English.
+    missed_en: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -299,6 +338,7 @@ class Run:
     sampled: int | None = None     # of them, decodes that fell back to sampling; None: not shown
     hindi: bool = False            # today's path came out in Hindi
     reusable: int = 0              # final chunks a correct build could reuse (`reusable_chunks`)
+    reusable_en: int = 0           # of them, those key-up decodes in English
     # The check after an abort (`abort_check`, deterministic decoding only): whether the decode
     # told to stop really stopped part way (None: not run), and 1 when the decode after it gave
     # another piece.
@@ -313,7 +353,7 @@ class Run:
 
 def could_reuse(run: Run) -> bool:
     """A run that could reuse: at least one of its final chunks settled in time to be decoded
-    early, in the language the background decodes in (`reusable_chunks`)."""
+    early, in Hindi or English as key-up decodes it (`reusable_chunks`)."""
     return not run.error and run.reusable >= 1
 
 
@@ -331,6 +371,20 @@ def chunk_share(runs: list[Run]) -> tuple[int, int]:
             sum(r.reusable * len(r.on) for r in could))
 
 
+def reused_english(run: Run, o: OnRun) -> int:
+    """How many of the run's reusable chunks that key-up decodes in English the playback `o`
+    reused, each counted once."""
+    return max(0, run.reusable_en - sum(o.missed_en.values()))
+
+
+def english_share(runs: list[Run]) -> tuple[int, int]:
+    """`(reused, reusable)` of the chunks key-up decodes in English, over the runs that could
+    reuse one: each playback with the setting on could have reused its run's `reusable_en`."""
+    could = [r for r in runs if could_reuse(r) and r.reusable_en]
+    return (sum(reused_english(r, o) for r in could for o in r.on),
+            sum(r.reusable_en * len(r.on) for r in could))
+
+
 def short_of_reusable(runs: list[Run]) -> list[tuple[Run, int, OnRun]]:
     """The playbacks with the setting on that left some of their run's reusable chunks unused,
     with their run and number (from 1)."""
@@ -338,10 +392,11 @@ def short_of_reusable(runs: list[Run]) -> list[tuple[Run, int, OnRun]]:
             if o.missed]
 
 
-def why_short(o: OnRun) -> str:
-    """Why the playback `o` left reusable chunks unused, chunk by chunk: for example
-    "1 not_decoded, 1 other_language"."""
-    return ", ".join(f"{n} {why}" for why, n in sorted(o.missed.items())) or "nothing missed"
+def why_short(o: OnRun, missed: dict[str, int] | None = None) -> str:
+    """Why the playback `o` left reusable chunks unused (`missed`: its English ones only), chunk
+    by chunk: for example "1 not_decoded, 1 other_language"."""
+    missed = o.missed if missed is None else missed
+    return ", ".join(f"{n} {why}" for why, n in sorted(missed.items())) or "nothing missed"
 
 
 @dataclass
@@ -365,6 +420,7 @@ class Report:
         checked = [r for r in ok if r.abort_cut is not None]
         short = short_of_reusable(ok)
         reused, reusable = chunk_share(ok)
+        reused_en, reusable_en = english_share(ok)
         chance = gap_check(ok, shuffle=self.decoding != DETERMINISTIC)
 
         def median(values):
@@ -403,6 +459,12 @@ class Report:
             "reused_chunks": reused,
             "reused_chunk_share": round(reused / reusable, 3) if reusable else None,
             "min_chunk_share": self.min_chunk_share,
+            "reusable_en_chunks": reusable_en,
+            "reused_en_chunks": reused_en,
+            # Playbacks whose key-up waited for a background piece, and of them, those that then
+            # did not use it.
+            "waits": sum(1 for o in ons if o.wait_ms or o.wait_unused),
+            "unused_waits": sum(1 for o in ons if o.wait_unused),
             # Reusable chunks left unused, by reason: words only, never a measured number.
             "short_where_reusable": {why: sum(o.missed.get(why, 0) for *_, o in short)
                                      for why in sorted({w for *_, o in short for w in o.missed})},
@@ -558,6 +620,77 @@ def join_clips(src: Path, dst: Path, *, seed: int = 0, min_s: float = JOIN_MIN_S
         write_clip(path, audio)
         written.append(path)
     return written
+
+
+def _utterances_in(src: Path) -> list[np.ndarray]:
+    """The 16-bit PCM WAV utterances in `src`, in name order; one that cannot be read is
+    skipped, and said why."""
+    found = []
+    for path in sorted(p for p in src.iterdir() if p.suffix.lower() == ".wav"):
+        try:
+            utterance = load_clip(path)
+        except (ValueError, EOFError, wave.Error) as e:
+            print(f"skipped {path.name}: {e}", file=sys.stderr)
+            continue
+        if len(utterance):
+            found.append(utterance)
+    return found
+
+
+def _part(pool: list[np.ndarray], lo_s: float, hi_s: float, rng, pauses) -> list | None:
+    """Utterances taken out of `pool`, in order, with the next of `pauses` (in ms) between two, to
+    a length drawn between `lo_s` and `hi_s` seconds: utterances and pauses taking turns. One
+    that would run past `hi_s` stays in the pool for a later part, and the next one that fits is
+    taken instead. None when the pool cannot make `lo_s` seconds."""
+    target = rng.uniform(lo_s, hi_s) * SR
+    parts: list[np.ndarray] = []
+    n = 0
+    while n < target:
+        pause = int(next(pauses) * SR / 1000) if parts else 0
+        fits = next((i for i, u in enumerate(pool) if n + pause + len(u) <= hi_s * SR), None)
+        if fits is None:
+            break
+        if parts:
+            parts.append(np.zeros(pause, dtype=np.float32))
+        parts.append(pool.pop(fits))
+        n += pause + len(parts[-1])
+    return parts if n >= lo_s * SR else None
+
+
+def join_english_first(english: Path, hindi: Path, dst: Path, *, seed: int = 0,
+                       snr_db: float = NOISE_SNR_DB) -> list[Path]:
+    """Clips that start in English, for the checks on English pieces: 18 to 24 s of the
+    utterances in `english`, a 2.5 s pause, then 2 to 8 s of those in `hindi` (16-bit PCM WAV
+    files, each folder taken in name order), with short pauses within each part, so each part is
+    usually one chunk, and white noise `snr_db` under the speech on every second clip. Every
+    second pair of clips (3 and 4, 7 and 8...: `-short`) is cut 0.5 to 2 s into the Hindi, so
+    key-up comes while the background is still on the English chunk. Written to `dst` until
+    either language runs out. Returns the paths written."""
+    rng = np.random.default_rng(seed)
+    en, hi = _utterances_in(english), _utterances_in(hindi)
+    pauses = itertools.cycle(EN_FIRST_PAUSES_MS)
+    switch = np.zeros(int(EN_FIRST_SWITCH_S * SR), dtype=np.float32)
+    dst.mkdir(parents=True, exist_ok=True)
+    written = []
+    while True:
+        first = _part(en, *EN_FIRST_EN_S, rng, pauses)
+        then = _part(hi, *EN_FIRST_HI_S, rng, pauses) if first is not None else None
+        if then is None:
+            return written
+        audio = np.concatenate([*first, switch, *then])
+        i = len(written) + 1
+        short = (i - 1) // 2 % 2 == 1
+        if short:
+            hindi_s = rng.uniform(*EN_FIRST_SHORT_S)
+            audio = audio[:sum(len(a) for a in first) + len(switch) + int(hindi_s * SR)]
+        noisy = i % 2 == 0
+        if noisy:
+            speech = np.concatenate(first[::2] + then[::2]).astype(np.float64)
+            level = float(np.sqrt(np.mean(speech ** 2))) / 10 ** (snr_db / 20)
+            audio = audio + (rng.standard_normal(len(audio)) * level).astype(np.float32)
+        path = dst / f"en-first-{i:02d}{'-short' if short else ''}{'-noise' if noisy else ''}.wav"
+        write_clip(path, audio)
+        written.append(path)
 
 
 # ---- one clip, both paths ---------------------------------------------------------------------
@@ -834,10 +967,13 @@ def redecode(transcriber, audio: np.ndarray, used: list, prompt: str) -> tuple[i
 def reusable_chunks(transcriber, audio: np.ndarray, language: str, final: list, *,
                     margin_s: float, start_after_s: float) -> list:
     """The clip's final chunks (`final`, key-up's split) a correct build could have taken from
-    the background, worked out without the code under test: those that whole-pass voice
-    detection (`settled_chunks`) finds settled in the clip without its last `margin_s` seconds,
-    when the background had started by then (`start_after_s` into the recording), and that key-up
-    decodes in the language the background decodes in (`live_language`)."""
+    the background, worked out without the code under test, each with the language key-up
+    decodes it in: `(chunk, language)`. Those that whole-pass voice detection (`settled_chunks`)
+    finds settled in the clip without its last `margin_s` seconds, when the background had
+    started by then (`start_after_s` into the recording), and that key-up decodes in Hindi or
+    English (`piece_language`): the background finds a piece's language as key-up does. A
+    chunk key-up leaves to the model's own pick (`stt.chunk_language = configured` with
+    `stt.language = auto`) is never decoded early."""
     from sayso.stt.chunking import settled_chunks
 
     cut = len(audio) - int(margin_s * SR)
@@ -845,9 +981,8 @@ def reusable_chunks(transcriber, audio: np.ndarray, language: str, final: list, 
         return []
     keys = set(final)
     early = [c for c in settled_chunks(audio[:cut], SR) if c in keys]
-    want = transcriber.live_language(language)
-    return [c for c in early
-            if transcriber.piece_language(audio[c.start:c.end], language) == want]
+    found = [(c, transcriber.piece_language(audio[c.start:c.end], language)) for c in early]
+    return [(c, lang) for c, lang in found if lang in ("hi", "en")]
 
 
 def watch_cache(cache) -> dict:
@@ -879,30 +1014,35 @@ def watch_cache(cache) -> dict:
     return seen
 
 
-def missed_chunks(reusable: list, seen: dict, *, waited, failed: bool) -> dict[str, int]:
-    """Why each chunk of `reusable` that the last pass did not take from the background was not,
-    counted by reason: the word its piece was set aside with (or all pieces were); else, as the
-    background had no piece with its bounds, `boundary_moved` when it had one overlapping it,
-    `BACKGROUND_FAILED` when a background decode raised, `TIMED_OUT` when key-up waited for its
-    decode (`waited`) until the wait ran out, and `NOT_DECODED` when the background had not
-    reached it."""
+def why_unused(key: tuple[int, int], seen: dict, *, waited, failed: bool) -> str:
+    """Why the last pass did not take the chunk `key` (start, end) from the background: the word
+    its piece was set aside with (or all pieces were); else, as the background had no piece with
+    its bounds, `boundary_moved` when it had one overlapping it, `BACKGROUND_FAILED` when a
+    background decode raised, `TIMED_OUT` when key-up waited for its decode (`waited`) until the
+    wait ran out, and `NOT_DECODED` when the background had not reached it."""
     from sayso.live import BOUNDARY_MOVED
 
+    start, end = key
+    if key in seen["decoded"]:
+        return seen["reasons"].get(key) or seen["dropped"] or NO_REASON
+    if any(a < end and start < b for a, b in seen["decoded"]):
+        return BOUNDARY_MOVED
+    if failed:
+        return BACKGROUND_FAILED
+    if key == waited:
+        return TIMED_OUT
+    return NOT_DECODED
+
+
+def missed_chunks(reusable: list, seen: dict, *, waited, failed: bool) -> dict[str, int]:
+    """Why each chunk of `reusable` that the last pass did not take from the background was not
+    (`why_unused`), counted by reason."""
     missed: dict[str, int] = {}
     for c in reusable:
         key = (c.start, c.end)
         if key in seen["used"]:
             continue
-        if key in seen["decoded"]:
-            why = seen["reasons"].get(key) or seen["dropped"] or NO_REASON
-        elif any(start < c.end and c.start < end for start, end in seen["decoded"]):
-            why = BOUNDARY_MOVED
-        elif failed:
-            why = BACKGROUND_FAILED
-        elif key == waited:
-            why = TIMED_OUT
-        else:
-            why = NOT_DECODED
+        why = why_unused(key, seen, waited=waited, failed=failed)
         missed[why] = missed.get(why, 0) + 1
     return missed
 
@@ -940,7 +1080,8 @@ def setting_on(decoder, audio: np.ndarray, transcriber, language: str, *, speed:
     """One run with the setting on: the clip played into the background decoder in real time
     (times `speed`) with the ticker running, then key-up. Returns `(transcript, OnRun)`; the
     differences from today's runs are filled in by `run_clip`. `reusable`: the run's reusable
-    chunks, to say why each one not reused was not (`OnRun.missed`)."""
+    chunks, `(chunk, language)`, to say why each one not reused was not (`OnRun.missed`, and
+    `OnRun.missed_en` for those key-up decodes in English)."""
     playback = Playback(audio, speed, sleep)
     take = decoder.begin(playback.blocks_since, language)
     if take is None:
@@ -965,11 +1106,20 @@ def setting_on(decoder, audio: np.ndarray, transcriber, language: str, *, speed:
                wait_ms=stats.wait_ms, wait_unused=stats.wait_unused,
                plan_ms_max=stats.plan_ms_max, plan_ms_total=stats.plan_ms_total,
                live_chars=len(got.text))
+    chunks = [c for c, _ in reusable]
+    english = [c for c, lang in reusable if lang == "en"]
     if seen is not None and seen["read"]:
-        on.missed = missed_chunks(list(reusable), seen, waited=getattr(take, "waited", None),
-                                  failed=stats.failed)
-    elif stats.reused < len(reusable):     # a decoder that keeps no pieces cache: counts only
-        on.missed = {NO_REASON: len(reusable) - stats.reused}
+        waited = getattr(take, "waited", None)
+        on.missed = missed_chunks(chunks, seen, waited=waited, failed=stats.failed)
+        on.missed_en = missed_chunks(english, seen, waited=waited, failed=stats.failed)
+        if stats.wait_unused and waited is not None:
+            on.wait_reason = why_unused(waited, seen, waited=waited, failed=stats.failed)
+    elif stats.reused < len(chunks):     # a decoder that keeps no pieces cache: counts only
+        on.missed = {NO_REASON: len(chunks) - stats.reused}
+        if english:
+            on.missed_en = {NO_REASON: min(len(english), len(chunks) - stats.reused)}
+    if stats.wait_unused and not on.wait_reason:
+        on.wait_reason = NO_REASON
     on.redecoded, on.redecode_mismatches = redecode(transcriber, audio, used, prompt)
     return got, on
 
@@ -1017,6 +1167,7 @@ def run_clip(name: str, audio: np.ndarray, transcriber, language: str, repeat: i
                 transcriber, audio, language, final, margin_s=reuse_margin_s * speed,
                 start_after_s=getattr(decoder, "start_after_s", CHUNK_THRESHOLD_S))
             run.reusable = len(reusable)
+            run.reusable_en = sum(1 for _, lang in reusable if lang == "en")
 
             with Ticker(late_after_s) as ticker:
                 Playback(audio, speed, sleep).play()
@@ -1038,10 +1189,12 @@ def run_clip(name: str, audio: np.ndarray, transcriber, language: str, repeat: i
             fill_differences(run)
             if decoding == DETERMINISTIC and final:
                 # Only where a decode is repeatable: otherwise the third decode can differ from
-                # the first with no abort at all. In the language the background decodes in, as
-                # the decodes it stops are.
+                # the first with no abort at all. In the language the background decodes the
+                # chunk in, as the decodes it stops are.
+                first = audio[final[0].start:final[0].end]
                 run.abort_cut, run.abort_mismatches = abort_check(
-                    transcriber, audio, final[0], transcriber.live_language(language), prompt)
+                    transcriber, audio, final[0],
+                    transcriber.live_piece_language(first, language), prompt)
         run.retries = retries.count
         run.decodes, run.sampled = sampled.decodes, sampled.sampled
     except Exception as e:  # noqa: BLE001 - any failure is this run's error, shown in the table
@@ -1091,6 +1244,16 @@ def _shortfall(short: list[tuple[Run, int, OnRun]]) -> str:
         f"{r.clip} {r.language} #{r.repeat} on {i}: {reused_reusable(r, o)} of {r.reusable} "
         f"({why_short(o)}{f' after a {o.wait_ms} ms wait' if TIMED_OUT in o.missed else ''})"
         for r, i, o in short)
+
+
+def _shortfall_en(runs: list[Run]) -> str:
+    """The playbacks that left English chunks unused that they could have reused, as
+    `_shortfall` lists them."""
+    return ", ".join(
+        f"{r.clip} {r.language} #{r.repeat} on {i}: {reused_english(r, o)} of {r.reusable_en} "
+        f"({why_short(o, o.missed_en)})"
+        for r in runs if could_reuse(r) and r.reusable_en
+        for i, o in enumerate(r.on, 1) if o.missed_en)
 
 
 def evaluate(report: Report) -> Report:
@@ -1144,18 +1307,34 @@ def evaluate(report: Report) -> Report:
     count([r for r in ok if any(stalled(r, o, report.max_stall_ms) for o in r.on)],
           "held up a thread that needs the GIL more than the machine alone does: something the "
           "background thread calls keeps the GIL, and would stall the audio callback")
+    share_failed = False
     if not could:
         failures.append(
-            f"no run had a Hindi chunk that settled {report.reuse_margin_s:g} s of playback "
-            "before key-up: the set shows nothing about reuse (use longer clips with longer "
-            "pauses)")
+            f"no run had a chunk that settled {report.reuse_margin_s:g} s of playback before "
+            "key-up: the set shows nothing about reuse (use longer clips with longer pauses)")
     else:
         reused, reusable = chunk_share(ok)
         if reused < report.min_chunk_share * reusable - 1e-9:
+            share_failed = True
             failures.append(
                 f"{reused} of the {reusable} chunks that could have been reused were used, under "
                 f"the {report.min_chunk_share:g} share required (--min-chunk-share); runs that "
                 f"used fewer than they could: {_shortfall(short)}")
+        # English pieces on their own: a build that decodes them in another language than key-up
+        # can pass the share above on the Hindi ones alone, and a set without them shows nothing
+        # about them (issue 39).
+        reused_en, reusable_en = english_share(ok)
+        if not reusable_en:
+            failures.append(
+                "no run could reuse a chunk key-up decodes in English (one settled "
+                f"{report.reuse_margin_s:g} s of playback before key-up, --reuse-margin-s), so "
+                "the set shows nothing about English pieces: add clips that start in English "
+                "(--join-clips SRC DST --english-first EN) to the --real folder")
+        elif reused_en < max(1.0, report.min_chunk_share * reusable_en) - 1e-9:
+            failures.append(
+                f"{reused_en} of the {reusable_en} English chunks that could have been reused were "
+                f"reused, under the {report.min_chunk_share:g} share required (--min-chunk-share) "
+                f"or none at all; runs that reused fewer than they could: {_shortfall_en(ok)}")
         # Whatever the mix of clips: a build that stops after one piece a dictation reuses at
         # most one chunk on every playback.
         two = [r for r in could if r.reusable >= 2]
@@ -1171,6 +1350,17 @@ def evaluate(report: Report) -> Report:
         if not any(r.language == "auto" for r in did):
             failures.append("no run with stt.language = auto used a background piece: keep auto "
                             "in --languages")
+    from sayso.live import EMPTY
+
+    waits = [(r, i, o) for r in ok for i, o in enumerate(r.on, 1) if o.wait_unused]
+    # A piece that came back without text: its decode failed, which key-up could not know.
+    failed_decode = [(r, i, o) for r, i, o in waits if o.wait_reason == EMPTY]
+    lost = [(r, i, o) for r, i, o in waits if o.wait_reason != EMPTY]
+    if lost:
+        failures.append(
+            f"{len(lost)} playback(s) waited at key-up for a background piece and then did not "
+            "use it: " + ", ".join(f"{r.clip} {r.language} #{r.repeat} on {i}: {o.wait_ms} ms "
+                                   f"({o.wait_reason or NO_REASON})" for r, i, o in lost))
     report.failures = failures
     report.passed = not failures
     notes = []
@@ -1207,9 +1397,20 @@ def evaluate(report: Report) -> Report:
         notes.append(
             f"the decode told to stop ran to the end on {len(ran_on)} run(s): this backend "
             "cannot stop a decode part way, so the check after an abort shows nothing there")
-    if short and not any("chunks that could have been reused were used" in f for f in failures):
+    if short and not share_failed:
         notes.append(f"{len(short)} run(s) with the setting on used fewer chunks than they "
                      f"could, within the share allowed: {_shortfall(short)}")
+    if failed_decode:
+        notes.append(
+            f"{len(failed_decode)} playback(s) waited at key-up for a background piece that came "
+            "back without text (a failed decode) and decoded its chunk again: " + ", ".join(
+                f"{r.clip} {r.language} #{r.repeat} on {i}: {o.wait_ms} ms"
+                for r, i, o in failed_decode))
+    ons = [o for r in ok for o in r.on]
+    if ons and not any(o.wait_ms or o.wait_unused for o in ons):
+        notes.append("no playback made key-up wait for a background piece, so the rule against "
+                     "an unused wait was not put to the test: the background was done with every "
+                     "piece it could use before the key came up")
     report.notes = notes
     return report
 
@@ -1244,15 +1445,18 @@ def format_table(report: Report) -> str:
                 "" if r.abort_cut else ", not cut")
         stable = "yes" if r.baseline_stable else ("NO" if exact else "no")
         sampled = "-" if r.sampled is None else f"{r.sampled}/{r.decodes}"
+        reusable = f"{r.reusable}{f' ({r.reusable_en} en)' if r.reusable_en else ''}"
         for i, o in enumerate(r.on, 1):
-            wait = f"{o.wait_ms}{' unused' if o.wait_unused else ''}"
+            wait = (f"{o.wait_ms}"
+                    f"{f' unused ({o.wait_reason or NO_REASON})' if o.wait_unused else ''}")
+            reused = f"{o.reused}{f' ({reused_english(r, o)} en)' if r.reusable_en else ''}"
             redo = f"{o.redecoded - o.redecode_mismatches}/{o.redecoded} same"
             lines.append(
                 f"{lead} | {i}/{len(r.on)} | {r.today_s} | {o.live_s} | "
                 f"{_same_as(o, r.today_runs, exact)} | {stable} | "
                 f"{r.spread_pct} (max {r.spread_max_pct}) | {r.on_spread_pct} | "
                 f"{o.on_vs_today_pct} (nearest {o.on_vs_nearest_pct}) | {r.excess_pct} | "
-                f"{r.gap_pct} | {sampled} | {o.chunks} | {r.reusable} | {o.reused} | "
+                f"{r.gap_pct} | {sampled} | {o.chunks} | {reusable} | {reused} | "
                 f"{why_short(o) if o.missed else '-'} | {o.decoded} | "
                 f"{o.background} | {o.fallback or '-'} | {'YES' if o.failed else '-'} | {wait} | "
                 f"{o.plan_ms_max}/{o.plan_ms_total} | {redo} | {after} | "
@@ -1283,7 +1487,9 @@ def format_table(report: Report) -> str:
         f"{check}; reused {s['reused_chunks']} of {s['reusable_chunks']} reusable chunks "
         f"({'-' if share is None else share}, at least {report.min_chunk_share:g}; runs that "
         f"could reuse: real {s['real_reusable_runs']}, auto {s['auto_reusable_runs']}; margin "
-        f"{report.reuse_margin_s:g} s), median today {s['median_today_s']} s, median live "
+        f"{report.reuse_margin_s:g} s; English {s['reused_en_chunks']} of "
+        f"{s['reusable_en_chunks']}), unused waits {s['unused_waits']} of {s['waits']}, "
+        f"median today {s['median_today_s']} s, median live "
         f"{s['median_live_s']} s, speed-up {s['median_speedup']}x (where it could reuse "
         f"{s['median_speedup_reusable']}x), worst stall {s['worst_stall_ms']} ms (baseline "
         f"{s['worst_baseline_stall_ms']} ms, floor {report.max_stall_ms}), longest look "
@@ -1422,6 +1628,9 @@ def main(argv: list[str] | None = None, transcriber=None,
     ap.add_argument("--join-clips", nargs=2, type=Path, metavar=("SRC", "DST"),
                     help="join the short WAV utterances in SRC into 30 to 60 s clips in DST and "
                          "stop")
+    ap.add_argument("--english-first", type=Path, metavar="EN",
+                    help="with --join-clips: make clips that start in English instead, 18 to 24 "
+                         "s of the WAV utterances in EN, a pause, then 2 to 8 s of those in SRC")
     ap.add_argument("--decoding", choices=DECODINGS, default=DEFAULT_DECODING,
                     help="default: Sayso's own decoding, judged against chance (the excess "
                          "and the gap); "
@@ -1468,9 +1677,23 @@ def main(argv: list[str] | None = None, transcriber=None,
         for path in make_clips(args.make_clips):
             print(path)
         return 0
+    if args.english_first is not None and not args.join_clips:
+        ap.error("--english-first goes with --join-clips")
     if args.join_clips:
-        for path in join_clips(*args.join_clips):
+        src, dst = args.join_clips
+        made = (join_english_first(args.english_first, src, dst) if args.english_first is not None
+                else join_clips(src, dst))
+        for path in made:
             print(path)
+        if not made:
+            print("made no clip: " + (
+                f"{args.english_first} needs {EN_FIRST_EN_S[0]:g} s of English utterances and "
+                f"{src} {EN_FIRST_HI_S[0]:g} s of Hindi ones for a clip, each utterance short "
+                f"enough for its part (at most {EN_FIRST_EN_S[1]:g} s and {EN_FIRST_HI_S[1]:g} s)"
+                if args.english_first is not None
+                else f"{src} has too few readable utterances for a clip of {JOIN_MIN_S:g} s"),
+                  file=sys.stderr)
+            return 1
         return 0
     if args.reuse_margin_s < 0:
         ap.error("--reuse-margin-s cannot be negative")

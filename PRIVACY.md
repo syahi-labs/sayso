@@ -31,7 +31,7 @@ With `history.enabled = false` or `--no-history`, nothing is counted. Turning hi
 
 ### Vocabulary
 
-`~/.config/sayso/vocabulary.txt` holds the words you add. Nothing deletes it. A word added from the Dictionary page of the Sayso window gets a comment line above it with the date it was added (for example `# sayso: added by you 2026-12-21`), in the same file and nowhere else. Removing a word there deletes its line and that comment.
+`~/.config/sayso/vocabulary.txt` holds the words you add, with file mode 0600: only your account can open it. Earlier versions made it with mode 0644, which the other accounts on a Mac can read; Sayso changes that one to 0600 the next time it starts. Any other mode stays. So does the mode of a file that you keep in a folder of your own, reached by `stt.vocabulary_path` or by a link in the place of the file, of `~/.config/sayso` or of `~/.config`: who may read it there is up to you. Nothing deletes the file, and Sayso never writes over one that it cannot read or that is from a newer version of Sayso. A word added from the Dictionary page of the Sayso window gets a comment line above it with the date it was added (for example `# sayso: added by you 2026-12-21`), in the same file and nowhere else. Removing a word there deletes its line and that comment.
 
 ### The Sayso window
 
