@@ -66,6 +66,7 @@ CHANGED = [
     ("ओटीपी चार चार आठ दो है", "ओटीपी चार आठ दो है।"),
     ("मेरा नंबर नब्बे नब्बे सत्रह है", "मेरा नंबर नब्बे सत्रह है।"),
     ("mera number pachas pachas das hai", "Mera number pachas das hai."),
+    ("ओटीपी फोर फोर एट टू है", "ओटीपी फोर एट टू है।"),
     ("open .env and .gitignore", "Open env and .gitignore."),
     ("open the .env.old file", "Open the .env old file."),
     ("open .env now", "Open.env now."),
@@ -85,6 +86,8 @@ CHANGED_CLEAN = [
     ("the code is A A 4 7 B", "The code is A 4 7 B."),
     ("the code is four seven B B", "The code is four seven B."),
     ("कोड ए ए चार सात है", "कोड ए चार सात है।"),
+    ("दोनों को आधा आधा चम्मच देना है", "दोनों को आधा चम्मच देना है।"),
+    ("give both of them half half a spoon", "Give both of them half a spoon."),
     # The price: some number words are also ordinary ones, said twice by a slip.
     ("do do we have time", "Do we have time?"),
     ("the one one we saw", "The one we saw."),
@@ -113,7 +116,16 @@ CHANGED_FORMAL = [
     ("it costs two and a quarter crore", "It costs one and a quarter crore."),
     ("ghar do karod bees lakh ka hai", "Ghar teen karod bees lakh ka hai."),
     ("kul teen hazar do sau hue", "Kul chaar hazar do sau hue."),
+    ("मेरा नंबर नाइन एट सेवन सिक्स फाइव है", "मेरा नंबर नाइन एट सेवन सिक्स फोर है।"),
+    ("the pin is four four eight two and the code is nine one one five",
+     "The pin is nine one one five and the code is four four eight two."),
+    # A sign right after a number, and a fraction sign.
+    ("we need 10+ people", "We need 10 people."),
+    *[(f"add 1{part} cups of milk", "Add 1 cup of milk.") for part in "¼½¾"],
+    *[(f"add {part} cup of milk", "Add a cup of milk.") for part in "¼½¾"],
     # A word that belongs to a number in digits.
+    ("so take point 5 mg twice a day", "Take 5 mg twice a day."),
+    ("so it is minus 5 degrees outside", "It is 5 degrees outside."),
     ("the budget is 5 lakh", "The budget is 5 crore."),
     ("we need 15k by monday", "We need 15 by Monday."),
     ("घर २.५ करोड़ का है", "घर २.५ लाख का है।"),
@@ -152,6 +164,13 @@ GOOD = [
     ("the code is four four um eight two", "The code is four four eight two."),
     ("um कोड A A 4 7 B है", "कोड A A 4 7 B है।"),
     ("i i think we need 5 more", "I think we need 5 more."),
+    ("i think i think we need 5 more", "I think we need 5 more."),
+    ("i i do not know what to say", "I do not know what to say."),
+    ("it is a a 10 minute walk", "It is a 10 minute walk."),
+    ("i'm i'm 5 minutes away", "I'm 5 minutes away."),
+    ("it is is one of the best", "It is one of the best."),
+    ("the code is is four seven", "The code is four seven."),
+    ("we need 10+ people for 1½ hours", "We need 10+ people for 1½ hours."),
     ("the total is 5 .", "The total is 5."),
     ("we need 5. then we go", "We need 5. Then we go."),
     ("we need 5.then we go", "We need 5. Then we go."),
@@ -196,6 +215,9 @@ GOOD_FORMAL = [
     ("so there are 5 kids okay", "There are 5 children."),
     ("तो मतलब 5 हज़ार और साढ़े 5 बजे ठीक है", "5 हजार और साढ़े 5 बजे।"),
     ("so say example dot com okay", "Say example.com."),
+    ("so we appoint 5 people okay", "We hire 5 people."),
+    ("so at this point we have 5 people okay", "We have 5 people now."),
+    ("so 5+5 is 10 okay", "5 + 5 is 10."),
 ]
 
 
@@ -211,7 +233,8 @@ def test_a_good_answer_with_a_number_is_pasted(mode, heard, reply):
 AFTER = [["k", "thousand", "हज़ार", "हजार", "hazaar", "hazar"], ["lakh", "lakhs", "lac", "लाख"],
          ["crore", "crores", "karod", "करोड़"], ["hundred", "सौ", "sau"], ["million"],
          ["billion", "अरब"], ["and a half", "and half"], [""]]
-BEFORE = [["साढ़े", "saadhe", "sadhe"], ["सवा", "sava"], ["पौने", "paune"], [""]]
+BEFORE = [["साढ़े", "saadhe", "sadhe"], ["सवा", "sava"], ["पौने", "paune"],
+          ["point", "पॉइंट", "दशमलव"], ["minus", "माइनस"], [""]]
 
 
 @pytest.mark.parametrize("line, meanings", [("it was 5 {} only", AFTER), ("it was {} 5 only", BEFORE)],
@@ -232,11 +255,14 @@ def test_a_point_and_a_part_count_in_a_number_that_is_read_out(word):
 @pytest.mark.parametrize("mode, heard, reply", [
     ("clean", "it is 5 ,600 rupees", "It is 5 600 rupees."),
     ("formal", "it is 5 ,600 rupees", "It is 5 600 rupees."),
+    ("clean", "we meet in room A A 4", "We meet in room A 4."),
+    ("clean", "कोड बी बी चार सात है", "कोड बी चार सात है।"),
+    ("clean", "number das saath saath pachas hai", "Number das saath pachas hai."),   # 10 60 60 50
     ("formal", "so give him two tablets okay", "Give him three tablets."),
     ("formal", "so we owe five hundred rupees okay", "We owe nine hundred rupees."),
     ("formal", "so meet me at 5 pm okay", "Meet me at 5 AM."),
 ])
-def test_a_change_the_readme_says_goes_unnoticed(mode, heard, reply):
+def test_a_change_that_is_a_known_limit_goes_unnoticed(mode, heard, reply):
     assert not guard_reply(heard, reply, mode, "smart", False).used_fallback
 
 

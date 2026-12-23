@@ -200,6 +200,7 @@ def test_a_long_token_run_inside_a_sentence_is_not_a_doubling():
     "9 8 7 6 5 9 8 7 6 5",
     "twenty five thirty twenty five thirty",
     "नब्बे नब्बे सत्रह नब्बे नब्बे सत्रह",
+    "फोर फोर एट टू फोर फोर एट टू",
 ])
 def test_a_number_reading_said_twice_is_not_a_doubling(text):
     assert collapse_repeat(text) == (text, False)

@@ -396,12 +396,14 @@ def test_hindi_teens_number_words_are_never_collapsed():
     "5 billion 5 billion 5 billion 5 billion",
     "5 crores 5 crores 5 crores 5 crores",
     "5 lakhs 5 lakhs 5 lakhs 5 lakhs",
+    "ओटीपी जीरो जीरो जीरो जीरो जीरो जीरो",
 ])
 def test_larger_number_words_are_never_collapsed(text):
     assert trim_repetition_loops(text) == (text, [])
 
 
 @pytest.mark.parametrize("text", ["the pin is four, four, four, four", "पिन पांच, पांच, पांच, पांच है",
+                                  "पिन जीरो, जीरो, जीरो, जीरो है",
                                   "code twenty-five, twenty-five, twenty-five, twenty-five"])
 def test_a_number_word_in_a_comma_list_is_never_collapsed(text):
     assert trim_repetition_loops(text) == (text, [])
@@ -412,6 +414,18 @@ def test_the_hindi_numbers_are_complete_and_known_in_roman_letters_too():
     missing = [word for row in _HINDI_NUMBERS for word in row.split()
                if not _is_number_token(to_roman(word.split("/")[0]).text.casefold())]
     assert missing == ["साठ"]      # "saath" is nearly always "with", so "ek saath" is no number
+
+
+@pytest.mark.parametrize("words", [
+    "twelve fifteen fifty eighty पच्चीस निन्यानवे dus",
+    "ज़ीरो जीरो वन टू थ्री फ़ोर फोर फ़ाइव फाइव सिक्स सेवन एट नाइन टेन इलेवन ट्वेल्व थर्टीन",
+    "फ़ोर्टीन फोर्टीन फ़िफ़्टीन फिफ्टीन सिक्सटीन सेवनटीन एटीन नाइनटीन ट्वेंटी थर्टी",
+    "फ़ोर्टी फोर्टी फ़िफ़्टी फिफ्टी सिक्सटी सेवेंटी एटी नाइंटी हंड्रेड थाउज़ेंड थाउजेंड मिलियन बिलियन डबल ट्रिपल",
+    "आधा आधे आधी हाफ़ हाफ डेढ़ ढाई सवा half aadha aadhe aadhi dedh dhai sava",
+])
+def test_the_lists_have_the_usual_number_words(words):
+    words = unicodedata.normalize("NFC", words).split()
+    assert [word for word in words if not _is_number_token(word)] == []
 
 
 def test_every_number_word_is_nfc_as_the_words_it_is_compared_with():

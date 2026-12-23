@@ -226,6 +226,15 @@ chaurasi pachasi chhiyasi sattasi atthasi nawasi/navasi nabbe ikyanbe/ikyanve ba
 tiranbe/tiranve chauranbe/chauranve panchanbe/panchanve/pachanve chhiyanbe/chhiyanve
 sattanbe/sattanve atthanbe/atthanve ninyanbe/ninyanve
 """
+# English numbers as the speech model writes them inside Hindi (roman/english.py has more such
+# words). Then a half and the like, which people say twice for "each", and the usual Roman spelling
+# of ten.
+_SAID_IN_HINDI = """
+ज़ीरो/जीरो वन टू थ्री फ़ोर/फोर फ़ाइव/फाइव सिक्स सेवन एट नाइन टेन इलेवन ट्वेल्व थर्टीन
+फ़ोर्टीन/फोर्टीन फ़िफ़्टीन/फिफ्टीन सिक्सटीन सेवनटीन एटीन नाइनटीन ट्वेंटी थर्टी फ़ोर्टी/फोर्टी
+फ़िफ़्टी/फिफ्टी सिक्सटी सेवेंटी एटी नाइंटी हंड्रेड थाउज़ेंड/थाउजेंड मिलियन बिलियन डबल ट्रिपल
+आधा/आधे/आधी हाफ़/हाफ सवा डेढ़ ढाई aadha/aadhe/aadhi half sava dedh dhai dus
+"""
 
 # Number words -- English, Hindi (Devanagari), and Hindi romanized -- spoken alongside bare
 # digits. A PIN, phone number or amount read out digit by digit ("1 0 0 0 0
@@ -258,7 +267,7 @@ _NUMBER_WORDS = {
     # is likely to produce.
     "ek", "do", "teen", "char", "chaar", "paanch", "panch", "chhe", "chhah", "che",
     "saat", "aath", "aat", "nau", "das",
-    *" ".join((*_HINDI_NUMBERS, _ROMAN_NUMBERS)).replace("/", " ").split(),
+    *" ".join((*_HINDI_NUMBERS, _ROMAN_NUMBERS, _SAID_IN_HINDI)).replace("/", " ").split(),
 }
 
 # Stripped from a token's edges before the number check, so "1," "1." "१," and "एक," are still
