@@ -37,7 +37,9 @@ FILENAME = "sayso-smart-v3-q4_k_m.gguf"
 URL_TEMPLATE = HOST + "/{filename}"
 # What the file on disk must be: the v3 q4_k_m export that passed the release gate (a frozen
 # held-out set, hand-written lines and a question set, scored against Basic; no lost or invented
-# words, and every reply passed the guards or fell back).
+# words, and every reply passed the guards or fell back). That gate was passed with a list of
+# question words after the model, which Sayso no longer has. On the question set the model alone
+# scored the same.
 SIZE = 396_704_608
 SHA256 = "892fa1cd309d6cb5f9a7def0a42eb35f57fb9f91d674e50be4703db44462f4af"
 NAME = "smart-v3-q4_k_m"
