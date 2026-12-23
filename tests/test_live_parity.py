@@ -1536,7 +1536,7 @@ def test_the_app_s_own_check_of_the_model_is_trusted_and_ggml_is_hashed(monkeypa
     monkeypatch.setattr("sayso.stt.whispercpp.PyWhisperCppEngine", FakeEngine)
     stand_in = b"a tiny stand-in for the model"
     monkeypatch.setattr(models, "get_model", lambda name: models.GgmlModel(
-        name, len(stand_in), hashlib.sha256(stand_in).hexdigest(), ""))
+        name, len(stand_in), hashlib.sha256(stand_in).hexdigest(), "", ""))
     ggml = tmp_path / "given.bin"
     ggml.write_bytes(stand_in)
     LOADS.clear()

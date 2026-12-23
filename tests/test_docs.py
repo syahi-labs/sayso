@@ -53,6 +53,14 @@ def test_privacy_md_names_the_real_settings_commands_and_paths():
         assert needle in text, needle
 
 
+def test_the_docs_give_the_address_of_the_default_speech_model():
+    from sayso.stt import models
+
+    url = models.get_model(models.DEFAULT_MODEL).url
+    for name in ("PRIVACY.md", "THIRD_PARTY_NOTICES.md", "packaging/README.md", "docs/maintainers.md"):
+        assert url in read(name), name
+
+
 def test_privacy_md_does_not_promise_what_the_code_does_not_do():
     text = read("PRIVACY.md").lower()
     for claim in ("end-to-end encrypt", "anonymous", "gdpr", "dpdp", "100% private", "military"):

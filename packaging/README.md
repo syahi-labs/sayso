@@ -86,13 +86,13 @@ The Metal wheel is a prebuilt binary from an individual's GitHub release, not fr
 - Source: `https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.38-metal/llama_cpp_python-0.3.38-py3-none-macosx_11_0_arm64.whl` (listed on the index `https://abetlen.github.io/llama-cpp-python/whl/metal`).
 - SHA256: `268bc30ee8eac4f8256b2702654436d968807529225d8c64f55e63a96208e62b` (the value in `uv.lock`).
 
-Release checklist item (also: the Smart model file must be uploaded to `https://models.syahi.sh/sayso-smart-v3-q4_k_m.gguf` and match the size and SHA256 pinned in `src/sayso/refine/smart_model.py` before a tag is built): rebuild the wheel from the pinned source archive on PyPI (`CMAKE_ARGS="-DGGML_METAL=on" uv pip install llama-cpp-python==0.3.38 --no-binary llama-cpp-python`) and compare it with the prebuilt one: same file list, same `libllama` and `libggml*` names and versions, and a `selftest --expect-llama` pass. The two will not be byte-identical, so a difference in content is the thing to look for, not in hashes. If they disagree, build from source and ship that.
+Release checklist item (also: both model files must be on the host before a tag is built: the speech model at `https://models.syahi.sh/ggml-large-v3-turbo-q5_0.bin`, matching the size and SHA256 pinned in `src/sayso/stt/models.py`, and the Smart model at `https://models.syahi.sh/sayso-smart-v3-q4_k_m.gguf`, matching those pinned in `src/sayso/refine/smart_model.py`): rebuild the wheel from the pinned source archive on PyPI (`CMAKE_ARGS="-DGGML_METAL=on" uv pip install llama-cpp-python==0.3.38 --no-binary llama-cpp-python`) and compare it with the prebuilt one: same file list, same `libllama` and `libggml*` names and versions, and a `selftest --expect-llama` pass. The two will not be byte-identical, so a difference in content is the thing to look for, not in hashes. If they disagree, build from source and ship that.
 
 The libraries inside it (llama.cpp and ggml) are not updated by a normal dependency bump of anything else. A security fix in ggml or llama.cpp reaches Sayso only when someone raises the pin in `pyproject.toml`, re-locks and repeats the check above. Watch the llama.cpp and ggml advisories; this is a manual step.
 
 ## Two installers
 
-`build_dmg.sh` always makes `dist/Sayso.dmg` (about 65 MB). The app inside downloads the speech model once on first run, from the official whisper.cpp repository at a pinned commit, and checks it against a pinned SHA256 before using it.
+`build_dmg.sh` always makes `dist/Sayso.dmg` (about 65 MB). The app inside downloads the speech model once on first run, from `models.syahi.sh`, and checks it against the pinned SHA256 of the official whisper.cpp file before using it. The offline build downloads it from the same address.
 
 With `OFFLINE_MODEL_DIR` set to a folder, it also makes `dist/Sayso-offline.dmg` (about 605 MB):
 

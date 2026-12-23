@@ -496,6 +496,13 @@ def test_whispercpp_replaces_the_faster_whisper_cache_check():
 def test_a_missing_model_says_the_first_run_downloads_it():
     c = by_name(run_checks(cpp_cfg(), cpp_probes(present=False)))["whispercpp_model"]
     assert not c.ok and "574 MB" in c.fix and "SHA256" in c.fix
+    assert "from models.syahi.sh," in c.fix and "Hugging Face" not in c.fix
+
+
+def test_a_missing_optional_model_names_the_host_it_comes_from():
+    cfg = cpp_cfg(**{"stt.whispercpp_model": "medium-q5_0"})
+    fix = by_name(run_checks(cfg, cpp_probes(present=False)))["whispercpp_model"].fix
+    assert "from huggingface.co," in fix and "syahi" not in fix
 
 
 def test_a_missing_package_names_the_extra():

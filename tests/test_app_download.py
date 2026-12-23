@@ -176,7 +176,9 @@ def test_nothing_is_fetched_until_start(tmp_path):
 
 def tiny(monkeypatch):
     monkeypatch.setattr(models, "MODELS", {
-        "tiny-test": models.GgmlModel("tiny-test", len(PAYLOAD), GOOD_SHA, "test"), **models.MODELS})
+        "tiny-test": models.GgmlModel("tiny-test", len(PAYLOAD), GOOD_SHA, "test",
+                                      "https://models.example.com/ggml-tiny-test.bin"),
+        **models.MODELS})
     monkeypatch.setattr(models, "CHUNK_BYTES", 1000)
 
 
@@ -469,5 +471,23 @@ def test_a_4xx_on_a_speech_model_says_it_is_not_available():
 
     exc = ModelDownloadError("could not download x (HTTPError 403); the server does not have "
                              "the file right now", status=403)
+    text = dl.friendly_download_error(exc, FakeSource())
+    assert "not available from the server right now" in text and "connection" not in text
+
+
+@pytest.mark.parametrize("status", [500, 502, 503])
+def test_an_error_of_the_server_is_not_called_a_dropped_connection(status):
+    from sayso.stt.models import ModelDownloadError
+
+    exc = ModelDownloadError(f"could not download it (HTTPError {status}); run again", status=status)
+    text = dl.friendly_download_error(exc, FakeSource())
+    assert "server" in text and "Try again later" in text and "internet" not in text
+
+
+@pytest.mark.parametrize("why", ["a connection that is not https", "another host"])
+def test_a_refused_redirect_is_not_called_a_dropped_connection(why):
+    from sayso.stt.models import ModelDownloadError
+
+    exc = ModelDownloadError(f"the server redirected to {why}; refused")
     text = dl.friendly_download_error(exc, FakeSource())
     assert "not available from the server right now" in text and "connection" not in text

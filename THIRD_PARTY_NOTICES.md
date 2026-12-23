@@ -115,7 +115,7 @@ Both are used unmodified. certifi: Mozilla Foundation (CA bundle), packaged by K
 
 ## Models
 
-Model weights are downloaded by the user or operator from their original hosts. They are not part of this repository.
+Model weights are not part of this repository. They are downloaded by the user or operator from their original hosts, except the default speech model and the Smart model, which Sayso downloads from `models.syahi.sh` (both described below).
 
 | Model | Used for | Licence | Copyright |
 |---|---|---|---|
@@ -125,6 +125,17 @@ Model weights are downloaded by the user or operator from their original hosts. 
 | Whisper large-v3-turbo (16-bit, `ggml-large-v3-turbo.bin`) and Whisper medium (5-bit, `ggml-medium-q5_0.bin`), from ggerganov/whisper.cpp | Optional whisper.cpp models, chosen in config | MIT (the repository card says MIT) | OpenAI; ggml conversion by the whisper.cpp project |
 | Silero VAD v6 (`silero_vad_v6.onnx`, shipped inside faster-whisper) | Voice activity detection | MIT | Silero Team; see the silero-vad repository |
 | Sayso Smart (a fine-tune of Qwen3-0.6B, q4_k_m GGUF), see below | Text cleanup with the Smart tier | Apache-2.0 (base model); training text CC BY 4.0 and MIT, see below | Alibaba Cloud (Qwen Team) for the base model; training text by AI4Bharat |
+
+### The default speech model
+
+`ggml-large-v3-turbo-q5_0.bin` (about 574 MB) is OpenAI's Whisper large-v3-turbo, converted to ggml and quantised to 5 bits by the whisper.cpp project. It is the file of the official whisper.cpp repository (https://huggingface.co/ggerganov/whisper.cpp), passed on unchanged: Syahi serves a copy from `https://models.syahi.sh/ggml-large-v3-turbo-q5_0.bin`, and Sayso checks it against the SHA256 of the official file before using it. It is also the file carried inside `Sayso-offline.dmg`.
+
+Both the model and the conversion are MIT:
+
+- Whisper: Copyright (c) 2022 OpenAI (https://github.com/openai/whisper)
+- whisper.cpp: Copyright (c) 2023-2026 The ggml authors (https://github.com/ggml-org/whisper.cpp)
+
+The MIT text, with its permission notice, is in `licenses/MIT.txt`. It applies to this file under both copyright lines, and this notice and that text ship with the app that downloads and runs the model.
 
 ### The Smart clean-up model
 

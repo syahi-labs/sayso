@@ -30,13 +30,33 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           uv run python -c "import sys; from sayso.refine import smart_model; sys.exit(0 if smart_model.is_published() else 'smart_model.DOWNLOAD_ENABLED is off: turn it on before a release')"
-      - name: The Smart model is on its host at the pinned size
-        # Tag builds only, and not part of the test suite: one HEAD request to the real URL. It
-        # must answer 200 with a Content-Length equal to smart_model.SIZE, so a release never
-        # points at a file that is missing or is not the pinned one.
+      - name: Both model files are on their host at the pinned size
+        # Tag builds only, and not part of the test suite: one HEAD request for the default speech
+        # model and one for the Smart model. Each must answer 200 with a Content-Length equal to
+        # the pinned size, so a release never points at a file that is missing or is not the
+        # pinned one.
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          uv run python -c "import sys, urllib.request; from sayso.refine import smart_model as m; r = urllib.request.urlopen(urllib.request.Request(m.url(), method='HEAD', headers={'User-Agent': 'sayso-model-fetch'}), timeout=30); n = r.headers.get('Content-Length'); sys.exit(0 if r.status == 200 and n == str(m.SIZE) else f'{m.url()}: status {r.status}, Content-Length {n}, expected 200 and {m.SIZE}')"
+          uv run python - <<'PY'
+          import sys, urllib.request
+          from sayso.refine import smart_model
+          from sayso.stt import models
+
+          speech = models.get_model(models.DEFAULT_MODEL)
+          bad = []
+          for url, size in ((speech.url, speech.size), (smart_model.url(), smart_model.SIZE)):
+              request = urllib.request.Request(url, method="HEAD",
+                                               headers={"User-Agent": "sayso-model-fetch"})
+              try:  # the opener the app uses: a redirect to another host is refused here too
+                  with models._https_urlopen(request, timeout=30) as reply:
+                      length = reply.headers.get("Content-Length")
+                      if reply.status != 200 or length != str(size):
+                          bad.append(f"{url}: status {reply.status}, Content-Length {length}, "
+                                     f"expected 200 and {size}")
+              except Exception as error:
+                  bad.append(f"{url}: {error}")
+          sys.exit("\n".join(bad) or 0)
+          PY
       - name: Cache the speech model
         # Not on tag builds: a release fetches the model fresh, like it syncs without a cache.
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}

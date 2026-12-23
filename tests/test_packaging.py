@@ -8,6 +8,9 @@ import plistlib
 import shutil
 import struct
 import sys
+import textwrap
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -435,6 +438,56 @@ def test_the_build_script_and_ci_require_llama():
     ci = (root / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
     assert "--extra smart" in build and "--require-llama" in build
     assert "--extra smart" in ci and "--require-llama" in ci and "--expect-llama" in ci
+
+
+def _model_check_of_build_yml() -> str:
+    """The Python that build.yml runs on a tag build to see both model files on their host."""
+    ci = (PACKAGING.parent / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    step = ci.split("- name: Both model files are on their host at the pinned size")[1]
+    assert "if: startsWith(github.ref, 'refs/tags/')" in step.split("run: |")[0]
+    return textwrap.dedent(step.split("<<'PY'\n")[1].split("\n          PY\n")[0])
+
+
+@pytest.mark.parametrize("wrong", [None, "speech", "smart", "speech 404"])
+def test_a_tag_build_asks_for_the_size_of_both_model_files(monkeypatch, wrong):
+    from sayso.refine import smart_model
+    from sayso.stt import models
+
+    speech = models.get_model(models.DEFAULT_MODEL)
+    sizes = {speech.url: speech.size, smart_model.url(): smart_model.SIZE}
+    asked = []
+
+    class Reply:
+        status = 200
+
+        def __init__(self, length):
+            self.headers = {"Content-Length": str(length)}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def urlopen(request, timeout=None):
+        url = request.full_url
+        asked.append((request.get_method(), url))
+        if wrong == "speech 404" and url == speech.url:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        off = url == {"speech": speech.url, "smart": smart_model.url()}.get(wrong)
+        return Reply(sizes[url] + off)
+
+    # The opener that refuses a redirect to another host, not the plain urlopen.
+    monkeypatch.setattr(models, "_https_urlopen", urlopen)
+    with pytest.raises(SystemExit) as done:
+        exec(compile(_model_check_of_build_yml(), "build.yml", "exec"), {})
+    assert asked == [("HEAD", speech.url), ("HEAD", smart_model.url())]
+    if wrong:
+        named = {"speech": speech.url, "smart": smart_model.url(), "speech 404": speech.url}[wrong]
+        assert named in str(done.value.code)
+        assert wrong != "speech 404" or "404" in str(done.value.code)
+    else:
+        assert done.value.code == 0
 
 
 # ---- licence texts and build paths in the bundle -------------------------------------------------

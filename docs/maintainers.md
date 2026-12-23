@@ -47,6 +47,7 @@ A release is two DMGs on a GitHub release page: `Sayso.dmg` (the app downloads i
 
 - `main` is green and every PR meant for the release is merged.
 - Open issues are triaged: each is fixed, or moved past the release on purpose.
+- The default speech model is on its host: `https://models.syahi.sh/ggml-large-v3-turbo-q5_0.bin` has the size and SHA256 pinned in `src/sayso/stt/models.py`. The tag build checks the size with a HEAD request, and when it builds `Sayso-offline.dmg` it downloads the file and checks the SHA256 (`packaging/build_dmg.sh` with `OFFLINE_MODEL_DIR`).
 - The Smart clean-up model is on its host at the size and SHA256 pinned in `src/sayso/refine/smart_model.py`, and `smart_model.DOWNLOAD_ENABLED` is on. The tag build checks that `DOWNLOAD_ENABLED` is on and that a HEAD request to the file answers 200 with a `Content-Length` equal to the pinned size. It does not check the SHA256: download the file and compare it with `shasum -a 256` before tagging.
 - The llama-cpp-python wheel check in [packaging/README.md](../packaging/README.md#the-llama-cpp-python-wheel-where-it-comes-from-and-what-to-check-at-a-release) is done.
 
@@ -90,7 +91,7 @@ For a long clip (the network checks need a process that lives over a minute), jo
 | Sizes | `ls -l dist/*.dmg` | Sizes match README.md, README.hi.md, docs/install.md and packaging/README.md; update them together if not |
 | Offline | `HOME=$(mktemp -d) sandbox-exec -p '(version 1)(allow default)(deny network-outbound)' dist/offline/Sayso.app/Contents/MacOS/Sayso once --file clip.wav --print` on a few clips | Every clip transcribed, exit 0. Repeat with `Sayso.app` after its one-time model download in the same temp `HOME` |
 | No connections in local mode | Run `Sayso once` on a long clip under `sandbox-exec -p '(version 1)(allow default)(allow network-outbound (with report))'`, then read the sandbox reports with `log show --last 10m --predicate 'sender == "Sandbox"'` | No outbound connection, and no `Library/Application Support/Microsoft` folder in the temp `HOME` |
-| First run connections | First run of `Sayso.app` in a fresh temp `HOME`, with reporting on as above | Only the speech model host (Hugging Face and the storage host it redirects to). The Smart model, when chosen, comes only from `models.syahi.sh`. Nothing else |
+| First run connections | First run of `Sayso.app` in a fresh temp `HOME`, with reporting on as above | With the default settings on Apple Silicon, only `models.syahi.sh`: for the speech model and, when chosen, the Smart model. Nothing from Hugging Face, and nothing else |
 | Files on disk | After a dictation in the temp `HOME` | `history.jsonl` is mode 0600 |
 | Private details | Both checks of the gate above. Then a scan of every past commit for keys and tokens: the repository has no tool for this yet (`check_private.py` reads only the working tree and commit emails, and CI runs nothing more), so it is a manual pre-release step with a secret scanner of the maintainer's choice | 0 hits |
 | Licence notices | Compare the runtime packages in `uv.lock` (with the `whispercpp` and `smart` extras) and the models with `THIRD_PARTY_NOTICES.md` | Every bundled package and model named, with its licence text in `licenses/` where it ships none |
@@ -111,7 +112,7 @@ git push origin v<version>
 
 Naming the commit means no checkout is needed, so this also works in a worktree while `main` is checked out elsewhere (where `git checkout main` would fail). Check first that the sha is on `origin/main` (`git branch -r --contains <sha>`).
 
-The tag is annotated, so its tagger is the repo-local Syahi Labs identity. The push starts `build.yml`: it checks the Smart model, builds both DMGs fresh (no caches), runs the bundle check and the selftests, checks that the tag equals the `pyproject.toml` version, and creates a draft release with both DMGs.
+The tag is annotated, so its tagger is the repo-local Syahi Labs identity. The push starts `build.yml`: it checks both model files on their host, builds both DMGs fresh (no caches), runs the bundle check and the selftests, checks that the tag equals the `pyproject.toml` version, and creates a draft release with both DMGs.
 
 ### 6. Publish
 

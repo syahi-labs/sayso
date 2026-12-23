@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from dataclasses import dataclass
 
 import numpy as np
@@ -329,13 +330,14 @@ def _whispercpp_checks(cfg: Config, p: dict) -> list[Check]:
                      "" if installed else whispercpp_install_fix()))
     present = bool(p["whispercpp_model"](name, cfg.stt.whispercpp_models_dir))
     size_mb = get_model(name).size // 1_000_000
+    host = urllib.parse.urlsplit(get_model(name).url).hostname
     where = ("bundled in the app" if bundled_model_path(name) is not None
              else f"in {models_dir(cfg.stt.whispercpp_models_dir)}")
     out.append(Check("whispercpp_model", present,
                      f"{name} ({size_mb} MB) {where}"
                      if present else f"{name} not downloaded yet",
                      "" if present else f"first run downloads it (about {size_mb} MB from "
-                                        "Hugging Face, checked against a SHA256)"))
+                                        f"{host}, checked against a SHA256)"))
     out.append(_metal_check(cfg, runtime, p["whispercpp_last_load"](cfg.stt.whispercpp_models_dir)))
     return out
 
