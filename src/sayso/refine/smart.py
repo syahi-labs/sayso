@@ -4,9 +4,9 @@ Nothing leaves the machine. The prompt is the exact one the model was trained on
 fixed system line, no thinking block), decoded greedily and stopped at `<|im_end|>`. The reply is
 never trusted: it goes through the deterministic question-mark pass (`qmark`, the shipped v3 +
 qmark config) and then the same guards the Power tier uses (`guards.guard_reply`: word drift,
-length, script flip, loop and echo trims). Any failure, a missing file, a load error, a timeout, a
-reply that does not pass, returns the transcript with `used_fallback`, and the pipeline then
-pastes the Basic clean-up or the raw text, exactly as it does for Power.
+length, script flip, changed numbers, loop and echo trims). Any failure, a missing file, a load
+error, a timeout, a reply that does not pass, returns the transcript with `used_fallback`, and the
+pipeline then pastes the Basic clean-up or the raw text, exactly as it does for Power.
 
 Smart was trained for `clean` mode only. In `hindi`, `english` and `formal` mode it steps aside
 (reason `mode_unsupported`) rather than guess.

@@ -2,8 +2,12 @@ import unicodedata
 
 import pytest
 
+from sayso.roman.convert import to_roman
 from sayso.textstats import (
+    _HINDI_NUMBERS,
+    _NUMBER_WORDS,
     DROPPABLE_FILLERS,
+    _is_number_token,
     is_short_and_clean,
     latin_ratio,
     trim_repetition_loops,
@@ -380,6 +384,43 @@ def test_hindi_scale_words_are_never_collapsed(word):
 def test_hindi_teens_number_words_are_never_collapsed():
     text = "कमरा ग्यारह ग्यारह ग्यारह ग्यारह ग्यारह ग्यारह"
     assert trim_repetition_loops(text) == (text, [])
+
+
+@pytest.mark.parametrize("text", [
+    "room eleven eleven eleven eleven eleven eleven",
+    "code twenty five twenty five twenty five twenty five",
+    "code twenty-five twenty-five twenty-five twenty-five twenty-five twenty-five",
+    "नंबर पचास पचास पचास पचास पचास पचास",
+    "number pachees pachees pachees pachees pachees pachees",
+    "5 million 5 million 5 million 5 million",
+    "5 billion 5 billion 5 billion 5 billion",
+    "5 crores 5 crores 5 crores 5 crores",
+    "5 lakhs 5 lakhs 5 lakhs 5 lakhs",
+])
+def test_larger_number_words_are_never_collapsed(text):
+    assert trim_repetition_loops(text) == (text, [])
+
+
+@pytest.mark.parametrize("text", ["the pin is four, four, four, four", "पिन पांच, पांच, पांच, पांच है",
+                                  "code twenty-five, twenty-five, twenty-five, twenty-five"])
+def test_a_number_word_in_a_comma_list_is_never_collapsed(text):
+    assert trim_repetition_loops(text) == (text, [])
+
+
+def test_the_hindi_numbers_are_complete_and_known_in_roman_letters_too():
+    assert [len(row.split()) for row in _HINDI_NUMBERS] == [9] + [10] * 8   # 11 to 19, 20 to 29, ...
+    missing = [word for row in _HINDI_NUMBERS for word in row.split()
+               if not _is_number_token(to_roman(word.split("/")[0]).text.casefold())]
+    assert missing == ["साठ"]      # "saath" is nearly always "with", so "ek saath" is no number
+
+
+def test_every_number_word_is_nfc_as_the_words_it_is_compared_with():
+    assert {unicodedata.normalize("NFC", word) for word in _NUMBER_WORDS} == _NUMBER_WORDS
+
+
+@pytest.mark.parametrize("phrase, times", [("ek saath", 4), ("one-way", 6)])
+def test_a_phrase_with_a_number_word_in_it_is_no_number(phrase, times):
+    assert trim_repetition_loops(" ".join([phrase] * times))[0] == phrase
 
 
 # ---- legitimate emphatic repetition: none of these are loops ----------------

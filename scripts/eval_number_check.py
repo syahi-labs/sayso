@@ -4,7 +4,7 @@ Reads heard lines, one per line, asks the clean-up model for each, and prints co
 
 - accepted: the answer would be pasted;
 - rejected by another check: the model changed a word, the script or the length;
-- rejected only by the number check: a number, or a name such as .env, is not as it was heard;
+- rejected only by the number check: a number, or a name such as .env, is not the one heard;
 - no answer: no model, a timeout or an error, with the reasons.
 
 `--show` also prints each line that only the number check rejected, with the answer, to judge by
@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from sayso.config import load_config, parse_overrides  # noqa: E402
-from sayso.factories import make_refiner  # noqa: E402
+from sayso.factories import make_refiner, refine_backend  # noqa: E402
 from sayso.refine import guards  # noqa: E402
 from sayso.refine.base import GUARDRAIL_REASONS, REASON_NUMBER_CHANGED  # noqa: E402
 
@@ -74,8 +74,9 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     with tempfile.TemporaryDirectory() as empty:
         cfg = load_config(Path(empty) / "none.toml", parse_overrides(args.overrides))
-    if cfg.refine.backend in ("basic", "none"):
-        parser.error("name a tier with a model: --set refine.backend=smart (or ollama, or openai)")
+    if refine_backend(cfg) in ("basic", "none"):
+        parser.error("no model to ask: set refine.backend to smart, ollama or openai, and leave "
+                     "refine.strength on")
     lines = [line.strip() for line in args.lines.read_text(encoding="utf-8").splitlines() if line.strip()]
     counts, why, rejected = evaluate(make_refiner(cfg), lines, cfg.refine.mode)
     reasons = ", ".join(f"{reason} {n}" for reason, n in sorted(why.items()))

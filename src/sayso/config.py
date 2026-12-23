@@ -288,8 +288,9 @@ class RefineCfg:
     # the same order and count, apart from dropped fillers and collapsed back-to-back repeats of
     # one to three words; anything else pastes the raw text (raw:word_drift). False goes back to
     # the older presence-only check, which let a moved, dropped or doubled copy of a word
-    # through. See word_sequence_changed. Either way a number has to come back exactly as it was
-    # heard (raw:number_changed), in formal mode too.
+    # through. See word_sequence_changed. Either way a number has to come back as it was heard
+    # (raw:number_changed), in formal mode too, though not every one said in words there. See
+    # number_changed.
     strict_word_guard: bool = True
 
 

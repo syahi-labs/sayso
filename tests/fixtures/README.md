@@ -33,6 +33,6 @@ WAV files are gitignored. Never commit a recording of a real dictation.
 
 ## Lines with numbers
 
-`number_lines.txt` holds 150 made-up lines, one per line, written the way the speech engine outputs them: 50 in English, 50 in Hinglish and 50 in Hindi. They have doses, prices, times, dates, phone numbers, one-time codes, versions, percentages and file names, and about half have a decimal point, a comma, a minus or a percent sign. None comes from a real dictation, and every number is invented.
+`number_lines.txt` holds 150 made-up lines, one per line, written the way the speech engine outputs them: 50 in English, 50 in Hinglish and 50 in Hindi. They have doses, prices, times, dates, phone numbers, one-time codes, versions, percentages and file names, and about half have a decimal point, a comma, a minus or a percent sign. None comes from a real dictation, and every number is invented. A phone number starts with 1, so that it cannot be somebody's mobile number in India.
 
 `uv run --extra smart python scripts/eval_number_check.py --set refine.backend=smart` has the Smart model clean each line and prints how many answers the check on numbers rejects. It prints counts only; `--show` adds the rejected lines. `tests/test_number_check.py` holds the lines to one thing: the check accepts Basic's clean-up of each.

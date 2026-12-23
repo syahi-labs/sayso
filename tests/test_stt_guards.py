@@ -198,14 +198,16 @@ def test_a_long_token_run_inside_a_sentence_is_not_a_doubling():
     "one two three four one two three four",
     "एक दो तीन चार एक दो तीन चार",
     "9 8 7 6 5 9 8 7 6 5",
+    "twenty five thirty twenty five thirty",
+    "नब्बे नब्बे सत्रह नब्बे नब्बे सत्रह",
 ])
 def test_a_number_reading_said_twice_is_not_a_doubling(text):
     assert collapse_repeat(text) == (text, False)
 
 
 def test_a_block_with_a_real_word_among_numbers_is_not_exempt():
-    text = "call me on 98765 43210 call me on 98765 43210"
-    assert collapse_repeat(text) == ("call me on 98765 43210", True)
+    text = "call me on 12345 67890 call me on 12345 67890"
+    assert collapse_repeat(text) == ("call me on 12345 67890", True)
 
 
 def test_near_duplicates_that_differ_in_a_word_are_left_alone():
