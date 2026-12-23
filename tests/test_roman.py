@@ -95,7 +95,7 @@ def test_a_sign_where_no_word_can_have_it_is_refused_and_the_text_kept(word):
     ("\u0906\u0945\u0902", "आँ"), ("\u0905\u093e\u0945\u0902", "आँ"), ("\u090f\u0945\u0902", "एँ"),
     # Marks in the wrong place: a nasal mark before the vowel sign, a nukta after it.
     ("म\u0902\u0947", "में"), ("क\u0902\u093e\u0947", "कों"), ("क\u093e\u0902\u0947", "कों"),
-    ("य\u0901\u0942", "यूँ"),
+    ("य\u0901\u0942", "यूँ"), ("च\u0902\u094c", "चौं"),
     ("ड\u093e\u093c", "ड़ा"), ("ज\u093e\u0947\u093c", "ज़ो"), ("ढ\u0947\u0902\u093c", "ढ़ें"),
     ("क\u093e\u200d\u0945", "कॉ"), ("\u0905\u200c\u093e", "आ"),         # a joiner between them
 ])
