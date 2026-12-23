@@ -63,12 +63,12 @@ def test_every_letter_and_sign_the_rules_know_comes_out_as_plain_ascii_letters()
 
 
 def test_a_letter_the_rules_do_not_know_is_refused_never_guessed():
-    assert rules.romanize("ॲप") is None          # candra a, a Marathi letter
+    assert rules.romanize("ॻप") is None          # a Sindhi letter
     assert rules.romanize("कॅ" + "॑") is None   # a Vedic stress mark
 
 
 @pytest.mark.parametrize("word", [
-    "की" + "ी",                         # a second vowel sign
+    "की" + "ु",                         # a second vowel sign, another one
     "अ" + "ि",                          # a vowel sign on a vowel letter
     "कि" + "्",                         # a virama after a vowel sign
     "क्" + "ं", "क्" + "ः",              # a nasal mark or a visarga after a virama
@@ -112,7 +112,7 @@ def test_a_sign_typed_as_two_is_read_as_the_one_it_stands_for(typed, usual):
     ("ह\u093e\u0945\u0902", "haan"), ("ड\u093e\u0945\u0902ट", "daant"),
     ("ड\u093e\u0945\u0902स", "dance"), ("ल\u093e\u0945\u0902च", "launch"),
     ("स\u093e\u0945\u0902ग", "song"), ("क\u093e\u0945\u0902टैक्ट", "contact"),
-    # ॉ and ं are also typed for ाँ. Only a word of the Hindi list is read so.
+    # ॉ and ं are also typed for ाँ.
     ("ह\u0949\u0902", "haan"), ("यह\u0949\u0902", "yahan"), ("ग\u0949\u0902व", "gaon"),
     ("ह\u0949\u0901", "haan"), ("ल\u0949\u0902च", "launch"), ("ब\u0949\u0902ड", "bond"),
 ])
@@ -410,7 +410,7 @@ def test_text_without_devanagari_is_returned_as_it_came():
 # ---- failing closed ---------------------------------------------------------------------------
 
 def test_a_word_it_cannot_spell_leaves_the_whole_text_as_it_came():
-    text = "कल ॲप खोलो, फिर मिलते हैं।"
+    text = "कल ॻप खोलो, फिर मिलते हैं।"
     result = to_roman(text, capitalize=True)
     assert result == convert.Romanized(text, 0, 0, REASON_UNKNOWN)
 
@@ -477,7 +477,7 @@ def test_the_guard_refuses_any_change_but_the_script_of_a_word(change):
 
 def test_the_step_never_logs_or_prints_the_text(caplog, capsys, monkeypatch):
     caplog.set_level(logging.DEBUG)
-    lines = [MIXED, "कल ॐ मिलते", "कल ॲप खोलो", "मेरा नाम मीरा है"]
+    lines = [MIXED, "कल ॐ मिलते", "कल ॻप खोलो", "मेरा नाम मीरा है"]
     for line in lines:
         to_roman(line, capitalize=True)
         to_roman(line, kept=["मीरा"])
@@ -743,3 +743,57 @@ def test_a_dictation_converts_in_milliseconds_on_cpu():
     assert first_ms < 1000
     assert statistics.median(times) < 2 and max(times) < 50
     assert fastest_ms(long_text) < 100
+
+
+# ---- odd spellings ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("typed, spelled", [
+    # ॉ or ऑ with a nasal mark is typed for ाँ or आँ, unless an English word has the sound.
+    ("पॉंच बजे आना", "Paanch baje aana"),
+    ("ऑंख में दर्द है", "Aankh mein dard hai"),
+    ("छुट्टियॉं कब हैं?", "Chhuttiyan kab hain?"),
+    ("दायॉं और बायॉं", "Dayan aur bayan"),
+    ("बाॅंड भर दो", "Bond bhar do"), ("बॉंड भर दो", "Bond bhar do"),
+    # Before any other letter ॉं is still an o: too many English words are written so.
+    ("चॉंद निकला", "Chond nikla"), ("बॉंबर देखो", "Bombar dekho"),
+    ("लॉंचिंग कल है", "Launching kal hai"), ("कॉंप्लेक्स है", "Complex hai"),
+    # A colon for the sign in दुःख, a zero for the abbreviation sign.
+    ("मुझे दु:ख है", "Mujhe dukh hai"), ("यह नि:शुल्क है", "Yeh nishulk hai"),
+    ("डॉ० मीरा आई", "Dr. meera aayi"), ("कुल रु० 500 हुए", "Kul ru. 500 hue"),
+    ("दस कि०मी० दूर", "Das ki.mi. door"),
+    ("5:30 बजे", "5:30 baje"), ("3:1 से जीते", "3:1 se jeete"), ("१० लोग", "10 log"),
+    ("५:३० बजे", "5:30 baje"), ("समय:शाम", "Samay:shaam"), ("कोड०", "Code0"),
+    ("डॉ०१ है", "Dr01 hai"),
+    # A sign in a place where no word has it.
+    ("वह थ्\u093e\u093e", "Woh tha"), ("घर क\u0947\u0947 पास", "Ghar ke paas"),
+    ("ए\u0945प खोलो", "App kholo"), ("अ\u0945प खोलो", "App kholo"), ("\u0972प खोलो", "App kholo"),
+    # The English list has most words with that sound under ए.
+    ("अ\u0945क्सेस दो", "Access do"), ("\u0972क्सेस दो", "Access do"), ("ऍक्सेस दो", "Access do"),
+    ("\u0972डमिन कौन है", "Admin kaun hai"), ("\u0972ड्रेस भेजो", "Address bhejo"),
+    # One English word, said either way.
+    ("कॉन्टेंट", "Content"), ("कंटेंट", "Content"), ("काॅंटेंट", "Content"), ("कंसर्ट", "Concert"),
+])
+def test_an_odd_spelling_is_read_as_the_word_it_stands_for(typed, spelled):
+    assert roman(typed, capitalize=True) == spelled
+
+
+def test_a_stand_in_is_not_read_in_a_part_that_is_copied_as_it_is():
+    line = "`दु:ख` और `डॉ०.` और meera@example.com/डॉ०"
+    assert roman(line) == "`दु:ख` aur `डॉ०.` aur meera@example.com/डॉ०"
+    assert roman("मुझे दु:ख है", kept=["दु:ख"]) == "mujhe दु:ख hai"
+    unknown = "डॉ० ॻप"            # it fails closed: the text exactly as it came
+    assert to_roman(unknown) == convert.Romanized(unknown, 0, 0, REASON_UNKNOWN)
+
+
+def test_a_long_row_of_zeros_typed_for_the_abbreviation_sign_takes_no_time():
+    began = time.perf_counter()
+    convert.to_roman("क०" * 20000 + "5")
+    convert.to_roman("क\u0970" * 20000 + "5")
+    assert time.perf_counter() - began < 2
+
+
+@pytest.mark.parametrize("word", ["अ\u0945क्टिव", "\u0972सिड", "\u0972क्शन", "ए\u0945निमल"])
+def test_an_english_a_in_a_word_that_is_not_listed_leaves_the_text_as_it_came(word):
+    """By the rules alone it would be a made-up word: "esid" for acid."""
+    line = f"कल {word} लाना"
+    assert to_roman(line) == convert.Romanized(line, 0, 0, REASON_UNKNOWN)

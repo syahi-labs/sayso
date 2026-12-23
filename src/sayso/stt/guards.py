@@ -45,7 +45,7 @@ import zlib
 import numpy as np
 
 from ..config import HINGLISH_PROMPT
-from ..textstats import _is_number_token
+from ..textstats import is_number
 from .base import WHISPER_SR
 
 # The smallest block that counts as a repeated copy. A doubling is only collapsed when the
@@ -171,13 +171,13 @@ def _is_primitive_block(keys: list[str]) -> bool:
     return True
 
 
-def _collapsible(keys: list[str]) -> bool:
+def _collapsible(keys: list[str], words: list[str]) -> bool:
     """A block of real words, not a loop unit and not a number reading."""
     if not all(keys) or not _is_primitive_block(keys):
         return False
     # A PIN or a phone number read out twice is intentional repetition, exactly as
     # trim_repetition_loops treats it.
-    return not all(_is_number_token(k) for k in keys)
+    return not all(map(is_number, words))
 
 
 def _trailing_mark(word: str) -> str:
@@ -203,7 +203,7 @@ def _with_final_mark(first: str, last: str) -> str:
     return stripped + chosen
 
 
-def _unit_at(keys: list[str], i: int) -> tuple[int, int] | None:
+def _unit_at(keys: list[str], words: list[str], i: int) -> tuple[int, int] | None:
     """`(size, copies)` of the longest repeated block that starts at `i`, or None."""
     count = len(keys)
     for size in range((count - i) // 2, MIN_BLOCK_WORDS - 1, -1):
@@ -212,7 +212,8 @@ def _unit_at(keys: list[str], i: int) -> tuple[int, int] | None:
         if keys[i] != keys[i + size] or keys[i + size - 1] != keys[i + 2 * size - 1]:
             continue
         block = keys[i:i + size]
-        if block != keys[i + size:i + 2 * size] or not _collapsible(block):
+        if (block != keys[i + size:i + 2 * size]
+                or not _collapsible(block, words[i:i + size])):
             continue
         copies = 2
         while keys[i + copies * size:i + (copies + 1) * size] == block:
@@ -254,7 +255,7 @@ def collapse_repeat(text: str) -> tuple[str, bool]:
     out: list[str] = []
     i = 0
     while i < count:
-        unit = _unit_at(keys, i)
+        unit = _unit_at(keys, words, i)
         if unit is None:
             return text, False
         size, copies = unit

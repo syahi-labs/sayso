@@ -20,7 +20,9 @@
   the spelling rules in `rules.py`. The two tables are looked up by `fold`, which ignores only
   the spelling differences that never change a word: the optional nukta of क़ ख़ ग़ ज़ फ़,
   chandrabindu against anusvara, a half nasal against anusvara, a sign typed as two, and zero-width
-  joiners. Where two signs can be read in two ways, the tables decide (`_key`).
+  joiners. Where two signs can be read in two ways, the tables decide (`_key`), and then the
+  letter after them (`_typed_aa`). A colon in दु:ख and a zero in डॉ० are read as the signs they
+  are typed for (`_stand_ins`).
 - With `capitalize`, a converted word that starts a sentence gets a capital first letter, the way
   the Basic clean-up writes a Latin word there. A word the English list writes with capitals of
   its own is left as it is.
@@ -43,6 +45,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from ..refine.basic import OPENERS, ends_sentence
+from ..textnorm import _HINDI_TITLES, is_hindi_abbreviation
 from . import rules
 
 # Why a text was left as it arrived. A code, never the text or the word that caused it.
@@ -60,11 +63,33 @@ _OPTIONAL_NUKTA = frozenset("कखगजफय")
 # भ म. Not at the start of a word, not before य र ल व ह, where the two letters are a real cluster
 # (न्यू, तुम्हें, उन्हें), and not म before a sibilant: टीम्स (teams) is not टीन्स (teens).
 _HALF_NASAL = re.compile("(?<=.)(?:[ङञणन]्(?=[क-भमशषस])|म्(?=[पफबभम]))")
+# For `spelling_key` only. After the vowel a, an anusvara is a consonant of its own and makes another
+# word than a chandrabindu: हंस हँस, अंगना अँगना, बंटी बँटी. After any other vowel nobody tells them
+# apart. न and म before a म are two words in सन्मति (good sense) and सम्मति (consent).
+_OTHER_WORD = re.compile("(?<=[अक-ह\u093c])ँ|न्म")
+# On the list for their everyday meaning, food and self. With the other dot they are another word: a
+# box in a form or a house (ख़ाना), and dug (खुद).
+_NUKTA_COUNTS = frozenset({"खाना", "खुद"})
 # A converted word longer than this many letters per input character is not a word: refuse it.
 _MAX_GROWTH = 4
-# A token (the text between two spaces) with one of these in it is an address or a handle and is
-# copied as it is, even with Devanagari in it: a URL, a web or email address (a dot and then Latin
-# letters: meera.example.com, हिंदी.com, रिपोर्ट.pdf), an @handle.
+# ॉ or ऑ with a nasal mark where no English word has that sound: at the end of a word, before च
+# (launch and its forms are on the English list) and before a letter said with a breath that English
+# does not have. There it is typed for ाँ or आँ: छुट्टियॉं, पॉंच, ऑंख.
+_TYPED_AA = re.compile("[ॉऑ](?=[ंँ](?:$|[चखघछझठढधभ]))")
+_AA = {"ॉ": "ा", "ऑ": "आ"}
+# A colon typed for the visarga of दुः and निः, the two prefixes that end in one: दु:ख, नि:शुल्क.
+# Neither is a word, so it is no label before a colon. And a run of letters that each end in a
+# Devanagari zero, for the abbreviation sign: डॉ०, कि०मी०. A full stop after it says the same once
+# more, and goes, also after the sign itself. A point before a digit does not: रु०.५० is a number.
+_LETTER = "\u0900-\u0963\u0971-\u097f"
+_STAND_INS = re.compile(rf"(?<![०\u0970{_LETTER}])(?:(?:दु|नि)(:)(?=[{_LETTER}])"
+                        rf"|((?:[{_LETTER}]+[०\u0970])+)(?![०-९0-9{_LETTER}]|\.\d)(?:\.(?!\.))?)")
+# The English a of app at the start of a word, as it is typed for ऍ. The rules would write ॲसिड (acid)
+# as "esid", so a word with it is read only if the English list has it.
+_TYPED_E = ("\u0972", "\u0905\u0945", "\u090f\u0945")
+# A token (the text between two spaces or dandas) with one of these in it is an address or a handle
+# and is copied as it is, even with Devanagari in it: a URL, a web or email address (a dot and then
+# Latin letters: meera.example.com, हिंदी.com, रिपोर्ट.pdf), an @handle.
 _VERBATIM = re.compile(r"://|@|www\.|[^\s.]\.[A-Za-z]{2,}")
 _BACKTICKS = re.compile(r"`+")
 # A fence line, as in Markdown: three or more backticks at the start of a line (after any spaces
@@ -91,17 +116,35 @@ class Romanized:
     reason: str    # "" or why the text was left as it came (REASON_*)
 
 
-def fold(word: str) -> str:
-    """The lookup key of a Devanagari word: composed (`rules.compose`), without the optional nukta,
-    with every nasal written as an anusvara. Two spellings with one key are one word."""
+def fold(word: str, *, keep_nukta: bool = False) -> str:
+    """The lookup key of a Devanagari word: composed (`rules.compose`), without the optional nukta
+    unless `keep_nukta`, with every nasal written as an anusvara and the ऍ of ऍप as ऐ. Two spellings
+    with one key are one word."""
     text = unicodedata.normalize("NFD", rules.compose(word))
     out: list[str] = []
     for ch in text:
-        if ch == _NUKTA and out and out[-1] in _OPTIONAL_NUKTA:
+        if ch == _NUKTA and not keep_nukta and out and out[-1] in _OPTIONAL_NUKTA:
             continue
         out.append(ch)
-    text = unicodedata.normalize("NFC", "".join(out)).replace("ँ", "ं")
+    text = unicodedata.normalize("NFC", "".join(out)).replace("ँ", "ं").replace("ऍ", "ऐ")
     return _HALF_NASAL.sub("ं", text)
+
+
+def spelling_key(word: str) -> str:
+    """The key of `word` for the check that a model's answer keeps every word (refine/guards.py):
+    two spellings with one key are one word. As `fold`, but where a mark can make another word the
+    two stay apart, even if they are mostly one word:
+
+    - a nukta, unless the word is on one of the two lists and not in `_NUKTA_COUNTS`: ज़रा is जरा,
+      but राज़ (a secret) is not राज (rule);
+    - a chandrabindu on the vowel a, and न before म (`_OTHER_WORD`): हँसी (laughter) is not हंसी (a
+      swan), but चाँद is चांद and मुँह is मुंह."""
+    hindi, english, _ = _tables()
+    if _OTHER_WORD.search(composed := rules.compose(word)):
+        return composed
+    key = fold(word)
+    listed = (key in hindi or key in english) and key not in _NUKTA_COUNTS
+    return key if listed else fold(word, keep_nukta=True)
 
 
 @functools.lru_cache(maxsize=1)
@@ -118,14 +161,38 @@ def _tables() -> tuple[dict[str, str], dict[str, str], frozenset[str]]:
 
 def _key(word: str) -> str:
     """`fold(word)`, or the key of its other reading where a word list has that one: after ा, ॅ and
-    ं are the ँ of हाँ or the ॉ and the nasal of लॉन्च, and ॉ and ं are also typed for ाँ."""
+    ं are the ँ of हाँ or the ॉ and the nasal of लॉन्च, and ॉ and ं are also typed for ाँ. The same
+    for आ and ऑ. The ऍ of ऍक्सेस is written ऐ or ए on the English list."""
     hindi, english, _ = _tables()
     key = fold(word)
+    if key not in english and "ऍ" in rules.compose(word):
+        key = other if (other := key.replace("ऐ", "ए")) in english else key
     if "ॅ" in word:
-        other, table = key.replace("ां", "ॉं"), english
+        other, table = key.replace("ां", "ॉं").replace("आं", "ऑं"), english
     else:
-        other, table = key.replace("ॉं", "ां"), hindi
+        other, table = key.replace("ॉं", "ां").replace("ऑं", "आं"), hindi
     return other if other in table else key
+
+
+def _typed_aa(word: str) -> str:
+    """`word`, which is on neither list, with an o typed for ाँ as that sign (`_TYPED_AA`)."""
+    return _TYPED_AA.sub(lambda m: _AA[m[0]], rules.compose(word))
+
+
+def _stand_ins(text: str, mask: bytearray) -> str:
+    """`text` with the colon of दु:ख as ः and the zero of डॉ० as ॰, but not in a part copied as it
+    is (`mask`). A zero only in an abbreviation that textnorm knows. A full stop right after it goes:
+    डॉ०. and डॉ॰. are डॉ॰, as डॉ. is."""
+    def read(match: re.Match) -> str:
+        if any(mask[match.start():match.end()]):
+            return match[0]
+        if match[1]:
+            return match[0].replace(":", rules.VISARGA)
+        sign = match[2].replace("०", "\u0970")
+        short = unicodedata.normalize("NFC", sign.replace("\u0970", "."))
+        known = short in _HINDI_TITLES or is_hindi_abbreviation(short)
+        return sign if known else match[0]
+    return _STAND_INS.sub(read, text)
 
 
 def _is_word_char(ch: str) -> bool:
@@ -258,7 +325,7 @@ def _protected(text: str, spans: list[tuple[int, int]], index: dict) -> bytearra
             else:
                 protect(start + runs[i].start(), start + runs[close].end())
                 i = close + 1
-    for token in re.finditer(r"\S+", text):
+    for token in re.finditer(r"[^\s।॥]+", text):   # no address has a danda in it
         a, b = token.span()
         if _VERBATIM.search(token.group(0)) or any(a <= at < b for at in lone):
             protect(a, b)
@@ -281,10 +348,17 @@ def _convert(segment: str) -> tuple[str, bool]:
         return hindi[key], False
     if key in english:
         return english[key], True
-    roman = rules.romanize(segment)
-    if roman is None:
+    roman = rules.romanize(_typed_aa(segment))
+    if roman is None or any(typed in segment for typed in _TYPED_E):
         raise _Unknown
     return roman, False
+
+
+def _read(text: str, index: dict) -> str:
+    """`text` with its stand-ins (`_stand_ins`) read, but not in a part copied as it is."""
+    if not _STAND_INS.search(text):
+        return text
+    return _stand_ins(text, _protected(text, _words(text), index))
 
 
 def _pieces(text: str, index: dict) -> tuple[list[list], int, int]:
@@ -394,12 +468,14 @@ def to_roman(text: str, *, kept: Iterable[str] = (), capitalize: bool = False) -
         return Romanized(text, 0, 0, "")
     try:
         try:
-            pieces, words, english = _pieces(text, kept_phrases(kept) if kept else {})
+            index = kept_phrases(kept) if kept else {}
+            read = _read(text, index)
+            pieces, words, english = _pieces(read, index)
         except _Unknown:
             return Romanized(text, 0, 0, REASON_UNKNOWN)
         if capitalize:
             _capitalize(pieces)
-        if not _guard(text, pieces):
+        if not _guard(read, pieces):
             return Romanized(text, 0, 0, REASON_GUARD)
         return Romanized("".join(p[1] for p in pieces), words, english, "")
     except Exception:  # noqa: BLE001 - a bug here must never cost a dictation its text

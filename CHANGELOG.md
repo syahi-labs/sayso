@@ -12,6 +12,7 @@ The first version for everyone.
 - English, Hindi and Hinglish. Hindi words come out in Devanagari or in Roman script, as you choose.
 - Speech becomes text on your Mac. After the speech model is there, no internet is needed.
 - Clean-up in two tiers: Basic, built in, and Smart, an optional download for Apple Silicon Macs.
+- Ranges and minus signs stay in numbers: 5-6, -5.
 - Use Original brings back the words before the clean-up.
 - The Sayso window: History with search, your Dictionary, Styles and Settings.
 - A recording bar that shows when Sayso listens, works, and is done.

@@ -10,7 +10,7 @@ import re
 import unicodedata
 from itertools import groupby
 
-from ..textnorm import _OWN_POINT
+from ..textnorm import _OWN_POINT, number_dashes
 from ..textstats import (_NUMBER_WORDS, DROPPABLE_FILLERS, REPETITION_LOOP_REASON,
                          _is_number_token, _tokenize, collapse_input_echo, collapse_whole_repeat,
                          latin_ratio, trim_repetition_loops, word_drift,
@@ -83,24 +83,35 @@ def script_flipped(mode: str, text: str, out: str) -> bool:
             or (in_ratio <= SCRIPT_FLIP_LOW and out_ratio >= SCRIPT_FLIP_HIGH))
 
 
+def _one_spelling(text: str) -> str:
+    """The words of `text`, each one as the key that all its spellings share (हाँ and हां)."""
+    from ..roman.convert import spelling_key   # here: that module needs refine/basic.py
+
+    return " ".join(word if word in DROPPABLE_FILLERS or word.isascii() else spelling_key(word)
+                    for word in _tokenize(text))
+
+
 def word_drift_detected(mode: str, text: str, out: str, strict: bool = True) -> bool:
     """True when cleanup dropped or introduced a word -- the failure a loose length-ratio
     check misses because a reworded reply can land within the character allowance. Evaluated
     ahead of length_ok/script_flipped so its reason wins when more than one guardrail trips.
     `strict` (refine.strict_word_guard) also rejects a moved, dropped or doubled copy of a word
-    that still appears somewhere, which the presence check alone lets through."""
+    that still appears somewhere, which the presence check alone lets through. A word that is only
+    spelled another way (हां for हाँ) is the same word."""
     if mode not in WORD_DRIFT_MODES:
         return False
-    if strict:
-        return word_sequence_changed(text, out)
-    missing, added = word_drift(text, out)
-    return bool(missing or added)
+
+    def changed(text: str, out: str) -> bool:
+        return word_sequence_changed(text, out) if strict else any(word_drift(text, out))
+
+    return changed(text, out) and changed(_one_spelling(text), _one_spelling(out))
 
 
 def _numbers(text: str) -> list[str]:
-    """The numbers in digits and the names that start with a full stop. A capital does not count."""
-    return [found.casefold()
-            for found in _NUMBER_OR_DOT_NAME.findall(unicodedata.normalize("NFC", text))]
+    """The numbers in digits and the names that start with a full stop. A capital does not count. A
+    long dash in a number is the hyphen it is pasted as."""
+    text = number_dashes(unicodedata.normalize("NFC", text))
+    return [found.casefold() for found in _NUMBER_OR_DOT_NAME.findall(text)]
 
 
 def _runs(words: list[str], belongs) -> list[list[str]]:
@@ -118,7 +129,8 @@ def _number_words(mode: str, text: str) -> list:
     if mode == "clean":
         runs = _runs(words, lambda word: len(word) == 1 or _is_number_token(word))
         numbers = [list(filter(_is_number_token, run)) for run in runs]
-        return [run if len(found) > 1 else found for run, found in zip(runs, numbers) if found]
+        return [_one_spelling(" ".join(run if len(found) > 1 else found))
+                for run, found in zip(runs, numbers) if found]
     words = [word.translate(_SPELLING) for word in words]
     joined = [word for word in words if word not in ("and", "a", "और", "aur")]
     return ([[word.removesuffix("s") for word in run]

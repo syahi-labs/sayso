@@ -63,16 +63,21 @@ OM = "ॐ"
 ZERO_WIDTH = "\u200c\u200d"   # zero-width non-joiner and joiner
 # The marks after a letter, and the place of each: the nukta, ा, another vowel sign, the nasal mark.
 _MARKS = re.compile(f"[{NUKTA}ा-ौ{ANUSVARA}{CHANDRABINDU}]{{2,}}")
+# The same vowel sign typed twice: केे is के.
+_TWICE = re.compile("([ा-ौ])\\1+")
 _PLACE = {NUKTA: 0, "ा": 1, ANUSVARA: 3, CHANDRABINDU: 3}
 # Signs that are also typed as two, and the one the two stand for: ॅ and ं for the ँ of हाँ, ा and ॅ
 # for the ॉ of कॉफी. NFC does not join them, and no word has such a pair for another reason. The
-# order counts: ॅ belongs to a nasal mark before it belongs to ा, so हाॅं is हाँ, not हॉं.
+# order counts: ॅ belongs to a nasal mark before it belongs to ा, so हाॅं is हाँ, not हॉं. A half
+# letter and ा are the full letter (थ्ा is थ), and ए or अ with ॅ is the English a of app, as is ॲ.
 _TWO_SIGNS = {
+    VIRAMA + "\u093e": "",
     "\u0945\u0902": "ँ", "\u0945\u0901": "ँ",
     "\u093e\u0945": "ॉ", "\u093e\u0947": "ो", "\u093e\u0948": "ौ",
     "\u0905\u093e": "आ", "\u0930\u094d\u0907": "ई", "\u0909\u0941": "ऊ", "\u090f\u0947": "ऐ",
     "\u0905\u0949": "ऑ", "\u0905\u094b": "ओ", "\u0905\u094c": "औ",
     "\u0906\u0945": "ऑ", "\u0906\u0947": "ओ", "\u0906\u0948": "औ",
+    "\u090f\u0945": "ऍ", "\u0905\u0945": "ऍ", "\u0972": "ऍ",
 }
 
 
@@ -106,7 +111,7 @@ def compose(word: str) -> str:
     word = unicodedata.normalize("NFC", word)
     for typed, sign in _TWO_SIGNS.items():
         word = word.replace(typed, sign)
-    return word
+    return _TWICE.sub(r"\1", word)
 
 
 def parse(word: str) -> list[Unit] | None:

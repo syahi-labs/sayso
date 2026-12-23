@@ -131,3 +131,100 @@ def test_an_ordinary_word_at_the_end_of_a_sentence_still_gets_its_danda():
     assert len(words) > 1000
     kept = [w for w in words if normalize(f"यह लो {w} . फिर चलो") != f"यह लो {w}। फिर चलो"]
     assert not kept
+
+
+# Lines whose danda becomes a full stop after a Latin or Roman word, or in a text of numbers only: as
+# heard, then as Off and Basic paste them with the Hindi words in Roman script.
+IN_ROMAN_SCRIPT = [
+    ("ठीक है।कल आना है", "theek hai. kal aana hai", "Theek hai. Kal aana hai."),
+    ("ठीक है।कल", "theek hai. kal", "Theek hai. Kal."),
+    ("ठीक है।(कल) आना", "theek hai. (kal) aana", "Theek hai. (kal) aana."),
+    ("ठीक है।“कल” आना", "theek hai. “kal” aana", "Theek hai. “kal” aana."),
+    ("(take this।) then go", "(take this.) then go", "(Take this.) Then go."),
+    ("“ठीक है।” कल", "“theek hai.” kal", "“Theek hai.” Kal."),
+    ("यह API ठीक है।.OTP आ गया", "yeh API theek hai. .OTP aa gaya", "Yeh API theek hai. .OTP aa gaya."),
+    ("ठीक है।example.com देखो", "theek hai. example.com dekho", "Theek hai. example.com dekho."),
+    ("वह डॉ०। कल आना", "woh Dr. kal aana", "Woh Dr. Kal aana."),      # one full stop, not two
+    ("डॉ०. साहब आए", "Dr. sahab aaye", "Dr. sahab aaye."),            # as डॉ. is written
+    ("डॉ. साहब आए", "Dr. sahab aaye", "Dr. sahab aaye."),
+    ("डॉ\u0970. साहब आए", "Dr. sahab aaye", "Dr. sahab aaye."),
+    ("कुल रु०.५० हुए", "kul ru0.50 hue", "Kul ru0.50 hue."),            # a point is no full stop
+    ("कुल रु०.50 हुए", "kul ru0.50 hue", "Kul ru0.50 hue."),
+    ("ठीक है?।कल आना", "theek hai? kal aana", "Theek hai? Kal aana."),
+    ("कुल 500 रु०।", "kul 500 ru.", "Kul 500 ru."),
+    ("500।", "500.", "500."),
+    ("12 34 56।", "12 34 56.", "12 34 56."),
+    ("५००।", "500.", "500."),
+    ("500", "500", "500"),
+    ("कोड 4821।", "code 4821.", "Code 4821."),
+]
+
+
+@pytest.mark.parametrize("heard, off, basic", IN_ROMAN_SCRIPT)
+def test_a_danda_in_roman_script_is_a_full_stop_that_joins_no_words(heard, off, basic):
+    """And Use Original has the same marks, so the recording bar offers nothing for these lines."""
+    for strength, want in (("off", off), ("light", basic)):
+        refine = dataclasses.replace(Config().refine, strength=strength, hindi_script="roman")
+        cfg = dataclasses.replace(Config(), refine=refine)
+        session, parts = build(cfg=cfg, transcriber=FakeTranscriber(text=heard),
+                               refiner=make_refiner(cfg))
+        rec = session.process_audio(np.zeros(16000, dtype=np.float32), save_audio=False)
+        assert parts["injector"].texts == [want]
+        assert session.roman_original(heard) == off and rec["original_same"] is True
+
+
+@pytest.mark.parametrize("line", ["ठीक है।कल आना है", "500।", "५००।", "(ठीक है।) कल",
+                                  "ठीक है। 500। चलो।"])
+def test_a_danda_that_stays_one_gets_no_space(line):
+    assert normalize(line) == line
+
+
+@pytest.mark.parametrize("line, want", [
+    ("is it ok?।kal aana", "is it ok? kal aana"), ("is it ok?।5 log", "is it ok? 5 log"),
+    ("(ok?)।(yes)", "(ok?) (yes)"), ("wow!।।.env", "wow! .env"),
+    ("is it ok?। kal aana", "is it ok? kal aana"), ("is it ok?।", "is it ok?"),
+    ("क्या हुआ?।कल", "क्या हुआ?।कल"),
+])
+def test_a_danda_dropped_after_a_question_mark_joins_no_words(line, want):
+    assert normalize(line) == want
+    assert normalize(want) == want
+
+
+def test_smart_leaves_the_danda_of_a_number_between_hindi_sentences():
+    from test_smart_refiner import FakeLlama, refiner
+
+    line = "मीटिंग कल शाम को है। 500। सब लोग समय पर आ जाना।"    # too long to skip the model
+    cfg = Config()
+    cfg = dataclasses.replace(cfg, refine=dataclasses.replace(cfg.refine, backend="smart"))
+    session, parts = build(cfg=cfg, transcriber=FakeTranscriber(text=line),
+                           refiner=refiner(FakeLlama(line)))
+    rec = session.process_audio(np.zeros(16000, dtype=np.float32), save_audio=False)
+    assert parts["injector"].texts == [line]
+    assert (rec["refine_reason"], rec.get("refine_skipped")) == ("", None)    # the model's answer
+
+
+@pytest.mark.parametrize("line, want", [
+    ("Room 5।डॉ. मीरा आएँगी।", "Room 5. डॉ. मीरा आएँगी।"),
+    ('Room 5।"डॉ. मीरा" आएँगी।', 'Room 5. "डॉ. मीरा" आएँगी।'),
+    ("it is done।प्रा.लि. का नाम लिखो।", "it is done. प्रा.लि. का नाम लिखो।"),
+    ("is it ok?।डॉ. मीरा आएँगी।", "is it ok? डॉ. मीरा आएँगी।"),
+    ('is it "ok?"।।डॉ. मीरा आएँगी।', 'is it "ok?" डॉ. मीरा आएँगी।'),
+    ("काम हुआ।डॉ. मीरा आएँगी।", "काम हुआ।डॉ. मीरा आएँगी।"),   # a danda that stays needs no space
+])
+def test_an_abbreviation_right_after_a_danda_keeps_its_full_stop_in_a_second_pass(line, want):
+    assert normalize(line) == want
+    assert normalize(want) == want
+
+
+@pytest.mark.parametrize("line, off, basic", [
+    ("is it ok?।डॉ. मीरा आएँगी।", "is it ok? डॉ. मीरा आएँगी।", "Is it ok?डॉ. मीरा आएँगी।"),
+    ("वाह!डॉ. मीरा आएँगी।", "वाह!डॉ. मीरा आएँगी।", "वाह!डॉ. मीरा आएँगी।"),
+])
+def test_an_abbreviation_right_after_a_question_mark_keeps_its_full_stop(line, off, basic):
+    for strength, want in (("off", off), ("light", basic)):
+        cfg = dataclasses.replace(Config(), refine=dataclasses.replace(
+            Config().refine, strength=strength, hindi_script="devanagari"))
+        session, parts = build(cfg=cfg, transcriber=FakeTranscriber(text=line),
+                               refiner=make_refiner(cfg))
+        session.process_audio(np.zeros(16000, dtype=np.float32), save_audio=False)
+        assert parts["injector"].texts == [want]

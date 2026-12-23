@@ -878,3 +878,25 @@ def test_strict_guard_rejects_dropped_and_added_words_like_word_drift_does():
 def test_strict_guard_compares_nfc_normalised_devanagari():
     decomposed = unicodedata.normalize("NFD", "ज़रूर भेज दो")
     assert not word_sequence_changed(decomposed, unicodedata.normalize("NFC", "ज़रूर भेज दो।"))
+
+
+NUMBERS_SAID_TWICE = [
+    "twenty-five thirty-six forty-one",
+    "two + two = four",        # a sign that stands alone is no word
+    "one two nine- ।",
+    "two+ three four",
+    "twenty-five + thirty-six = sixty-one",
+    "98-76 five twenty-five -",
+    "पच्चीस, तीस, दो",
+]
+
+
+@pytest.mark.parametrize("line", NUMBERS_SAID_TWICE)
+def test_a_text_of_only_numbers_said_twice_is_kept_whole(line):
+    text = f"{line} {line}"
+    assert trim_repetition_loops(text, collapse_repeat=True) == (text, [])
+
+
+def test_a_hyphenated_word_that_is_no_number_is_still_collapsed():
+    text = "a one-way street, a one-way street."
+    assert trim_repetition_loops(text, collapse_repeat=True)[0] == "a one-way street."

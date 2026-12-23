@@ -571,6 +571,9 @@ def test_same_words_sets_aside_capitals_punctuation_and_spaces_only():
     ("वो है।", "वो हैं"), ("उसका घर।", "उसकी घर"),                  # Devanagari signs count
     ("राज़ है।", "राज है"),                                          # and so does a nukta
     ("Taapman 5 hai.", "taapman \u20135 hai"),                    # a minus as an en dash
+    ("Taapman, 5 hai.", "taapman \u20145 hai"),                   # and as a long one
+    ("10, 12 log.", "10\u201412 log"),                            # a range pasted as two numbers
+    ("10, 12 log.", "10 \u2014 12 log"),
     ("Taapman 5 hai.", "taapman - 5 hai"),                        # a minus on its own
     ("4 baje.", "5 baje"),                                        # a whole number
     ("Haan theek hai.", "haan haan theek hai"),                   # a word said twice
@@ -605,6 +608,9 @@ def test_a_changed_number_sign_or_word_counts(text, original):
     ("Haan… theek.", "haan…theek"),                  # after an ellipsis
     ("ठीक है॥ कल।", "ठीक है॥कल"),                     # after a double danda
     ("Kal, parso.", "kal\u2014parso"),               # a dash the tidy-up turns into a comma
+    ("10-12 log.", "10\u201412 log"),                # and one it turns into a hyphen or a minus
+    ("10 - 12 log.", "10 \u2014 12 log"),
+    ("Taapman -5 hai.", "taapman \u20145 hai"),
     ("Kya haal hai?", "kya haal hai"),               # a question mark at the end
     ("Haan theek hai.", "haan! theek hai"),          # another mark after a word
     ("Haan theek hai.", "haan; theek hai"),

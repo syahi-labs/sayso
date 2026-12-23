@@ -15,13 +15,15 @@ _DEVANAGARI_LETTER = re.compile("[\u0900-\u0963\u0966-\u097f]")
 def latin_danda_to_period(text: str) -> str:
     """A sentence that ends in a danda (। or ॥) but has no Devanagari letter in it is a Roman-script
     sentence ("karna chahiye।"): its mark becomes ".". A sentence with any Devanagari letter, mixed
-    lines included, is left alone. Never touches a word."""
+    lines included, is left alone, and so is one that is only a number ("500।"), which
+    `textnorm.fix_sentence_enders` settles by its neighbours. Never touches a word."""
     parts = _SPLIT.split(text)
     out = []
     for i, p in enumerate(parts):
         if i % 2 == 0:
             core = p.rstrip()
-            if core and core[-1] in "।॥" and not _DEVANAGARI_LETTER.search(core):
+            if (core and core[-1] in "।॥" and any(map(str.isalpha, core))
+                    and not _DEVANAGARI_LETTER.search(core)):
                 p = core[:-1] + "." + p[len(core):]
         out.append(p)
     return "".join(out)

@@ -214,8 +214,8 @@ def test_the_hindi_mode_asks_for_devanagari_and_wins():
 
 def test_a_word_it_cannot_spell_leaves_the_dictation_in_devanagari_with_a_reason():
     cfg = RefineCfg(backend="basic", **ROMAN)
-    fin = finalize("कल ॲप खोलो", cfg, BasicRefiner.from_cfg(cfg))
-    assert fin.text == "कल ॲप खोलो।" and fin.romanized == 0
+    fin = finalize("कल ॻप खोलो", cfg, BasicRefiner.from_cfg(cfg))
+    assert fin.text == "कल ॻप खोलो।" and fin.romanized == 0
     assert fin.roman_reason == "unknown_letter"
 
 
@@ -363,7 +363,7 @@ def test_an_app_with_the_hindi_style_keeps_devanagari():
 
 
 def test_a_failed_conversion_pastes_devanagari_and_says_why_without_the_words():
-    raw = "कल ॲप खोलो और देखो कि उसमें क्या हुआ है"
+    raw = "कल ॻप खोलो और देखो कि उसमें क्या हुआ है"
     s, p = build(cfg=roman_cfg(), transcriber=FakeTranscriber(text=raw),
                  refiner=FakeRefiner(out=raw + "।"))
     s.toggle()
@@ -410,6 +410,17 @@ def test_a_remote_text_gets_capitals_where_the_servers_clean_up_had_it(kw, text)
     s.toggle()
     s.toggle()
     assert p["injector"].texts == [text]
+
+
+@pytest.mark.parametrize("sent, pasted", [
+    ("500।", "500."), ("12 34 56।", "12 34 56."), ("५००।", "500."), ("500", "500"),
+    ("Thank you.", "Thank you."),
+])
+def test_a_remote_text_that_is_only_a_number_ends_in_a_full_stop_too(sent, pasted):
+    s, p = build(cfg=roman_cfg(), transcriber=RemoteFinal(sent))
+    s.toggle()
+    s.toggle()
+    assert p["injector"].texts == [pasted]
 
 
 def test_a_remote_text_gets_the_macs_names_first_then_roman_script(tmp_path):
@@ -547,7 +558,7 @@ def test_a_dictation_in_devanagari_keeps_the_record_it_had():
 def test_the_original_changes_only_in_script_and_in_the_marks_that_follow_it():
     from sayso.pipeline import roman_original
 
-    unknown = "कल ॲप खोलो. ठीक है."   # a letter the step does not know: it fails closed
+    unknown = "कल ॻप खोलो. ठीक है."   # a letter the step does not know: it fails closed
     assert roman_original(unknown) == unknown
     assert roman_original("Okay, thank you।") == "Okay, thank you."   # no Hindi word to write
     assert roman_original("कल  मिलते हैं , ठीक है ।") == "kal  milte hain , theek hai ."

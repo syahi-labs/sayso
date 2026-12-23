@@ -780,3 +780,25 @@ def test_the_rescue_takes_the_callers_logprob_limit():
     audio = _frames(1.52, 4)
     assert keeps_dictated_phrase("Thank you.", audio, -1.05, 1e-09)
     assert not keeps_dictated_phrase("Thank you.", audio, -1.05, 1e-09, logprob_limit=-1.0)
+
+
+NUMBERS_SAID_TWICE = [
+    "twenty-five thirty-six forty-one",
+    "two + two = four",        # a sign that stands alone is no word
+    "one two nine- ।",
+    "two+ three four",
+    "twenty-five + thirty-six = sixty-one",
+    "98-76 five twenty-five -",
+    "पच्चीस, तीस, दो",
+]
+
+
+@pytest.mark.parametrize("line", NUMBERS_SAID_TWICE)
+def test_a_text_of_only_numbers_said_twice_is_kept_whole(line):
+    text = f"{line} {line}"
+    assert collapse_repeat(text) == (text, False)
+
+
+def test_a_hyphenated_word_that_is_no_number_is_still_collapsed():
+    text = "a one-way street, a one-way street."
+    assert collapse_repeat(text) == ("a one-way street.", True)

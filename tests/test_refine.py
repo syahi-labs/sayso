@@ -551,3 +551,44 @@ def test_strict_word_guard_does_not_apply_outside_clean_mode(mode):
     raw = "send the file and check the file today"
     r = make(Server(reply="Send the file and check today.")).refine(raw, mode)
     assert r.reason != "word_drift"
+
+
+# ---- a word that is only spelled another way ------------------------------------------------------
+
+@pytest.mark.parametrize("heard, reply", [
+    ("um हाँ हम शाम को आएँगे", "हां हम शाम को आएँगे।"),                  # the nasal mark
+    ("um वह ज़रा देर से आया", "वह जरा देर से आया।"),                      # an optional dot
+    ("um का\u0945फी पीनी है हमें शाम को", "कॉफी पीनी है हमें शाम को।"),      # one sign typed as two
+    ("um उसका मुँह धो दो और वहाँ पहुँच जाओ", "उसका मुंह धो दो और वहां पहुंच जाओ।"),
+    ("um पांच बजे सम्पर्क करो", "पाँच बजे संपर्क करो।"),                   # a number word
+    ("um ओटीपी पांच पांच दो है", "ओटीपी पाँच पाँच दो है।"),
+])
+def test_an_answer_that_only_spells_a_word_another_way_is_pasted(heard, reply):
+    for strict in (True, False):
+        r = make(Server(reply=reply), strict_word_guard=strict).refine(heard, "clean")
+        assert (r.used_fallback, r.text) == (False, reply)
+
+
+@pytest.mark.parametrize("heard, reply", [
+    ("um यह उसकी बात है", "यह उसकि बात है।"),
+    ("um घर में कौन है", "घर मैं कौन है।"),
+    ("um यह राज़ की बात है", "यह राज की बात है।"),      # a secret, and rule
+    # After the vowel a, a chandrabindu and an anusvara make two words. Refused in both directions.
+    ("um वह हँस रहा है", "वह हंस रहा है।"),             # laughs, and a swan
+    ("um उसकी हँसी सुनो", "उसकी हंसी सुनो।"),
+    ("um वह हंसा कल आई", "वह हँसा कल आई।"),
+    ("um तुम भी हँसो", "तुम भी हंसो।"),
+    ("um हंसों को देखो", "हँसों को देखो।"),
+    ("um हमारा अँगना बड़ा है", "हमारा अंगना बड़ा है।"),      # a courtyard, and a woman
+    ("um बंटी कल आया", "बँटी कल आया।"),                # a name, and shared out
+    ("um सब की सम्मति है", "सब की सन्मति है।"),          # consent, and good sense
+    # On the list of everyday words, and another word with the other dot.
+    ("um यह खाना भर दो", "यह ख़ाना भर दो।"),            # food, and a box in a form
+    ("um सड़क खुद गई है", "सड़क ख़ुद गई है।"),            # dug, and self
+    ("um वह बड़ा है", "वह बडा है।"),                    # ड़ is a letter of its own
+    ("um हाँ हम शाम को आएँगे", "हां शाम को आएँगे।"),      # a word lost
+    ("um ओटीपी पांच पांच दो है", "ओटीपी पाँच दो है।"),
+])
+def test_an_answer_with_another_word_is_still_refused(heard, reply):
+    r = make(Server(reply=reply)).refine(heard, "clean")
+    assert (r.used_fallback, r.text) == (True, heard)

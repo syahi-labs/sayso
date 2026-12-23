@@ -17,7 +17,16 @@ _NUMBER_OR_NAME = re.compile(rf"/|[-+₹$€£]?(?:\d|{_OWN_POINT})")
 # A comma right before a digit keeps its space too: "5 ,600" is not 5,600. So does a colon (:30),
 # but not after a digit: "5 :30" is one time.
 _SPACE_BEFORE_PUNCT = re.compile(rf"[ \t]+(?!{_OWN_POINT}|,\d|(?<!\d[ \t]):\d)([।,.!?;:])")
-_EM_DASH_WITH_SPACES = re.compile(rf"[ \t]*{_EM_DASH}[ \t]*")
+# Spaces are tried from the first one of a run only. That is for the speed on a long run of them.
+_EM_DASH_WITH_SPACES = re.compile(rf"(?:(?<![ \t])[ \t]+)?{_EM_DASH}[ \t]*")
+# What stands on each side of a long dash between two numbers: a digit, and a unit written on it
+# (5pm, 50%, 5kg), on the right with the sign or the point that starts the number.
+_UNIT = r"([A-Za-z\u0900-\u0963\u0971-\u097f%]{0,6})"
+_NUMBER_BEFORE = re.compile(rf"\d{_UNIT}\Z")
+_NUMBER_AFTER = re.compile(rf"[₹$€£]?\.?\d[\d.,:/]*{_UNIT}")
+# What makes a dash right after it the start of something: nothing, a space, or an opening bracket or
+# quote. A straight quote opens there only, else it closes ("no", the boys').
+_OPEN = re.compile("(?:\\A|[\\s(\\[{“‘])[\"']*\\Z")
 _HSPACE = re.compile(r"[ \t]+")
 
 # Characters a "?"/"!" may be followed by before a stray danda: more "?"/"!", closing quotes
@@ -41,11 +50,38 @@ _HINDI_ABBREVIATIONS = {
     "रु.", "रू.", "नं.", "क्र.", "सं.", "पृ.", "प्रा.", "लि.", "प्रा.लि.", "उ.प्र.", "म.प्र.",
     "कि.मी.", "से.मी.", "सें.मी.", "मि.मी.", "कि.ग्रा.", "मि.ग्रा.", "मि.ली.", "वि.सं.", "ई.पू.",
 }
+# The start of a word up to its last full stop.
+_UP_TO_LAST_STOP = re.compile(r"[^\s।]*\.")
 # What may be the number of a list item: "2. ", at the start or after a space or a danda. The second
 # group is such a number right after it. Two digits at most, since int() raises on a very long one.
 _LIST_NUMBER = re.compile(r"(?<![^\s।])(\d{1,2})\.(?=\s+(?:(\d{1,2})\.\s)?)")
 # Such numbers right after one another. The limit keeps a row of thousands of them fast.
 _NUMBER_ROW = re.compile(r"(?:\d{1,2}\.\s+){1,20}")
+
+
+def _number_dash(match: re.Match) -> str:
+    """The hyphen or minus sign that this long dash stands for, or the dash as it is."""
+    text, start, dash = match.string, match.start(), match[0]
+    after = _NUMBER_AFTER.match(text, match.end())
+    if not after:
+        return dash
+    space_before, space_after = dash[0] != _EM_DASH, dash[-1] != _EM_DASH
+    before = _NUMBER_BEFORE.search(text[max(0, start - 8):start])
+    # "at 5pm" and then "6 people" are not a range: a unit on the first number needs one on both.
+    if before and space_before == space_after and (after[1] or not before[1]):
+        return " - " if space_before else "-"
+    # "10", a space, and the dash right on "12": whether it is a range or a minus, nobody can tell.
+    starts = space_before or _OPEN.search(text, max(0, start - 8), start)
+    if starts and not before and not space_after:
+        return " -" if space_before else "-"
+    return dash
+
+
+def number_dashes(text: str) -> str:
+    """`text` with a long dash that belongs to a number written as a hyphen: between two numbers it
+    is a range or a code (5-6), and right before a number, after a word and a space, a minus sign
+    (-5). Any other long dash stays: `normalize` makes it a comma."""
+    return _EM_DASH_WITH_SPACES.sub(_number_dash, text) if _EM_DASH in text else text
 
 
 def _strip_wrapping_quotes(text: str) -> str:
@@ -70,10 +106,16 @@ def _is_abbreviation_dot(text: str, index: int) -> bool:
     """True when the "." at `index` closes an abbreviation like "e.g." or "डॉ." rather than a
     sentence."""
     start = index
-    while start > 0 and not (text[start - 1].isspace() or text[start - 1] == "।"):
+    while start > 0 and not (text[start - 1].isspace() or text[start - 1] in "।?!"):
         start -= 1
     word = unicodedata.normalize("NFC", text[start:index + 1].lstrip(OPENERS)).lower()
     return word in _ABBREVIATIONS or word in _HINDI_TITLES or is_hindi_abbreviation(word)
+
+
+def _abbreviation_starts(text: str, start: int) -> bool:
+    """Whether the word at `start` is an abbreviation with its full stop."""
+    word = _UP_TO_LAST_STOP.match(text, start)
+    return bool(word) and _is_abbreviation_dot(text, word.end() - 1)
 
 
 def _counts_up(numbers: list[int]) -> bool:
@@ -139,7 +181,16 @@ def _word_scripts(sentence_text: str) -> tuple[bool, bool] | None:
     return scripts if any(scripts) or any(map(str.isalpha, sentence_text)) else None
 
 
-def fix_sentence_enders(text: str) -> str:
+def _needs_space(text: str, index: int) -> bool:
+    """Whether a full stop right before `index` would run into what is there: a word, a number, a
+    name such as .env, a path, or an opening bracket or quote. Not a closing one, and not a straight
+    quote, which may be closing, unless an abbreviation comes after it: a second pass would not know
+    'this."डॉ.' again."""
+    return (text[index:index + 1].isalnum() or text[index:index + 1] in tuple("([{“‘@#")
+            or _NUMBER_OR_NAME.match(text, index) is not None or _abbreviation_starts(text, index))
+
+
+def fix_sentence_enders(text: str, roman: bool = False) -> str:
     """Make a sentence's closing "।" or "." follow the script of that sentence's last word.
 
     A sentence whose last word is Latin-script should end in ".", and one whose last word is
@@ -150,10 +201,11 @@ def fix_sentence_enders(text: str) -> str:
     mixes both scripts, and a sentence with no letters in either script, are left unchanged. One
     exception: the danda of a sentence that is only a number goes by the last sentence before it
     that has a word, or at the start of the text by the first one after it. So "Theek hai. 500।"
-    ends in a full stop too.
+    ends in a full stop too. In a text with no word at all it is a full stop if `roman`, which says
+    that this dictation's Hindi words are written in Roman script.
 
-    A danda needs no space after it, but a full stop does: "this।5" becomes "this. 5", since
-    "this.5" reads as .5. Only a number, a name such as .env or a path gets that space.
+    A danda needs no space after it, but a full stop does (`_needs_space`): "this।5" becomes
+    "this. 5", since "this.5" reads as .5, and "hai।kal" becomes "hai. kal".
 
     A stray Devanagari danda that follows a Latin "?" or "!" (possibly with spaces before the
     punctuation) is dropped: the Latin punctuation already closes the sentence and the danda was
@@ -168,7 +220,7 @@ def fix_sentence_enders(text: str) -> str:
     starts = [0, *(i + 1 for i in ends)]
     # The scripts of each sentence's last word, and of the last word after the last end mark.
     words = [_word_scripts(text[start:end]) for start, end in zip(starts, [*ends, n])]
-    nearest = next(filter(None, words), None)
+    nearest = next(filter(None, words), (True, False) if roman else None)
     for start, i, scripts in zip(starts, ends, words):
         char = text[i]
         if scripts:
@@ -179,14 +231,15 @@ def fix_sentence_enders(text: str) -> str:
         if char in "।?!":
             if char == "।":
                 if has_latin and not has_devanagari:
-                    chars[i] = "."
+                    # "Dr.।" is one full stop, but "wait..।" is an ellipsis.
+                    chars[i] = stop = "" if re.search(r"(?<!\.)\.\Z", text[max(0, i - 2):i]) else "."
                     # "done।।" is one sentence end: the rest of the run goes in the same pass.
                     j = i + 1
                     while j < n and text[j] == "।":
                         chars[j] = ""
                         j += 1
-                    if _NUMBER_OR_NAME.match(text, j):
-                        chars[i] = ". "
+                    if _needs_space(text, j):
+                        chars[i] = stop + " "
             if char in "?!":
                 # Drop every trailing danda when the sentence's last word is Latin-script.
                 if has_latin and not has_devanagari:
@@ -194,9 +247,12 @@ def fix_sentence_enders(text: str) -> str:
                     j = i + 1
                     while j < n and text[j] in _DANDA_LOOKAHEAD_SKIP:
                         j += 1
+                    dropped = j
                     while j < n and text[j] == "।":
                         chars[j] = ""
                         j += 1
+                    if j > dropped and _needs_space(text, j):
+                        chars[dropped] = " "
         # A dot that is part of a ".." run is an ellipsis, never a full stop to swap: the swap
         # would leave "मैं..।". It still closes the sentence for the next one's start.
         elif has_devanagari and not has_latin and text[i - 1] != ".":
@@ -204,12 +260,13 @@ def fix_sentence_enders(text: str) -> str:
     return "".join(chars)
 
 
-def normalize(text: str) -> str:
+def normalize(text: str, roman: bool = False) -> str:
+    """The last tidy-up before the paste. `roman`: see `fix_sentence_enders`."""
     out = _strip_wrapping_quotes(text.strip())
-    out = _EM_DASH_WITH_SPACES.sub(", ", out)
+    out = _EM_DASH_WITH_SPACES.sub(", ", number_dashes(out))
     out = "\n".join(_HSPACE.sub(" ", line).strip() for line in out.split("\n"))
     out = _SPACE_BEFORE_PUNCT.sub(r"\1", out)
-    out = fix_sentence_enders(out)
+    out = fix_sentence_enders(out, roman)
     # Dropping a trailing danda can leave the whole text wrapped in quotes ('"ok?"' + danda);
     # strip them again here so one pass is final and normalize stays idempotent.
     return _strip_wrapping_quotes(out.strip()).strip()
