@@ -132,7 +132,9 @@ class HubSource:
                     report("download", min(now, total), total)   # may raise to cancel
                 return super().update(n)
 
-        kwargs = {"allow_patterns": HUB_ALLOW, "tqdm_class": Bar}
+        # token=False: the faster-whisper models are public, so a Hugging Face token saved on
+        # this Mac (`hf auth login`) never goes out with the download.
+        kwargs = {"allow_patterns": HUB_ALLOW, "tqdm_class": Bar, "token": False}
         if self.hub_dir:
             kwargs["cache_dir"] = str(self.hub_dir)
         huggingface_hub.snapshot_download(whisper_repo(self.size), **kwargs)

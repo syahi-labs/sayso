@@ -111,9 +111,12 @@ def _default_model_factory(model_size: str, compute_type: str, device: str = "cp
     from faster_whisper import WhisperModel
 
     local_files_only = whisper_cache_present(model_size)
+    # use_auth_token=False: the models are public, so a Hugging Face token saved on this Mac
+    # (`hf auth login`) never goes out with a first-run download. faster-whisper passes it on to
+    # huggingface_hub as token=False; left as None, huggingface_hub sends the saved token.
     try:
         return WhisperModel(model_size, device=device, compute_type=compute_type,
-                            local_files_only=local_files_only)
+                            local_files_only=local_files_only, use_auth_token=False)
     except Exception as exc:
         # A cache we believed was complete turned out stale or half-written (e.g. an
         # interrupted first-run download). Retry once over the network so it self-heals
@@ -124,7 +127,7 @@ def _default_model_factory(model_size: str, compute_type: str, device: str = "cp
         if not local_files_only or is_fatal_gpu_error(exc):
             raise
         return WhisperModel(model_size, device=device, compute_type=compute_type,
-                            local_files_only=False)
+                            local_files_only=False, use_auth_token=False)
 
 
 def weights_dir(weights: str) -> Path | None:

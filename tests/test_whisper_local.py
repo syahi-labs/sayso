@@ -302,6 +302,37 @@ def _made_up_snapshot(hub: Path, repo: str) -> Path:
     return snapshot
 
 
+def _record_requests(monkeypatch) -> list:
+    """Every HTTP request huggingface_hub makes is kept here, headers and all, and refused."""
+    import httpx
+
+    sent = []
+
+    def refuse(self, request, *args, **kwargs):
+        sent.append(request)
+        raise httpx.ConnectError("no network in tests", request=request)
+
+    monkeypatch.setattr(httpx.Client, "send", refuse)
+    return sent
+
+
+def _whisper_model_first_step(seen: dict):
+    """faster_whisper.WhisperModel up to the weights load: it hands its arguments to
+    faster_whisper.utils.download_model the way the real __init__ does (faster-whisper 1.2.1)."""
+    from faster_whisper.utils import download_model
+
+    def whisper_model(model_size_or_path, device="auto", compute_type="default",
+                      local_files_only=False, download_root=None, revision=None,
+                      use_auth_token=None, **kwargs):
+        seen.update(local_files_only=local_files_only, use_auth_token=use_auth_token)
+        seen["path"] = download_model(model_size_or_path, local_files_only=local_files_only,
+                                      cache_dir=download_root, revision=revision,
+                                      use_auth_token=use_auth_token)
+        return "model"
+
+    return whisper_model
+
+
 @pytest.mark.parametrize("name", sorted(whisper_local.FASTER_WHISPER_REPOS))
 def test_every_cached_model_loads_without_a_request(name, tmp_path, monkeypatch):
     """README and PRIVACY.md promise that a model on disk works offline. For every name
@@ -309,35 +340,61 @@ def test_every_cached_model_loads_without_a_request(name, tmp_path, monkeypatch)
     finds them and sends nothing. faster-whisper's lookup and huggingface_hub are the real ones;
     only the request layer and the weights load are stand-ins."""
     import faster_whisper
-    import httpx
     import huggingface_hub.constants
-    from faster_whisper.utils import _MODELS, download_model
+    from faster_whisper.utils import _MODELS
 
     hub = tmp_path / "hub"
     snapshot = _made_up_snapshot(hub, _MODELS[name])
     monkeypatch.setattr(whisper_local, "HF_HUB_DIR", hub)
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(hub))
-    sent = []
-
-    def no_network(self, request, *args, **kwargs):
-        sent.append(f"{request.method} {request.url}")
-        raise httpx.ConnectError("no network in tests", request=request)
-
-    monkeypatch.setattr(httpx.Client, "send", no_network)
-    loaded = {}
-
-    def whisper_model(model_size, device, compute_type, local_files_only=False, **kw):
-        # WhisperModel's own first step with what it was given; no weights are loaded.
-        loaded["local_files_only"] = local_files_only
-        loaded["path"] = download_model(model_size, local_files_only=local_files_only)
-        return "model"
-
-    monkeypatch.setattr(faster_whisper, "WhisperModel", whisper_model)
+    sent = _record_requests(monkeypatch)
+    loaded: dict = {}
+    monkeypatch.setattr(faster_whisper, "WhisperModel", _whisper_model_first_step(loaded))
 
     assert whisper_local._default_model_factory(name, "int8", "cpu") == "model"
-    assert sent == []
+    assert [f"{r.method} {r.url}" for r in sent] == []
     assert loaded["local_files_only"] is True
     assert Path(loaded["path"]).resolve() == snapshot.resolve()
+
+
+def test_a_first_run_download_sends_no_saved_token(tmp_path, monkeypatch):
+    """The models are public: a Hugging Face token saved on this Mac must not go out with the
+    download faster-whisper starts for a model that is not on disk yet."""
+    import faster_whisper
+    import huggingface_hub.constants
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    monkeypatch.setenv("HF_TOKEN", "hf_madeUpTestToken0000")   # what `hf auth login` would give
+    hub = tmp_path / "hub"
+    monkeypatch.setattr(whisper_local, "HF_HUB_DIR", hub)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(hub))
+    sent = _record_requests(monkeypatch)
+    seen: dict = {}
+    monkeypatch.setattr(faster_whisper, "WhisperModel", _whisper_model_first_step(seen))
+
+    with pytest.raises(LocalEntryNotFoundError):   # nothing on disk and no network
+        whisper_local._default_model_factory("large-v3-turbo", "int8", "cpu")
+
+    asked = "/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/"
+    assert any(asked in str(r.url) for r in sent)   # the download did start
+    assert [str(r.url) for r in sent if "authorization" in r.headers] == []
+
+
+def test_the_factory_arguments_are_real_whisper_model_parameters(monkeypatch):
+    """WhisperModel takes **kwargs, so a renamed argument (use_auth_token, local_files_only)
+    would be dropped without an error. Every one the factory passes must be a named one."""
+    import inspect
+
+    from faster_whisper import WhisperModel
+
+    params = inspect.signature(WhisperModel.__init__).parameters
+    captured: dict = {}
+    _fake_faster_whisper(monkeypatch, captured)
+    monkeypatch.setattr(whisper_local, "whisper_cache_present", lambda size: True)
+    whisper_local._default_model_factory("small", "int8", "cpu")
+    captured.pop("model_size")
+    assert set(captured) <= set(params)
+    assert captured["use_auth_token"] is False
 
 
 def _fake_faster_whisper(monkeypatch, captured):
@@ -362,6 +419,7 @@ def test_factory_asks_for_local_files_only_when_the_model_is_cached(monkeypatch)
     assert captured["compute_type"] == "int8"
     assert captured["device"] == "cpu"
     assert captured["local_files_only"] is True
+    assert captured["use_auth_token"] is False
 
 
 def test_factory_allows_the_first_run_download_when_nothing_is_cached(monkeypatch):
@@ -370,6 +428,7 @@ def test_factory_allows_the_first_run_download_when_nothing_is_cached(monkeypatc
     monkeypatch.setattr(whisper_local, "whisper_cache_present", lambda size: False)
     whisper_local._default_model_factory("small", "int8", "cpu")
     assert captured["local_files_only"] is False
+    assert captured["use_auth_token"] is False
 
 
 def _fake_faster_whisper_failing_once(monkeypatch):
@@ -399,6 +458,7 @@ def test_factory_retries_once_offline_to_online_when_the_cached_load_fails(monke
     assert len(calls) == 2
     assert calls[0]["local_files_only"] is True
     assert calls[1]["local_files_only"] is False
+    assert calls[1]["use_auth_token"] is False
 
 
 def test_factory_does_not_retry_when_the_first_attempt_was_already_online(monkeypatch):

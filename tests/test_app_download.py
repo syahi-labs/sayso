@@ -230,8 +230,9 @@ def test_hub_source_present_follows_the_cache_layout(tmp_path):
 def test_hub_fetch_reports_bytes_and_can_be_cancelled(tmp_path, monkeypatch):
     import huggingface_hub
 
-    def fake_snapshot(repo, allow_patterns=None, tqdm_class=None, cache_dir=None):
+    def fake_snapshot(repo, allow_patterns=None, tqdm_class=None, cache_dir=None, token=None):
         assert repo == "Systran/faster-whisper-medium"
+        assert token is False
         bar = tqdm_class(total=1000, unit="B", disable=True)
         bar.update(300)
         bar.update(300)
@@ -261,8 +262,9 @@ def test_the_app_downloads_the_model_faster_whisper_loads(name, tmp_path, monkey
 
     asked = []
 
-    def fake_snapshot(repo, allow_patterns=None, tqdm_class=None, cache_dir=None):
+    def fake_snapshot(repo, allow_patterns=None, tqdm_class=None, cache_dir=None, token=None):
         asked.append(repo)
+        assert token is False
         folder = Path(cache_dir) / repo_folder_name(repo_id=repo, repo_type="model")
         snap = folder / "snapshots" / "abc"
         snap.mkdir(parents=True)
@@ -274,6 +276,28 @@ def test_the_app_downloads_the_model_faster_whisper_loads(name, tmp_path, monkey
     src.fetch(lambda phase, done, total: None)
     assert asked == [_MODELS[name]]
     assert src.present()
+
+
+def test_the_app_download_sends_no_saved_token(tmp_path, monkeypatch):
+    """The models are public: a Hugging Face token saved on this Mac must not go out with the
+    download a person starts in the app. huggingface_hub is the real one; its requests are kept
+    and refused."""
+    import httpx
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    monkeypatch.setenv("HF_TOKEN", "hf_madeUpTestToken0000")   # what `hf auth login` would give
+    sent = []
+
+    def refuse(self, request, *args, **kwargs):
+        sent.append(request)
+        raise httpx.ConnectError("no network in tests", request=request)
+
+    monkeypatch.setattr(httpx.Client, "send", refuse)
+    with pytest.raises(LocalEntryNotFoundError):   # nothing on disk and no network
+        dl.HubSource("large-v3-turbo", hub_dir=tmp_path).fetch(lambda phase, done, total: None)
+    asked = "/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/"
+    assert any(asked in str(r.url) for r in sent)   # the download did start
+    assert [str(r.url) for r in sent if "authorization" in r.headers] == []
 
 
 def test_ggml_bundled_uses_the_shared_helper(tmp_path, monkeypatch):
