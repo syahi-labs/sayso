@@ -39,17 +39,17 @@ DOWNLOAD_PAGE = "Open Download Page in the menu"
 CAN_CONNECT = re.compile(
     # Python's own modules, and programs
     r"(socket|ssl|asyncio|http|urllib\.request|ftplib|smtplib|imaplib|poplib|xmlrpc|socketserver"
-    r"|multiprocessing|webbrowser|subprocess|os\.(system|popen|exec\w*|spawn\w*|posix_spawn\w*)"
+    r"|multiprocessing|webbrowser|subprocess|logging\.handlers|wsgiref|pty|os\.(system|popen|exec\w*|spawn\w*|posix_spawn\w*)"
     # macOS classes
     r"|(\w+\.)*(NSURL\w*|NSTask|NSAppleScript|WK\w+)"
     # the libraries Sayso uses that have network code (faster_whisper's voice detector has none)
-    r"|huggingface_hub|faster_whisper(?!\.vad)|pywhispercpp|llama_cpp\.Llama"
+    r"|huggingface_hub|av(\.container)?\.open|faster_whisper(?!\.vad)|pywhispercpp|llama_cpp\.Llama"
     # ways to load more code
     r"|ctypes\.(CDLL|cdll|PyDLL|pydll|util)|objc\.loadBundle|importlib\.import_module|__import__"
     r"|exec|eval)(\.|$)")
 # The same for a name on any object: the macOS calls that take an address, and Sayso's own
 # functions that fetch a file or reach a server.
-CONNECTS_BY_NAME = re.compile(r"openURL|ContentsOfURL|URLSession|_https_urlopen$|fetch_part$"
+CONNECTS_BY_NAME = re.compile(r"openURL|ContentsOfURL|ReferencingURL|URLSession|_https_urlopen$|fetch_part$"
                               r"|open_url$|^open_link$")
 # Every library the code imports. Before you add one, read whether it opens a connection by
 # itself, for example to count its users, and put what can open one into CAN_CONNECT.
@@ -384,6 +384,11 @@ def test_whisper_cpp_asks_nobody_for_a_model_file(asked, monkeypatch, tmp_path):
     "from urllib import request\ndef f(): request.urlopen(address)",
     "import http.client as h\ndef f(): return h.HTTPSConnection",
     "def f():\n    import socket\n    socket.create_connection(address)",
+    "import logging.handlers\ndef f(): logging.handlers.HTTPHandler(address, '/')",
+    "from wsgiref.simple_server import make_server\ndef f(): make_server('', 80, app)",
+    "import pty\ndef f(): pty.spawn(['curl', address])",
+    "import av\ndef f(): av.open(address)",
+    "def f(sound): sound.initByReferencingURL_(address)",
     "import subprocess\ndef f(): subprocess.run(['curl', address])",
     "import os\ndef f(): os.system('curl ' + address)",
     "from Foundation import NSURLSession\ndef f(): NSURLSession.sharedSession()",

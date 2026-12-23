@@ -41,11 +41,11 @@ Neither check reads issue, PR or review text on GitHub, so keep that text to the
 
 ## A new connection
 
-PRIVACY.md has one table of every connection Sayso can make, and `tests/test_connections.py` holds it to the code. The test fails when a function can open a connection, hand over to a library that can, or start a program that can, and nobody has said which row of the table it belongs to. It fails for a new library and a new web address too. So a PR with a new connection adds its row, and a place that opens none goes on the test's second list with a few words on what it does instead. Code that reaches a server from the settings uses `src/sayso/connect.py`, so that what goes to a server on the same Mac never passes a web proxy and is not sent on after a redirect. Clean-up on a server of your own (`src/sayso/refine/openai_refiner.py`) is the one that does not need it: it never uses a proxy and follows no redirect.
+PRIVACY.md has one table of every connection Sayso can make, and `tests/test_connections.py` holds it to the code. The test fails when a new function can open a connection, hand over to a library that can, or start a program that can, and nobody has said which row of the table it belongs to. It fails for a new library and a new web address too. So a PR with a new connection adds its row, and a place that opens none goes on the test's second list with a few words on what it does instead. Code that reaches a server from the settings uses `src/sayso/connect.py`, so that what goes to a server on the same Mac never passes a web proxy and is not sent on after a redirect. Clean-up on a server of your own (`src/sayso/refine/openai_refiner.py`) is the one that does not need it: it never uses a proxy and follows no redirect.
 
 Some libraries go online by themselves, such as `huggingface-hub` and `onnxruntime`. The test names them with the version somebody has looked at, and it reads `uv.lock`. So it fails after an upgrade of one of them, and for every new package. Then look at what the new version sends: read its release notes, search its code for web addresses and for "telemetry", and correct PRIVACY.md if needed. After that, write the new version into the test.
 
-**What the test does not see** is when a library goes online in a place it knows. That is how [#70](https://github.com/syahi-labs/sayso/issues/70) stayed unseen: Sayso gives faster-whisper the name of a model, the table said that this is a download, and for some names faster-whisper asked Hugging Face at every start. So when you change such a place, load a model that is already on the Mac and record the requests. `test_every_cached_model_loads_without_a_request` in `tests/test_whisper_local.py` shows how. On the built app, "No connections in local mode" and "First run connections" in the [release checks](#4-release-checks) see everything, but only with the settings they use.
+**What the test does not see:** a second connection inside a function it already lists, and whether the columns "What is sent" and "When" are true. Read those two against the code when you change such a function. It also does not see when a library goes online in a place it knows. That is how [#70](https://github.com/syahi-labs/sayso/issues/70) stayed unseen: Sayso gives faster-whisper the name of a model, the table said that this is a download, and for some names faster-whisper asked Hugging Face at every start. So when you change such a place, load a model that is already on the Mac and record the requests. `test_every_cached_model_loads_without_a_request` in `tests/test_whisper_local.py` shows how. On the built app, "No connections in local mode" and "First run connections" in the [release checks](#4-release-checks) see everything, but only with the settings they use.
 
 ## Releases
 
@@ -135,7 +135,7 @@ If a published release turns out broken, do not delete it silently. Mark it in i
 
 ## Does clean-up keep the meaning
 
-A clean-up that loses a "no" or changes an amount is worse than no clean-up. `scripts/eval_meaning.py` takes 240 made-up dictations (`tests/fixtures/meaning_lines.tsv`: English, Hinglish and Hindi) from the speech model's text to the paste, with the real clean-up model. Each line names what has to survive: names, numbers and amounts, times and dates, and every "no" (not, never, nahi, mat). Code compares, not a judge: all of it has to be in the pasted text, as it was heard and in the same order.
+A clean-up that loses a "no" or changes an amount is worse than no clean-up. `scripts/eval_meaning.py` takes 240 made-up dictations (`tests/fixtures/meaning_lines.tsv`: English, Hinglish and Hindi) from the speech model's text to the paste, with the real clean-up model. Each line names what has to survive: names, numbers and amounts, times and dates, and every "no" (not, never, nahi, mat). Code compares, not a judge: all of it has to be in the pasted text, as it was heard and in the same order. No "no" and no number may be added, in digits or as a word (two, do, दो).
 
 Run it before every release, and when the Smart model or a check on its answers (`src/sayso/refine/guards.py`) changes. The Smart model has to be in Sayso's models folder already; nothing is downloaded and nothing leaves the machine. `--show` prints each line with a fault.
 
@@ -152,7 +152,7 @@ A release that misses it has a fault, which gets an issue of its own. The bar st
 
 The last column of its table is what the model itself wrote, before Sayso's checks on the answer. It has no bar. It shows how often those checks have to step in.
 
-This is a first check. It does not see a changed meaning that keeps all these words, such as "before the meeting" where "after the meeting" was said, and it does not look at marks: a statement that got a question mark passes. A clean run is no proof either. A slip as rare as 1 in 200 can hide from 240 lines.
+This is a first check. It does not see a changed meaning that keeps all these words, such as "before the meeting" where "after the meeting" was said, and it does not look at marks: a statement that got a question mark passes. It is also stricter than a reader: "4:30 p.m." for "4:30 pm" counts as a fault, though it means the same. A clean run is no proof either. A slip as rare as 1 in 200 can hide from 240 lines.
 
 ### First result
 
