@@ -83,7 +83,7 @@ def _list_number_dots(text: str) -> set[int]:
         number = int(match[1])
         # In "1. दूध 2. 2. ब्रेड" the first 2 says how much, because the next number of the list (or
         # the first of a new one) comes right after it.
-        if int(match[2] or 0) in (len(run) + 1, 1):
+        if run and int(match[2] or 0) in (len(run) + 1, 1):
             continue
         if number == 1:
             run = []

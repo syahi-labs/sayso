@@ -240,7 +240,7 @@ def _mark_capital(match: re.Match) -> str:
         return match.group(1)
     if len(after) >= 2 and after[:2].isupper() and after[:2].isascii():
         return match.group(1)  # Node.JS
-    if is_hindi_abbreviation(_core(f"{before}.{after}") + "."):
+    if not re.search(r"\d", after) and is_hindi_abbreviation(_core(f"{before}.{after}") + "."):
         return match.group(1)  # कि.मी, written without its last full stop
     return match.group(1) + " "
 
