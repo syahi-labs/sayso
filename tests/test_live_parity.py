@@ -1216,13 +1216,13 @@ def test_key_up_waiting_for_a_piece_it_then_does_not_use_is_a_fail():
     assert report.failures == [
         "1 playback(s) waited at key-up for a background piece and then did not use it: "
         "last hi #1 on 3: 700 ms (guard)"]
-    # Except a piece that came back without text: its decode failed, which key-up could not
+    # Except a piece that came back without text: its decode gave nothing, which key-up could not
     # know before it waited. It is named in a note (validation of the English pieces, 7).
     empty = _run(clip="empty", wait_ms=800, wait_unused=True, wait_reason="empty")
     report = _evaluate(_run(), _run(language="auto"), empty)
     assert report.passed is True, report.failures
     assert ("1 playback(s) waited at key-up for a background piece that came back without text "
-            "(a failed decode) and decoded its chunk again: empty hi #1 on 1: 800 ms"
+            "and decoded its chunk again: empty hi #1 on 1: 800 ms"
             in report.notes)
 
 
