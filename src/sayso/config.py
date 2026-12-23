@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-from .refine.endpoint import DEFAULT_KEY_ENV, validate_base_url
+from .refine.endpoint import DEFAULT_KEY_ENV, validate_base_url, validate_remote_url
 from .stt.models import DEFAULT_MODEL, MODEL_NAMES
 from .styles import validate_app_styles
 
@@ -176,7 +176,8 @@ class SttCfg:
     # backend = "whispercpp" only. CPU threads, 0 = whisper.cpp's own default.
     whispercpp_threads: int = 0
     # backend = "remote" only. The base URL of the server to send audio to. Empty by default:
-    # there is no built-in address, and the remote backend refuses to start without one.
+    # there is no built-in address, and the remote backend refuses to start without one. https://,
+    # or http:// for a server on this Mac only.
     remote_url: str = ""
     # backend = "remote" only. Which server model to ask for: syahi-hinglish returns text the
     # server has already refined and normalized; whisper-large-v3 returns whisper's text.
@@ -438,9 +439,11 @@ def load_config(path: Path | None = None, overrides: dict[str, Any] | None = Non
     for dotted, value in (overrides or {}).items():
         section_name, _, key = dotted.partition(".")
         cfg = _apply(cfg, section_name, key, value)
-    if cfg.refine.backend == "ollama":
-        return dataclasses.replace(cfg, ollama_removed=True,
-                                   refine=dataclasses.replace(cfg.refine, backend="basic"))
+    if cfg.refine.backend == "ollama":   # read as Basic, then checked like any other settings
+        cfg = dataclasses.replace(cfg, ollama_removed=True,
+                                  refine=dataclasses.replace(cfg.refine, backend="basic"))
+    if cfg.stt.backend == "remote" and cfg.stt.remote_url.strip():
+        validate_remote_url(cfg.stt.remote_url)  # http off this Mac; an empty one has its own message
     if cfg.refine.backend == "openai":
         validate_base_url(cfg.refine.base_url)  # empty, wrong scheme, http off this Mac
         if not cfg.refine.model.strip():

@@ -1,8 +1,9 @@
 """Reaching a speech server that the settings name. When it is on this Mac: never through a web
-proxy, and no further when it answers with a redirect.
+proxy, and no further when it answers with a redirect. When it is on another machine: a redirect is
+followed only to https, so that no server can send Sayso on to an unencrypted address (#23).
 
 `urllib.request` takes a proxy from the environment and from System Settings by itself, and it
-follows a redirect. On the way to another machine that is right. On the way to a server on this Mac
+follows a redirect. On the way to another machine the proxy is right. On the way to a server on this Mac
 it would hand the audio of a dictation to another machine, as plain text, while `sayso doctor` says
 "local only" (#74). So doctor and what sends the audio ask the same question, `is_this_mac`, and
 cannot come to different answers.
@@ -38,6 +39,7 @@ def hostname_of(url: str) -> str:
 
 def is_this_mac(host: str) -> bool:
     """localhost and the names under it, the loopback addresses, and 0.0.0.0."""
+    host = host.rstrip(".")   # "localhost." is localhost, and must not go to a proxy
     if "/" in host or "[" in host:
         return False   # an address that `hostname_of` could not read
     if host == "localhost" or host.endswith(".localhost"):
@@ -56,14 +58,25 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _HttpsRedirectOnly(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect to https; any other one is an HTTPError. urllib never sends the body of a
+    request on to the new address."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlsplit(newurl).scheme.lower() != "https":
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 @functools.cache
 def _straight() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
 def open_url(request: str | urllib.request.Request, timeout_s: float):
-    """`urllib.request.urlopen`, but to this Mac without a proxy and without following redirects."""
+    """`urllib.request.urlopen`, but to this Mac without a proxy and without following redirects, and
+    to another machine following them only to https."""
     url = request if isinstance(request, str) else request.full_url
     if is_this_mac(hostname_of(url)):
         return _straight().open(request, timeout=timeout_s)
-    return urllib.request.urlopen(request, timeout=timeout_s)
+    return urllib.request.build_opener(_HttpsRedirectOnly).open(request, timeout=timeout_s)

@@ -23,3 +23,4 @@ The first version for everyone.
 - The installers are for Apple Silicon Macs. On an Intel Mac, [run Sayso from source](docs/developers.md#install-from-source).
 - After an update, macOS may ask for the permissions again.
 - Clean-up with `refine.backend = "ollama"`, which test versions had, is gone. [Your own server](docs/clean-up.md#clean-up-on-your-own-server) does the same job.
+- A speech server on another computer needs an address that starts with `https://`. Plain `http://` is for a server on this Mac.

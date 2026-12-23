@@ -182,8 +182,8 @@ SERVER_ASK_TEXT = ("Sayso sends your audio to this server to turn it into text. 
                    "address. A server on another computer must use https://.")
 SERVER_ASK_PLACEHOLDER = "https://speech.example.com"
 SERVER_ASK_BUTTON = "Use Server"
-SERVER_BAD = ("Enter an address that starts with https://. Only a server on this Mac may use "
-              "http://.")
+SERVER_BAD = ("Enter an address that starts with https://, with no user name, password, ? or # in "
+              "it. Only a server on this Mac may use http://.")
 TALKING = "Transcribe while talking"
 TALKING_DESC = ("In dictations of 20 seconds or more, the text can appear sooner after you finish, "
                 "because the earlier parts are already done. This is new and still being tested.")

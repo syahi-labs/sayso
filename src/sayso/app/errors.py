@@ -5,6 +5,7 @@ kinds. The technical text is kept apart (`detail`) for the Check Setup window; i
 menu."""
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 
 from .. import status
@@ -32,6 +33,15 @@ ACTION_OPEN_DICTIONARY = "dictionary"
 
 class ConfigError(RuntimeError):
     """The settings file is unusable. The message is one sentence naming the setting."""
+
+
+class ServerAddress(ConfigError):
+    """The settings name a server address Sayso will not use. The message is the sentence a person
+    is shown (refine.endpoint): it never holds the address."""
+
+
+ADDRESS_TITLES = {"stt.remote_url": "Your speech server address cannot be used",
+                  "refine.base_url": "Your clean-up server address cannot be used"}
 
 
 class UnsafeSettingsChange(ValueError):
@@ -140,6 +150,11 @@ def _kind_of(name: str, text: str) -> str:
 
 def friendly_error(problem: BaseException | str) -> FriendlyError:
     """An exception, or the `error` text of a history record, as a FriendlyError."""
+    if isinstance(problem, ServerAddress):
+        said = str(problem)
+        title = ADDRESS_TITLES[said.split(" ", 1)[0]]
+        return dataclasses.replace(make_error(BAD_CONFIG, ServerAddress.__name__),
+                                   title=title, help=said)
     if isinstance(problem, BaseException):
         name, text = type(problem).__name__, str(problem)
     else:

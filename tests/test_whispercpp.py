@@ -957,7 +957,7 @@ def test_this_backend_says_its_logprob_is_not_the_calibrated_one():
 def test_whispercpp_cannot_be_the_remote_fallback_until_the_floor_is_recalibrated():
     from sayso.stt.remote import RemoteTranscriber
     with pytest.raises(ValueError, match="recalibrate|Recalibrate"):
-        RemoteTranscriber("http://x", 5, "", 5, fallback=make(Engine()))
+        RemoteTranscriber("https://x", 5, "", 5, fallback=make(Engine()))
 
 
 def test_the_avg_logprob_floor_gate_still_names_only_the_faster_whisper_fallback():

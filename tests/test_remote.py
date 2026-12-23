@@ -403,7 +403,7 @@ def test_default_get_returns_the_body_of_a_loading_503(monkeypatch):
         body = io.BytesIO(b'{"ok": true, "ready": false}')
         raise urllib.error.HTTPError(f"{URL}/health", 503, "loading", {}, body)
 
-    monkeypatch.setattr("urllib.request.urlopen", raise_503)
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", lambda self, *a, **k: raise_503(*a, **k))
     assert _default_get(f"{URL}/health", 3.0) == {"ok": True, "ready": False}
 
 
@@ -413,7 +413,7 @@ def test_default_get_still_raises_a_non_503_http_error(monkeypatch):
     def raise_500(request, timeout=None):
         raise urllib.error.HTTPError(f"{URL}/health", 500, "boom", {}, io.BytesIO(b""))
 
-    monkeypatch.setattr("urllib.request.urlopen", raise_500)
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", lambda self, *a, **k: raise_500(*a, **k))
     with pytest.raises(urllib.error.HTTPError):
         _default_get(f"{URL}/health", 3.0)
 
@@ -932,7 +932,7 @@ def test_a_health_503_body_with_ready_false_is_not_ready_and_true_is(tone_audio)
                                  io.BytesIO(b'{"ok": true, "ready": false}'))
     from sayso.stt import remote as remote_mod
     import unittest.mock as mock
-    with mock.patch.object(remote_mod.urllib.request, "urlopen", side_effect=err):
+    with mock.patch.object(remote_mod.urllib.request.OpenerDirector, "open", side_effect=err):
         assert remote_mod._default_get(f"{URL}/health", 1.0) == {"ok": True, "ready": False}
 
 

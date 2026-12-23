@@ -5,9 +5,11 @@ Nothing leaves the Mac in here. `socket.create_connection` is replaced, and each
 addresses Sayso wanted to reach: the server itself, or the made-up proxy in front of it.
 """
 import ast
+import dataclasses
 import os
 import re
 import socket
+import ssl
 import sys
 import threading
 import urllib.request
@@ -147,7 +149,7 @@ def test_only_these_files_open_a_connection():
              what_opens_a_connection(file.read_text(encoding="utf-8"))
              for file in source.rglob("*.py")}
     assert {file: what for file, what in found.items() if what} == {
-        "connect.py": {"urlopen", "build_opener"},
+        "connect.py": {"build_opener"},
         "refine/openai_refiner.py": {"http.client", "socket"},   # never uses a proxy
         "stt/models.py": {"build_opener"},   # downloads, always from another machine
     }
@@ -174,7 +176,8 @@ def sends_on(no_proxy_set, monkeypatch):
             pass
 
         def _serve(self):
-            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            sends_on.bodies.append(
+                self.rfile.read(int(self.headers.get("Content-Length") or 0)))
             self.send_response(200 if self.path == "/there" else sends_on.code)
             self.send_header("Location", sends_on.to)
             self.send_header("Content-Length", "2")
@@ -186,6 +189,7 @@ def sends_on(no_proxy_set, monkeypatch):
     sends_on = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     sends_on.daemon_threads = True
     sends_on.port, sends_on.wanted = sends_on.server_address[1], []
+    sends_on.bodies = []
     connects = socket.create_connection
 
     def record(address, *args, **kwargs):
@@ -211,10 +215,39 @@ def test_a_server_on_this_mac_is_not_followed_to_another_address(ask, code, to, 
     assert sends_on.wanted == [("127.0.0.1", sends_on.port)]
 
 
-def test_a_server_on_another_machine_is_followed_as_before(sends_on):
-    sends_on.code, sends_on.to = 307, "http://other.example.com/there"
-    ask_the_speech_server_if_it_is_ready(f"http://server.example.com:{sends_on.port}")
-    assert sends_on.wanted == [("server.example.com", sends_on.port), ("other.example.com", 80)]
+@pytest.fixture
+def no_tls(monkeypatch):
+    """https to the made-up server: the same stand-in, spoken to without encryption."""
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", lambda self, sock, *args, **kwargs: sock)
+
+
+@both_places
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize("to", ["http://other.example.com/there", "HTTP://other.example.com/there",
+                                "http://127.0.0.1/there"])
+def test_an_https_server_cannot_send_sayso_on_to_plain_http(ask, code, to, sends_on, no_tls):
+    sends_on.code, sends_on.to = code, to
+    ask(f"https://server.example.com:{sends_on.port}")
+    assert sends_on.wanted == [("server.example.com", sends_on.port)]
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_an_https_server_is_still_followed_to_another_https_address(code, sends_on, no_tls):
+    sends_on.code, sends_on.to = code, "https://other.example.com/there"
+    ask_the_speech_server_if_it_is_ready(f"https://server.example.com:{sends_on.port}")
+    assert sends_on.wanted == [("server.example.com", sends_on.port), ("other.example.com", 443)]
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_the_recording_is_never_sent_on_to_a_second_address(code, sends_on, no_tls):
+    """A redirect of the upload is followed without the recording, or not at all."""
+    sends_on.code, sends_on.to = code, f"https://server.example.com:{sends_on.port}/there"
+    server = f"https://server.example.com:{sends_on.port}"
+    try:
+        _default_post(f"{server}/v1/audio/transcriptions", b"RIFF", "audio/wav", LIMIT_S)
+    except OSError:
+        pass
+    assert sends_on.bodies[0] == b"RIFF" and set(sends_on.bodies[1:]) <= {b""}
 
 
 # ---- doctor says "local only" for exactly the addresses that no proxy sees ------------------
@@ -223,8 +256,11 @@ LOCAL_ONLY = "remote host: none: local only;"
 
 
 def privacy_with_a_speech_server(url):
-    return doctor.privacy_detail(load_config(None, {"stt.backend": "remote",
-                                                    "stt.remote_url": url}))
+    """Built by hand: the settings do not load with plain http to some of these (#23), and what
+    reaches a server must still agree with doctor about each."""
+    cfg = load_config(None, {"stt.backend": "remote"})
+    return doctor.privacy_detail(dataclasses.replace(
+        cfg, stt=dataclasses.replace(cfg.stt, remote_url=url)))
 
 
 @pytest.mark.parametrize("address,host", [

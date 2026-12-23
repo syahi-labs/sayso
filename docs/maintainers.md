@@ -32,7 +32,7 @@ Neither check reads issue, PR or review text on GitHub, so keep that text to the
 
 `stt.backend = "remote"` sends each dictation to a speech server instead of the local model. This is the contract the client in `src/sayso/stt/remote.py` speaks:
 
-- The address is `stt.remote_url`. It is empty by default; with no address the backend refuses to start. The repository names no server.
+- The address is `stt.remote_url`. It is empty by default; with no address the backend refuses to start. It must use `https://` unless the server is on the same Mac (`validate_remote_url`, the rule of `refine.base_url`), and a redirect is followed only to `https://`. The repository names no server.
 - Each dictation is one HTTP(S) request: `POST {remote_url}/v1/audio/transcriptions`, multipart, with the WAV file and the fields `model` (default `syahi-hinglish`), `language`, `response_format=verbose_json`, `prompt` (built from the user's vocabulary), `mode` (the clean-up mode, per-app styles included) and `refine`. The answer is the finished text.
 - `GET {remote_url}/health` says whether the server is ready. `sayso doctor` uses it.
 - The error replies the client understands, and what it does with each, are documented in `remote.py`. Anything it does not understand falls back to the local model (`stt.remote_fallback`).

@@ -18,6 +18,7 @@ from typing import Callable
 
 from .. import config as config_module, fixcounts, pasted_in
 from ..config import Config, load_config, seed_config
+from ..refine.endpoint import ServerAddressError
 from ..vocabulary import parse_vocabulary, seed_vocabulary
 from . import errors
 from ..session import PROCESSING
@@ -40,6 +41,8 @@ def prepare_config(config_path: Path | None = None) -> Config:
                 and not os.path.lexists(cfg.history.path.parent)):
             if seed_config(path):
                 cfg = load_config(path)
+    except ServerAddressError as exc:   # its sentence says what to do, and holds no address
+        raise errors.ServerAddress(str(exc)) from None
     except ValueError as exc:   # includes TOMLDecodeError
         raise errors.ConfigError(str(exc)) from None
     problem = config_problem(cfg)

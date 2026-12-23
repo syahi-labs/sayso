@@ -16,7 +16,7 @@ from .config import Config
 from .connect import hostname_of, is_this_mac
 from .history import describe_retention
 from .keylayout import resolve_paste_keycode
-from .refine.endpoint import is_loopback_host
+from .refine.endpoint import is_loopback_host, shown_address
 from .stt.models import bundled_model_path, get_model, model_present, models_dir
 from .stt.whisper_local import whisper_cache_present as _whisper_cached, weights_dir, weights_label
 from .stt.whisper_local import hub_cache_dir, hub_cache_writable, whisper_repo, whisper_size
@@ -263,9 +263,11 @@ def remote_hosts(cfg: Config) -> list[str]:
     seen: set[str] = set()
     if cfg.stt.backend == "remote":
         h = hostname_of(cfg.stt.remote_url)
-        if h and not is_this_mac(h) and h not in seen:
-            hosts.append(h)
-            seen.add(h)
+        if h and not is_this_mac(h):
+            h = _shown_host(cfg.stt.remote_url, h)
+            if h not in seen:
+                hosts.append(h)
+                seen.add(h)
     from .factories import refine_backend
 
     backend = refine_backend(cfg)   # clean-up off sends the text to no clean-up server
@@ -273,10 +275,18 @@ def remote_hosts(cfg: Config) -> list[str]:
         # The same test the address validator applies, so the privacy line and the refusal of
         # plain http agree on what "this Mac" means (0.0.0.0 and a .localhost name are not it).
         h = hostname_of(cfg.refine.base_url)
-        if h and not is_loopback_host(h) and h not in seen:
-            hosts.append(h)
-            seen.add(h)
+        if h and not is_loopback_host(h):
+            h = _shown_host(cfg.refine.base_url, h)
+            if h not in seen:
+                hosts.append(h)
+                seen.add(h)
     return hosts
+
+
+def _shown_host(url: str, host: str) -> str:
+    """`host`, as read from `url`, unless it could be part of a user name or a password."""
+    shown = shown_address(url)
+    return host if shown == url else shown.lower()
 
 
 def privacy_detail(cfg: Config) -> str:
@@ -399,6 +409,7 @@ def _openai_checks(cfg: Config, p: dict) -> list[Check]:
     """The OpenAI-compatible refiner: is the server up and does it list the model. Reads the
     model list only; the key and the dictation text are never part of a check's output."""
     where = cfg.refine.base_url
+    shown = shown_address(where)
     try:
         models = p["openai_models"](where, cfg.refine.api_key_env)
     except ValueError as e:  # the address itself is refused; the message is fixed text
@@ -411,7 +422,7 @@ def _openai_checks(cfg: Config, p: dict) -> list[Check]:
                       "refine.base_url"),
                 Check("refiner_model", False, "skipped", "")]
     has = cfg.refine.model in models
-    return [Check("refiner_server", True, f"{len(models)} models at {where}"),
+    return [Check("refiner_server", True, f"{len(models)} models at {shown}"),
             Check("refiner_model", has, cfg.refine.model,
                   "" if has else "set refine.model to one of the ids the server lists")]
 
@@ -481,12 +492,12 @@ def _finish_checks(cfg: Config, p: dict, out: list[Check]) -> list[Check]:
             else:
                 refiner_note = ""
             detail = (f"{health.get('model', '?')} on {health.get('device', '?')} "
-                      f"at {cfg.stt.remote_url}{refiner_note}")
+                      f"at {shown_address(cfg.stt.remote_url)}{refiner_note}")
             out.append(Check("remote_stt", ready, detail if ready else f"not ready: {health}",
                              "" if ready else REMOTE_STT_FIX))
         except Exception as e:  # noqa: BLE001 - an unreachable box is a finding, not a crash
             out.append(Check("remote_stt", False,
-                             f"unreachable at {cfg.stt.remote_url}: {type(e).__name__}",
+                             f"unreachable at {shown_address(cfg.stt.remote_url)}: {type(e).__name__}",
                              REMOTE_STT_FIX))
 
     try:
