@@ -199,6 +199,23 @@ def test_a_service_answering_not_ok_is_a_failure_too(tmp_path):
     assert not c.ok and c.fix == REMOTE_FIX
 
 
+@pytest.mark.parametrize("name, repo, fix", [
+    ("large", "Systran/faster-whisper-large-v3", "first run downloads it, about 3.1 GB"),
+    ("large-v3-turbo", "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+     "first run downloads it, about 1.6 GB"),
+    ("small", "Systran/faster-whisper-small", "first run downloads it, about 487 MB"),
+    ("Kavya-Labs/whisper-hinglish-ct2", "Kavya-Labs/whisper-hinglish-ct2",
+     "first run downloads it")])
+def test_the_model_check_names_the_repository_and_its_size(name, repo, fix):
+    """The repository faster-whisper fetches, and its size from the table the app uses, not
+    "faster-whisper-<name>" and the size of small for every model."""
+    cfg = load_config(None, {"stt.backend": "whisper", "stt.whisper_model": name})
+    c = by_name(run_checks(cfg, probes(whisper_cached=lambda size: False)))["whisper_cache"]
+    assert (c.ok, c.detail, c.fix) == (False, repo, fix)
+    c = by_name(run_checks(cfg, probes()))["whisper_cache"]
+    assert (c.ok, c.detail, c.fix) == (True, repo, "")
+
+
 def test_the_local_whisper_cache_still_matters_on_the_remote_backend(tmp_path):
     """It is the fallback. A missing cache means an outage has no floor under it."""
     c = by_name(run_checks(remote_cfg(tmp_path),

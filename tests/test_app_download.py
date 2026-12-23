@@ -8,8 +8,21 @@ from app_fakes import FakeSource, run_now
 from sayso.app import download as dl
 from sayso.app.download import ModelDownload
 from sayso.stt import models
-from sayso.stt.whisper_local import FASTER_WHISPER_REPOS
+from sayso.stt.whisper_local import FASTER_WHISPER_REPOS, FASTER_WHISPER_SIZES
 from test_ggml_models import GOOD_SHA, PAYLOAD, FakeNet
+
+
+@pytest.fixture(autouse=True)
+def no_hugging_face(monkeypatch):
+    """No test here reaches Hugging Face, even with the code under test broken: a real fetch is
+    refused at its first request (huggingface_hub asks for the repository's file list before it
+    downloads anything). The tests that look at requests patch this again themselves."""
+    import httpx
+
+    def refuse(self, request, *args, **kwargs):
+        raise httpx.ConnectError("no network in tests", request=request)
+
+    monkeypatch.setattr(httpx.Client, "send", refuse)
 
 
 def make(source, free=10 ** 12, changes=None):
@@ -276,6 +289,64 @@ def test_the_app_downloads_the_model_faster_whisper_loads(name, tmp_path, monkey
     src.fetch(lambda phase, done, total: None)
     assert asked == [_MODELS[name]]
     assert src.present()
+
+
+def test_a_download_into_a_moved_cache_ends_as_downloaded(tmp_path, monkeypatch):
+    """With HF_HOME or the like set (an app started from a terminal sees them), huggingface_hub
+    downloads into that folder. The app looks there too, so the download ends as "Downloaded.",
+    not as "The download stopped", and the free space is that of the same disk."""
+    import huggingface_hub
+    import huggingface_hub.constants
+    from huggingface_hub.file_download import repo_folder_name
+
+    moved = tmp_path / "other-disk" / "hub"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(moved))
+
+    def fake_snapshot(repo, allow_patterns=None, tqdm_class=None, cache_dir=None, token=None):
+        # As the real one: no cache_dir, so huggingface_hub's own folder.
+        assert cache_dir is None
+        folder = Path(huggingface_hub.constants.HF_HUB_CACHE)
+        snap = folder / repo_folder_name(repo_id=repo, repo_type="model") / "snapshots" / "abc"
+        snap.mkdir(parents=True)
+        (snap / "model.bin").write_bytes(b"x")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot)
+    measured = []
+    d = ModelDownload(dl.HubSource("medium"), run_async=run_now,
+                      free_bytes=lambda path: measured.append(path) or 10 ** 12)
+    assert d.state == dl.IDLE and d.source.folder() == moved
+    assert d.start() is True
+    assert d.state == dl.DONE and d.view().caption == "Downloaded."
+    assert measured == [moved]
+
+
+def test_one_table_has_a_size_for_every_model_faster_whisper_loads():
+    assert set(FASTER_WHISPER_SIZES) == set(FASTER_WHISPER_REPOS.values())
+
+
+@pytest.mark.parametrize("name", sorted(FASTER_WHISPER_REPOS))
+def test_the_size_the_app_shows_is_the_one_of_the_repository_it_fetches(name, tmp_path):
+    """`large` fetches large-v3: the app showed 1.6 GB for it, half of its 3.1 GB, and let the
+    download start with 2 GB free. Every size comes from one table, keyed by repository."""
+    size = FASTER_WHISPER_SIZES[FASTER_WHISPER_REPOS[name]]
+    src = dl.HubSource(name, hub_dir=tmp_path)
+    assert src.size_bytes == size
+    assert make(src).view().caption == f"Not downloaded yet ({dl.format_bytes(size)})."
+
+
+def test_the_free_space_check_uses_the_size_of_the_repository(tmp_path):
+    started = []    # nothing is ever fetched here, whatever the check decides
+    d = ModelDownload(dl.HubSource("large", hub_dir=tmp_path), run_async=started.append,
+                      free_bytes=lambda _p: 2_000_000_000)
+    assert d.start() is False and started == []
+    assert "It needs about 3.4 GB and 2.0 GB is free" in d.view().caption
+    assert make(dl.HubSource("large", hub_dir=tmp_path), free=3_500_000_000).state == dl.IDLE
+
+
+def test_a_repository_id_with_no_size_in_the_table_gets_the_unknown_size(tmp_path):
+    assert dl.HubSource("Kavya-Labs/whisper-hinglish-ct2", hub_dir=tmp_path).size_bytes \
+        == dl.HUB_UNKNOWN_SIZE
 
 
 def test_the_app_download_sends_no_saved_token(tmp_path, monkeypatch):

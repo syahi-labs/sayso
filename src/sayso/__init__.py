@@ -14,16 +14,16 @@ from importlib.metadata import PackageNotFoundError, version as _version
 ORT_LOADED_FIRST = "onnxruntime" in sys.modules
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
-# huggingface_hub fetches faster-whisper's model the first time it is needed, and, when
-# `stt.whisper_weights` names a folder without tokenizer.json, a tokenizer at each load. Two of its
-# defaults are switched off here. Its telemetry: it fetches a list of AI coding tools from
-# huggingface.co and names the one Sayso was started from in the User-Agent of its requests. Its
-# implicit token: a Hugging Face token saved on this Mac (`hf auth login`) goes along with every
-# request that does not say otherwise, and the tokenizer fetch cannot say otherwise (faster-whisper
-# gives it no token argument). Sayso's own model downloads pass token=False as well, so they send
-# no token even when the second variable is set to 0. huggingface_hub reads both when it is first
-# imported, which no Sayso module does before these lines. Defaulted, not forced: a value the
-# person has set themselves is left alone.
+# huggingface_hub fetches faster-whisper's model the first time it is needed, and a tokenizer at
+# each load when the model has no tokenizer.json (a folder in `stt.whisper_weights`, or a repository
+# in `stt.whisper_model`, without one). Two of its defaults are switched off here. Its telemetry: it
+# fetches a list of AI coding tools from huggingface.co and names the one Sayso was started from in
+# the User-Agent of its requests. Its implicit token: a Hugging Face token saved on this Mac
+# (`hf auth login`) goes along with every request that does not say otherwise, and the tokenizer
+# fetch cannot say otherwise (faster-whisper gives it no token argument). Sayso's own model
+# downloads pass token=False as well, so they send no token even when the second variable is set to
+# 0. huggingface_hub reads both when it is first imported, which no Sayso module does before these
+# lines. Defaulted, not forced: a value the person has set themselves is left alone.
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("HF_HUB_DISABLE_IMPLICIT_TOKEN", "1")
 

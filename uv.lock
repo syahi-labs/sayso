@@ -1023,7 +1023,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "faster-whisper", specifier = ">=1.1,<2" },
+    { name = "faster-whisper", specifier = ">=1.2,<2" },
     { name = "llama-cpp-python", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'smart'", specifier = "==0.3.38", index = "https://abetlen.github.io/llama-cpp-python/whl/metal" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "ollama", specifier = ">=0.5" },

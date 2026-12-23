@@ -117,14 +117,22 @@ class SttCfg:
     # API or a compatible server. The default stays local: the app is local-first and works with
     # no account and no network.
     backend: str = "auto"
+    # The faster-whisper model: a name faster-whisper knows (tiny to large-v3, large-v3-turbo,
+    # the distil models), or the id of a public Hugging Face repository ("org/name") that holds a
+    # CTranslate2 model. A private repository does not load, because Sayso sends no Hugging Face
+    # token: download its files yourself and name their folder in whisper_weights below. A model
+    # without tokenizer.json asks Hugging Face for another one at each load (PRIVACY.md, #79).
     whisper_model: str = "medium"
     # Optional path to a CTranslate2 Whisper directory: fine-tuned weights of the same
     # architecture as whisper_model. Empty = the stock faster-whisper weights for whisper_model.
     # `~` is expanded. whisper_model stays the model NAME for ids, logic and logs (so clients
     # that ask for whisper-large-v3 keep working). A path that does not exist or has no
     # model.bin logs one line and falls back to the stock weights; see stt/whisper_local.py.
-    # Put the model's tokenizer.json in the directory too: without it faster-whisper fetches
-    # openai/whisper-tiny's from Hugging Face at each load (PRIVACY.md).
+    # Put the model's tokenizer.json and preprocessor_config.json in the directory too
+    # (`ct2-transformers-converter --copy_files tokenizer.json preprocessor_config.json`):
+    # without the first, faster-whisper fetches openai/whisper-tiny's tokenizer from Hugging Face
+    # at each load (PRIVACY.md), and that one does not fit a large-v3 or turbo model (#79);
+    # without the second, such a model gets 80 sound bands (mel bins) instead of its 128.
     whisper_weights: str = ""
     compute_type: str = "int8"
     # cpu | cuda, passed to faster-whisper. A Mac stays on cpu.

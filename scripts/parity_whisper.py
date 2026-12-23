@@ -147,14 +147,19 @@ def rules_on(transcriber) -> dict:
 
 
 def faster_factory(threads: int):
-    """faster-whisper's own factory, or one that sets the CPU thread count when asked to."""
+    """Sayso's own model factory, or one that sets the CPU thread count when asked to. That one
+    loads as Sayso's does: a cached model from local files only, with no request, and no saved
+    Hugging Face token on a download."""
     if threads <= 0:
         return None
 
     def factory(size: str, compute_type: str, device: str = "cpu"):
         from faster_whisper import WhisperModel
 
-        return WhisperModel(size, device=device, compute_type=compute_type, cpu_threads=threads)
+        from sayso.stt.whisper_local import whisper_cache_present
+
+        return WhisperModel(size, device=device, compute_type=compute_type, cpu_threads=threads,
+                            local_files_only=whisper_cache_present(size), use_auth_token=False)
     return factory
 
 

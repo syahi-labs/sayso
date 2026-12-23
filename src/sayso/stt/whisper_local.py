@@ -27,7 +27,6 @@ from .guards import (all_devanagari, collapse_repeat, drop_edge_stock_phrases,
                      drop_foreign_script, has_latin, is_silence_hallucination,
                      keeps_dictated_phrase, latin_only_prompt, retry_echoes_prompt)
 
-HF_HUB_DIR = Path("~/.cache/huggingface/hub")
 CHUNK_LANGUAGE_MODES = ("auto", "configured")
 
 # The Hugging Face repository faster-whisper loads for each model name it accepts (its own table,
@@ -58,6 +57,29 @@ FASTER_WHISPER_REPOS = {
     "turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
 }
 
+# What a download of each repository above weighs (model.bin, float16, and its small files), in
+# bytes: approximate, for the app's progress bar and free-space check and for `sayso doctor`. Keyed
+# by repository, so two names for one model (`large` and `large-v3`) cannot differ.
+FASTER_WHISPER_SIZES = {
+    "Systran/faster-whisper-tiny.en": 76_000_000,
+    "Systran/faster-whisper-tiny": 76_000_000,
+    "Systran/faster-whisper-base.en": 146_000_000,
+    "Systran/faster-whisper-base": 146_000_000,
+    "Systran/faster-whisper-small.en": 487_000_000,
+    "Systran/faster-whisper-small": 487_000_000,
+    "Systran/faster-whisper-medium.en": 1_530_000_000,
+    "Systran/faster-whisper-medium": 1_530_000_000,
+    "Systran/faster-whisper-large-v1": 3_090_000_000,
+    "Systran/faster-whisper-large-v2": 3_090_000_000,
+    "Systran/faster-whisper-large-v3": 3_090_000_000,
+    "Systran/faster-distil-whisper-large-v2": 1_520_000_000,
+    "Systran/faster-distil-whisper-medium.en": 790_000_000,
+    "Systran/faster-distil-whisper-small.en": 340_000_000,
+    "Systran/faster-distil-whisper-large-v3": 1_520_000_000,
+    "distil-whisper/distil-large-v3.5-ct2": 1_520_000_000,
+    "mobiuslabsgmbh/faster-whisper-large-v3-turbo": 1_620_000_000,
+}
+
 # The one-shot English retry (see WhisperLocalTranscriber._english_retry). Measured on
 # a set of clips under 20 s, on large-v3 fp16 on CUDA: for every clip that came out
 # all-Devanagari, p(hi) + p(ur) was 0.29 or less on the English clips and 0.91 and 0.94 on
@@ -84,8 +106,27 @@ def whisper_repo(model_size: str) -> str:
     return FASTER_WHISPER_REPOS.get(model_size, f"Systran/faster-whisper-{model_size}")
 
 
+def whisper_size(model_size: str) -> int | None:
+    """About how many bytes the download of `model_size` takes (`FASTER_WHISPER_SIZES`), or None
+    for a repository id Sayso does not know."""
+    return FASTER_WHISPER_SIZES.get(whisper_repo(model_size))
+
+
+def hub_cache_dir() -> Path:
+    """The folder faster-whisper keeps its models in: huggingface_hub's cache, which a person
+    can move with HF_HUB_CACHE, HF_HOME or XDG_CACHE_HOME (default ~/.cache/huggingface/hub).
+    Asked of huggingface_hub itself, which faster-whisper downloads and loads through, so Sayso
+    looks where the model is; huggingface_hub reads those variables once, when it is first
+    imported. The import is light and loads no faster-whisper."""
+    from huggingface_hub import constants
+
+    return Path(constants.HF_HUB_CACHE).expanduser()
+
+
 def whisper_cache_present(model_size: str, hub_dir: Path | None = None) -> bool:
-    """True when the snapshot faster-whisper loads for `model_size` is fully on disk.
+    """True when a snapshot of the repository faster-whisper loads for `model_size` has its
+    weights file (model.bin) on disk, in `hub_dir` or else `hub_cache_dir()`. Any snapshot
+    counts, not only the one `refs/main` names (#81), and nothing else in it is checked.
 
     faster-whisper hands an uncached-looking model id to huggingface_hub, which then calls
     huggingface.co to resolve the revision even when every file is present. Passing
@@ -100,7 +141,7 @@ def whisper_cache_present(model_size: str, hub_dir: Path | None = None) -> bool:
     as symlinks into a `blobs/` cache, so `model.bin` being a symlink is the normal case, not a
     corruption sign; a broken symlink (missing blob) still reports absent, which is correct.
     """
-    root = HF_HUB_DIR.expanduser() if hub_dir is None else Path(hub_dir)
+    root = hub_cache_dir() if hub_dir is None else Path(hub_dir)
     snapshots = root / ("models--" + whisper_repo(model_size).replace("/", "--")) / "snapshots"
     if not snapshots.is_dir():
         return False

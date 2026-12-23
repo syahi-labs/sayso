@@ -345,7 +345,6 @@ def test_every_cached_model_loads_without_a_request(name, tmp_path, monkeypatch)
 
     hub = tmp_path / "hub"
     snapshot = _made_up_snapshot(hub, _MODELS[name])
-    monkeypatch.setattr(whisper_local, "HF_HUB_DIR", hub)
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(hub))
     sent = _record_requests(monkeypatch)
     loaded: dict = {}
@@ -355,6 +354,52 @@ def test_every_cached_model_loads_without_a_request(name, tmp_path, monkeypatch)
     assert [f"{r.method} {r.url}" for r in sent] == []
     assert loaded["local_files_only"] is True
     assert Path(loaded["path"]).resolve() == snapshot.resolve()
+
+
+def test_a_model_in_a_moved_cache_loads_without_a_request(tmp_path, monkeypatch):
+    """HF_HOME, HF_HUB_CACHE and the like move the cache faster-whisper downloads to and loads
+    from. Sayso asks huggingface_hub for that folder, so a model there loads with no request, and
+    one that is only in ~/.cache/huggingface/hub is not taken for a model faster-whisper has."""
+    import faster_whisper
+    import huggingface_hub.constants
+    from faster_whisper.utils import _MODELS
+
+    home, moved = tmp_path / "home", tmp_path / "other-disk" / "hub"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(moved))
+    _made_up_snapshot(home / ".cache" / "huggingface" / "hub", _MODELS["small"])
+    snapshot = _made_up_snapshot(moved, _MODELS["medium"])
+    assert whisper_local.hub_cache_dir() == moved
+    assert not whisper_local.whisper_cache_present("small")
+    sent = _record_requests(monkeypatch)
+    loaded: dict = {}
+    monkeypatch.setattr(faster_whisper, "WhisperModel", _whisper_model_first_step(loaded))
+
+    assert whisper_local._default_model_factory("medium", "int8", "cpu") == "model"
+    assert sent == [] and loaded["local_files_only"] is True
+    assert Path(loaded["path"]).resolve() == snapshot.resolve()
+
+
+@pytest.mark.parametrize("variable, hub", [("HF_HUB_CACHE", "x"), ("HUGGINGFACE_HUB_CACHE", "x"),
+                                           ("HF_HOME", "x/hub"),
+                                           ("XDG_CACHE_HOME", "x/huggingface/hub")])
+def test_sayso_looks_for_the_model_where_each_variable_puts_it(tmp_path, variable, hub):
+    """The variables as huggingface_hub reads them when it is first imported, in a fresh process:
+    the folder Sayso looks in is the one each of them names."""
+    import os
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("HF_", "HUGGINGFACE_")) and k != "XDG_CACHE_HOME"}
+    env.update(HOME=str(tmp_path / "home"), **{variable: str(tmp_path / "x")})
+    _made_up_snapshot(tmp_path / hub, "Systran/faster-whisper-medium")
+    out = subprocess.run([sys.executable, "-c", "import sayso\n"
+                          "from sayso.stt import whisper_local as w\n"
+                          "print(w.hub_cache_dir())\n"
+                          "print(w.whisper_cache_present('medium'))"],
+                         capture_output=True, text=True, env=env, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split("\n")[:2] == [str(tmp_path / hub), "True"]
 
 
 def test_a_first_run_download_sends_no_saved_token(tmp_path, monkeypatch):
@@ -369,7 +414,6 @@ def test_a_first_run_download_sends_no_saved_token(tmp_path, monkeypatch):
     # and then no token would go out even without the argument this test is about.
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_DISABLE_IMPLICIT_TOKEN", False)
     hub = tmp_path / "hub"
-    monkeypatch.setattr(whisper_local, "HF_HUB_DIR", hub)
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(hub))
     sent = _record_requests(monkeypatch)
     seen: dict = {}
@@ -384,9 +428,12 @@ def test_a_first_run_download_sends_no_saved_token(tmp_path, monkeypatch):
 
 
 def test_the_factory_arguments_are_real_whisper_model_parameters(monkeypatch):
-    """WhisperModel takes **kwargs, so a renamed argument (use_auth_token, local_files_only)
-    would be dropped without an error. Every one the factory passes must be a named one."""
+    """WhisperModel hands an argument it does not name on to ctranslate2, which refuses it with a
+    TypeError: then no model loads at all. faster-whisper 1.1, which had no use_auth_token, did
+    exactly that, so pyproject.toml asks for 1.2 or later. Every argument the factory passes must
+    be a named one."""
     import inspect
+    import re
 
     from faster_whisper import WhisperModel
 
@@ -398,6 +445,9 @@ def test_the_factory_arguments_are_real_whisper_model_parameters(monkeypatch):
     captured.pop("model_size")
     assert set(captured) <= set(params)
     assert captured["use_auth_token"] is False
+    pyproject = (Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    floor = re.search(r'"faster-whisper>=(\d+)\.(\d+)', pyproject)
+    assert floor and (int(floor[1]), int(floor[2])) >= (1, 2)
 
 
 def _fake_faster_whisper(monkeypatch, captured):

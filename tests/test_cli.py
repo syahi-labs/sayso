@@ -1511,6 +1511,25 @@ def test_the_selftest_session_check_sees_telemetry_written_to_the_home_folder(tm
     assert out.stdout.strip().endswith("DeveloperTools/.onnxruntime")
 
 
+@pytest.mark.parametrize("first", ["", "import huggingface_hub.constants\n"])
+def test_selftest_fails_if_huggingface_hub_was_loaded_before_sayso(tmp_path, first):
+    """huggingface_hub reads its telemetry and token settings once, when it is first imported:
+    imported before sayso, it keeps both on, and the build check must say so."""
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("HF_HUB_DISABLE_TELEMETRY", "HF_HUB_DISABLE_IMPLICIT_TOKEN",
+                        "DISABLE_TELEMETRY", "DO_NOT_TRACK")}
+    env["HOME"] = str(tmp_path)
+    out = subprocess.run([sys.executable, "-c", first + "import sayso\n"
+                          "from sayso.cli import _selftest_huggingface_hub as t\n"
+                          "print(repr(t()))"],
+                         capture_output=True, text=True, env=env, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == ("'huggingface_hub was loaded before sayso set "
+                                  "HF_HUB_DISABLE_TELEMETRY'" if first else "''")
+
+
 def test_the_selftest_session_check_passes_with_telemetry_off(tmp_path):
     out = _run_python("import sayso\n"
                       "from sayso.cli import _selftest_onnxruntime_telemetry as t\n"

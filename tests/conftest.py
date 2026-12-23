@@ -109,15 +109,16 @@ def isolate_home(monkeypatch, tmp_path_factory, request):
     """Every test runs with HOME and the XDG dirs inside its own temp dir, so a command that
     resolves `~` (a default history path, `load_config()` with no path, `sayso wipe` with no
     --config) can only ever touch a throwaway. The real Hugging Face model cache is preserved by
-    pointing HF_HOME at the real cache and fixing whisper_local.HF_HUB_DIR."""
+    pointing HF_HOME at the real cache and fixing huggingface_hub's cache folder there, which
+    Sayso's model lookup asks for (`whisper_local.hub_cache_dir`)."""
     home = tmp_path_factory.mktemp("home")   # beside tmp_path, so a test listing tmp_path is unaffected
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local" / "share"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
     monkeypatch.setenv("HF_HOME", str(REAL_HF_HOME))
-    from sayso.stt import whisper_local
-    monkeypatch.setattr(whisper_local, "HF_HUB_DIR", REAL_HF_HOME / "hub")
+    import huggingface_hub.constants
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(REAL_HF_HOME / "hub"))
 
 
 @pytest.fixture(autouse=True)
