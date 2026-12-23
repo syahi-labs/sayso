@@ -18,7 +18,7 @@ from typing import Callable
 
 from .. import config as config_module, fixcounts
 from ..config import Config, load_config, seed_config
-from ..vocabulary import seed_vocabulary
+from ..vocabulary import parse_vocabulary, seed_vocabulary
 from . import errors
 from ..session import PROCESSING
 from .state import AppState
@@ -86,6 +86,9 @@ class Engine:
         # The settings the running session was built with. Only the clean-up part changes while it
         # runs (apply_refine_backend); everything else here is what runs until the next start.
         self.cfg: Config | None = None
+        # The running session is to have the words of a Dictionary that Sayso could not read, as
+        # soon as it can (look_for_words).
+        self.waits_for_words = False
 
     @staticmethod
     def _thread(fn: Callable[[], None]) -> None:
@@ -117,31 +120,52 @@ class Engine:
     # start reads the file again once its session is there and takes every step itself
     # (_take_saved_choices).
 
-    def _take_saved_choices(self, session, cfg: Config) -> bool:
+    def _take_saved_choices(self, session, cfg: Config) -> None:
         """Hand a new session what was chosen while it was being built from `cfg`: whatever a click
         can change without a restart. The session is in place first and the files are read second,
         the other way round from a click, so a choice is always seen by one of the two. The locks
-        keep the older choice from being put over the newer one when both happen at once. False
-        when Sayso cannot read the Dictionary (`_take_words`)."""
+        keep the older choice from being put over the newer one when both happen at once."""
         with self._choices_lock:
             saved = self._load_cfg()
             self.apply_refine_backend(saved)
             self.apply_sounds(saved)
             self.apply_history(saved)
-        return self._take_words(session, cfg)
+        self._take_words(session, cfg)
 
-    @staticmethod
-    def _take_words(session, cfg: Config) -> bool:
-        """Give a session the words of the Dictionary. False when Sayso cannot read the file: the
-        session then runs without them."""
+    def _take_words(self, session, cfg: Config) -> None:
+        """Give a session the words of the Dictionary. When Sayso cannot read the file, the session
+        waits for them."""
         from .home import dictionary
 
         with dictionary.locked():
             try:
                 dictionary.apply_to_session(session, cfg)
+                self.waits_for_words = False
             except dictionary.DictionaryUnreadable:
+                self.waits_for_words = True
+
+    def look_for_words(self) -> bool:
+        """Look at the Dictionary again. False when Sayso cannot read it: from then on the running
+        session waits for the words. It gets them at the first look that finds a file with something
+        in it. No file, or an empty one, does not end the wait and changes nothing: the damaged one
+        may just have been taken out, and a good one may follow.
+
+        The Dictionary page looks each time it reads the file, and the app about once a second for
+        as long as the session waits. Not on the main thread: a disk can take long to answer."""
+        from .home import dictionary
+
+        with dictionary.locked():
+            session, cfg = self.session, self.cfg
+            if cfg is None:
+                return True   # Sayso has not started yet
+            words = parse_vocabulary(cfg.stt.vocabulary_path)
+            if words.unreadable:
+                self.waits_for_words = True
                 return False
-        return True
+            self.state.clear_error(errors.DICTIONARY_UNREADABLE)
+            if self.waits_for_words and words.entries and session is not None:
+                self._take_words(session, cfg)
+            return True
 
     def apply_sounds(self, cfg: Config) -> None:
         """Turn the sounds of the running session on or off."""
@@ -277,7 +301,7 @@ class Engine:
 
             session.originals = UseOriginal(AXField(), front_app=front_app_bundle_id)
         self.session = session
-        has_words = self._take_saved_choices(session, cfg)
+        self._take_saved_choices(session, cfg)
         session.transcriber.warmup()
         cli.warm_voice_detection(session.transcriber)   # the speech warm-up skips the VAD
         session.refiner.warmup()                         # Smart: load plus a dry run
@@ -292,12 +316,12 @@ class Engine:
             # The microphone opens on each press and closes after it; this only loads the audio
             # library and reads the device list, so the first press pays for its stream alone.
             session.recorder.prepare()
-            # Looked at again: the file may have been put right while the models loaded.
-            has_words = has_words or self._take_words(session, cfg)
-            self.state.ready()
-            if not has_words:
-                # Said once: the next dictation clears it, and the Dictionary page keeps saying it.
-                self.state.fail(errors.make_error(errors.DICTIONARY_UNREADABLE))
+            with dictionary.locked():   # the app looks for the words too, as soon as it is ready
+                self.state.ready()
+                if not self.look_for_words():   # it may have been put right while the models loaded
+                    # Said once: the next dictation clears it, and the Dictionary page keeps
+                    # saying it.
+                    self.state.fail(errors.make_error(errors.DICTIONARY_UNREADABLE))
             (self._run_hotkey_loop or cli.run_hotkey_loop)(cfg.hotkey.chord, cfg.hotkey.mode, session)
         finally:
             stop_pruning.set()

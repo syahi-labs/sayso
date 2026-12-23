@@ -43,26 +43,25 @@ SEED_ENTRIES: tuple[str, ...] = (
 )
 _SEED_KEYS = frozenset(unicodedata.normalize("NFC", w).casefold() for w in SEED_ENTRIES)
 
-# The format of the file, named in a comment of its own. A file without that line is format 1.
-FORMAT = "1"
-_FORMAT_LINE = re.compile(r"#\s*format\s*:\s*(.*)", re.IGNORECASE)
+# How a comment line of Sayso's own begins. Parsing ignores it like any comment. The Sayso window
+# writes one right above a word it adds (app/home/dictionary.py): `# sayso: added by you 2026-12-21`,
+# which `markers` reads.
+MARKER = "# sayso: "
+SOURCE_YOU, SOURCE_FIX = "you", "fix"
+MARK_WORDS = {SOURCE_YOU: "added by you", SOURCE_FIX: "added from your fix"}
+
+# Another one names the format of the file. A file without it is format 1.
+FORMAT_LINE = f"{MARKER}format 1"
 
 SEED_HEADER = (
     "# sayso custom vocabulary\n"
-    f"# format: {FORMAT}\n"
+    f"{FORMAT_LINE}\n"
     "# One word or phrase per line, Hindi or English. Lines starting with # are comments.\n"
     "# Entries are appended to the transcription prompt, in this order (priority order:\n"
     "# entries past the prompt cap are dropped from the end). Restart `sayso run` after\n"
     "# editing this file.\n"
     "# Names that must come out in Latin letters: `@Name = alias, alias` (see the README).\n"
 )
-
-
-# The comment line the Sayso window writes right above a word it adds (app/home/dictionary.py):
-# `# sayso: added by you 2026-12-21`. Parsing ignores it like any comment; `markers` reads it.
-MARKER = "# sayso: "
-SOURCE_YOU, SOURCE_FIX = "you", "fix"
-MARK_WORDS = {SOURCE_YOU: "added by you", SOURCE_FIX: "added from your fix"}
 
 KNOWN_FLAGS = ("fuzzy", "before", "after")
 # One trailing `!flag` or `!flag(args)` on the right-hand side of an alias line.
@@ -313,10 +312,10 @@ def read_lines(path: Path) -> list[str]:
     except UnicodeDecodeError:
         raise UnreadableVocabulary(NOT_TEXT) from None
     except FileNotFoundError:
-        # No file yet is fine. A link, or a folder in the settings, that leads nowhere is not:
-        # the words are somewhere else, on a disk that is not connected, say.
-        if path.is_symlink() or not (path.parent.exists()
-                                     or path == config.DEFAULT_VOCABULARY_PATH):
+        # No file yet is fine. A link on the way to it, or a folder in the settings, that leads
+        # nowhere is not: the words are somewhere else, on a disk that is not connected, say.
+        lost = any(os.path.islink(p) and not os.path.exists(p) for p in (path, *path.parents))
+        if lost or not (path.parent.exists() or path == config.DEFAULT_VOCABULARY_PATH):
             raise UnreadableVocabulary(CANNOT_OPEN) from None
         return []
     except OSError:
@@ -327,10 +326,10 @@ def read_lines(path: Path) -> list[str]:
 
 
 def from_newer_sayso(lines: list[str]) -> bool:
-    """True when a line `# format: N` names another format than this Sayso knows, or none that can
-    be read. The file can then hold what this Sayso would lose, so it must not write to it."""
-    found = (_FORMAT_LINE.fullmatch(line.strip()) for line in lines)
-    return any(match.group(1) != FORMAT for match in found if match)
+    """True when a line `# sayso: format N` names another format than this Sayso knows, or none that
+    can be read. The file can then hold what this Sayso would lose, so it must not write to it."""
+    known = FORMAT_LINE.split()
+    return any(words[:3] == known[:3] and words != known for words in map(str.split, lines))
 
 
 def parse_vocabulary(path: Path) -> Vocabulary:
@@ -447,10 +446,12 @@ def _keep_private(path: Path) -> None:
     """Sayso used to make this file with mode 0644, and macOS lets the other accounts on a Mac into
     the home folder, so they could read it. That one gets mode 0600. Any other mode was chosen by
     somebody and stays. So does the mode of a file in a folder of their own: one that the settings
-    name, or one that a link leads to."""
+    name, or one that a link in the place of the file, of `sayso` or of `.config` leads to. A link
+    further up is about the whole home folder, not about this file."""
     from . import config
 
-    if path != config.DEFAULT_VOCABULARY_PATH or os.path.realpath(path) != str(path):
+    if (path != config.DEFAULT_VOCABULARY_PATH
+            or any(os.path.islink(p) for p in (path, path.parent, path.parent.parent))):
         return
     try:
         if stat.S_IMODE(path.stat().st_mode) == 0o644:

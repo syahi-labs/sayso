@@ -17,6 +17,10 @@ class FakeEngine:
     def __init__(self, state):
         self.state, self.running, self.starts, self.stopped, self.applied = state, False, 0, 0, []
         self.session, self.session_state_value = None, "IDLE"
+        self.waits_for_words, self.looks = False, 0
+
+    def look_for_words(self):
+        self.looks += 1
 
     def start(self):
         self.starts += 1
@@ -147,6 +151,44 @@ def test_tick_copies_the_session_state_to_the_icon():
     engine.session_state_value = "PROCESSING"
     c.tick()
     assert state.snapshot().icon == "working"
+
+
+def test_missing_words_are_looked_for_once_a_second_on_a_worker():
+    """Only while the running session waits for them, and one look at a time: the file can be on a
+    disk that takes its time."""
+    now, jobs, busy = [0.0], [], []
+
+    def run_async(fn):
+        if busy:
+            raise RuntimeError("can't start new thread")
+        jobs.append(fn)
+
+    c, _, engine, state, _ = make(granted(), run_async=run_async, clock=lambda: now[0])
+    c.launch()
+    jobs.clear()
+
+    def looks_started(at):
+        now[0] = at
+        for _ in range(5):
+            c.tick()
+        started, jobs[:] = list(jobs), []
+        return started
+
+    assert looks_started(0.0) == []   # it has its words
+    engine.waits_for_words = True
+    first, = looks_started(0.0)
+    assert engine.looks == 0 and looks_started(60.0) == []   # the first look still lasts
+    first()
+    assert engine.looks == 1 and looks_started(60.9) == []
+    second, = looks_started(61.0)
+    second()
+    busy.append(1)
+    assert looks_started(62.0) == []
+    busy.clear()
+    third, = looks_started(63.0)   # one that could not start does not end the looking
+    third()
+    state.stopped()
+    assert looks_started(99.0) == []   # there is no session to give them to
 
 
 def test_a_broken_config_is_an_error_at_launch_not_a_crash():

@@ -90,11 +90,12 @@ DICTIONARY_NOT_TEXT = (
     "Open the folder and save the file as plain text (UTF-8) in a text editor, or move it out of "
     "the folder to start a new Dictionary. Then come back to this page.")
 DICTIONARY_CANNOT_OPEN = (
-    "Sayso cannot open {file}, the file with your words. You are not allowed to read it, or the "
-    "disk it is on is not connected. Dictation still works, but Sayso cannot use the words in this "
-    "file. Sayso does not change it.\n\n"
-    "Connect the disk. Or open the folder, select the file, choose File > Get Info and allow "
-    "yourself to read it under Sharing & Permissions. Then come back to this page.")
+    "Sayso cannot open {file}, the file with your words. Dictation still works, but Sayso cannot "
+    "use the words in this file. Sayso does not change it.\n\n"
+    "If it is on a disk that is not connected, connect the disk. If you are not allowed to read "
+    "it, open the folder, select the file, choose File > Get Info and allow yourself to read it "
+    "under Sharing & Permissions. If it is a folder, or a link that leads nowhere, move it "
+    "somewhere else to start a new Dictionary. Then come back to this page.")
 OPEN_FOLDER = "Open Folder"
 DICTIONARY_NOT_CHANGED = "Nothing was changed, because Sayso cannot read your Dictionary."
 DICTIONARY_BACK = ("Sayso can read your Dictionary again. It uses your words from your next "
@@ -104,8 +105,8 @@ DICTIONARY_NEWER = (
     "Your Dictionary is from a newer version of Sayso, so its words cannot be changed here. "
     "Dictation uses the words that this version can read. To change them, install the latest "
     "version of Sayso.\n\n"
-    "In {file}, the file with your words, the line that begins with \"# format:\" names a format "
-    "that this version does not know.")
+    "In {file}, the file with your words, the line that begins with \"# sayso: format\" names a "
+    "format that this version does not know.")
 DICTIONARY_NEWER_NOT_CHANGED = ("Nothing was changed, because your Dictionary is from a newer "
                                 "version of Sayso.")
 

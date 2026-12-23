@@ -387,7 +387,8 @@ def read_vocabulary(cfg: Config) -> Vocabulary:
               f"used. Save it as UTF-8 text, then run Sayso again", file=sys.stderr, flush=True)
     elif vocabulary.unreadable:
         print(f"vocabulary: {path} cannot be opened, so its words are not used. Check that it is "
-              f"there and that you may read it, then run Sayso again", file=sys.stderr, flush=True)
+              f"there, that it is a file and that you may read it, then run Sayso again",
+              file=sys.stderr, flush=True)
     elif vocabulary.newer:
         print(f"vocabulary: {path} is from a newer version of Sayso. This one uses the words it can "
               f"read and never changes the file", file=sys.stderr, flush=True)

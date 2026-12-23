@@ -102,6 +102,7 @@ class Home:
         self._words: list[dictionary.Word] | None = None if load else []
         self._words_problem = ""   # why Sayso cannot read the file with the words, and what to do
         self._words_note = ""      # why the words can be read and not changed
+        self._words_lost = False   # the page said that problem, and has shown no words since
         self._history_key: object = object()   # never equal to a real key: the first refresh reads
         self._vocab_key: object = object()
         self._reading: set[str] = set()
@@ -144,7 +145,15 @@ class Home:
                 self._read("history", key, lambda: history_view.read_dictations(self.cfg.history.path))
         key = _stat_key(self.cfg.stt.vocabulary_path)
         if key != self._vocab_key or self._words_problem:
-            self._read("words", key, lambda: dictionary.read_page(self.cfg.stt.vocabulary_path))
+            self._read("words", key, self._read_words)
+
+    def _read_words(self) -> tuple[list[dictionary.Word], str]:
+        """The engine looks at the file too, so that the running session has the words when the page
+        shows them, or waits for them when Sayso cannot read them."""
+        try:
+            return dictionary.read_page(self.cfg.stt.vocabulary_path)
+        finally:
+            self.app.engine.look_for_words()
 
     def forget(self) -> None:
         """The window closed: drop the dictations it read, so they are not held in memory until
@@ -173,11 +182,14 @@ class Home:
                 if what == "history":
                     self._dictations, self._history_key = result or [], key
                 else:
-                    had_problem, self._words_problem = self._words_problem, problem
+                    self._words_problem = problem
                     self._words, self._words_note = result or ([], "")
                     self._vocab_key = key
-                    if had_problem and not problem:
-                        self._words_are_back()
+                    if problem:
+                        self._words_lost = True
+                    elif self._words_lost and self._words:
+                        self._words_lost = False
+                        self._notice(t.TAB_DICTIONARY, t.DICTIONARY_BACK)
                 self.on_change()
 
             self.app.shell.on_main(done)
@@ -451,14 +463,6 @@ class Home:
 
     # Dictionary.
 
-    def _words_are_back(self) -> None:
-        """Sayso can read the file again, or it was moved away: the running session takes what is in
-        it now, with no restart."""
-        error = self.app.state.snapshot().error
-        if error is not None and error.kind == errors.DICTIONARY_UNREADABLE:
-            self.app.state.clear_error()
-        self._change_words(lambda: t.DICTIONARY_BACK if self._words else "")
-
     def _dictionary_folder(self, _value):
         folder = self.cfg.stt.vocabulary_path.parent
         while not os.path.isdir(folder):   # on a disk that is not connected: where disks show up
@@ -489,7 +493,7 @@ class Home:
 
             def done() -> None:
                 if adding and ok:
-                    self.word_added = True
+                    self.word_added, self._words_lost = True, False
                 self._notice(t.TAB_DICTIONARY, message)
                 self._reread("words")
                 self.on_change()

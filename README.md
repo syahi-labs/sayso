@@ -267,9 +267,9 @@ To make a name always come out in Latin letters, even inside a Hindi sentence, u
 
 The Dictionary page of the Sayso window edits this same file. A word it adds gets a comment line above it, such as `# sayso: added by you 2026-12-21`, so the page can say where the word came from. Remove the comment and the word stays; it is then listed as added by you.
 
-Save the file as plain text in UTF-8. When Sayso cannot read it (it is damaged, saved in another encoding, or Sayso may not open it), Sayso says so and dictates without your words. It leaves the file as it is, and the Dictionary page says what is wrong and what to do.
+Save the file as plain text in UTF-8. When Sayso cannot read it (it is damaged, saved in another encoding, or Sayso may not open it), Sayso says so and dictates without your words. It leaves the file as it is, and the Dictionary page says what is wrong and what to do. Once the app can read the file, your next dictation uses the words, with no restart.
 
-A new file says `# format: 1` at its top; any other format means that a newer Sayso wrote the file, and an older one then uses the words it can read, never changes the file, and says so on the Dictionary page.
+A new file says `# sayso: format 1` at its top; any other format there means that a newer Sayso wrote the file, and an older one then uses the words it can read, never changes the file, and says so on the Dictionary page.
 
 ## Privacy in detail
 

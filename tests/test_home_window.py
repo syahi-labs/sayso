@@ -104,7 +104,7 @@ def test_nothing_is_cut_at_any_width(paths, state, tab):
     cfg = long_everything(paths)[0] if state in ("long", "newer") else None
     if state == "newer":
         with open(paths["vocab"], "a", encoding="utf-8") as f:
-            f.write("# format: 2\n")
+            f.write("# sayso: format 2\n")
     elif state == "not text":
         paths["vocab"].write_bytes("Kavya Labs\n".encode("utf-16"))
     elif state == "cannot open":
@@ -528,7 +528,7 @@ def test_a_dictionary_that_sayso_cannot_read_shows_why_and_the_folder_button_onl
 
 
 def test_a_dictionary_from_a_newer_sayso_is_shown_and_cannot_be_changed(paths):
-    paths["vocab"].write_text("# format: 2\nKavya Labs\n", encoding="utf-8")
+    paths["vocab"].write_text("# sayso: format 2\nKavya Labs\n", encoding="utf-8")
     home, app, _, _ = make(paths)
     home.refresh()
     window = build(home, app)
@@ -546,7 +546,7 @@ def test_a_dictionary_from_a_newer_sayso_is_shown_and_cannot_be_changed(paths):
     words, enabled = shown()
     assert words.index(t.DICTIONARY_NEWER.format(file="vocabulary.txt")) < words.index("Kavya Labs")
     assert enabled == {False}
-    paths["vocab"].write_text("# format: 1\nKavya Labs\n", encoding="utf-8")
+    paths["vocab"].write_text("# sayso: format 1\nKavya Labs\n", encoding="utf-8")
     home.refresh()
     words, enabled = shown()
     assert "Kavya Labs" in words and not any("newer" in text for text in words)
@@ -554,7 +554,7 @@ def test_a_dictionary_from_a_newer_sayso_is_shown_and_cannot_be_changed(paths):
 
 
 def test_a_dictionary_from_a_newer_sayso_with_no_word_it_can_read_is_not_called_empty(paths):
-    paths["vocab"].write_text("# format: 2\n", encoding="utf-8")
+    paths["vocab"].write_text("# sayso: format 2\n", encoding="utf-8")
     home, app, _, _ = make(paths)
     home.refresh()
     window = build(home, app)
