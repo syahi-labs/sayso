@@ -130,7 +130,17 @@ class History:
         except OSError:
             return None
 
-    def _starts_anew(self) -> None:
+    def start_anew(self) -> None:
+        """The part of `wipe` that is left when there is nothing to delete: move `mark`, so that the
+        running app forgets a text that has no line. It makes no folder. Raises WipeLockError when
+        the lock cannot be taken."""
+        with self._locked() as held:
+            if held:
+                self._move_mark()
+            elif os.path.isdir(self.path.parent):
+                raise WipeLockError(self._lock_path)
+
+    def _move_mark(self) -> None:
         """Move `mark` on. It is the time of the lock file, which nothing else sets and no wipe
         deletes. Every process sees it: `sayso wipe` runs beside the app."""
         with contextlib.suppress(OSError):
@@ -257,7 +267,7 @@ class History:
             # raises OSError, which Session._record swallows.
             self.path.parent.mkdir(parents=True, exist_ok=True)
             if not self._history_file_exists():
-                self._starts_anew()
+                self._move_mark()
             fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
             try:
                 _write_all(fd, line)
@@ -459,7 +469,7 @@ class History:
                     raise WipeLockError(self._lock_path)
                 return (0, 0, 0)
             entries, recordings, left_alone = 0, 0, 0
-            self._starts_anew()
+            self._move_mark()
             self._remove_stale_tmp()   # under the lock: never another process's live temp file
             try:
                 st = self.path.lstat()

@@ -196,6 +196,16 @@ def test_without_the_lock_a_prune_does_nothing_and_leaves_the_temp_files(tmp_pat
     assert h.prune(now) == (0, 0)
 
 
+def test_without_the_lock_a_wipe_that_finds_nothing_says_so_too(tmp_path, capsys):
+    data = tmp_path / "data"
+    data.mkdir()
+    _lock_that_cannot_be_opened(data)
+    assert cli.main(["wipe", "--yes", "--config", str(cfg_file(tmp_path, data))]) == 1
+    out, err = capsys.readouterr()
+    assert (f"could not lock {data / 'history.jsonl.lock'}; nothing was deleted "
+            "(0 history entries, 0 recordings remain)") in err and "nothing to wipe" not in out
+
+
 def test_without_the_lock_a_wipe_deletes_nothing_says_so_and_exits_1(tmp_path, capsys):
     now = time.time()
     data = tmp_path / "data"

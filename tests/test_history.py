@@ -372,6 +372,24 @@ def test_a_wipe_ends_the_last_paste_held_for_use_original(keeping, enabled):
     assert session.use_original().outcome == COPIED and copied == [SAID]
 
 
+def test_a_wipe_that_finds_nothing_on_disk_ends_it_too(keeping, wipe_with_no_history_left, capsys):
+    session, say, history, originals, copied = keeping
+    wipe_with_no_history_left(history, say, lambda on: setattr(history, "enabled", on))
+    assert capsys.readouterr().out.endswith("nothing to wipe\n")
+    assert session.use_original().outcome == NO_ORIGINAL and copied == []
+
+
+def test_the_window_does_not_step_back_for_a_paste_from_before_the_wipe(tmp_path):
+    """`can_try` asks for itself: the window calls it before anything else."""
+    history = History(tmp_path / "history.jsonl")
+    history.append({"status": "ok", "refined": PASTED, "raw": SAID})
+    originals = UseOriginal(object(), later=lambda *a: None, mark=history.mark)
+    originals.remember(PASTED, SAID, in_field=True, start=0)
+    assert originals.can_try(PASTED, SAID)
+    History(history.path).wipe()
+    assert not originals.can_try(PASTED, SAID)
+
+
 def test_asking_right_after_the_wipe_finds_nothing(keeping):
     session, say, history, originals, copied = keeping
     say()

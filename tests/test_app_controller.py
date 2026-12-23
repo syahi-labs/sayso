@@ -1008,6 +1008,13 @@ def test_with_history_off_a_wipe_of_what_was_saved_takes_the_text_in_memory(tmp_
     nothing_to_copy(c, shell)
 
 
+def test_a_wipe_that_finds_nothing_on_disk_takes_the_text_in_memory_too(
+        tmp_path, wipe_with_no_history_left):
+    c, shell, say, history, _ = dictating(tmp_path)
+    wipe_with_no_history_left(history, lambda: say(CALL), lambda on: turn_history(c, history, on))
+    nothing_to_copy(c, shell)
+
+
 def test_deleting_another_dictation_keeps_the_one_that_has_no_line(tmp_path, monkeypatch):
     """The file is written anew then, but the history did not start anew."""
     from sayso import history as history_module

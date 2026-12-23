@@ -911,10 +911,8 @@ def cmd_wipe(args) -> int:
     cfg = _cfg_from_args(args)
     history = make_history(cfg)
     entries, recordings, left_alone = history.count()
-    if entries == 0 and recordings == 0 and left_alone == 0:
-        print("nothing to wipe")
-        return 0
-    if not args.yes:
+    empty = entries == 0 and recordings == 0 and left_alone == 0
+    if not empty and not args.yes:
         prompt = (f"This deletes {entries} history entries and {recordings} recordings from "
                   f"{history.path.parent}. Config and vocabulary are not touched. "
                   f"Type yes to continue: ")
@@ -927,6 +925,10 @@ def cmd_wipe(args) -> int:
             print("cancelled, nothing deleted")
             return 1
     try:
+        if empty:   # the running app may still hold a text that has no line
+            history.start_anew()
+            print("nothing to wipe")
+            return 0
         removed_entries, removed_recordings, left_alone = history.wipe()
     except WipeLockError as e:
         print(f"could not lock {e.lock_path}; nothing was deleted "
