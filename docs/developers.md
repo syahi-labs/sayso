@@ -24,7 +24,7 @@ To start the menu bar app from the terminal, use `uv run sayso app`.
 
 Open System Settings > Privacy & Security. Under Microphone, Accessibility and Input Monitoring, add the terminal app you run Sayso from. Then restart that terminal app.
 
-The first run downloads the speech model from Hugging Face. After that, dictation works with the network off, apart from two cases with faster-whisper that [PRIVACY.md](../PRIVACY.md#local-mode-the-default) describes. The `whispercpp` extra is the fast engine on the Mac GPU and the `smart` extra is the Smart clean-up tier; both need Apple Silicon.
+On an Apple Silicon Mac with the `whispercpp` extra, the first run downloads the speech model from `models.syahi.sh`. An install from source on an Intel Mac uses faster-whisper, which downloads its model from Hugging Face; so does an Apple Silicon install without that extra. After that download, dictation works with the network off, apart from two cases with faster-whisper that [PRIVACY.md](../PRIVACY.md#local-mode-the-default) describes. The `whispercpp` extra is the fast engine on the Mac GPU and the `smart` extra is the Smart clean-up tier; both need Apple Silicon.
 
 The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-licensed FFmpeg codecs. Sayso never calls PyAV for decoding, and the Sayso app does not include it.
 

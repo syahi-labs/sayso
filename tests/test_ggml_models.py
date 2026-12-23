@@ -2,6 +2,8 @@
 
 No network: `ensure_model` is handed a fake opener that serves made-up bytes, and the registry is
 patched to a tiny model whose size and SHA256 match them."""
+import dataclasses
+import errno
 import hashlib
 import io
 import os
@@ -58,7 +60,8 @@ class FakeNet:
 @pytest.fixture(autouse=True)
 def tiny_model(monkeypatch):
     monkeypatch.setattr(models, "MODELS", {
-        "tiny-test": models.GgmlModel("tiny-test", len(PAYLOAD), GOOD_SHA, "test"),
+        "tiny-test": models.GgmlModel("tiny-test", len(PAYLOAD), GOOD_SHA, "test",
+                                      "https://models.example.com/ggml-tiny-test.bin"),
         **models.MODELS})
     monkeypatch.setattr(models, "CHUNK_BYTES", 1000)
 
@@ -74,14 +77,48 @@ def test_the_three_offered_models_and_the_default():
     assert {"large-v3-turbo-q5_0", "large-v3-turbo", "medium-q5_0"} <= set(MODEL_NAMES)
 
 
-def test_every_model_has_a_64_digit_hash_a_size_and_a_pinned_official_url():
+def test_every_model_has_a_64_digit_hash_and_a_size():
     for name in ("large-v3-turbo-q5_0", "large-v3-turbo", "medium-q5_0"):
         m = get_model(name)
         assert len(m.sha256) == 64 and set(m.sha256) <= set("0123456789abcdef")
         assert m.size > 100_000_000
-        assert m.url == (f"https://huggingface.co/ggerganov/whisper.cpp/resolve/"
-                         f"{models.REVISION}/ggml-{name}.bin")
         assert m.filename == f"ggml-{name}.bin"
+
+
+def test_the_default_model_comes_from_our_own_host_not_from_hugging_face():
+    url = get_model(models.DEFAULT_MODEL).url
+    assert url == "https://models.syahi.sh/ggml-large-v3-turbo-q5_0.bin"
+    assert "huggingface" not in url and "hf.co" not in url
+
+
+@pytest.mark.parametrize("name", ["large-v3-turbo", "medium-q5_0"])
+def test_an_optional_model_comes_from_the_official_repository_at_a_pinned_commit(name):
+    assert get_model(name).url == ("https://huggingface.co/ggerganov/whisper.cpp/resolve/"
+                                   f"5359861c739e955e79d9a303bcbc70fb988958b1/ggml-{name}.bin")
+
+
+def test_the_pinned_default_file_is_still_the_official_one():
+    m = get_model(models.DEFAULT_MODEL)
+    assert (m.size, m.sha256) == (
+        574_041_195, "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2")
+
+
+def test_both_models_on_our_host_take_its_name_from_one_place():
+    from sayso.refine import smart_model
+
+    assert smart_model.HOST is models.HOST
+    assert smart_model.url().startswith(models.HOST + "/")
+    assert get_model(models.DEFAULT_MODEL).url.startswith(models.HOST + "/")
+
+
+@pytest.mark.parametrize("status", [404, 503])
+def test_a_failed_download_from_our_host_is_not_tried_anywhere_else(tmp_path, status):
+    import urllib.error
+
+    net = FakeNet(fail=urllib.error.HTTPError("https://x", status, "no", {}, None))
+    with pytest.raises(ModelDownloadError, match=f"HTTPError {status}"):
+        ensure_model(models.DEFAULT_MODEL, tmp_path, opener=net, free_bytes=roomy)
+    assert [url for url, _headers in net.requests] == [get_model(models.DEFAULT_MODEL).url]
 
 
 def test_unknown_model_names_the_choices():
@@ -301,6 +338,32 @@ def test_a_redirect_to_https_is_followed():
         "https://cdn-lfs.huggingface.co/file"
 
 
+@pytest.mark.parametrize("new", ["https://huggingface.co/file", "https://cdn.example/file",
+                                 "https://models.syahi.sh.example.com/file",
+                                 "http://models.syahi.sh/file"])
+def test_a_file_on_our_host_is_never_redirected_to_another(new):
+    handler = models._HttpsOnlyRedirect()
+    req = urllib.request.Request(f"{models.HOST}/ggml-large-v3-turbo-q5_0.bin")
+    with pytest.raises(ModelDownloadError, match="refused"):
+        handler.redirect_request(req, io.BytesIO(), 302, "Found", {}, new)
+
+
+def test_a_redirect_that_stays_on_our_host_is_followed():
+    handler = models._HttpsOnlyRedirect()
+    req = urllib.request.Request(f"{models.HOST}/a.bin")
+    new = f"{models.HOST}/b.bin"
+    assert handler.redirect_request(req, io.BytesIO(), 302, "Found", {}, new).full_url == new
+
+
+def test_a_full_disk_while_writing_is_said_as_that(tmp_path, monkeypatch):
+    class Full(FakeResponse):
+        def read(self, *args):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    with pytest.raises(ModelDownloadError, match="no space left"):
+        ensure_model("tiny-test", tmp_path, opener=lambda *a, **k: Full(b""), free_bytes=roomy)
+
+
 def test_the_default_opener_uses_the_https_only_redirect_handler(monkeypatch):
     seen = {}
 
@@ -319,7 +382,8 @@ def test_the_default_opener_uses_the_https_only_redirect_handler(monkeypatch):
 
 
 def test_a_model_url_that_is_not_https_is_never_opened(tmp_path, monkeypatch):
-    monkeypatch.setattr(models, "URL_TEMPLATE", "http://example.com/{revision}/{name}")
+    monkeypatch.setitem(models.MODELS, "tiny-test", dataclasses.replace(
+        get_model("tiny-test"), url="http://models.example.com/ggml-tiny-test.bin"))
     net = FakeNet()
     with pytest.raises(ModelDownloadError, match="not https"):
         ensure_model("tiny-test", tmp_path, opener=net, free_bytes=roomy)

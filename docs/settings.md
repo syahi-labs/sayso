@@ -93,11 +93,11 @@ On Apple Silicon, Sayso runs whisper.cpp on the Mac GPU through Metal, which is 
 
 ### The speech model on the Mac GPU
 
-The first run downloads the model from the official whisper.cpp repository on Hugging Face (only the model file; no audio or text is sent) and checks it against a pinned SHA256 before using it.
+The first run downloads the default model from `models.syahi.sh` (only the model file; no audio or text is sent) and checks it against a pinned SHA256 before using it. It is the file of the official whisper.cpp repository, passed on unchanged.
 
 Models are kept in `~/Library/Application Support/Sayso/models`; change that with `stt.whispercpp_models_dir` or the `SAYSO_MODELS_DIR` environment variable.
 
-`stt.whispercpp_model` picks `large-v3-turbo-q5_0` (the default), `large-v3-turbo` (16-bit, 1.6 GB) or `medium-q5_0`. `stt.whispercpp_gpu = false` keeps it on the CPU.
+`stt.whispercpp_model` picks `large-v3-turbo-q5_0` (the default), `large-v3-turbo` (16-bit, 1.6 GB) or `medium-q5_0`; those last two are downloaded from the official whisper.cpp repository on Hugging Face. `stt.whispercpp_gpu = false` keeps it on the CPU.
 
 `sayso doctor` says whether the model is there and whether Metal was in use the last time it loaded.
 

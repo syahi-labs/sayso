@@ -1,11 +1,12 @@
 """Downloading the speech model with a progress bar, cancel and retry. No AppKit.
 
 A `ModelSource` says what the model is, whether it is on disk and how to fetch it. There are two:
-the ggml file of the whisper.cpp backend (fetched by `stt.models.ensure_model`, which reports
-progress and verifies a SHA256) and the faster-whisper snapshot of the default backend (fetched
-from Hugging Face with `huggingface_hub`, the same place faster-whisper would fetch it from on its
-own first run). `ModelDownload` runs one fetch on a worker thread and keeps a small state machine
-the UI reads. Nothing here touches the network until `start()` is called."""
+the ggml file of the whisper.cpp backend (fetched by `stt.models.ensure_model` from the model's own
+address, on our host for the default one; it reports progress and verifies a SHA256) and the
+faster-whisper snapshot of the default backend (fetched from Hugging Face with `huggingface_hub`,
+the same place faster-whisper would fetch it from on its own first run). `ModelDownload` runs one
+fetch on a worker thread and keeps a small state machine the UI reads. Nothing here touches the
+network until `start()` is called."""
 from __future__ import annotations
 
 import errno
@@ -174,12 +175,15 @@ def friendly_download_error(exc: BaseException, source: ModelSource, disk_full: 
     if "sha256" in low or "larger than expected" in low or "wrong size" in low:
         return "The download was damaged, so Sayso deleted it. Try again."
     status = getattr(exc, "status", None)
-    if isinstance(status, int) and 400 <= status < 500:
-        # The server is up and said no (404, 403 ...): not a dropped connection, and Try again
-        # will not help until the file is there.
+    if (isinstance(status, int) and 400 <= status < 500) or "server redirected" in low:
+        # The server is up and said no (404, 403 ...) or sent us elsewhere, which is refused: not
+        # a dropped connection, and Try again will not help until the file is there.
         return getattr(source, "unavailable",
                        f"The {_noun(source)} is not available from the server right now. Try "
                        f"again later.")
+    if isinstance(status, int) and 500 <= status < 600:
+        return ("The server could not send the file just now. Try again later to continue where "
+                "it stopped.")
     return ("The download stopped, most likely because the internet connection dropped. Try "
             "again to continue where it stopped.")
 

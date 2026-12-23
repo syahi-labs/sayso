@@ -6,7 +6,7 @@ This page describes what Syahi Sayso stores, where it stores it, and what can le
 
 - In local mode, your audio stays on your Mac.
 - There is no analytics, no telemetry, no crash reporting and no update check. Open Download Page in the menu opens a page in your browser, only when you choose it.
-- Sayso has no built-in server address and no built-in key.
+- Sayso has no built-in server for your audio or text, and no built-in key.
 - Your history is a plain file with file mode 0600. You can turn it off and wipe it.
 
 ## 1. What is stored on your Mac
@@ -113,9 +113,14 @@ Sayso asks nobody whether there is a newer version. Open Download Page in its me
 
 One library Sayso uses, onnxruntime (it runs the voice-activity model for faster-whisper), has Microsoft usage telemetry built in. Sayso switches it off before the library loads, by setting `ORT_DISABLE_TELEMETRY=1` in its own process, in the app and in a pip install alike. So onnxruntime writes no device id and sends nothing to Microsoft.
 
-The speech model is downloaded from Hugging Face the first time you need it. Only the model files are downloaded. None of your audio or text is sent. After that, dictation works offline, apart from the two cases below in which a faster-whisper model already on your Mac makes Sayso ask Hugging Face again.
+The speech model is downloaded the first time you need it: the default whisper.cpp model from `models.syahi.sh`, our own domain, and the other speech models from Hugging Face, as described below. Only the model files are downloaded. None of your audio or text is sent. After that, dictation works offline, apart from the two cases below in which a faster-whisper model already on your Mac makes Sayso ask Hugging Face again.
 
-With whisper.cpp (the default on Apple Silicon, or `stt.backend = "whispercpp"`) the model is a single ggml file from the official whisper.cpp repository on Hugging Face (`ggerganov/whisper.cpp`), fetched with a plain request that carries no user data and checked against a pinned SHA256 before it is used. It is kept in `~/Library/Application Support/Sayso/models` (or `stt.whispercpp_models_dir`, or `SAYSO_MODELS_DIR`) beside a small `whispercpp-last-load.json` that records only the model name and whether the GPU was in use. `sayso doctor` reads that file. `Sayso-offline.dmg` carries this model inside the app, so nothing is downloaded at all.
+With whisper.cpp (the default on Apple Silicon, or `stt.backend = "whispercpp"`) the model is a single ggml file, one of the files of the official whisper.cpp repository on Hugging Face (`ggerganov/whisper.cpp`). It is fetched with a plain request that carries no user data and checked against a pinned SHA256 before it is used.
+
+- The default model, `large-v3-turbo-q5_0`, comes from `https://models.syahi.sh/ggml-large-v3-turbo-q5_0.bin`, our own domain, served by Cloudflare. It is the official file, unchanged. Like any website, the host sees the request itself: your IP address, the time, which file you asked for (and, when a download resumes, from which byte) and the `sayso-model-fetch` User-Agent. Syahi does not turn on request logging for this host. If the download fails, Sayso says so and does not try another host, and it does not follow a redirect to one.
+- The two other models you can choose in `stt.whispercpp_model`, `large-v3-turbo` and `medium-q5_0`, are not on our host. They come from the official repository on Hugging Face, at a pinned commit. Hugging Face, and the storage host it redirects to, see the same things about the request.
+
+The model is kept in `~/Library/Application Support/Sayso/models` (or `stt.whispercpp_models_dir`, or `SAYSO_MODELS_DIR`) beside a small `whispercpp-last-load.json` that records only the model name and whether the GPU was in use. `sayso doctor` reads that file. `Sayso-offline.dmg` carries this model inside the app, so nothing is downloaded at all.
 
 With faster-whisper (`stt.backend = "whisper"`; `"auto"` on an Intel Mac, or on Apple Silicon when whisper.cpp does not load; and the local fallback of `"remote"`), the model is downloaded from Hugging Face once and then stays on your Mac. Hugging Face sees your internet address, the time, which model it was and the versions of the download tools. It does not get your voice, your text or your Hugging Face login. After that, Sayso loads the model from your Mac.
 

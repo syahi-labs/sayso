@@ -36,7 +36,7 @@ You need a Mac (Apple Silicon for the GPU engine), Python 3.11 or 3.12, and [uv]
 
     uv sync --extra whispercpp --extra smart    # on an Intel Mac: plain `uv sync`
 
-The test suite needs no model download. Running the app does: the speech model is 574 MB from Hugging Face, and the optional Smart model is about 400 MB.
+The test suite needs no model download. Running the app does: the speech model is 574 MB from `models.syahi.sh` (an Intel Mac uses faster-whisper, which downloads its own from Hugging Face), and the optional Smart model is about 400 MB.
 
 ## Gates
 

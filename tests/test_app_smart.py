@@ -454,7 +454,8 @@ def test_a_404_says_the_smart_model_is_not_available_not_that_the_connection_dro
     assert "connection dropped" not in text
     five = ModelDownloadError("could not download the Smart model (HTTPError 503); run again",
                               status=503)
-    assert "connection dropped" in dl.friendly_download_error(five, SmartSource(lambda: tmp_path))
+    text = dl.friendly_download_error(five, SmartSource(lambda: tmp_path))
+    assert "could not send the file" in text and "connection dropped" not in text
 
 
 def test_a_404_from_the_hook_download_shows_the_unavailable_sentence(published, tmp_path):

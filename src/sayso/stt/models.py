@@ -1,14 +1,18 @@
 """ggml speech models for the whisper.cpp backend: where they live, how they are fetched.
 
-The models come from the official whisper.cpp repository on Hugging Face (ggerganov/whisper.cpp,
-MIT). The download URL is pinned to one commit of that repository and every file is checked
-against a SHA256 taken from the same commit, so a changed or truncated file is refused and never
-used. Nothing here runs unless `ensure_model` is asked to fetch a missing model: the check
-helpers (`model_present`, `models_dir`) never touch the network.
+The models are the files of the official whisper.cpp repository on Hugging Face
+(ggerganov/whisper.cpp, MIT). Every file is checked against a SHA256 taken from one commit of that
+repository, so a changed or truncated file is refused and never used. The default model is served,
+unchanged, from our own host (`HOST`), so the default setup on Apple Silicon needs nothing from
+Hugging Face. The two optional models are not on that host: their address is the repository itself,
+pinned to that commit. Each model has one address, and a failed download never goes on to another.
+Nothing here runs unless `ensure_model` is asked to fetch a missing model: the check helpers
+(`model_present`, `models_dir`) never touch the network.
 
 Only the model file is fetched. No audio and no text is ever sent. The one network call is a plain
-GET of the model file (https only, a redirect to anything else is refused), which is why this
-file is on the list of changes a maintainer merges.
+GET of the model file (https only, a redirect to anything else is refused, and a file on our own
+host is not followed to another host), which is why this file is on the list of changes a maintainer
+merges.
 
 A model is trusted only when it was hashed: by `ensure_model` after a download, or once for a file
 the user put there. The result is remembered in `<file>.sha256-ok` (size and mtime), so it is not
@@ -18,6 +22,7 @@ read again until the file changes. Two Sayso processes downloading at once take 
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -32,7 +37,9 @@ from typing import Callable
 REPO = "ggerganov/whisper.cpp"
 # The commit the sizes and hashes below were read from. Moving it means re-reading all of them.
 REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1"
-URL_TEMPLATE = "https://huggingface.co/" + REPO + "/resolve/{revision}/ggml-{name}.bin"
+# Our own host for model files, the speech model's and the Smart clean-up model's.
+HOST = "https://models.syahi.sh"
+_REPO_FILES = f"https://huggingface.co/{REPO}/resolve/{REVISION}"
 MODELS_DIR_ENV = "SAYSO_MODELS_DIR"
 DEFAULT_MODEL = "large-v3-turbo-q5_0"
 # Room to leave on the disk beyond the model itself, as a fraction of its size.
@@ -47,26 +54,26 @@ class GgmlModel:
     size: int      # bytes
     sha256: str
     note: str
+    url: str       # where it is downloaded from
 
     @property
     def filename(self) -> str:
         return f"ggml-{self.name}.bin"
 
-    @property
-    def url(self) -> str:
-        return URL_TEMPLATE.format(revision=REVISION, name=self.name)
-
 
 MODELS: dict[str, GgmlModel] = {m.name: m for m in (
     GgmlModel("large-v3-turbo-q5_0", 574_041_195,
               "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
-              "default: Whisper large-v3-turbo, 5-bit quantised"),
+              "default: Whisper large-v3-turbo, 5-bit quantised",
+              f"{HOST}/ggml-large-v3-turbo-q5_0.bin"),
     GgmlModel("large-v3-turbo", 1_624_555_275,
               "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
-              "Whisper large-v3-turbo, 16-bit"),
+              "Whisper large-v3-turbo, 16-bit",
+              f"{_REPO_FILES}/ggml-large-v3-turbo.bin"),
     GgmlModel("medium-q5_0", 539_212_467,
               "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f",
-              "Whisper medium, 5-bit quantised"),
+              "Whisper medium, 5-bit quantised",
+              f"{_REPO_FILES}/ggml-medium-q5_0.bin"),
 )}
 MODEL_NAMES = tuple(MODELS)
 
@@ -225,13 +232,18 @@ def verify_model(name: str, directory: Path | None = None,
 
 
 class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
-    """Follow a redirect only to https. Hugging Face sends the file on to its CDN; a redirect to
-    plain http or another scheme would hand the download to anyone on the path."""
+    """Follow a redirect only to https, and a file of our own host only on that host, so the
+    default model never comes from anywhere else. Hugging Face sends a file on to its CDN. A
+    redirect to plain http or another scheme would hand the download to anyone on the path."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urllib.parse.urlparse(newurl).scheme.lower() != "https":
+        new = urllib.parse.urlparse(newurl)
+        if new.scheme.lower() != "https":
             raise ModelDownloadError("the server redirected to a connection that is not https; "
                                      "refused")
+        ours = urllib.parse.urlparse(HOST).hostname
+        if urllib.parse.urlparse(req.full_url).hostname == ours and new.hostname != ours:
+            raise ModelDownloadError("the server redirected to another host; refused")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -318,6 +330,9 @@ def fetch_part(url: str, part: Path, size: int, have: int, opener: Callable,
     except ModelDownloadError:
         raise
     except Exception as exc:  # noqa: BLE001 - one clean line, never a traceback with a URL query
+        if getattr(exc, "errno", None) == errno.ENOSPC:
+            raise ModelDownloadError(f"could not download {what}: no space left on the disk; free "
+                                     f"some space, then run again") from None
         code = getattr(exc, "code", None)
         status = code if isinstance(code, int) else None
         if status is not None and 400 <= status < 500:

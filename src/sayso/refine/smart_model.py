@@ -28,9 +28,10 @@ from typing import Callable
 from ..stt import models as _m
 from ..stt.models import ModelDownloadError, Progress, ProgressCallback
 
-# Our own host (Cloudflare R2 behind models.syahi.sh). Layout: each model file sits at the root
-# of HOST under its own versioned FILENAME; there are no folders and no commits in the URL.
-HOST = "https://models.syahi.sh"
+# Our own host (Cloudflare R2 behind models.syahi.sh), named in `stt.models`, which the speech
+# model uses too. Layout: each model file sits at the root of HOST under its own FILENAME; there
+# are no folders and no commits in the URL.
+HOST = _m.HOST
 # False turns the download off; the app then says Smart cannot be downloaded yet.
 DOWNLOAD_ENABLED = True
 FILENAME = "sayso-smart-v3-q4_k_m.gguf"

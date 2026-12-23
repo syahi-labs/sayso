@@ -24,3 +24,4 @@ The first version for everyone.
 - After an update, macOS may ask for the permissions again.
 - Clean-up with `refine.backend = "ollama"`, which test versions had, is gone. [Your own server](docs/clean-up.md#clean-up-on-your-own-server) does the same job.
 - A speech server on another computer needs an address that starts with `https://`. Plain `http://` is for a server on this Mac.
+- The Mac app's default speech model is downloaded from `models.syahi.sh`. It is the official whisper.cpp file, checked before it is used.

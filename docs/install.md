@@ -113,7 +113,7 @@ macOS may also block the first open of the new version. [Open Anyway](#4-open-an
 | What | Where | Size |
 | --- | --- | --- |
 | The app | `/Applications/Sayso.app` | larger than the dmg it came in, which is compressed (the offline app also holds the 574 MB speech model) |
-| Speech model, downloaded | `~/Library/Application Support/Sayso/models/ggml-large-v3-turbo-q5_0.bin` | 574 MB |
+| Speech model, downloaded (once from `models.syahi.sh`, checked against a pinned SHA256) | `~/Library/Application Support/Sayso/models/ggml-large-v3-turbo-q5_0.bin` | 574 MB |
 | Smart clean-up model, only if you choose Smart (downloaded once from `models.syahi.sh`, checked against a pinned SHA256) | `~/Library/Application Support/Sayso/models/sayso-smart-v3-q4_k_m.gguf` | about 400 MB |
 | Setup guide marker and progress (which steps you finished or skipped, no text or audio) | `~/Library/Application Support/Sayso/guide-seen`, `guide-state.json` | tiny |
 | Settings and your vocabulary | `~/.config/sayso/` (`config.toml`, `vocabulary.txt`) | tiny |
