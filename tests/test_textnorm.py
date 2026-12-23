@@ -48,6 +48,7 @@ def test_no_space_before_danda_or_period():
     "run ./build.sh in ../src",
     "room 5 .6, room 5 ,600",   # closed up, two numbers would read as one
     "the timer is at :30 now",
+    "यह :३० पर है",
 ])
 def test_a_mark_that_is_part_of_a_number_or_a_name_keeps_the_space_before_it(line):
     assert normalize(line) == line
@@ -81,6 +82,7 @@ def test_a_mark_that_ends_a_sentence_still_loses_the_space_before_it(raw, want):
     ("pay now।£.50 only", "pay now. £.50 only"),
     ("open this।.env is there", "open this. .env is there"),
     ("look here।/usr/bin is a folder", "look here. /usr/bin is a folder"),   # not ./usr/bin
+    ("see page 1।/2 is next", "see page 1. /2 is next"),
 ])
 def test_a_full_stop_in_place_of_a_danda_never_joins_the_number_or_name_after_it(raw, want):
     assert normalize(raw) == want
@@ -155,6 +157,22 @@ def test_english_last_word_with_hindi_middle_becomes_period():
 
 def test_abbreviation_period_is_not_a_sentence_split():
     assert normalize("e.g. this one।") == "e.g. this one."
+
+
+def test_a_hindi_abbreviation_and_a_numbered_list_keep_their_full_stops():
+    """The whole path is in tests/test_hindi_full_stops.py."""
+    assert normalize("यह ठीक है।डॉ. मीरा आएँगी.") == "यह ठीक है।डॉ. मीरा आएँगी।"   # no space between
+    assert normalize("ये लाना है।1. दूध 2. ब्रेड.") == "ये लाना है।1. दूध 2. ब्रेड।"
+    assert normalize("'डॉ. मीरा' आई.") == "'डॉ. मीरा' आई।"
+    assert normalize("यह (No. 5।)") == "यह (No. 5.)"
+    assert normalize("ड\u093e\u0945. मीरा आई.") == "ड\u093e\u0945. मीरा आई।"   # डॉ. in two signs
+    assert normalize("मैंने बी.ए. किया है.") == "मैंने बी.ए। किया है।"   # initials
+    # What that costs: a sentence that ends in one gets no danda, and two sentences that end in 1
+    # and in 2 are taken for a list.
+    assert normalize("कुल 500 रु. ठीक है.") == "कुल 500 रु. ठीक है।"
+    assert normalize("कमरा 1. कमरा 2. ठीक है.") == "कमरा 1. कमरा 2. ठीक है।"
+    too_long = "1. " + "9" * 5000                                           # for int()
+    assert normalize(f"{too_long}. ठीक है.") == f"{too_long}. ठीक है।"
 
 
 def test_mixed_sentence_follows_last_word_script():
