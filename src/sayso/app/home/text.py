@@ -130,7 +130,8 @@ CLEANUP = "Clean-up"
 STRENGTH_TITLES = {"off": "Off", "light": "Light", "polished": "Polished"}
 STRENGTH_NOTES = {
     "off": "Your words as the speech model wrote them, with no clean-up.",
-    "light": "Removes umm and repeats, fixes punctuation and numbers. Never changes your words.",
+    "light": ("Removes umm and repeats, fixes spacing and punctuation, and starts sentences with a "
+              "capital. Never changes your words."),
     # What Polished does until the grammar step ships: the on-device model, held to the same
     # word checks.
     "polished": ("Also removes harder filler words and can add a missing question mark. Runs on "
