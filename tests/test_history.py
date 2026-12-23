@@ -5,7 +5,10 @@ import time
 import wave
 
 import numpy as np
+import pytest
+from fakes import FakeTranscriber, build
 
+from sayso import history as history_module
 from sayso.history import History
 
 
@@ -221,3 +224,65 @@ def test_a_stale_temp_file_is_only_removed_while_holding_the_cross_process_lock(
         os.close(fd)
     assert done.wait(5)
     assert not stale.exists()
+
+
+def test_append_says_whether_the_line_was_written(tmp_path):
+    h = History(tmp_path / "history.jsonl")
+    assert h.append({"raw": "one"}) is True
+    h.enabled = False
+    assert h.append({"raw": "two"}) is False
+    assert len(h.path.read_text(encoding="utf-8").splitlines()) == 1
+
+
+# ---- history turned off while a dictation is being turned into text ----------------------------
+
+class SwitchingTranscriber(FakeTranscriber):
+    """While it works, the person changes their mind about history, once or more."""
+
+    def __init__(self, history, *choices, fails=False, **kw):
+        super().__init__(**kw)
+        self.history, self.choices, self.fails = history, choices, fails
+
+    def transcribe(self, *args, **kw):
+        assert len(list(self.history.audio_dir.iterdir())) == 1   # saved before the pipeline runs
+        for on in self.choices:
+            self.history.enabled = on
+        if self.fails:
+            raise RuntimeError("boom")
+        return super().transcribe(*args, **kw)
+
+
+def dictate(history, transcriber):
+    records = []
+    session, _ = build(history=history, transcriber=transcriber, on_record=records.append)
+    session.toggle()
+    session.toggle()
+    return records[-1], [p.name for p in history.audio_dir.iterdir()]
+
+
+@pytest.mark.parametrize("ends", ["ok", "empty", "error"])
+def test_off_while_a_dictation_is_in_hand_leaves_no_line_and_no_recording(tmp_path, ends):
+    history = History(tmp_path / "history.jsonl", keep_audio_days=3)
+    kw = {"ok": {}, "empty": {"text": ""}, "error": {"fails": True}}[ends]
+    rec, recordings = dictate(history, SwitchingTranscriber(history, False, **kw))
+    assert rec["status"] == ends and rec["history_saved"] is False and "audio_path" not in rec
+    assert recordings == [] and not history.path.exists()
+
+
+def test_off_and_on_again_keeps_both(tmp_path):
+    history = History(tmp_path / "history.jsonl", keep_audio_days=3)
+    rec, recordings = dictate(history, SwitchingTranscriber(history, False, True))
+    assert "history_saved" not in rec and rec["audio_path"] == f"recordings/{recordings[0]}"
+    assert json.loads(history.path.read_text(encoding="utf-8"))["audio_path"] == rec["audio_path"]
+
+
+def test_a_recording_whose_line_the_disk_did_not_take_stays(tmp_path, monkeypatch):
+    """History is on: the recording is all that is left of that dictation."""
+    history = History(tmp_path / "history.jsonl", keep_audio_days=3)
+
+    def full(fd, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(history_module, "_write_all", full)
+    rec, recordings = dictate(history, SwitchingTranscriber(history))
+    assert rec["history_saved"] is False and rec["audio_path"] == f"recordings/{recordings[0]}"

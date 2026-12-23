@@ -959,11 +959,23 @@ class Session:
         if path:
             rec["audio_path"] = path
 
+    def _drop_audio(self, rec: dict) -> None:
+        """History was turned off after this dictation's recording was saved: no line will name the
+        recording, so it goes too."""
+        path = rec.pop("audio_path", None)
+        remove = getattr(self.history, "remove_recording", None)
+        if path and remove is not None:
+            remove(path)
+
     def _record(self, rec: dict) -> dict:
+        """Write the dictation's history line and hand the record on. `history_saved` says False
+        when no line was written, for the app (app/state.py)."""
         try:
-            self.history.append(rec)
+            if self.history.append(rec) is False:   # history is off
+                rec["history_saved"] = False
+                self._drop_audio(rec)
         except Exception:  # noqa: BLE001 - a full or read-only disk must not break dictation
-            pass
+            rec["history_saved"] = False
         if self.on_record is not None:
             try:
                 self.on_record(rec)

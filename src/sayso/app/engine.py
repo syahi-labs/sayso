@@ -86,6 +86,9 @@ class Engine:
         # Held while a choice is handed to the running session (_take_saved_choices says why).
         self._choices_lock = threading.RLock()
         self.session = None
+        # The history of the last session that ended by itself. A dictation it had in hand can still
+        # end after that, and it follows the choice to save or not too (apply_history).
+        self._ended_history = None
         # The settings the running session was built with. Only the clean-up part
         # (apply_refine_backend) and transcribe while talking (apply_transcribe_while_talking)
         # change while it runs; everything else here is what runs until the next start.
@@ -124,7 +127,7 @@ class Engine:
     # Every setting that the session takes without a restart has a step here. A click writes the
     # choice to the file first and takes its step second. With no session the step does nothing: a
     # start reads the file again once its session is there and takes every step itself
-    # (_take_saved_choices).
+    # (_take_saved_choices). Only apply_history also reaches the session before that one.
 
     def _observe_paste(self, pid: int | None) -> None:
         """Command-V just went out, into a field of this process (None: not known). Which app that
@@ -193,13 +196,13 @@ class Engine:
                 set_enabled(cfg.audio.sound_effects)
 
     def apply_history(self, cfg: Config) -> None:
-        """Whether the running session saves dictations (and counts the said-again ones), and how
-        many days it keeps them."""
+        """Whether the running session, and one that ended with a dictation still in hand, saves
+        dictations (and counts the said-again ones), and how many days it keeps them."""
         with self._choices_lock:
-            history = getattr(self.session, "history", None)
-            if history is not None:
-                history.enabled = cfg.history.enabled
-                history.history_days = cfg.history.history_days
+            for history in (getattr(self.session, "history", None), self._ended_history):
+                if history is not None:
+                    history.enabled = cfg.history.enabled
+                    history.history_days = cfg.history.history_days
 
     def apply_refine_backend(self, cfg: Config, *, rebuild: bool = False) -> None:
         """Switch the clean-up tier on the running session, with no restart. Only `cfg.refine` is
@@ -284,6 +287,8 @@ class Engine:
             # about the last dictation stays up.
             self.state.stopped()
         finally:
+            # Kept before the session is let go, so that apply_history always finds one of the two.
+            self._ended_history = getattr(self.session, "history", None) or self._ended_history
             session, self.session = self.session, None
             # Cleared before the slow part, so Try again never finds a finished run still
             # marked as running while the old session closes its microphone.

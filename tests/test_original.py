@@ -600,6 +600,20 @@ def test_a_changed_number_sign_or_word_counts(text, original):
 
 
 @pytest.mark.parametrize("text, original", [
+    ("How we do this matters?", "How we do this matters."),        # a full stop became one
+    ("क्या कमाल का मैच था?", "क्या कमाल का मैच था।"),                  # a danda
+    ("Kya haal hai?", "kya haal hai"),                             # none was heard
+    ("Kya haal hai.", "kya haal hai?"),                            # one is a full stop now
+    ("क्या हाल है।", "क्या हाल है?"), ("Kya haal hai", "kya haal hai?"),   # a danda, or gone
+    ("Haan Rohan nahi aaya tha? Dev aaya tha.", "haan Rohan nahi aaya tha Dev aaya tha."),
+    ("Kya? Haan aao.", "kya haan aao?"),                           # it stands somewhere else
+    ("“Theek hai?”", "“theek hai.”"),                              # inside a quote
+])
+def test_a_question_mark_that_is_new_or_gone_counts(text, original):
+    assert not o.same_words(text, original)
+
+
+@pytest.mark.parametrize("text, original", [
     ("Haan, theek hai.", "haan,theek hai"),         # the space clean-up puts after a comma
     ("कल। परसों।", "कल।परसों"),                      # after a danda
     ("Kya? Haan.", "kya?Haan"),                      # after a question mark before a capital
@@ -611,7 +625,11 @@ def test_a_changed_number_sign_or_word_counts(text, original):
     ("10-12 log.", "10\u201412 log"),                # and one it turns into a hyphen or a minus
     ("10 - 12 log.", "10 \u2014 12 log"),
     ("Taapman -5 hai.", "taapman \u20145 hai"),
-    ("Kya haal hai?", "kya haal hai"),               # a question mark at the end
+    ("Kya haal hai?", "kya haal hai ?"),             # a space before a question mark
+    ("“Kya haal hai?”", "kya haal hai”?"),            # a quote on its other side
+    ("Kya?", "kya??"), ("Kya?", "kya?!"),            # one question mark or more
+    ("Haan.", "?? haan"),                            # one with no word before it
+    ("theek hai.", "theek hai।"), ("ठीक है।", "ठीक है"),   # another end mark, or a missing one
     ("Haan theek hai.", "haan! theek hai"),          # another mark after a word
     ("Haan theek hai.", "haan; theek hai"),
     ("Haan theek hai.", "haan: theek hai"),

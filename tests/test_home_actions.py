@@ -700,6 +700,19 @@ def test_delete_all_also_forgets_the_last_paste(paths):
     assert engine.session.originals.forgot == 1 and engine.session.originals.last is None
 
 
+def test_delete_all_also_forgets_a_last_dictation_that_has_no_line(paths):
+    """Its line could not be written, so only memory has it."""
+    home, app, shell, _ = make(paths)
+    write_history(paths["history"], ROW)
+    app.state.observe_record({"status": "ok", "refined": "Call Meera at five.",
+                              "history_saved": False})
+    assert app.last_transcript() == "Call Meera at five."
+    shell.alert_answer = True
+    home.act(m.A_DELETE_ALL)
+    write_history(paths["history"], "")   # a dictation with no words, say
+    assert app.last_transcript() == "" and app.state.snapshot().last_text == ""
+
+
 def test_paste_while_sayso_is_not_running_says_so_and_pastes_nothing(paths):
     home, _, _, engine = make(paths, ready=False)
     ids = write_history(paths["history"], "Kal milte hain.")

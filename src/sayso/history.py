@@ -223,15 +223,17 @@ class History:
                     raise
                 time.sleep(LOCK_POLL_S)
 
-    def append(self, record: dict) -> None:
+    def append(self, record: dict) -> bool:
+        """Write one line. False when history is off, and nothing is written. Raises OSError when
+        the disk does not take it."""
         if not self.enabled:
-            return
+            return False
         rec = dict(record)
         rec.setdefault("ts", datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"))
         line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
         with self._locked(create=True, wait_s=APPEND_LOCK_WAIT_S):
             if not self.enabled:   # turned off while this line waited
-                return
+                return False
             # The lock can be missing when another process (or a prune or wipe in this one)
             # held it for the whole wait, or when the lock file cannot be opened. The line is
             # written anyway: a dictation is never dropped for want of the lock, and a single
@@ -244,6 +246,7 @@ class History:
                 _write_all(fd, line)
             finally:
                 os.close(fd)
+        return True
 
     def save_audio(self, audio: np.ndarray, sample_rate: int) -> str | None:
         """Write one dictation as 16-bit PCM and return its path relative to the history dir.
@@ -517,11 +520,12 @@ class History:
                 self._replace(b"\n".join(lines))
             except OSError:
                 return False
-            self._remove_recording(audio)
+            self.remove_recording(audio)
             return True
 
-    def _remove_recording(self, rel: object) -> None:
-        """Delete `recordings/<name>.wav` named by a history line, if it is one of ours."""
+    def remove_recording(self, rel: object) -> None:
+        """Delete `recordings/<name>.wav`, as a history line or `save_audio` names it, if it is one
+        of ours."""
         if not isinstance(rel, str):
             return
         folder, _, name = rel.partition("/")

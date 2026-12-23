@@ -468,6 +468,7 @@ class Home:
                 history.wipe()
                 message = t.DELETED_ALL
                 self._forget_original()   # the last paste, held in memory for Use Original
+                self.app.state.forget_unsaved_text()
             except WipeLockError:
                 message = t.DELETE_ALL_BUSY
 

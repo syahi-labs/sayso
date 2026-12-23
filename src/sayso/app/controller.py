@@ -337,11 +337,23 @@ class AppController:
         if key is None:   # no history file, or wiped: nothing, whatever memory holds
             self._history_cache = (None, "", snap_text)
             return False
+        if self._unsaved_text():
+            return True
         self._refresh_history_cache(key)   # on a worker; it lands for a later menu open
         cache = self._history_cache
         if cache is None or (snap_text.strip() and snap_text != cache[2]):
             return bool(snap_text.strip())
         return bool(cache[1])
+
+    def _unsaved_text(self) -> str:
+        """This run's last good dictation when history is on but has no line for it (the write
+        failed, or history was off then), else "". The history file ends with an older one. No file
+        at all may mean `sayso wipe`: nothing then, whatever memory holds."""
+        snap = self.state.snapshot()
+        if (snap.last_text_unsaved and self.cfg.history.enabled
+                and self._history_key() is not None):
+            return snap.last_text
+        return ""
 
     def _last_state(self) -> mm.LastTranscript:
         """Runs on every menu open, so never reads the history file here. Any problem greys
@@ -368,11 +380,13 @@ class AppController:
     def last_dictation(self) -> tuple[str, str, bool]:
         """The last good dictation's text, its words before clean-up and whether it wrote its
         Hindi words in Roman script, or ("", "", False). The words before clean-up come from the
-        history file only: with history off this run keeps no copy of them here (the session's
-        Use Original keeps its last paste's). Reads the history file when history is on, so call
-        it on a worker."""
+        history file only: with history off, or for a dictation with no line in the file, this run
+        keeps no copy of them here (the session's Use Original keeps its last paste's). Reads the
+        history file when history is on, so call it on a worker."""
         roman = False
-        if self.cfg.history.enabled:
+        if unsaved := self._unsaved_text():
+            text, original = unsaved, ""
+        elif self.cfg.history.enabled:
             text, original, roman = self._read_history_last()
         else:
             text, original = self.state.snapshot().last_text, ""

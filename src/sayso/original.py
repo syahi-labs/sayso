@@ -196,11 +196,12 @@ def same_words(text: str | None, original: str | None) -> bool:
     """Whether `original` has the words of `text`, the pasted text, in the same order, whatever
     their capitals, the sentence marks, quotes and brackets at either end of a word (the end
     mark, a danda or a full stop, a comma, a quote) and extra spaces, the one clean-up puts
-    after a comma, a danda or a question mark included. A space missing after a full stop still
-    counts, since "p.m." and "example.com" are one word each. A number is a word: its point,
-    minus and percent sign, and a sign such as ₹ or #, are part of it. So is a full stop right
-    before a word (.env, .Md). The recording bar offers Use Original only when the words differ
-    (app/state.py); the shortcut and History use any original that `has_original` finds."""
+    after a comma, a danda or a question mark included. One mark does count, a question mark
+    after a word: a new one, or one that is gone, says something else. A space missing after a
+    full stop still counts, since "p.m." and "example.com" are one word each. A number is a word:
+    its point, minus and percent sign, and a sign such as ₹ or #, are part of it. So is a full
+    stop right before a word (.env, .Md). The recording bar offers Use Original only when these
+    differ (app/state.py); the shortcut and History use any original that `has_original` finds."""
     if not isinstance(text, str) or not isinstance(original, str):
         return False
     return _words(text) == _words(original)
@@ -220,7 +221,8 @@ def _words(text: str) -> list[str]:
     the sentence marks, quotes and brackets at its ends and in lower case. A full stop right
     before a letter or a digit stays (.5, .env, .Md). It may be a slip (" .Then"), but nothing
     in the text tells the two apart. The last point of an ellipsis stays only before a digit
-    (...5 may be .5). A piece of such marks only is no word."""
+    (...5 may be .5). A piece of such marks only is no word. "?" stands in the list where
+    question marks follow a word, one or more, alone or among other marks."""
     words = []
     for token in _PARTS.sub(r"\g<0> ", number_dashes(_nfc(text))).split():
         i, j = 0, len(token)
@@ -233,6 +235,9 @@ def _words(text: str) -> list[str]:
             j -= 1
         if i < j:
             words.append(token[i:j].casefold())
+        marks = token[j:] if i < j else token
+        if "?" in marks and words and words[-1] != "?":
+            words.append("?")
     return words
 
 

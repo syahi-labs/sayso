@@ -487,6 +487,15 @@ def test_the_bar_offers_no_original_for_an_end_mark_the_clean_up_added():
     assert state.outcome().original is False
 
 
+def test_the_bar_offers_the_original_when_a_statement_became_a_question():
+    said = "मैंने रिपोर्ट देख ली है, सब ठीक लग रहा है। क्या कमाल का मैच था।"
+    s, p, state = app_session(roman_cfg(), FakeTranscriber(text=said),
+                              FakeRefiner(out=said[:-1] + "?"))
+    assert p["injector"].texts[0].endswith("match tha?")
+    assert s.originals.original_of(p["injector"].texts[0]).endswith("match tha.")
+    assert state.outcome().original is True and "original_same" not in p["history"].records[0]
+
+
 @pytest.mark.parametrize("line, hindi_script, pasted, original", [
     ("ek .Md file chahiye", HINDI_SCRIPT_DEVANAGARI,
      "Ek. Md file chahiye.", "ek .Md file chahiye"),
