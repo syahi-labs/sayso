@@ -95,8 +95,10 @@ class _HomeWrapLabel(NSTextField):
 
     def layout(self):
         objc.super(_HomeWrapLabel, self).layout()
-        width = self.frame().size.width
-        if width > 0 and abs(self.preferredMaxLayoutWidth() - width) > 0.5:
+        # AppKit measures the text by the alignment rect, which is 4 points narrower than the
+        # frame. Given the frame's width, a text that just needed one more line lost it.
+        width = self.alignmentRectForFrame_(self.frame()).size.width
+        if width > 0 and self.preferredMaxLayoutWidth() != width:
             self.setPreferredMaxLayoutWidth_(width)
             self.invalidateIntrinsicContentSize()
 
@@ -690,11 +692,14 @@ class HomeWindow:
         if row.switch is not None:
             controls.append(self._switch(row.switch, labelled=bool(row.popups)))
         right = _stack(controls, vertical=False, spacing=10)
-        right.setHuggingPriority_forOrientation_(750, 0)     # a stack's own hugging, not content's
         words.setHuggingPriority_forOrientation_(1, 0)       # the words take what is left
         for view in [right, *controls]:
             view.setContentHuggingPriority_forOrientation_(750, 0)
             view.setContentCompressionResistancePriority_forOrientation_(760, 0)
+            if isinstance(view, NSStackView):
+                # A stack ignores its content hugging and has a hugging of its own. Without it, a
+                # switch with a title (a stack too) took the row's spare room and left the edge.
+                view.setHuggingPriority_forOrientation_(750, 0)
         box = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, 400, 60))
         box.setTranslatesAutoresizingMaskIntoConstraints_(False)
         box.addSubview_(words)

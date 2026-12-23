@@ -2,8 +2,8 @@
 
 Nothing leaves the machine. The prompt is the exact one the model was trained on (ChatML, the
 fixed system line, no thinking block), decoded greedily and stopped at `<|im_end|>`. The reply is
-never trusted: it goes through the deterministic question-mark pass (`qmark`, the shipped v3 +
-qmark config) and then the same guards the Power tier uses (`guards.guard_reply`: word drift,
+never trusted: a danda that ends a Roman-script sentence becomes a full stop (`danda`), then the
+reply goes through the same guards the Power tier uses (`guards.guard_reply`: word drift,
 length, script flip, changed numbers, loop and echo trims). Any failure, a missing file, a load
 error, a timeout, a reply that does not pass, returns the transcript with `used_fallback`, and the
 pipeline then pastes the Basic clean-up or the raw text, exactly as it does for Power.
@@ -25,8 +25,8 @@ from typing import Callable
 
 from . import smart_model
 from .base import MODES, RefineResult
+from .danda import latin_danda_to_period
 from .guards import fallback_result, guard_reply, prepare_input
-from .qmark import fix_question_marks, latin_danda_to_period
 
 SYSTEM_PROMPT = "Clean this dictation. Keep every word."
 IM_END = "<|im_end|>"
@@ -232,8 +232,8 @@ class SmartRefiner:
         out = raw.replace(_ESC, "<|").strip()
         if not out:
             return fallback("empty")
-        return guard_reply(trimmed_text, latin_danda_to_period(fix_question_marks(out)), mode,
-                           self.name, input_loop_trimmed, self.strict_word_guard)
+        return guard_reply(trimmed_text, latin_danda_to_period(out), mode, self.name,
+                           input_loop_trimmed, self.strict_word_guard)
 
     def _generate(self, llm, text: str, t0: float) -> tuple[str, str]:
         """(reply, why-not). Called with the lock held. Streams so the clock and the closed flag

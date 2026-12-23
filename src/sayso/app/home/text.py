@@ -96,12 +96,12 @@ STRENGTH_NOTES = {
     "light": "Removes umm and repeats, fixes punctuation and numbers. Never changes your words.",
     # What Polished does until the grammar step ships: the on-device model, held to the same
     # word checks.
-    "polished": ("Also removes harder filler words and fixes question marks, on this Mac. Never "
-                 "changes your words."),
+    "polished": ("Also removes harder filler words and can add a missing question mark. Runs on "
+                 "this Mac. Never changes your words."),
 }
 # Polished on a Custom Server: the text goes to that server, so not "on this Mac".
-STRENGTH_POLISHED_SERVER = ("Also removes harder filler words and fixes question marks, using "
-                            "your server. Never changes your words.")
+STRENGTH_POLISHED_SERVER = ("Also removes harder filler words and can add a missing question mark. "
+                            "Runs on your server. Never changes your words.")
 STRENGTH_DOWNLOADING = "Polished needs a one-time download. {progress}"
 BY_APP = "By app"
 BY_APP_NONE = "Sayso uses the same style in every app."
@@ -149,6 +149,20 @@ SERVER_ASK_PLACEHOLDER = "https://speech.example.com"
 SERVER_ASK_BUTTON = "Use Server"
 SERVER_BAD = ("Enter an address that starts with https://. Only a server on this Mac may use "
               "http://.")
+TALKING = "Transcribe while talking"
+TALKING_DESC = ("In dictations of 20 seconds or more, the text can appear sooner after you finish, "
+                "because the earlier parts are already done. This is new and still being tested.")
+# Why it can do nothing here (live.ruled_out_by), under its description. The settings file is read
+# only when Sayso starts, so a note that sends people there says what to do afterwards.
+_EDITED = "After a change there, quit and reopen Sayso."
+TALKING_RULED_OUT = {
+    "server": "Works only when speech runs on this Mac.",
+    "graphics": "Works only when speech uses this Mac's graphics chip.",
+    "language": "Does not work with the language settings in your settings file. " + _EDITED,
+    "audio": "Does not work with the audio settings in your settings file. " + _EDITED,
+    "length": ("Does not work when your settings file limits a dictation to 20 seconds or less. "
+               + _EDITED),
+}
 SMART = "Smart clean-up"
 SMART_DESC = "Better punctuation and fewer filler words, on this Mac. One download of {size}."
 SMART_DOWNLOAD = "Download…"

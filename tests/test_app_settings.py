@@ -83,6 +83,7 @@ def test_the_written_file_loads_as_a_real_config(tmp_path):
 # Every setting the window and the menu write, with a value that is not its default.
 WRITTEN = [("hotkey", "chord", "<fn>"), ("hotkey", "mode", "hold"), ("hotkey", "use_original", ""),
            ("stt", "backend", "remote"), ("stt", "remote_url", "https://speech.kavyalabs.example"),
+           ("stt", "transcribe_while_talking", True),
            ("refine", "backend", "smart"), ("refine", "strength", "off"),
            ("refine", "hindi_script", "roman"), ("audio", "sound_effects", False),
            ("recording_bar", "show", "off"), ("recording_bar", "position", "left"),
