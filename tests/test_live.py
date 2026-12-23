@@ -10,6 +10,7 @@ import statistics
 import threading
 import time
 import weakref
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -65,7 +66,7 @@ from sayso.stt.chunking import (
     speech_spans,
 )
 from sayso.stt.whisper_local import Piece
-from sayso.stt.whispercpp import Seg
+from sayso.stt.whispercpp import Seg, WhisperCppTranscriber
 
 BLOCK = SR // 10    # 100 ms, fed by the tests as a device would
 
@@ -80,8 +81,7 @@ def _manual_take(t, language="hi", **kw):
     """A take whose background work the test runs by hand (`LiveDecoder._step`), no thread."""
     dec = _decoder(t, **kw)
     rec = GrowingRecording()
-    take = LiveTake(dec, rec.blocks_since, language, t.initial_prompt, rec.take, [],
-                    t.live_language(language))
+    take = LiveTake(dec, rec.blocks_since, language, t.initial_prompt, rec.take, [])
     return dec, rec, take
 
 
@@ -577,12 +577,41 @@ def test_a_language_change_next_to_a_background_piece_keeps_it(monkeypatch):
     assert got == want and stats.fallback == "" and stats.reused == len(chunks) - 1
 
 
-def test_a_piece_decoded_as_hindi_is_used_only_when_key_up_detects_hindi(monkeypatch):
+def test_the_background_decodes_an_english_piece_in_english_and_key_up_uses_it(monkeypatch):
+    """Issue 39: the background finds each piece's language as key-up does, so an English piece
+    is decoded in English and used at key-up, not set aside and decoded again."""
     install_vad(monkeypatch)
     t = PieceTranscriber(odd=False, hindi_share=0.5)
     audio = dictation(22, 60)
     dec, rec, take = _manual_take(t)
-    assert take.piece_language == "hi"
+    _feed_all(dec, rec, take, audio)
+    chunks = get_chunks(audio, SR)
+    detected = {(c.start, c.end): t.piece_language(audio[c.start:c.end], "hi") for c in chunks}
+    early = {key: lang for key, (_, lang, _) in take.cache.background.items()}
+    assert set(early.values()) == {"hi", "en"}
+    assert all(detected[key] == lang for key, lang in early.items())
+    used = []
+    take.cache.on_reuse = lambda chunk, language, piece: used.append(
+        ((chunk.start, chunk.end), language))
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert got == PieceTranscriber(odd=False, hindi_share=0.5).transcribe(audio, SR, "hi")
+    assert sorted(used) == sorted(early.items()) and stats.fallback == ""
+    assert stats.reused == len(early) == len(chunks) - 1
+
+
+def test_a_piece_decoded_in_another_language_than_key_up_picks_is_set_aside(monkeypatch):
+    """Where the background's language and key-up's differ (on whisper.cpp, a third language
+    ranked first, which the background decodes as Hindi), the piece is not used: its chunk is
+    decoded at key-up in key-up's language, and the text is today's."""
+    install_vad(monkeypatch)
+
+    class HindiGuess(PieceTranscriber):
+        def _live_detect(self, piece, abort=None):
+            return "hi"
+
+    t = HindiGuess(odd=False, hindi_share=0.5)
+    audio = dictation(22, 60)
+    dec, rec, take = _manual_take(t)
     _feed_all(dec, rec, take, audio)
     chunks = get_chunks(audio, SR)
     detected = {(c.start, c.end): t.piece_language(audio[c.start:c.end], "hi") for c in chunks}
@@ -595,27 +624,118 @@ def test_a_piece_decoded_as_hindi_is_used_only_when_key_up_detects_hindi(monkeyp
     assert stats.fallback == OTHER_LANGUAGE and stats.reused == len(used)
 
 
-def test_the_background_never_runs_language_detection(monkeypatch):
-    """Detection is what whisper.cpp's binding runs with the GIL held, so it is left to key-up."""
+def test_a_pieces_language_in_the_background_is_key_ups_own_vote_on_faster_whisper():
+    """faster-whisper's `detect_language` lets go of Python's GIL (measured), so the background
+    takes the exact vote key-up takes. With one language set, nothing is detected."""
+    t = PieceTranscriber(odd=False, hindi_share=0.5)
+    pieces = [dictation(seed, 8) for seed in range(20)]
+    background = [t.live_piece_language(p, "hi") for p in pieces]
+    assert set(background) == {"hi", "en"}
+    assert background == [t.piece_language(p, "hi") for p in pieces]
+    configured = PieceTranscriber(chunk_language="configured", hindi_share=0.0)
+    assert configured.live_piece_language(pieces[0], "hi") == "hi"
+    assert configured.live_piece_language(pieces[0], "auto") is None
+    assert configured.detections == 0
+
+
+def test_the_background_finds_a_pieces_language_then_decodes_it_in_that_language(monkeypatch):
+    """Its own call (`live_piece_language`), on the background thread, before the decode; never
+    key-up's (`piece_language`)."""
     install_vad(monkeypatch)
-    background = []
+    calls = []
 
     class Spy(PieceTranscriber):
-        def _language_probs(self, audio16, vad_filter=False):
-            background.append(threading.current_thread().name)
-            return super()._language_probs(audio16, vad_filter)
+        def live_piece_language(self, piece, language, abort=None):
+            found = super().live_piece_language(piece, language, abort)
+            calls.append(("live", threading.current_thread().name, len(piece), found,
+                          abort is not None))
+            return found
 
-    t = Spy(odd=False)
+        def piece_language(self, piece, language):
+            calls.append(("key-up", threading.current_thread().name))
+            return super().piece_language(piece, language)
+
+        def decode_piece(self, piece, chunk_language, prompt, abort=None):
+            if abort is not None:
+                calls.append(("decode", threading.current_thread().name, len(piece),
+                              chunk_language))
+            return super().decode_piece(piece, chunk_language, prompt, abort)
+
+    t = Spy(odd=False, hindi_share=0.5)
     rec = GrowingRecording()
     dec = _decoder(t, plan_every_s=0.005, start_after_s=0.0)
     take = dec.begin(rec.blocks_since, "hi")
     audio = dictation(23, 60)
     for i in range(0, len(audio), SR):
         rec.add(audio[i:i + SR])
-    _wait(lambda: take.background >= 1)
-    assert "sayso-live" not in background
+    _wait(lambda: take.background >= 2)
     take.cancel()
     dec.close()
+    background = [c for c in calls if c[1] == "sayso-live"]
+    assert background and all(c[0] != "key-up" for c in background)
+    pairs = [(a, b) for a, b in zip(background, background[1:]) if b[0] == "decode"]
+    assert len(pairs) >= 2
+    assert all(a[0] == "live" and a[4] and a[2] == b[2] and a[3] == b[3] for a, b in pairs)
+
+
+def test_a_piece_whose_take_ended_while_its_language_was_found_is_not_decoded(monkeypatch):
+    install_vad(monkeypatch)
+
+    class EscDuringDetection(PieceTranscriber):
+        def live_piece_language(self, piece, language, abort=None):
+            found = super().live_piece_language(piece, language, abort)
+            take.cancel()   # Esc, or key-up with no use for it, while the language was found
+            return found
+
+    t = EscDuringDetection(odd=False, hindi_share=1.0)
+    dec, rec, take = _manual_take(t)
+    rec.add(dictation(30, 60))
+    assert dec._step(take) is False
+    assert t.decodes == [] and take.background == 0 and not take.failed
+
+
+class CppEngine:
+    """whisper.cpp's engine, faked: who called what, from which thread."""
+    gpu = True
+
+    def __init__(self):
+        self.calls = []
+
+    def transcribe(self, audio, **params):
+        self.calls.append(("transcribe", threading.current_thread().name))
+        return [SimpleNamespace(t0=0, t1=100, text=" कृपया आज रिपोर्ट भेज दीजिए",
+                                probability=0.8)]
+
+    def language_probs(self, audio):
+        self.calls.append(("language_probs", threading.current_thread().name))
+        return {"hi": 0.9, "en": 0.1}
+
+    def top_language(self, audio, abort=None):
+        self.calls.append(("top_language", threading.current_thread().name))
+        return "hi"
+
+
+def test_whisper_cpp_finds_a_background_pieces_language_inside_its_decode_call(monkeypatch):
+    """`auto_detect_language` (the engine's `language_probs`) keeps Python's GIL through the mel
+    step and an encoder pass, which would hold up the audio callback: the background thread
+    never calls it. It asks the decode call for the top language (`top_language`) instead."""
+    install_vad(monkeypatch)
+    engine = CppEngine()
+    t = WhisperCppTranscriber("medium-q5_0", PROMPT, 1, model_factory=lambda *a: engine)
+    t._get_model()   # loaded, as after warm-up
+    rec = GrowingRecording()
+    dec = _decoder(t, plan_every_s=0.005, start_after_s=0.0)
+    take = dec.begin(rec.blocks_since, "hi")
+    assert take is not None
+    audio = dictation(23, 60)
+    for i in range(0, len(audio), SR):
+        rec.add(audio[i:i + SR])
+    _wait(lambda: take.background >= 2)
+    take.cancel()
+    dec.close()
+    background = [name for name, thread in engine.calls if thread == "sayso-live"]
+    assert "top_language" in background and "transcribe" in background
+    assert "language_probs" not in background
 
 
 def test_transcribe_uses_the_chunks_and_languages_reuse_already_knows(monkeypatch):
@@ -984,6 +1104,30 @@ def test_finish_waits_for_the_piece_being_decoded_and_uses_it(monkeypatch):
     assert stats.wait_ms >= 100 and stats.reused >= 1 and stats.fallback == ""
     assert not stats.wait_unused
     assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(full, SR, "hi")
+    dec.close()
+
+
+def test_finish_waits_for_an_english_piece_being_decoded_and_uses_it(monkeypatch):
+    """Issue 39: key-up waits for the piece being decoded, an English one too, and uses it: the
+    background decoded it in English, the language key-up detects in it."""
+    install_vad(monkeypatch)
+    gate = threading.Event()
+    t = PieceTranscriber(odd=False, hindi_share=0.0, gate=gate)
+    streams = []
+    recorder = _recorder(streams)
+    recorder.start()
+    dec = _decoder(t, plan_every_s=0.01, start_after_s=0.0)
+    take = dec.begin(recorder.blocks_since, "hi")
+    audio = dictation(16, 45)
+    fed = _feed_until(streams[0], audio, t.entered)
+    for i in range(fed, len(audio), BLOCK):
+        streams[0].feed(audio[i:i + BLOCK])
+    full = recorder.stop()
+    threading.Timer(0.15, gate.set).start()
+    got, stats = take.finish(full, SR, t, "hi")
+    assert stats.wait_ms >= 100 and stats.reused >= 1 and stats.fallback == ""
+    assert not stats.wait_unused
+    assert got == PieceTranscriber(odd=False, hindi_share=0.0).transcribe(full, SR, "hi")
     dec.close()
 
 

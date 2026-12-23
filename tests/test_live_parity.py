@@ -153,6 +153,7 @@ def test_a_pass_has_reuse_where_it_could_real_speech_and_an_auto_run(monkeypatch
     assert summary["abort_checks"] == summary["abort_checks_cut"] == (4 if exact else 0)
     assert summary["abort_mismatches"] == 0 and summary["reuse_margin_s"] == FAST_MARGIN
     assert summary["failed"] == 0 and summary["spread_pct"] == summary["on_vs_today_pct"] == 0.0
+    assert summary["unused_waits"] == 0 and summary["reusable_en_chunks"] == 0
     assert summary["excess_pct"] == summary["gap_pct"] == 0.0
     # Every shuffle as large: no difference at all.
     assert summary["excess_p"] == summary["gap_p"] == (None if exact else 1.0)
@@ -345,15 +346,15 @@ def test_too_few_reused_chunks_is_a_fail():
 
 
 def test_a_set_where_nothing_could_be_reused_is_a_fail():
-    """An English clip, or one whose chunks settle only near key-up, decodes nothing early that
-    key-up can use: it shows nothing about reuse, and a set of only those passes nothing."""
+    """A clip whose chunks settle only near key-up decodes nothing early that key-up can use: it
+    shows nothing about reuse, and a set of only those passes nothing."""
     report = _evaluate(_run(hindi=False, reusable=0, reused=0, redecoded=0,
                             fallback="other_language"),
                        _run(language="auto", hindi=False, reusable=0, reused=0, redecoded=0))
     assert report.passed is False
     assert report.failures == [(
-        "no run had a Hindi chunk that settled 5 s of playback before key-up: the set shows "
-        "nothing about reuse (use longer clips with longer pauses)")]
+        "no run had a chunk that settled 5 s of playback before key-up: the set shows nothing "
+        "about reuse (use longer clips with longer pauses)")]
 
 
 def test_a_run_with_nothing_reusable_needs_no_reuse_and_does_not_count():
@@ -567,28 +568,74 @@ def test_a_run_that_could_not_reuse_is_not_held_to_it(monkeypatch, shape):
     assert report.summary()["reusable_chunks"] == 4      # the two made-up runs' only
 
 
-def test_reusable_counts_hindi_chunks_settled_before_the_margin(monkeypatch):
+def test_reusable_counts_hindi_and_english_chunks_settled_before_the_margin(monkeypatch):
+    """Issue 39: the background decodes a piece in the language key-up detects in it, English too,
+    so a chunk key-up decodes in English is reusable as a Hindi one is."""
     install_vad(monkeypatch)
     audio = _speech(8.0, 2.0, 7.0, 2.5, 6.0, 3.0, 9.0)   # pauses past the merge gap
     final = get_chunks(audio, SR)
     assert len(final) == 4
 
-    def count(t, margin_s=0.0, start_after_s=0.0, language="hi"):
-        return len(lp.reusable_chunks(t, audio, language, final, margin_s=margin_s,
-                                      start_after_s=start_after_s))
+    def found(t, margin_s=0.0, start_after_s=0.0, language="hi"):
+        return lp.reusable_chunks(t, audio, language, final, margin_s=margin_s,
+                                  start_after_s=start_after_s)
 
     hindi = PieceTranscriber(odd=False, hindi_share=1.0)
-    # The chunks themselves, from key-up's split: the last one runs to key-up.
-    assert lp.reusable_chunks(hindi, audio, "hi", final, margin_s=0.0,
-                              start_after_s=0.0) == final[:3]
-    assert count(hindi, margin_s=11.0) == 2          # the third settled under 11 s before it
-    assert count(hindi, margin_s=11.0, start_after_s=30.0) == 0   # nothing had started yet
-    assert count(hindi, margin_s=len(audio) / SR) == 0
-    # Key-up detects English in every chunk: the background's Hindi pieces fit none of them.
-    assert count(PieceTranscriber(odd=False, hindi_share=0.0), language="auto") == 0
-    # One language for every chunk: no detection needed, every settled chunk counts.
+    # The chunks themselves, from key-up's split, with the language key-up decodes each in: the
+    # last one runs to key-up.
+    assert found(hindi) == [(c, "hi") for c in final[:3]]
+    assert len(found(hindi, margin_s=11.0)) == 2          # the third settled under 11 s before it
+    assert found(hindi, margin_s=11.0, start_after_s=30.0) == []   # nothing had started yet
+    assert found(hindi, margin_s=len(audio) / SR) == []
+    # Key-up detects English in every chunk: the background decodes them in English too.
+    assert found(PieceTranscriber(odd=False, hindi_share=0.0), language="auto") == [
+        (c, "en") for c in final[:3]]
+    # One language for every chunk: no detection needed, every settled chunk counts...
     configured = PieceTranscriber(chunk_language="configured", odd=False, hindi_share=0.0)
-    assert count(configured) == 3 and configured.detections == 0
+    assert found(configured) == [(c, "hi") for c in final[:3]] and configured.detections == 0
+    # ...but not with stt.language = auto: each chunk is then left to the model's own pick at
+    # key-up, and the background decodes nothing.
+    assert found(configured, language="auto") == []
+
+
+def test_an_english_chunk_is_reusable_and_reused(monkeypatch):
+    """End to end on the fake model: key-up decodes every chunk in English, the background
+    decodes them in English, and each one that could be reused is."""
+    install_vad(monkeypatch)
+    audio = _speech(8.0, 2.0, 7.0, 2.5, 6.0, 3.0, 9.0)
+    t = PieceTranscriber(odd=False, hindi_share=0.0)
+    run = lp.run_clip("en", audio, t, "hi", 1, speed=30, reuse_margin_s=FAST_MARGIN,
+                      max_stall_ms=BUSY_MACHINE_MS, on_runs=1, decoder_factory=_fast)
+    (on,) = run.on
+    assert not run.error and run.identical and not run.hindi
+    assert run.reusable == run.reusable_en == 3 and on.missed == on.missed_en == {}
+    assert on.reused == 3 and not on.wait_unused and on.wait_reason == ""
+
+
+def test_a_build_that_decodes_every_piece_as_hindi_fails_on_english_chunks(monkeypatch):
+    """The fault this rule is for: the background decoding every piece as Hindi, as it did
+    before, so key-up sets each English one aside and decodes it again."""
+    install_vad(monkeypatch)
+
+    class HindiGuess(PieceTranscriber):
+        def _live_detect(self, piece, abort=None):
+            return "hi"
+
+    audio = _speech(8.0, 2.0, 7.0, 2.5, 6.0, 3.0, 9.0)
+    t = HindiGuess(odd=False, hindi_share=0.0)
+    run = lp.run_clip("en", audio, t, "hi", 1, speed=30, reuse_margin_s=FAST_MARGIN,
+                      max_stall_ms=BUSY_MACHINE_MS, on_runs=1, decoder_factory=_fast)
+    (on,) = run.on
+    assert not run.error and run.identical
+    assert run.reusable_en == 3 and on.reused == 0
+    assert on.missed == on.missed_en == {"other_language": 3}
+    report = _evaluate(run, _run(), _run(language="auto"), _run(clip="b"),
+                       max_stall_ms=BUSY_MACHINE_MS)
+    assert report.passed is False
+    assert report.failures == [(
+        "0 of the 3 English chunks that could have been reused were reused, under the 0.5 "
+        "share required (--min-chunk-share) or none at all; runs that reused fewer than they "
+        "could: en hi #1 on 1: 0 of 3 (3 other_language)")]
 
 
 # ---- the decode after a stopped one (review round 2, S3) ------------------------------------------
@@ -1136,6 +1183,70 @@ def test_each_reusable_chunk_left_unused_gets_its_own_reason():
     assert cache.background == {} and cache.final == []
 
 
+def test_key_up_waiting_for_a_piece_it_then_does_not_use_is_a_fail():
+    """Issue 39: a wait that bought nothing fails the set, whatever its reason, which is named."""
+    lost = _run(clip="lost", wait_ms=1200, wait_unused=True, wait_reason="other_language")
+    used = _run(clip="used", wait_ms=900)
+    report = _evaluate(_run(), _run(language="auto"), lost, used)
+    assert report.passed is False
+    assert report.failures == [
+        "1 playback(s) waited at key-up for a background piece and then did not use it: "
+        "lost hi #1 on 1: 1200 ms (other_language)"]
+    s = report.summary()
+    assert (s["waits"], s["unused_waits"]) == (2, 1)
+    table = lp.format_table(report)
+    assert "| 1200 unused (other_language) |" in table and "| 900 |" in table
+    assert "unused waits 1 of 2" in table
+    assert _evaluate(_run(), _run(language="auto"), used).passed is True
+
+
+def test_an_unused_wait_gets_the_reason_of_its_chunk():
+    seen = {"decoded": {(0, 10), (20, 30)}, "used": {(0, 10)}, "reasons": {(20, 30): "guard"},
+            "dropped": "", "read": True}
+    assert lp.why_unused((20, 30), seen, waited=(20, 30), failed=False) == "guard"
+    assert lp.why_unused((40, 50), seen, waited=(40, 50), failed=False) == "timed_out"
+    assert lp.why_unused((40, 50), seen, waited=(40, 50), failed=True) == "background_failed"
+    dropped = {**seen, "dropped": "setting_changed"}
+    assert lp.why_unused((0, 10), {**dropped, "used": set()}, waited=(0, 10),
+                         failed=False) == "setting_changed"
+
+
+def test_english_chunks_that_could_be_reused_must_be():
+    """Issue 39: when some run could reuse a chunk key-up decodes in English, at least the share
+    required of those chunks, and one at least, must have been reused."""
+    english = _run(clip="en", reusable=2, reusable_en=1)
+    report = _evaluate(_run(), _run(language="auto"), english)
+    assert report.passed is True, report.failures
+    s = report.summary()
+    assert (s["reused_en_chunks"], s["reusable_en_chunks"]) == (1, 1)
+    table = lp.format_table(report)
+    assert "| 2 (1 en) | 2 (1 en) |" in table and "English 1 of 1" in table
+    assert not any("English" in n for n in report.notes)
+
+    missed = _run(clip="en", reusable=2, reusable_en=1, reused=1, redecoded=1,
+                  missed={"other_language": 1}, missed_en={"other_language": 1})
+    report = _evaluate(_run(), _run(language="auto"), missed)
+    assert report.passed is False
+    assert report.failures == [(
+        "0 of the 1 English chunks that could have been reused were reused, under the 0.5 share "
+        "required (--min-chunk-share) or none at all; runs that reused fewer than they could: "
+        "en hi #1 on 1: 0 of 1 (1 other_language)")]
+    # Over the set, as for all chunks: one English chunk of four left unused is within the share.
+    within = _run(clip="en", reusable=4, reusable_en=4, reused=3, redecoded=3,
+                  missed={"guard": 1}, missed_en={"guard": 1})
+    assert _evaluate(_run(), _run(language="auto"), within).passed is True
+    # And none at all fails even with no share asked for.
+    report = _evaluate(_run(), _run(language="auto"), missed, min_chunk_share=0.0)
+    assert report.passed is False and report.failures[0].startswith("0 of the 1 English")
+
+
+def test_a_set_with_no_english_chunk_to_reuse_says_so():
+    report = _evaluate(_run(), _run(language="auto"))
+    assert report.passed is True
+    assert any("no run could reuse a chunk key-up decodes in English" in n
+               and "--english-first" in n for n in report.notes)
+
+
 def test_a_wait_that_ran_out_is_named_and_the_beam_note_fits_the_decoding():
     """Validation round 3, nit 4: a chunk dropped after key-up waited the full time for its
     decode is listed as a timeout, not "no reason"; and the note on whisper.cpp's beam search,
@@ -1394,6 +1505,7 @@ def test_deterministic_decoding_on_faster_whisper_is_greedy_with_no_fallback():
     (["--decoding", "greedy"], "invalid choice"),
     (["--ggml", "{tmp}/missing.bin"], "missing.bin is not a file"),
     (["--min-reuse-share", "0.5"], "unrecognized arguments"),      # replaced in round 3
+    (["--english-first", "{tmp}"], "--english-first goes with --join-clips"),
 ])
 def test_flags_out_of_range_are_refused(tmp_path, capsys, flags, why):
     """Review round 3, N4: a bad value stops the run before it starts, with the reason."""
@@ -1488,3 +1600,59 @@ def test_join_clips_leaves_out_a_rest_too_short_to_split(tmp_path):
     src, dst = tmp_path / "src", tmp_path / "dst"
     _utterances(src, [8, 9])
     assert lp.join_clips(src, dst) == []
+
+
+def _zero_runs(audio, min_s=0.3):
+    """`(start, end)` sample ranges of exact silence at least `min_s` long: the pauses."""
+    quiet = np.concatenate([[False], audio == 0, [False]])
+    edges = np.flatnonzero(np.diff(quiet.astype(np.int8)))
+    return [(a, b) for a, b in zip(edges[::2], edges[1::2]) if b - a >= min_s * SR]
+
+
+def test_join_clips_can_start_every_clip_in_english(monkeypatch, tmp_path):
+    """Issue 39, the check on English pieces: 18 to 24 s of English, a pause past the 1.5 s merge
+    gap, then 2 to 8 s of Hindi. Each part is one chunk, so the English one settles before
+    key-up, often while the background is still on it."""
+    install_vad(monkeypatch)
+    hindi, english, dst = tmp_path / "hi", tmp_path / "en", tmp_path / "dst"
+    _utterances(hindi, [3, 12, 2.5, 4, 9, 3.5, 5, 2, 6, 3, 14, 4, 2.5, 7])
+    _utterances(english, [7, 9, 30, 8, 6, 11, 10, 5, 9, 12, 26, 8, 7, 10, 6, 13])
+    written = lp.join_english_first(english, hindi, dst, seed=1)
+    assert len(written) >= 4
+    for i, path in enumerate(written, 1):
+        audio = lp.load_clip(path)
+        noisy = i % 2 == 0
+        assert path.name == f"en-first-{i:02d}{'-noise' if noisy else ''}.wav"
+        assert (18 + 2.5 + 2) * SR <= len(audio) <= (24 + 2.5 + 8) * SR
+        if noisy:
+            assert (np.abs(audio) < 1e-9).mean() < 0.01      # noise under everything
+            continue
+        pauses = _zero_runs(audio)
+        switch = max(pauses, key=lambda r: r[1] - r[0])
+        assert (switch[1] - switch[0]) / SR == pytest.approx(lp.EN_FIRST_SWITCH_S, abs=0.01)
+        assert all((b - a) / SR < 1.5 for a, b in pauses if (a, b) != switch)
+        assert 18 * SR <= switch[0] <= 24 * SR and 2 * SR <= len(audio) - switch[1] <= 8 * SR
+        en, hi = get_chunks(audio, SR)       # one chunk each
+        assert en.end < switch[1] and hi.start > switch[0]
+
+
+def test_english_first_clips_come_from_the_join_clips_flag(tmp_path, capsys):
+    hindi, english, dst = tmp_path / "hi", tmp_path / "en", tmp_path / "dst"
+    _utterances(hindi, [3, 4, 2.5, 5])
+    _utterances(english, [9, 11, 10, 9])
+    assert lp.main(["--join-clips", str(hindi), str(dst), "--english-first", str(english)]) == 0
+    printed = capsys.readouterr().out.split()
+    assert [Path(p).name for p in printed] == ["en-first-01.wav", "en-first-02-noise.wav"]
+
+
+def test_english_first_leaves_out_what_does_not_fit_and_stops_when_a_language_runs_out(
+        tmp_path):
+    hindi, english, dst = tmp_path / "hi", tmp_path / "en", tmp_path / "dst"
+    _utterances(hindi, [9, 3])               # the first is too long for the Hindi part
+    _utterances(english, [30, 10, 10, 12])   # the first is too long for the English part
+    written = lp.join_english_first(english, hindi, dst)
+    assert [p.name for p in written] == ["en-first-01.wav"]
+    audio = lp.load_clip(written[0])
+    # English 10 s, its first pause, 10 s; the switch; Hindi 3 s.
+    assert len(audio) == int((10 + 10 + lp.EN_FIRST_SWITCH_S + 3) * SR) + int(
+        lp.EN_FIRST_PAUSES_MS[0] * SR / 1000)
