@@ -44,6 +44,8 @@ _HINDI_ABBREVIATIONS = {
 # What may be the number of a list item: "2. ", at the start or after a space or a danda. The second
 # group is such a number right after it. Two digits at most, since int() raises on a very long one.
 _LIST_NUMBER = re.compile(r"(?<![^\s।])(\d{1,2})\.(?=\s+(?:(\d{1,2})\.\s)?)")
+# Such numbers right after one another. The limit keeps a row of thousands of them fast.
+_NUMBER_ROW = re.compile(r"(?:\d{1,2}\.\s+){1,20}")
 
 
 def _strip_wrapping_quotes(text: str) -> str:
@@ -74,6 +76,18 @@ def _is_abbreviation_dot(text: str, index: int) -> bool:
     return word in _ABBREVIATIONS or word in _HINDI_TITLES or is_hindi_abbreviation(word)
 
 
+def _counts_up(numbers: list[int]) -> bool:
+    return numbers == [*range(1, len(numbers) + 1)]
+
+
+def _answers_start(text: str, start: int) -> bool:
+    """Whether the number at `start` is the first one of a list of answers, as in "1. 1. 2. 4.". In
+    "कमरा 1. 1. 2. 2. 4." it ends a sentence, and the list comes after it. If the numbers can be
+    read in both ways, what follows them (a word, or the last number) is the last answer."""
+    numbers = [int(n) for n in re.findall(r"\d+", _NUMBER_ROW.match(text, start)[0])]
+    return _counts_up(numbers[::2]) and (len(numbers) % 2 == 1 or not _counts_up(numbers[1::2]))
+
+
 def _list_number_dots(text: str) -> set[int]:
     """Where the full stops of the numbered lists in `text` are. A list counts up from 1 and has at
     least two numbers: a lone "5." or "1." ends a sentence."""
@@ -83,7 +97,8 @@ def _list_number_dots(text: str) -> set[int]:
         number = int(match[1])
         # In "1. दूध 2. 2. ब्रेड" the first 2 says how much, because the next number of the list (or
         # the first of a new one) comes right after it.
-        if run and int(match[2] or 0) in (len(run) + 1, 1):
+        if (int(match[2] or 0) in (len(run) + 1, 1)
+                and (run or not _answers_start(text, match.start()))):
             continue
         if number == 1:
             run = []

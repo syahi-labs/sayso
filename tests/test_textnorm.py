@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from sayso.textnorm import normalize
@@ -173,6 +175,15 @@ def test_a_hindi_abbreviation_and_a_numbered_list_keep_their_full_stops():
     assert normalize("कमरा 1. कमरा 2. ठीक है.") == "कमरा 1. कमरा 2. ठीक है।"
     too_long = "1. " + "9" * 5000                                           # for int()
     assert normalize(f"{too_long}. ठीक है.") == f"{too_long}. ठीक है।"
+
+
+def test_a_number_said_over_and_over_is_tidied_at_once():
+    """A speech model that gets stuck can write such a row. Without the limit in `_NUMBER_ROW` this
+    took 37 s."""
+    row = "1. " * 20_000
+    start = time.perf_counter()
+    assert normalize(row) == row.strip()
+    assert time.perf_counter() - start < 5
 
 
 def test_mixed_sentence_follows_last_word_script():
