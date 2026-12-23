@@ -598,6 +598,7 @@ def probes():
                 mic_rms=lambda: 0.02, accessibility_trusted=lambda: True,
                 paste_keycode=lambda: KeycodeResolution("ABC", 9, False),
                 input_monitoring=lambda: True, secure_input_pid=lambda: None,
+                openai_models=lambda base_url, key_env: ["m"],
                 remote_health=lambda url, timeout: {"ok": True, "ready": True, "model": "m",
                                                     "device": "cuda"})
 
