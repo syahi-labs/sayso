@@ -146,7 +146,7 @@ def change(path, text, nl, section, key, value):
 @pytest.mark.parametrize("nl", ["\n", "\r\n"], ids=["mac", "windows"])
 @pytest.mark.parametrize("form", FORMS)
 def test_a_click_changes_one_value_in_the_form_it_was_typed_in(tmp_path, form, nl):
-    """README names settings as `history.enabled`. Typed like that, a click added a second [history]
+    """docs/settings.md names settings as `history.enabled`. Typed like that, a click added a second [history]
     and the file could not be read at the next start."""
     for section, key, value in WRITTEN:
         old = getattr(getattr(config.Config(), section), key)

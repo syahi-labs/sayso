@@ -1,0 +1,54 @@
+name: Something does not work
+description: Sayso does not start, does not hear you, or does not paste.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for telling us. You can write in English, Hindi or Hinglish.
+
+        **Everyone can read this page. Please do not paste private text, and do not attach recordings.**
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what did you see instead?
+      placeholder: I held Fn in Notes and spoke. The bar said Transcribing, then nothing was pasted.
+    validations:
+      required: true
+  - type: textarea
+    id: check-setup
+    attributes:
+      label: What does Check Setup say?
+      description: Click the small microphone at the top of your screen and choose Check Setup. Copy the lines that start with "Needs attention" and the sentence under each. Take out the address of your own server if one is shown.
+  - type: input
+    id: version
+    attributes:
+      label: Which version of Sayso?
+      description: Choose About Sayso in the menu. If Sayso does not open, write the name of the file you downloaded.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Which Mac, and which macOS?
+      description: Click the Apple menu at the top left and choose About This Mac.
+      placeholder: MacBook Air M2, macOS 15.2
+    validations:
+      required: true
+  - type: dropdown
+    id: often
+    attributes:
+      label: How often does it happen?
+      options:
+        - Every time
+        - Sometimes
+        - Once
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you send
+      options:
+        - label: There is no private text, password or recording in what I wrote.
+          required: true

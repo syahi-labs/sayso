@@ -1,0 +1,143 @@
+# Settings
+
+Most settings are in the [Sayso window](guide.md#the-sayso-window): choose Settings… in the menu. This page is about the settings file behind it, and about the choices that only the file has.
+
+- [The settings file](#the-settings-file)
+- [A different style for each app](#a-different-style-for-each-app)
+- [Your Dictionary file](#your-dictionary-file)
+- [Where speech becomes text](#where-speech-becomes-text)
+- [Transcribe while talking](#transcribe-while-talking)
+- [Privacy settings](#privacy-settings)
+
+Clean-up and the script of Hindi words have a page of their own: [Clean-up and Hindi words](clean-up.md).
+
+## The settings file
+
+Settings live in `~/.config/sayso/config.toml`. Every key and its default is in `src/sayso/config.py`.
+
+Type a setting under its section (`enabled = false` under `[history]`, which the starter file has). If the file does not have that section, you can also type it on one line above the first section, the way it is named here: `hotkey.mode = "hold"`.
+
+Use one way per section: with both, Sayso cannot read the file.
+
+Override one key for a single run with `--set`, for example `--set hotkey.mode=hold`.
+
+Some common settings:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `hotkey.chord` | `"<fn>\|<alt_r>"` | The shortcut you hold or tap: Fn, or the right Option key. |
+| `hotkey.mode` | `"auto"` | `auto`: hold to talk, or tap for hands-free. `hold`: only while you hold. `toggle`: press to start, press again to stop. |
+| `audio.max_seconds` | `120.0` | The longest dictation. Sayso warns you 10 seconds before. |
+| `audio.sound_effects` | `true` | The start and stop sounds. |
+| `recording_bar.show` | `"always"` | `always`, `while_dictating` or `off`. |
+| `refine.backend` | `"basic"` | The [clean-up](clean-up.md) tier: `basic`, `smart`, `openai` or `none`. |
+| `refine.hindi_script` | `"devanagari"` | `devanagari` or `roman`. |
+| `history.enabled` | `true` | `false` saves no text and no recordings. |
+| `stt.backend` | `"auto"` | [Where speech becomes text](#where-speech-becomes-text). |
+
+## A different style for each app
+
+You can tell Sayso to clean up differently in different apps, for example more formally in your mail app. When a dictation starts, Sayso looks at which app is in front and uses the style you set for it, else `refine.mode`. Styles change the text only with clean-up on [your own server](clean-up.md#clean-up-on-your-own-server) (`refine.backend = "openai"`) or a remote speech server that cleans up text.
+
+In `~/.config/sayso/config.toml`:
+
+    [refine]
+    mode = "clean"
+
+    [refine.apps]
+    "com.apple.mail" = "formal"
+    "com.tinyspeck.slackmacgap" = "clean"
+
+- Keys are macOS bundle ids. Quote each key, since an unquoted `com.apple.mail = ...` is read as nested tables.
+- Values are `clean`, `hindi`, `english` or `formal`. A bad key or value is a config error.
+- Switching windows before the text lands does not change the style.
+- `sayso styles` lists the table and the app in front now, without recording; `sayso styles --wait 5` waits 5 seconds first so you can switch to the app you want to check.
+- `sayso once` always uses `refine.mode`, because no app is involved.
+- Basic treats every mode as `clean`, and Smart does `clean` only (in another mode it steps aside and the fallback cleans the text).
+- Sayso uses the app only to pick the style, and never stores or sends which app it was. `history.jsonl` records the mode that was used.
+- With [Hindi words in Roman script](clean-up.md#hindi-words-devanagari-or-roman-script), an app whose style is `hindi` keeps Devanagari.
+
+## Your Dictionary file
+
+`~/.config/sayso/vocabulary.txt` holds one word or phrase per line. These words are added to the speech model's prompt. They are a hint: the model can still spell one in another way. Lines starting with `#` are comments.
+
+For a name there is something surer, an alias line. When the speech model writes one of the spellings on the right, Sayso puts the name on the left in its place, also inside a Hindi sentence:
+
+    @Meera Iyer = मीरा अय्यर, मीरा आयर
+    @Kavya Labs = काव्य लैब्स !fuzzy
+
+`!fuzzy` also accepts a spelling one edit away. `!before(word)` and `!after(word)` limit an alias to a context. Run `uv run sayso vocab --check` to see problems in the file.
+
+Your Dictionary starts empty and Sayso puts no people or companies in it: the list is yours. (The [Roman script step](clean-up.md#hindi-words-devanagari-or-roman-script) has a word list of its own, which knows some common app names.)
+
+The Dictionary page of the Sayso window edits this same file. A word it adds gets a comment line above it, such as `# sayso: added by you 2026-12-21`, so the page can say where the word came from. Remove the comment and the word stays; it is then listed as added by you.
+
+Save the file as plain text in UTF-8. When Sayso cannot read it (it is damaged, saved in another encoding, or Sayso may not open it), Sayso says so and dictates without your words. It leaves the file as it is, and the Dictionary page says what is wrong and what to do. Once the app can read the file, your next dictation uses the words, with no restart.
+
+A new file says `# sayso: format 1` at its top; any other format there means that a newer Sayso wrote the file, and an older one then uses the words it can read, never changes the file, and says so on the Dictionary page.
+
+## Where speech becomes text
+
+On Apple Silicon, Sayso runs whisper.cpp on the Mac GPU through Metal, which is fast. The app includes it. On an Intel Mac, or from source without the `whispercpp` extra, it falls back to faster-whisper on the CPU, which is much slower. `sayso doctor` says which engine is in use and why.
+
+`stt.backend` picks the way.
+
+- **Automatic (the default).** `stt.backend = "auto"`. whisper.cpp on the Mac GPU on Apple Silicon, and faster-whisper on the CPU on an Intel Mac or when pywhispercpp does not import. The fallback is logged once and `sayso doctor` explains it. Your audio stays on this Mac either way.
+- **Local on the CPU.** `stt.backend = "whisper"`. faster-whisper always. Your audio stays on this Mac.
+- **Local on the Mac GPU.** `stt.backend = "whispercpp"`. whisper.cpp always, through Metal on Apple Silicon, and its default model is 574 MB. Your audio stays on this Mac. The Sayso app already includes it; from source, install the extra first:
+
+      uv sync --extra whispercpp
+      uv run sayso run --set stt.backend=whispercpp
+
+- **Syahi API.** `stt.backend = "remote"`. Audio goes to a server you name in `stt.remote_url`. Sayso ships with no server address built in. If you choose this backend and leave the address empty, Sayso refuses to start and tells you why. The Syahi API is invite-only for now.
+
+### The speech model on the Mac GPU
+
+The first run downloads the model from the official whisper.cpp repository on Hugging Face (only the model file; no audio or text is sent) and checks it against a pinned SHA256 before using it.
+
+Models are kept in `~/Library/Application Support/Sayso/models`; change that with `stt.whispercpp_models_dir` or the `SAYSO_MODELS_DIR` environment variable.
+
+`stt.whispercpp_model` picks `large-v3-turbo-q5_0` (the default), `large-v3-turbo` (16-bit, 1.6 GB) or `medium-q5_0`. `stt.whispercpp_gpu = false` keeps it on the CPU.
+
+`sayso doctor` says whether the model is there and whether Metal was in use the last time it loaded.
+
+It needs Apple Silicon and, from source, Python 3.11 or 3.12.
+
+The offline installer carries the default model inside the app, and the app uses that file before it downloads anything.
+
+All the same guards run on both local backends.
+
+How Sayso drops a stock phrase that the speech model made up over silence is in [For developers](developers.md#stock-phrases-over-silence).
+
+## Transcribe while talking
+
+Off by default. It turns the finished parts of a long dictation into text while you are still speaking, so after you let go of the key only the last part is left to do.
+
+Turn it on under Speech in the Settings page of [the Sayso window](guide.md#the-sayso-window): it applies from your next dictation, with no restart, and a recording under way finishes the way it started. In the settings file it is `transcribe_while_talking = true` under `[stt]`, read when Sayso starts.
+
+It applies where Sayso already splits a dictation at pauses: 20 s or more, `stt.language` Hindi or auto, on the Mac GPU. Each part done early is first given its language, Hindi or English, the way Sayso picks it after you let go, and is turned into text in that language.
+
+It does nothing while speech runs on your server, with an `audio.sample_rate` other than 16000, or with an `audio.max_seconds` of 20 or less. It also does nothing with `stt.chunk_language = "configured"` together with `stt.language = "auto"`, where each part is left to whichever language the speech model picks for it.
+
+Where it can do nothing, the switch is dimmed, a note says why, and your choice is kept.
+
+A part done early is used only where it matches the final split exactly and was done in the language picked for that part after you let go, so it is the same decode, of the same audio with the same settings, that would run after you let go; anything uncertain is done again after you let go, as today.
+
+That is not a promise of the same text: the speech model's default decoding is not fully repeatable (whisper.cpp's beam search draws its candidates at random, and a decode that fails its checks is done again by sampling), so the same dictation can come out a little differently from one run to the next, with the setting on or off.
+
+Esc stops the early work at once and throws it away. Nothing extra is kept: no audio goes to disk, the early text is dropped when the dictation ends, and `history.jsonl` gets only counts, timings, one short reason word (`fallback`, such as `boundary_moved` when a part done early did not match the final split) and two yes/no fields (`failed`: an early decode raised; `wait_unused`: Sayso waited for a part and then did not use it), never text.
+
+It stays off by default until a maintainer's check with the real model on a Mac passes: with repeatable decoding the text must be exactly the same, and with the default decoding the transcripts with the setting on must be no farther from those with it off than those are from each other, beyond what chance explains (see docs/maintainers.md).
+
+## Privacy settings
+
+In local mode, which is the default, your audio and text stay on this Mac. The microphone is open only while you dictate: it opens when you press the key and closes when the dictation ends (about 200 ms after you let go), so between dictations nothing is captured and the macOS microphone indicator is off. There is no analytics, no crash report and no update check. Downloading a model sends no audio and no text. Your dictation history is a plain file on your Mac that you can turn off or wipe. The details, including what the optional backends send, are in [PRIVACY.md](../PRIVACY.md).
+
+- In local mode, your audio stays on this Mac.
+- The microphone is open only while you dictate. Between dictations nothing is captured.
+- The paste goes through the clipboard. Your previous clipboard is kept in memory only and put back after the paste, except a password manager's copy, which is never read or put back. Your dictation is marked so clipboard managers skip it, and it is not sent to your other devices through Universal Clipboard.
+- No analytics, no crash reports, no update check.
+- `~/.local/share/sayso/history.jsonl` holds your dictated text, with file mode 0600. Turn it off with `history.enabled = false`. Wipe it with `sayso wipe`.
+- `~/.local/share/sayso/fix-counts.json` holds counts only: how many dictations were pasted and how many you said again within 30 seconds. No text. Zero it with `sayso stats --reset`.
+- Recordings are kept for 3 days and history for 90 days on a new config. Change `recordings_days` and `history_days`, or set `keep_audio_days = 0` to save no audio.
+- `sayso doctor` prints a `privacy` line that names every server on another machine that your dictation can be sent to.

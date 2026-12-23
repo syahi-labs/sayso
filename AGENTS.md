@@ -10,7 +10,7 @@ Users install the app from a DMG. Developers run it from source. An optional rem
 
 ## Read these, in this order
 
-1. [README.md](README.md): what the app does, every setting, every command.
+1. [README.md](README.md): what the app is, for the people who use it. The details are in [docs/guide.md](docs/guide.md) (using it), [docs/clean-up.md](docs/clean-up.md) (clean-up and Hindi words), [docs/settings.md](docs/settings.md) (the settings file) and [docs/developers.md](docs/developers.md) (source install and commands). A change to what the app does updates the page that describes it.
 2. [CONTRIBUTING.md](CONTRIBUTING.md): commit format, house style, gates, branches, reviews, merges. The rules there are binding.
 3. [PRIVACY.md](PRIVACY.md): what stays on the Mac and what can leave it. A change that alters any of it must update this file in the same PR.
 4. [docs/maintainers.md](docs/maintainers.md): merging, releases, release checks, the private-details gate, the server backend, where the backlog lives.
@@ -26,7 +26,7 @@ Users install the app from a DMG. Developers run it from source. An optional rem
 | `src/sayso/roman/` | Hindi words in Roman script: the spelling rules, the Hindi and English word lists, and the guard that keeps a dictation in Devanagari when a word cannot be written cleanly. |
 | `src/sayso/app/` | The menu bar app and the first-run guide (PyObjC). |
 | `tests/` | The pytest suite. Hardware, network and models are faked. |
-| `scripts/` | The house-style and private-details gates, and speed and accuracy benchmarks. |
+| `scripts/` | The house-style and private-details gates, the script that draws the pictures in the docs, and speed and accuracy benchmarks. |
 | `packaging/` | The PyInstaller spec, the DMG build script and the bundle check. |
 | `.github/workflows/` | `tests` (every PR and push to main), `build` (tags and manual runs), two manual speed jobs. |
 

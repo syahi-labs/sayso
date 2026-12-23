@@ -1,10 +1,23 @@
 """The public docs say what the code does, and stay inside house style."""
+import dataclasses
 import re
+import tomllib
+import unicodedata
 from pathlib import Path
+
+import pytest
+
+from sayso.config import Config
+from sayso.pipeline import finalize
+from sayso.refine.basic import BasicRefiner
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ["README.md", "PRIVACY.md", "CONTRIBUTING.md", "THIRD_PARTY_NOTICES.md", "AGENTS.md",
-        "docs/maintainers.md", "NOTICE", "LICENSE"]
+        "docs/maintainers.md", "README.hi.md", "docs/install.md", "docs/guide.md",
+        "docs/clean-up.md", "docs/settings.md", "docs/developers.md", "CHANGELOG.md",
+        "SECURITY.md", "CODE_OF_CONDUCT.md", "packaging/README.md", "NOTICE", "LICENSE"]
+PAGES = [name for name in DOCS if name.endswith(".md")]
+FRONT = ["README.md", "README.hi.md"]
 EM_DASH = chr(0x2014)
 
 
@@ -46,27 +59,113 @@ def test_privacy_md_does_not_promise_what_the_code_does_not_do():
         assert claim not in text, claim
 
 
-def test_readme_covers_the_basics():
+def test_the_front_page_covers_the_basics():
+    for name in FRONT:
+        text = read(name)
+        for needle in ("PRIVACY.md", "Open Anyway", "Sayso.dmg", "Sayso-offline.dmg", "Fn", "Esc",
+                       "Control-Command-Z", "Check Setup", "Hinglish", "docs/install.md",
+                       "docs/guide.md", "docs/developers.md", "Apache", "releases/latest"):
+            assert needle in text, (name, needle)
+    assert "Devanagari" in read("README.md")
+
+
+NOT_OUT_YET = {"README.md": "**The first download is not out yet.**",
+               "README.hi.md": "**पहला download अभी आया नहीं है।**"}
+
+
+@pytest.mark.parametrize("name", FRONT)
+def test_the_version_line_stays_when_the_first_release_takes_out_the_note(name):
+    """docs/maintainers.md, "Version bump": the version has a line of its own in the box, and the
+    note about the first download is the two lines under it, there only until 0.1.0."""
+    version = re.search(r'^version = "([^"]+)"', read("pyproject.toml"), re.M)[1]
+    text = read(name)
+    block, = (p for p in text.split("\n\n") if f"version {version}" in p)
+    lines = block.splitlines()
+    if version == "0.1.0.dev0":
+        comment, line, empty, note = lines
+        assert comment.startswith("<!-- At v0.1.0: take out this comment and the last two lines")
+        assert empty == ">" and note.startswith("> " + NOT_OUT_YET[name])
+    else:
+        line, = lines
+        assert "At v0.1.0" not in text and NOT_OUT_YET[name] not in text
+    assert line.startswith("> ") and "download" not in line
+
+
+def test_the_front_page_says_the_sizes_of_the_other_pages():
+    for name in FRONT:
+        for size in ("65 MB", "605 MB", "574 MB"):
+            assert size in read(name) and size in read("docs/install.md"), (name, size)
+
+
+def test_the_front_page_numbers_are_the_defaults():
+    """90 days of text, 3 days of recordings, two minutes a dictation."""
+    from sayso.config import SEED_CONFIG
     text = read("README.md")
-    for needle in ("PRIVACY.md", "sayso doctor", "sayso run", "sayso wipe", "Fn", "Esc",
-                   "Devanagari", "Hinglish", "uv sync", "Apache"):
+    assert "text for 90 days and the recordings for 3 days" in text
+    assert "history_days = 90" in SEED_CONFIG and "recordings_days = 3" in SEED_CONFIG
+    assert "up to two minutes" in text and Config().audio.max_seconds == 120.0
+    hindi = unicodedata.normalize("NFC", read("README.hi.md"))
+    for words in ("text 90 दिन और recordings 3 दिन रखता है", "एक बार में दो मिनट तक"):
+        assert unicodedata.normalize("NFC", words) in hindi, words
+
+
+def test_the_settings_table_and_the_keys_in_the_guide_are_the_defaults():
+    rows = re.findall(r"^\| `(\w+)\.(\w+)` \| `(.+?)` \|", read("docs/settings.md"), re.M)
+    assert len(rows) == 9
+    for section, key, default in rows:
+        value = tomllib.loads("value = " + default.replace("\\|", "|"))["value"]
+        assert getattr(getattr(Config(), section), key) == value, (section, key)
+    assert Config().hotkey.chord == "<fn>|<alt_r>"
+    guide = read("docs/guide.md")
+    assert "| Hold Fn (the Globe key) |" in guide and "use the right Option key the same way" in guide
+
+
+def examples(name: str) -> list[tuple[str, str, str]]:
+    rows = [[c.strip() for c in line.strip("|").split("|")]
+            for line in read(name).splitlines() if line.startswith("|")]
+    return [tuple(row) for row in rows[2:] if len(row) == 3]
+
+
+@pytest.mark.parametrize("name", FRONT)
+def test_the_examples_on_the_front_page_are_what_the_code_writes(name):
+    rows = examples(name)
+    assert len(rows) == 4
+    for label, heard, written in rows:
+        script = "roman" if "Roman" in label else "devanagari"
+        cfg = dataclasses.replace(Config().refine, hindi_script=script)
+        assert finalize(heard, cfg, BasicRefiner.from_cfg(cfg)).text == written, label
+
+
+def test_the_two_front_pages_show_the_same_examples():
+    pairs = [{(heard, written) for _label, heard, written in examples(name)} for name in FRONT]
+    assert pairs[0] == pairs[1]
+
+
+def test_the_hindi_page_is_nfc():
+    text = read("README.hi.md")
+    assert unicodedata.normalize("NFC", text) == text
+
+
+def test_docs_cover_the_commands():
+    text = read("docs/developers.md")
+    for needle in ("sayso doctor", "sayso run", "sayso wipe", "sayso app", "uv sync"):
         assert needle in text, needle
 
 
 def test_the_docs_say_what_open_download_page_does_and_link_to_the_same_page():
     from sayso.app.menu_model import DOWNLOAD_PAGE
 
-    readme, privacy = read("README.md"), read("PRIVACY.md")
-    for name, text in (("README.md", readme), ("PRIVACY.md", privacy)):
-        assert "Open Download Page" in text and "no update check" in text, name
-    for name in ("README.md", "docs/install.md"):
+    privacy = read("PRIVACY.md")
+    for name in ("docs/install.md", "PRIVACY.md"):
+        assert "Open Download Page" in read(name) and "no update check" in read(name), name
+    for name in ("docs/guide.md", "docs/install.md"):
         assert f"]({DOWNLOAD_PAGE})" in read(name), name
     assert f"`{DOWNLOAD_PAGE}`" in privacy
 
 
 def test_the_docs_say_that_the_bar_names_the_app_and_that_the_name_is_not_kept():
-    readme, privacy = read("README.md"), read("PRIVACY.md")
-    assert "Pasted in Mail" in readme
+    privacy = read("PRIVACY.md")
+    assert "Pasted in Mail" in read("docs/guide.md")
     _, _, section = privacy.partition("\n### Recording bar\n")
     section = section.partition("\n### ")[0]
     assert "Pasted in Mail" in section and "not in `history.jsonl`" in section
@@ -75,23 +174,62 @@ def test_the_docs_say_that_the_bar_names_the_app_and_that_the_name_is_not_kept()
     assert "not in the counts and not in any log, and it is not sent anywhere" in section
 
 
-def test_the_readme_calls_a_vocabulary_word_a_hint_and_not_a_promise():
-    readme = read("README.md")
-    section = readme.partition("\n## Custom vocabulary\n")[2].partition("\n## ")[0]
-    line, = (line for line in readme.splitlines() if "vocabulary file" in line and line.startswith("- "))
-    for text in (section, line):
-        assert "hint" in text and "always" not in text
+def test_the_docs_call_a_vocabulary_word_a_hint_and_not_a_promise():
+    section = read("docs/settings.md").partition("\n## Your Dictionary file\n")[2].partition("\n## ")[0]
+    assert "hint" in section and "always" not in section
+    line, = (line for line in read("README.md").splitlines() if "Dictionary" in line and line.startswith("- "))
+    assert "more often" in line and "always" not in line
+
+
+def slug(title: str) -> str:
+    """The anchor GitHub makes of a heading. It keeps marks, such as the vowel signs of Hindi."""
+    return "".join(c for c in title.lower() if c in "-_ " or unicodedata.category(c)[0] in "LMN"
+                   ).replace(" ", "-")
+
+
+def test_a_hindi_heading_keeps_its_vowel_signs_in_the_anchor():
+    assert slug("आपको क्या मिलता है?") == "आपको-क्या-मिलता-है"
+    assert slug("4. Release checks") == "4-release-checks"
+
+
+def anchors(name: str) -> set[str]:
+    """The anchors GitHub gives the headings of a page."""
+    found = set()
+    for line in re.sub(r"(?ms)^```.*?^```", "", read(name)).splitlines():
+        if re.match(r"#{1,6} ", line):
+            title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", line.lstrip("# ").strip())
+            found.add(slug(title))
+    return found
+
+
+@pytest.mark.parametrize("name", PAGES)
+def test_every_link_and_picture_leads_somewhere(name):
+    text = read(name)
+    links = re.findall(r"\]\(([^)\s]+)\)", text) + re.findall(r'(?:src|srcset|href)="([^"]+)"', text)
+    for link in links:
+        own = "https://github.com/syahi-labs/sayso/blob/main/"
+        if link.startswith(own):
+            path, _, anchor = link[len(own):].partition("#")
+            target = ROOT / path
+        elif re.match(r"[a-z]+:", link):
+            continue
+        else:
+            path, _, anchor = link.partition("#")
+            target = (ROOT / name).parent / path if path else ROOT / name
+        assert target.exists(), (name, link)
+        if anchor:
+            assert anchor in anchors(str(target.resolve().relative_to(ROOT))), (name, link)
 
 
 def test_docs_cover_per_app_styles():
-    readme, privacy = read("README.md"), read("PRIVACY.md")
+    settings, privacy = read("docs/settings.md"), read("PRIVACY.md")
     for needle in ("[refine.apps]", "com.apple.mail", "sayso styles", "--wait", "sayso once"):
-        assert needle in readme, needle
+        assert needle in settings, needle
     assert "bundle id" in privacy and "not written to `history.jsonl`" in privacy
 
 
-def test_the_readme_names_no_built_in_server():
-    text = read("README.md").lower()
+def test_the_docs_name_no_built_in_server():
+    text = read("docs/settings.md").lower()
     assert "no server address built in" in text or "no built-in server" in text
 
 
@@ -102,15 +240,15 @@ def test_contributing_says_no_outside_pull_requests_during_the_beta():
 
 
 def test_no_doc_uses_a_home_folder_path():
-    for name in DOCS[:6]:
+    for name in PAGES:
         assert not re.search("/" + "Users" + "/", read(name)), name
 
 
 def test_docs_cover_the_openai_compatible_refiner():
-    readme, privacy = read("README.md"), read("PRIVACY.md")
+    page, privacy = read("docs/clean-up.md"), read("PRIVACY.md")
     for needle in ('refine.backend = "openai"', "LM Studio", "refine.base_url",
                    "SAYSO_REFINE_API_KEY", "sends the text you dictate"):
-        assert needle in readme, needle
+        assert needle in page, needle
     for needle in ("refine.base_url", "https", "SAYSO_REFINE_API_KEY", "never written to `history.jsonl`",
                    "GET /models", "no dictation text"):
         assert needle in privacy, needle
@@ -152,3 +290,12 @@ def test_the_process_needs_no_particular_tool_or_assistant():
         # Whole words, any case: "claude", and "skill" or "skills".
         for word in (r"claude", r"skills?"):
             assert not re.search(rf"\b{word}\b", text, re.IGNORECASE), (name, word)
+
+
+def test_nothing_public_asks_for_private_text_or_recordings():
+    """The issue forms tell people that everyone can read them."""
+    forms = sorted((ROOT / ".github" / "ISSUE_TEMPLATE").glob("[0-9]*.yml"))
+    assert len(forms) == 3
+    for form in forms:
+        text = form.read_text(encoding="utf-8")
+        assert "Everyone can read this page" in text and "recording" in text, form.name

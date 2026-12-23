@@ -2,6 +2,16 @@
 
 This page walks you through the download, the one-time "Open Anyway" step, and setup. It also says where Sayso keeps its files and how to remove it.
 
+- [What you need](#what-you-need)
+- [Pick a download](#1-pick-a-download), [drag it to Applications](#2-drag-sayso-to-applications)
+- [The first open is blocked](#3-the-first-open-is-blocked), [Open Anyway](#4-open-anyway)
+- [The setup guide](#5-the-setup-guide)
+- [After an update](#after-an-update)
+- [Where Sayso keeps things](#where-sayso-keeps-things)
+- [Uninstall](#uninstall)
+- [Intel Macs](#intel-macs)
+- [If something does not work](#if-something-does-not-work)
+
 ## What you need
 
 - macOS 13 or later.
@@ -33,7 +43,7 @@ Both install the same app and work the same way after setup.
 Sayso is signed ad hoc. Apple has not checked it (it is not "notarised", which needs a paid developer account). So macOS blocks the first open. This is expected.
 
 1. Open `Sayso` from Applications (double-click it).
-2. macOS shows a message that Sayso cannot be verified or opened. Click Done. Do not choose Move to Trash.
+2. macOS shows a message that Sayso cannot be verified or opened. Close the message with Done or Cancel; the name of the button depends on your macOS. Never choose Move to Trash.
 
 <!-- screenshot: the Gatekeeper dialog shown on first open of Sayso, with its buttons -->
 
@@ -71,18 +81,32 @@ The guide shows one step at a time. The list on the left gets a green check for 
 8. **Try it.** Hold your shortcut, by default the Fn (Globe) key, say something, and let go. Your words appear in the box in the window. With the default settings, tap it once for hands-free mode and tap again to finish; Esc cancels. The step is done after a dictation lands while the window shows this step. You can skip it.
 9. **Ready.** Click Done.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/guide-dark.png">
+  <img alt="The Set Up Sayso window at step 7 of 9. It asks how Hindi words should look: Devanagari, or Roman script, like you text." src="images/guide-light.png" width="560">
+</picture>
+
 You can open the guide again at any time from the menu bar icon, under Setup Guide, or with the Setup Guide button in Check Setup. Check Setup in the same menu lists what still needs attention. Until setup is finished, the menu bar microphone has a dot at its top right.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/report-problems-dark.png">
-  <img alt="The Check Setup window with some items needing attention" src="images/report-problems-light.png" width="480">
+  <source media="(prefers-color-scheme: dark)" srcset="images/check-setup-dark.png">
+  <img alt="The Check Setup window. No microphone was found and another app has Secure Keyboard Entry on. Accessibility, Input Monitoring and Speech are fine." src="images/check-setup-light.png" width="480">
 </picture>
 
 ## After an update
 
-For a newer version, choose Open Download Page from the Sayso menu. It opens the [latest release](https://github.com/syahi-labs/sayso/releases/latest) in your browser; Sayso does not look for updates by itself. Quit Sayso before you drag the new one to Applications.
+There is no update check: Sayso does not look for new versions by itself. For a newer version, choose Open Download Page in the Sayso menu. It opens the [latest release](https://github.com/syahi-labs/sayso/releases/latest) in your browser. Download the new file, quit Sayso from its menu, drag the new Sayso to Applications and choose Replace. Your settings, Dictionary and history stay.
 
-Sayso is not signed with a paid Apple certificate, so each new build looks like a different app to macOS. After you install an update, macOS may forget the permissions. If dictation stops, open System Settings > Privacy & Security. For Microphone, turn Sayso off and on again in the list, or run `tccutil reset Microphone sh.syahi.sayso` in Terminal. For Accessibility and Input Monitoring, remove Sayso with the minus button and add it again with the plus button. Then choose Setup Guide from the Sayso menu.
+Sayso is not signed with a paid Apple developer certificate yet. macOS ties each permission to the app's signature, and an unsigned app gets a new signature with every build. So after you install an update, macOS may treat Sayso as a different app and forget what you allowed.
+
+If dictation stops after an update, open System Settings > Privacy & Security:
+
+1. Microphone: turn Sayso off and on again in the list, or run `tccutil reset Microphone sh.syahi.sayso` in Terminal.
+2. Accessibility: remove Sayso with the minus button and add it again with the plus button.
+3. Input Monitoring: the same, with the minus and the plus button.
+4. Choose Setup Guide from the Sayso menu to check each step.
+
+macOS may also block the first open of the new version. [Open Anyway](#4-open-anyway) works as before.
 
 ## Where Sayso keeps things
 
@@ -113,7 +137,7 @@ Sayso keeps recordings for 3 days and history for 90 days on a new settings file
 
 ## Intel Macs
 
-The installers run only on Apple Silicon Macs (M1 or later): the app inside is built for Apple Silicon and does not run on an Intel Mac. If you have an Intel Mac, install from source with plain `uv sync` and run Sayso from there. It then uses the CPU speech engine (faster-whisper), which is much slower, and the Smart clean-up tier is not available. See "Install from source" in the [README](../README.md).
+The installers run only on Apple Silicon Macs (M1 or later): the app inside is built for Apple Silicon and does not run on an Intel Mac. If you have an Intel Mac, install from source with plain `uv sync` and run Sayso from there. It then uses the CPU speech engine (faster-whisper), which is much slower, and the Smart clean-up tier is not available. See [Install from source](developers.md#install-from-source).
 
 ## If something does not work
 

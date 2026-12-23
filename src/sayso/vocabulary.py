@@ -60,7 +60,7 @@ SEED_HEADER = (
     "# Entries are appended to the transcription prompt, in this order (priority order:\n"
     "# entries past the prompt cap are dropped from the end). Restart `sayso run` after\n"
     "# editing this file.\n"
-    "# Names that must come out in Latin letters: `@Name = alias, alias` (see the README).\n"
+    "# Names that must come out in Latin letters: `@Name = alias, alias` (see docs/settings.md).\n"
 )
 
 KNOWN_FLAGS = ("fuzzy", "before", "after")

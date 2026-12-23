@@ -268,11 +268,12 @@ def test_third_party_notices_name_the_new_pyobjc_frameworks():
         assert name in text
 
 
-def test_the_readme_has_the_section_the_guide_links_to():
+def test_the_install_page_has_the_section_the_guide_links_to():
     from sayso.app.guide import UNSIGNED_LINK
-    anchor = UNSIGNED_LINK.rsplit("#", 1)[1]
+    page, anchor = UNSIGNED_LINK.split("#")
+    assert page == "https://github.com/syahi-labs/sayso/blob/main/docs/install.md"
     headings = [l.lstrip("# ").strip().lower().replace(" ", "-")
-                for l in (ROOT / "README.md").read_text(encoding="utf-8").splitlines() if l.startswith("#")]
+                for l in (ROOT / "docs" / "install.md").read_text(encoding="utf-8").splitlines() if l.startswith("#")]
     assert anchor in headings
 
 

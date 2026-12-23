@@ -484,7 +484,7 @@ def hold_tracker(chord: str, session, post_release_ms: int = 0,
 
 
 def hold_on_press(tracker: HoldTracker, session, cancels: CancelWatch | None = None) -> Callable:
-    """Hold mode needs Esc too: the ready line and the README both promise it in every mode.
+    """Hold mode needs Esc too: the ready line and docs/guide.md both promise it in every mode.
 
     Cancel runs before the tracker sees the key so a recording started by the chord is
     discarded, not stopped. session.cancel is a no-op unless the session is RECORDING, and

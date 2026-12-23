@@ -85,7 +85,7 @@ INTRO = (f'Speak Hindi, English or both, and Sayso types it in any app, for exam
          f"A few quick steps first.")
 UNSIGNED_NOTE = ("This build is not signed, so macOS may ask for these permissions again after "
                  "an update.")
-UNSIGNED_LINK = "https://github.com/syahi-labs/sayso#permissions-after-an-update"
+UNSIGNED_LINK = "https://github.com/syahi-labs/sayso/blob/main/docs/install.md#after-an-update"
 LEARN_MORE = "Learn More"
 
 CONTINUE, DONE_BUTTON, SKIP, BACK, CANCEL = "Continue", "Done", "Skip", "Back", "Cancel"

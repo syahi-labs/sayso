@@ -402,7 +402,7 @@ def say_ollama_removed(cfg: Config) -> None:
 
     if basic_replaces_ollama(cfg):
         print("clean-up: Ollama was removed, so Basic runs. Set refine.backend to \"basic\" or "
-              "\"smart\", or to \"openai\" to use Ollama as a server of your own (see the README)",
+              "\"smart\", or to \"openai\" to use Ollama as a server of your own (see docs/clean-up.md)",
               file=sys.stderr, flush=True)
 
 
