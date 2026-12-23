@@ -132,8 +132,16 @@ def test_on_basic_an_abbreviation_and_a_double_danda_read_as_written():
     ("दवाई है।५ गोली लेना", "dawai hai. 5 goli lena", "Dawai hai. 5 goli lena."),
     # Not 4.5. Basic's own check takes 4।5 for one number and gives up: no capital, no end mark.
     ("कल 4।5 बजे आना", "kal 4. 5 baje aana", "kal 4. 5 baje aana"),
+    # A sentence that is only a number: no danda is left in it, heard or added by Basic.
+    ("कुल रु. 500", "kul ru. 500", "Kul ru. 500."),
+    ("कमरा नं. 5", "kamra nan. 5", "Kamra nan. 5."),
+    ("ठीक है. 500", "theek hai. 500", "Theek hai. 500."),
+    ("ठीक है। 500।", "theek hai. 500.", "Theek hai. 500."),
+    ("ठीक है। 500। चलो।", "theek hai. 500. chalo.", "Theek hai. 500. Chalo."),
+    ("ठीक है. 500. चलो", "theek hai. 500. chalo", "Theek hai. 500. Chalo."),
+    ("५००। ठीक है।", "500. theek hai.", "500. Theek hai."),
 ])
-def test_a_number_right_after_a_danda_does_not_become_a_decimal(line, off, basic):
+def test_a_danda_next_to_a_number_becomes_a_full_stop_but_no_decimal_point(line, off, basic):
     """The danda becomes a full stop after a Latin word, and "hai.5" would read as .5. The original
     for Use Original takes the same step, so it could not put such a number right."""
     from sayso.pipeline import roman_original

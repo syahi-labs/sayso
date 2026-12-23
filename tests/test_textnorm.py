@@ -180,6 +180,31 @@ def test_mixed_sentence_follows_last_word_script():
     assert normalize(raw) == "Look, normally वह यहाँ नहीं आता है, but मुझे नहीं पता आज वह क्यों आ गया।"
 
 
+@pytest.mark.parametrize("raw,want", [
+    ("This is done। 500।", "This is done. 500."),
+    ("Is it done? 500। 600। Then go.", "Is it done? 500. 600. Then go."),
+    ("It is done. 500. 600।", "It is done. 500. 600."),       # past a number with a full stop
+    ("Is it done?। 500।", "Is it done? 500."),                # and past a mark on its own
+    ("It is done. 500?।", "It is done. 500?"),
+    ("It is done. 500।5 more", "It is done. 500. 5 more"),    # not 500.5
+    ("500। It is done।", "500. It is done."),                 # nothing before it: the words after
+    # The words next to it are Hindi, so the danda stays, and so does a full stop.
+    ("Okay? ठीक है। 500।", "Okay? ठीक है। 500।"),
+    ("Okay? ठीक है. 500।", "Okay? ठीक है। 500।"),
+    ("Okay? मैं... 500।", "Okay? मैं... 500।"),
+    ("500। ठीक है। Okay.", "500। ठीक है। Okay."),
+    ("500। Meeting है। Okay.", "500। Meeting है। Okay."),
+    ("ठीक है. 500. चलो.", "ठीक है। 500. चलो।"),
+    # Not only a number, or no words to go by.
+    ("Okay? ५००।", "Okay? ५००।"),                             # digits in Devanagari are Hindi
+    ("Okay? আমি আসছি। 500।", "Okay? আমি আসছি। 500।"),   # Bengali ends in a danda too
+    ("500। 600।", "500। 600।"),
+])
+def test_the_danda_after_only_a_number_goes_by_the_words_next_to_it(raw, want):
+    assert normalize(raw) == want
+    assert normalize(want) == want
+
+
 def test_sentence_ender_fix_is_idempotent():
     raw = "Look, normally वह यहाँ नहीं आता है, but मुझे नहीं पता आज वह क्यों आ गया."
     once = normalize(raw)

@@ -73,8 +73,17 @@ NO_LISTS = [
     "कमरा 1* फिर कमरा 2*",           # nothing comes after the 2
     "पहले 1* फिर 2002* चलो*",
 ]
+# A danda that was heard after a number with no word in its sentence.
+ONLY_A_NUMBER = [
+    "ठीक है। 500।",
+    "ठीक है। 500। चलो।",
+    "ठीक है* ₹1,200। (600)। 5:30। चलो*",
+    "ठीक है? 500। चलो।",
+    "कुल रु. 500।\n600।\nफिर चलो*",
+    "500। ठीक है। 600।",
+]
 LINES = [line.replace("{}", a) for line in AROUND_AN_ABBREVIATION for a in ABBREVIATIONS]
-LINES += AFTER_A_NUMBER + LISTS + NO_LISTS
+LINES += AFTER_A_NUMBER + LISTS + NO_LISTS + ONLY_A_NUMBER
 
 
 def shape(text):

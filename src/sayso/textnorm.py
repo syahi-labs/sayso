@@ -26,6 +26,8 @@ _DANDA_LOOKAHEAD_SKIP = set("?!") | _QUOTE_CHARS | set(")]}")
 
 _ASCII_LETTER = re.compile(r"[A-Za-z]")
 _DEVANAGARI_LETTER = re.compile(r"[ऀ-ॿ]")
+# From the first letter in a text, of any script, to the next danda, "?" or "!".
+_FIRST_WORDS = re.compile(r"[^\W\d_][^।?!]*")
 
 # A trailing "." on one of these does not end a sentence, so it never triggers the
 # sentence-ender swap in the middle of an abbreviation.
@@ -108,6 +110,13 @@ def _last_letter_token_scripts(sentence_text: str) -> tuple[bool, bool]:
     return False, False
 
 
+def _word_scripts(sentence_text: str) -> tuple[bool, bool] | None:
+    """The same as `_last_letter_token_scripts`, but None when the sentence has no letter in any
+    script: it is only a number, or only marks."""
+    scripts = _last_letter_token_scripts(sentence_text)
+    return scripts if any(scripts) or any(map(str.isalpha, sentence_text)) else None
+
+
 def fix_sentence_enders(text: str) -> str:
     """Make a sentence's closing "।" or "." follow the script of that sentence's last word.
 
@@ -116,7 +125,9 @@ def fix_sentence_enders(text: str) -> str:
     so it is enforced here as a deterministic pass. "?" and "!" end a sentence too but are
     script-neutral and never rewritten; a "." inside a number (`3.5`), in an abbreviation (`e.g.`,
     `डॉ.`) or after the number of a list item (`2. `) is not a sentence end at all. A last word that
-    mixes both scripts, and a sentence with no letters in either script, are left unchanged.
+    mixes both scripts, and a sentence with no letters in either script, are left unchanged. One
+    exception: the danda of a sentence that is only a number goes by the words before it, or at the
+    start of the text by the words after it. So "Theek hai. 500।" ends in a full stop too.
 
     A danda needs no space after it, but a full stop does: "this।5" becomes "this. 5", since
     "this.5" reads as .5. Only a number, a name such as .env or a path gets that space.
@@ -130,12 +141,21 @@ def fix_sentence_enders(text: str) -> str:
     n = len(text)
     list_dots = _list_number_dots(text)
     sentence_start = 0
+    # The scripts of the last words so far, for a sentence after them that is only a number.
+    first = _FIRST_WORDS.search(text)
+    before = _word_scripts(first[0]) if first else None
     i = 0
     while i < n:
         char = text[i]
         if char in "।?!":
+            sentence = text[sentence_start:i]
+            scripts = _word_scripts(sentence)
+            if scripts:
+                before = scripts
+            elif any(map(str.isdigit, sentence)):   # only a number
+                scripts = before
+            has_latin, has_devanagari = scripts or (False, False)
             if char == "।":
-                has_latin, has_devanagari = _last_letter_token_scripts(text[sentence_start:i])
                 if has_latin and not has_devanagari:
                     chars[i] = "."
                     # "done।।" is one sentence end: the rest of the run goes in the same pass.
@@ -147,7 +167,6 @@ def fix_sentence_enders(text: str) -> str:
                         chars[i] = ". "
             if char in "?!":
                 # Drop every trailing danda when the sentence's last word is Latin-script.
-                has_latin, has_devanagari = _last_letter_token_scripts(text[sentence_start:i])
                 if has_latin and not has_devanagari:
                     # Look ahead over "?"/"!" repetitions and closing quotes or brackets.
                     j = i + 1
@@ -159,15 +178,14 @@ def fix_sentence_enders(text: str) -> str:
             sentence_start = i + 1
         elif char == ".":
             is_boundary = i + 1 == n or text[i + 1].isspace()
-            # A dot that is part of a ".." run is an ellipsis, never a full stop to swap: the
-            # swap would leave "मैं..।". It still closes the sentence for the next one's start.
-            if is_boundary and i > 0 and text[i - 1] == ".":
+            if is_boundary and i not in list_dots and not _is_abbreviation_dot(text, i):
+                scripts = _word_scripts(text[sentence_start:i])
+                before = scripts or before
                 sentence_start = i + 1
-            elif is_boundary and i not in list_dots and not _is_abbreviation_dot(text, i):
-                has_latin, has_devanagari = _last_letter_token_scripts(text[sentence_start:i])
-                if has_devanagari and not has_latin:
+                # A dot that is part of a ".." run is an ellipsis, never a full stop to swap: the
+                # swap would leave "मैं..।". It still closes the sentence for the next one's start.
+                if scripts == (False, True) and text[i - 1] != ".":
                     chars[i] = "।"
-                sentence_start = i + 1
         i += 1
     return "".join(chars)
 
