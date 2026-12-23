@@ -146,10 +146,11 @@ class SttCfg:
     # used at key-up only where it matches the final split exactly: the same decode, of the same
     # audio with the same settings, that key-up would run. That is not the same text where the
     # decoding samples (whisper.cpp's beam search, the temperature fallback): such a decode can
-    # come out differently on another run, with this on or off. Off until
+    # come out differently on another run, with this on or off. Off by default until
     # `scripts/live_parity.py` passes on a real model: see docs/maintainers.md. Local backends
     # only; the remote backend ignores it, and so does chunk_language = "configured" with
-    # language = "auto" (no fixed language to decode in).
+    # language = "auto" (no fixed language to decode in). The Settings page of the Sayso window
+    # writes this.
     transcribe_while_talking: bool = False
     # backend = "whispercpp" only. Which ggml model: large-v3-turbo-q5_0 (the default, 574 MB),
     # large-v3-turbo (16-bit, 1.6 GB) or medium-q5_0 (539 MB). Downloaded from the official
@@ -288,7 +289,9 @@ class RefineCfg:
     # the same order and count, apart from dropped fillers and collapsed back-to-back repeats of
     # one to three words; anything else pastes the raw text (raw:word_drift). False goes back to
     # the older presence-only check, which let a moved, dropped or doubled copy of a word
-    # through. See word_sequence_changed.
+    # through. See word_sequence_changed. Either way a number has to come back as it was heard
+    # (raw:number_changed), in formal mode too, though not every one said in words there. See
+    # number_changed.
     strict_word_guard: bool = True
 
 

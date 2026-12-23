@@ -45,6 +45,7 @@ def is_deva(token):
     ("मित्र", "mitra"), ("सत्य", "satya"),          # the vowel kept after a र or य cluster
     ("दफ्तर", "daftar"),                            # फ as f inside a word
     ("करें", "karein"), ("अतः", "atah"), ("अरेऽ", "are"),   # final nasal े, visarga, avagraha
+    ("स\u095cक", "sadak"),                         # ड़ as one character
 ])
 def test_the_rules_spell_a_word_the_way_chat_does(deva, spelled):
     """No diacritics, and the inherent vowel dropped where speakers drop it: milte, not milate."""
@@ -68,17 +69,55 @@ def test_a_letter_the_rules_do_not_know_is_refused_never_guessed():
 
 @pytest.mark.parametrize("word", [
     "की" + "ी",                         # a second vowel sign
-    "अ" + "ा",                          # a vowel sign on a vowel letter
+    "अ" + "ि",                          # a vowel sign on a vowel letter
     "कि" + "्",                         # a virama after a vowel sign
     "क्" + "ं", "क्" + "ः",              # a nasal mark or a visarga after a virama
     "कँ" + "्", "कः" + "्",              # a virama after a nasal mark or a visarga
-    "कं" + "ा",                         # a vowel sign after a nasal mark
+    "कः" + "ा",                         # a vowel sign after a visarga
     "त" + "\u093c",                     # a nukta on a letter that never takes one
 ])
 def test_a_sign_where_no_word_can_have_it_is_refused_and_the_text_kept(word):
     assert rules.romanize(word) is None
     assert to_roman(f"कल {word} देखो") == convert.Romanized(f"कल {word} देखो", 0, 0,
                                                             REASON_UNKNOWN)
+
+
+@pytest.mark.parametrize("typed, usual", [
+    ("\u0905\u093e", "आ"), ("\u0930\u094d\u0907", "ई"), ("\u0909\u0941", "ऊ"),
+    ("\u090f\u0947", "ऐ"), ("\u0905\u0949", "ऑ"), ("\u0906\u0945", "ऑ"),
+    ("\u0905\u094b", "ओ"), ("\u0906\u0947", "ओ"), ("\u0905\u094c", "औ"), ("\u0906\u0948", "औ"),
+    ("क\u093e\u0945", "कॉ"), ("क\u093e\u0947", "को"), ("क\u093e\u0948", "कौ"),
+    ("क\u0945\u093e", "कॉ"), ("क\u0947\u093e", "को"), ("क\u0948\u093e", "कौ"),
+    ("\u0905\u093e\u0947", "ओ"), ("\u0905\u0947\u093e", "ओ"),           # as three signs
+    # The nasal mark, alone and next to a vowel that is typed as two signs itself.
+    ("क\u0945\u0902", "कँ"), ("क\u0945\u0901", "कँ"), ("मु\u0945\u0902", "मुँ"),
+    ("क\u093e\u0945\u0902", "काँ"), ("क\u0945\u093e\u0902", "काँ"), ("क\u093e\u0902\u0945", "काँ"),
+    ("\u0906\u0945\u0902", "आँ"), ("\u0905\u093e\u0945\u0902", "आँ"), ("\u090f\u0945\u0902", "एँ"),
+    # Marks in the wrong place: a nasal mark before the vowel sign, a nukta after it.
+    ("म\u0902\u0947", "में"), ("क\u0902\u093e\u0947", "कों"), ("क\u093e\u0902\u0947", "कों"),
+    ("य\u0901\u0942", "यूँ"), ("च\u0902\u094c", "चौं"),
+    ("ड\u093e\u093c", "ड़ा"), ("ज\u093e\u0947\u093c", "ज़ो"), ("ढ\u0947\u0902\u093c", "ढ़ें"),
+    ("क\u093e\u200d\u0945", "कॉ"), ("\u0905\u200c\u093e", "आ"),         # a joiner between them
+])
+def test_a_sign_typed_as_two_is_read_as_the_one_it_stands_for(typed, usual):
+    """By the rules and by the lookup key of the word lists alike."""
+    for after in ("", "स"):
+        spelled = rules.romanize(usual + after)
+        assert spelled and rules.romanize(typed + after) == spelled
+        assert convert.fold(typed + after) == convert.fold(usual + after)
+
+
+@pytest.mark.parametrize("typed, spelled", [
+    # After ा, ॅ and ं are the ँ of हाँ, but the ॉ of लॉन्च where the English list has that word.
+    ("ह\u093e\u0945\u0902", "haan"), ("ड\u093e\u0945\u0902ट", "daant"),
+    ("ड\u093e\u0945\u0902स", "dance"), ("ल\u093e\u0945\u0902च", "launch"),
+    ("स\u093e\u0945\u0902ग", "song"), ("क\u093e\u0945\u0902टैक्ट", "contact"),
+    # ॉ and ं are also typed for ाँ. Only a word of the Hindi list is read so.
+    ("ह\u0949\u0902", "haan"), ("यह\u0949\u0902", "yahan"), ("ग\u0949\u0902व", "gaon"),
+    ("ह\u0949\u0901", "haan"), ("ल\u0949\u0902च", "launch"), ("ब\u0949\u0902ड", "bond"),
+])
+def test_a_nasal_mark_after_an_o_goes_by_the_word_lists(typed, spelled):
+    assert roman(typed) == spelled
 
 
 # ---- the lookup key ---------------------------------------------------------------------------
@@ -475,6 +514,9 @@ def test_a_kept_dictionary_word_stays_exactly_as_listed():
     assert roman("कल डॉ.मीरा", kept=kept) == "kal डॉ.मीरा"        # its own dot
     assert roman("कल डॉ. मीरा", kept=kept) == "kal डॉ. मीरा"      # a space after it too
     assert roman("कल डॉ मीरा", kept=kept) == "kal Dr मीरा"        # no dot: not the entry
+    assert roman("ड\u093e\u0945.मीरा", kept=kept) == "ड\u093e\u0945.मीरा"   # डॉ in two signs
+    for typed in ("ह\u093e\u0945\u0902", "ल\u093e\u0945\u0902च", "प\u093e\u0945\u0902च"):
+        assert roman(typed, kept=["हाँ", "लॉन्च", "पाँच"]) == typed     # typed with ॅ and ं
 
 
 def test_the_dictionarys_words_are_read_once_and_a_thousand_of_them_cost_little():
@@ -685,16 +727,19 @@ def test_a_dictation_converts_in_milliseconds_on_cpu():
     to_roman("पहला शब्द")
     first_ms = (time.perf_counter() - t0) * 1000
     lines = [text for path in sorted(FIXTURES.glob("*.tsv")) for _, text, _ in ev.read_set(path)]
-    times = []
-    for _ in range(3):
-        for text in lines:
+
+    def fastest_ms(text):
+        """Of three runs, so a machine that stops for a moment does not count as slow."""
+        runs = []
+        for _ in range(3):
             t0 = time.perf_counter()
             to_roman(text, capitalize=True)
-            times.append((time.perf_counter() - t0) * 1000)
+            runs.append((time.perf_counter() - t0) * 1000)
+        return min(runs)
+
+    times = [fastest_ms(text) for text in lines]
     long_text = " ".join(lines[:40])          # about 500 words, one long dictation
-    t0 = time.perf_counter()
     assert to_roman(long_text, capitalize=True).reason == ""
-    long_ms = (time.perf_counter() - t0) * 1000
     assert first_ms < 1000
     assert statistics.median(times) < 2 and max(times) < 50
-    assert long_ms < 100
+    assert fastest_ms(long_text) < 100
