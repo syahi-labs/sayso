@@ -93,6 +93,7 @@ For a long clip (the network checks need a process that lives over a minute), jo
 | No connections in local mode | Run `Sayso once` on a long clip under `sandbox-exec -p '(version 1)(allow default)(allow network-outbound (with report))'`, then read the sandbox reports with `log show --last 10m --predicate 'sender == "Sandbox"'` | No outbound connection, and no `Library/Application Support/Microsoft` folder in the temp `HOME` |
 | First run connections | First run of `Sayso.app` in a fresh temp `HOME`, with reporting on as above | With the default settings on Apple Silicon, only `models.syahi.sh`: for the speech model and, when chosen, the Smart model. Nothing from Hugging Face, and nothing else |
 | Files on disk | After a dictation in the temp `HOME` | `history.jsonl` is mode 0600 |
+| Meaning kept | `uv run --extra smart python scripts/eval_meaning.py`, from the repository and not the built app, with the Smart model already in place ([what it counts, and its bar](#does-clean-up-keep-the-meaning)) | `The bar is met.`, exit 0. The table goes into the release PR |
 | Private details | Both checks of the gate above. Then a scan of every past commit for keys and tokens: the repository has no tool for this yet (`check_private.py` reads only the working tree and commit emails, and CI runs nothing more), so it is a manual pre-release step with a secret scanner of the maintainer's choice | 0 hits |
 | Licence notices | Compare the runtime packages in `uv.lock` (with the `whispercpp` and `smart` extras) and the models with `THIRD_PARTY_NOTICES.md` | Every bundled package and model named, with its licence text in `licenses/` where it ships none |
 | Real Mac | The checklist at the end of [packaging/README.md](../packaging/README.md#release-checklist-real-mac), on the draft release's DMGs, not a local build | Every item done |
@@ -123,6 +124,48 @@ The tag is annotated, so its tagger is the repo-local Syahi Labs identity. The p
 5. Open the PR that moves `main` to the next `.dev0` version.
 
 If a published release turns out broken, do not delete it silently. Mark it in its notes, fix forward with a new patch version, and say what happened in the new notes.
+
+## Does clean-up keep the meaning
+
+A clean-up that loses a "no" or changes an amount is worse than no clean-up. `scripts/eval_meaning.py` takes 240 made-up dictations (`tests/fixtures/meaning_lines.tsv`: English, Hinglish and Hindi) from the speech model's text to the paste, with the real clean-up model. Each line names what has to survive: names, numbers and amounts, times and dates, and every "no" (not, never, nahi, mat). Code compares, not a judge: all of it has to be in the pasted text, as it was heard and in the same order.
+
+Run it before every release, and when the Smart model or a check on its answers (`src/sayso/refine/guards.py`) changes. The Smart model has to be in Sayso's models folder already; nothing is downloaded and nothing leaves the machine. `--show` prints each line with a fault.
+
+```
+uv run --extra smart python scripts/eval_meaning.py --show
+```
+
+The bar, written before the first run:
+
+- No number, no time and no "no" is lost, changed or added in the pasted text, and no name is lost.
+- At most 1 name in 100 comes out in another spelling.
+
+A release that misses it has a fault, which gets an issue of its own. The bar stays, and so do the lines: do not change one because a model gets it wrong.
+
+The last column of its table is what the model itself wrote, before Sayso's checks on the answer. It has no bar. It shows how often those checks have to step in.
+
+This is a first check. It does not see a changed meaning that keeps all these words, such as "before the meeting" where "after the meeting" was said, and it does not look at marks: a statement that got a question mark passes. A clean run is no proof either. A slip as rare as 1 in 200 can hide from 240 lines.
+
+### First result
+
+2026-12-23, with the model file that Sayso downloads (`sayso-smart-v3-q4_k_m.gguf`), but through llama.cpp's own server on the processor of a Linux computer. A Mac runs it on its graphics chip and may differ in a line or two.
+
+| | named | pasted text | pasted text, with #55 | the model's own answer |
+|---|---|---|---|---|
+| names lost | 191 | 0 | 0 | 0 |
+| names in another spelling | 191 | 0 | 0 | 0 |
+| numbers and amounts lost or changed | 205 | 8 | 0 | 9 |
+| times and dates lost or changed | 176 | 0 | 0 | 0 |
+| "no" lost or changed | 216 | 0 | 0 | 1 |
+| "no" added | | 0 | 0 | 0 |
+| numbers added | | 0 | 0 | 0 |
+| lines with any of these | 240 | 8 | 0 | 9 |
+
+**The bar was missed.** Eight numbers that were said twice on purpose were pasted once: `4 4 8 2` as `4 8 2`, and "do do" (two each) as "do". This is [#43](https://github.com/syahi-labs/sayso/issues/43). With its fix, the check on numbers from [#55](https://github.com/syahi-labs/sayso/pull/55), the same lines meet the bar: the model still gives the same nine wrong answers, and Sayso turns down all nine. The ninth had lost a "मत" (don't) as well, which the check on words had caught already.
+
+The lines grew that day. The very first run had the first 156 of them, and 3 of 131 numbers were pasted wrong. But 118 of its 156 answers were the line as it was heard: the model had little to do. So 84 harder lines were added. None of the first ones was changed.
+
+The 240 answers were also read one by one. The script had found every wrong word. What it does not look at: six statements in Roman script got a question mark.
 
 ## Transcribe while talking: the check before it goes on
 
