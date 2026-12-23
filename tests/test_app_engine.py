@@ -454,17 +454,28 @@ def test_the_app_hears_where_a_paste_went_beside_the_paste(monkeypatch):
     engine, state, _ = make(build=build)
     engine.start()
     engine._run_async = waiting.append
+    shows = [True]
+    engine.bar_shows = lambda: shows[0]
     pasted = {"status": "ok", "refined": "Meera ko call karo.", "injected": True}
     injector.on_paste(4321)
     assert asked == [] and len(waiting) == 1
     state.observe_record(pasted)
     before = state.outcome()
-    assert before.app == 0
+    assert before.app == 0 and before.asking
     waiting.pop()()
-    assert asked == [4321] and state.outcome() == dataclasses.replace(before, app=77)
+    assert asked == [4321] and state.outcome() == dataclasses.replace(before, app=77, asking=False)
     injector.on_paste(None)               # the field did not say: nothing to ask
     state.observe_record(pasted)
-    assert waiting == [] and state.outcome().app == 0
+    assert waiting == [] and state.outcome().app == 0 and not state.outcome().asking
+    shows[0] = False                      # the bar is off: nobody would see the name
+    injector.on_paste(4321)
+    state.observe_record(pasted)
+    assert waiting == [] and asked == [4321]
+    assert state.outcome().app == 0 and not state.outcome().asking
+
+
+def test_an_engine_that_no_bar_belongs_to_asks_nothing():
+    assert make()[0].bar_shows() is False
 
 
 def test_the_app_a_paste_went_to_is_on_the_bar_and_nowhere_else(monkeypatch, tmp_path, capfd):
@@ -496,6 +507,7 @@ def test_the_app_a_paste_went_to_is_on_the_bar_and_nowhere_else(monkeypatch, tmp
     cfg = dataclasses.replace(cfg, history=dataclasses.replace(
         cfg.history, path=tmp_path / "history.jsonl"))
     engine, state, _ = make(build=build, hotkey=dictate, cfg=cfg)
+    engine.bar_shows = lambda: True
     model = bm.BarModel(app_name={number: name}.get)
     model.update(bm.BarInput(ready=True, outcome=state.outcome()), 0.0)
     engine.start()

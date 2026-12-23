@@ -143,6 +143,7 @@ class AppController:
         self.use_original_status = ""
         self._next_look = 0.0   # when to look for missing words (_look_for_words)
         self.cfg = self._read_cfg()
+        self.engine.bar_shows = lambda: self.cfg.recording_bar.show != bar_model.SHOW_OFF
         # After the settings are read: the Smart hook finds its folder from them.
         self.smart = smart or self._default_smart()
         self.guide = self._make_guide()

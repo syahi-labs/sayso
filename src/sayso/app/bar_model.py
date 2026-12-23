@@ -26,7 +26,7 @@ from __future__ import annotations
 import math
 from collections import deque
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 
 from ..original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, SAME as ORIGINAL_SAME
@@ -100,6 +100,7 @@ SHRINK_S = 0.2             # full size back to rest
 PASTED_HOLD_S = 0.6        # how long Pasted stays before the bar shrinks back
 PASTED_NAMED_HOLD_S = 1.2  # the same with the name of the app: long enough to read it
 PASTED_ORIGINAL_HOLD_S = 3.0   # the same with Use Original on it: long enough to reach it
+NAME_WAIT_S = 0.5          # how long VoiceOver waits for the app, longer than macOS may take to say
 NO_SPEECH_HOLD_S = 1.5
 COPIED_HOLD_S = 4.0        # long enough to read what to press
 ATTENTION_HOLD_S = 8.0
@@ -134,6 +135,7 @@ class BarView:
     wave: bool = False
     dots: bool = False
     spoken: str = ""      # for VoiceOver
+    waiting: bool = False   # the line may still get the app's name: VoiceOver says it after that
 
     @property
     def visible(self) -> bool:
@@ -352,7 +354,9 @@ class BarModel:
             return BarView(s, "capsule", label=LINE_TRANSCRIBING, lamp=LAMP_TRANSCRIBING,
                            dots=True, spoken=LINE_TRANSCRIBING)
         if s == PASTED:
-            return self._pasted(self._app)
+            out = inp.outcome
+            return replace(self._pasted(self._app), waiting=out.asking and out.seq == self._seen_seq
+                           and now - self._since < NAME_WAIT_S)
         if s == NO_SPEECH:
             return BarView(s, "capsule", label=LABEL_NO_SPEECH, meta=META_NOTHING_PASTED,
                            lamp=LAMP_NO_SPEECH, spoken=f"{LABEL_NO_SPEECH}. {META_NOTHING_PASTED}.")
@@ -388,10 +392,11 @@ ANNOUNCED = (TRANSCRIBING, PASTED, NO_SPEECH, NOTHING_PASTED, COPIED, ATTENTION)
 
 
 def announcement(previous: BarView, view: BarView) -> str:
-    """What VoiceOver should say for the change from `previous` to `view`, or ""."""
-    if view.state == previous.state and view.label == previous.label:
+    """What VoiceOver should say for the change from `previous` to `view`, or "". A line that may
+    still get the name of the app is said once, when that is settled."""
+    if view.state == previous.state and view.label == previous.label and not previous.waiting:
         return ""
-    if view.state not in ANNOUNCED:
+    if view.waiting or view.state not in ANNOUNCED:
         return ""
     return view.spoken
 

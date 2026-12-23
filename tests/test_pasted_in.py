@@ -177,7 +177,7 @@ def paste(mac):
         engine = Engine(AppState(), run_async=lambda fn: fn())
         injector = Injector(clipboard, Paster(clipboard), restore_clipboard=False,
                             paste_delay_ms=0, focus=focus)
-        injector.on_paste = engine._observe_paste
+        injector.on_paste, engine.bar_shows = engine._observe_paste, lambda: True
         assert injector.inject("Meera ko call karna.") == status.PASTED
         engine.state.observe_record({"status": "ok", "refined": "Meera ko call karna.",
                                      "injected": True})

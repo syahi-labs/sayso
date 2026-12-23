@@ -33,9 +33,9 @@ class Problem:
 _seq = itertools.count(1)
 
 
-def out(status="ok", injected=True, code="", words=0, original=False, app=0):
+def out(status="ok", injected=True, code="", words=0, original=False, app=0, asking=False):
     """A fresh dictation outcome, as AppState.outcome() hands it out."""
-    return Outcome(next(_seq), status, injected, code, words, original, app)
+    return Outcome(next(_seq), status, injected, code, words, original, app, asking)
 
 
 def dictate(m, *, start=0.0, outcome=None, error=None, through_processing=True):
@@ -169,6 +169,35 @@ def test_a_name_that_comes_a_moment_after_the_result_joins_the_line_that_shows()
     m.update(inp(outcome=done), 14.7)
     assert m.update(inp(outcome=replace(done, app=11)), 14.8).state == bm.RESTING
     assert asked == [11]
+
+
+def test_voiceover_says_the_line_once_when_the_app_is_settled():
+    from dataclasses import replace
+
+    def spoken(m, *steps):
+        """What VoiceOver hears from the end of a dictation on, at each (time, outcome)."""
+        said, view = [], m.update(inp(P), 3.9)
+        for at, outcome in steps:
+            before, view = view, m.update(inp(outcome=outcome), at)
+            said.append(bm.announcement(before, view))
+        return said
+
+    asked = out(words=9, asking=True)
+    named, plain = replace(asked, app=11, asking=False), replace(asked, asking=False)
+    m, _ = naming({11: "Mail"})
+    assert spoken(m, (4.0, asked), (4.1, asked), (4.2, named), (4.3, named)) == [
+        "", "", "Pasted in Mail, 9 words", ""]
+    assert m.view(4.3).label == "Pasted in Mail"
+    m, _ = naming({11: "Mail"})
+    assert spoken(m, (4.0, asked), (4.1, plain), (4.2, plain)) == ["", "Pasted, 9 words", ""]
+    m, _ = naming({11: "Mail"})           # the line shows at once, whatever VoiceOver waits for
+    m.update(inp(P), 3.9)
+    assert m.update(inp(outcome=asked), 4.0).label == "Pasted"
+    # No answer at all: said while the line still shows, also at the slow tick.
+    m, _ = naming({11: "Mail"})
+    said = spoken(m, *((4.0 + i / 10, asked) for i in range(6)))
+    assert said == [""] * 5 + ["Pasted, 9 words"] and m.state == bm.PASTED
+    assert bm.NAME_WAIT_S + bm.SLOW_TICK_S <= bm.PASTED_HOLD_S
 
 
 def test_without_a_name_it_says_pasted_as_before():
@@ -549,6 +578,21 @@ def test_hide_for_an_hour_hides_the_resting_bar_and_still_shows_dictation():
     assert m.update(inp(), 201).state == bm.HIDDEN   # cancelled: back to hidden, not resting
     wall[0] += bm.HIDE_FOR_S - 100
     assert m.update(inp(), 202).state == bm.RESTING
+
+
+def test_sayso_asks_which_app_got_the_text_only_while_the_bar_can_show_it():
+    """Off shows nothing, so nothing is asked. Only While Dictating and Hide for 1 Hour hide the
+    resting bar alone: a dictation still shows where its text went."""
+    c = make_controller()[0]
+    assert c.engine.bar_shows() is True
+    for show in (bm.SHOW_WHILE_DICTATING, bm.SHOW_OFF, bm.SHOW_ALWAYS):
+        c.handle(mm.ACT_BAR + show)
+        m, _ = naming({11: "Mail"}, show=show)
+        shown = dictate(m, outcome=out(words=9, app=11)).label == "Pasted in Mail"
+        assert c.engine.bar_shows() is shown is (show != bm.SHOW_OFF)
+    m, _ = naming({11: "Mail"})
+    m.hide_for_an_hour(0)
+    assert dictate(m, outcome=out(words=9, app=11)).label == "Pasted in Mail"
 
 
 def test_hide_for_an_hour_counts_the_time_the_mac_slept():

@@ -90,6 +90,8 @@ class Engine:
         # The running session is to have the words of a Dictionary that Sayso could not read, as
         # soon as it can (look_for_words).
         self.waits_for_words = False
+        # Whether the recording bar can show which app got the text. The controller sets it.
+        self.bar_shows: Callable[[], bool] = lambda: False
 
     @staticmethod
     def _thread(fn: Callable[[], None]) -> None:
@@ -124,9 +126,11 @@ class Engine:
     def _observe_paste(self, pid: int | None) -> None:
         """Command-V just went out, into a field of this process (None: not known). Which app that
         is, is for "Pasted in Mail" on the recording bar. It means asking the app once more, so it
-        happens on a thread of its own: neither the paste nor its record waits for the answer."""
-        paste = self.state.observe_paste()
-        if pid is not None:
+        happens on a thread of its own: neither the paste nor its record waits for the answer. With
+        the bar off nobody would see the name, so nothing is asked."""
+        asking = pid is not None and self.bar_shows()
+        paste = self.state.observe_paste(asking)
+        if asking:
             self._run_async(
                 lambda: self.state.observe_paste_app(paste, pasted_in.app_of(pid)))
 

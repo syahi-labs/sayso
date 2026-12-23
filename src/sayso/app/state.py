@@ -108,6 +108,7 @@ class Outcome:
     words: int = 0          # how many words were pasted; the text itself is not kept here
     original: bool = False  # it was pasted, and the words before clean-up differ: Use Original
     app: int = 0            # it was pasted: the number of the app it went to, 0 when not known
+    asking: bool = False    # which app that was is being asked right now
 
 
 NO_OUTCOME = Outcome()
@@ -128,6 +129,7 @@ class AppState:
         # The app the last paste went to, as the number macOS gives a running app. Never its name:
         # the bar asks macOS for that, shows it and forgets it (pasted_in.py).
         self._paste_app = 0
+        self._paste_asking = False
         # Pastes are counted, because the app of one can become known after the next went out.
         self._pastes = 0
         self._outcome_paste = 0   # the paste `_outcome` is about, 0 for none
@@ -251,12 +253,13 @@ class AppState:
 
     # ---- the last dictation's outcome, for the recording bar -----------------------------------
 
-    def observe_paste(self) -> int:
-        """A paste went out, into an app that is not known yet. The number of this paste is for
-        `observe_paste_app`. The record of the same dictation comes a moment later."""
+    def observe_paste(self, asking: bool = False) -> int:
+        """A paste went out, into an app that is not known yet. `asking`: `observe_paste_app` will
+        say, with the number that this returns. The record of the same dictation comes a moment
+        later."""
         with self._lock:
             self._pastes += 1
-            self._paste_app = 0
+            self._paste_app, self._paste_asking = 0, asking
             return self._pastes
 
     def observe_paste_app(self, paste: int, app: int) -> None:
@@ -265,9 +268,9 @@ class AppState:
         with self._lock:
             if paste != self._pastes:
                 return
-            self._paste_app = app
+            self._paste_app, self._paste_asking = app, False
             if self._outcome_paste == paste:
-                self._outcome = replace(self._outcome, app=app)
+                self._outcome = replace(self._outcome, app=app, asking=False)
 
     def _note_outcome(self, rec: dict) -> None:
         """Every record but a dropped busy press is the result of one dictation: keep what came
@@ -292,7 +295,8 @@ class AppState:
             seq = self._outcome.seq + 1
             self._outcome = Outcome(seq, str(status or ""), injected,
                                     code if isinstance(code, str) else "", words, original,
-                                    self._paste_app if pasted else 0)
+                                    self._paste_app if pasted else 0,
+                                    self._paste_asking if pasted else False)
             self._outcome_paste = self._pastes if pasted else 0
 
     def observe_use_original(self, outcome: str, words: int = 0, notice: str = "") -> None:
@@ -317,7 +321,8 @@ class AppState:
                 self._notice = notice
                 code = COPIED_NO_FIELD if outcome == ORIGINAL_COPIED else ""
                 self._outcome = Outcome(self._outcome.seq + 1, "ok", True, code, words,
-                                        app=0 if code else self._paste_app)
+                                        app=0 if code else self._paste_app,
+                                        asking=False if code else self._paste_asking)
                 self._outcome_paste = 0 if code else self._pastes
                 return
             if notice:

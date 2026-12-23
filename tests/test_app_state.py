@@ -349,11 +349,22 @@ def test_the_app_of_a_paste_may_come_after_its_record_but_never_after_the_next_p
     st = AppState("Fn")
     st.ready()
     pasted = {"status": "ok", "refined": "Meera ko call karo.", "injected": True}
-    first = st.observe_paste()
+    first = st.observe_paste(asking=True)
+    st.observe_record(pasted)
+    assert st.outcome().asking
+    st.observe_record({"status": "empty"})
+    assert not st.outcome().asking        # nothing was pasted
+    st.observe_use_original(original.COPIED, 5)
+    assert not st.outcome().asking
+    st.observe_use_original(original.SWAPPED, 5)
+    assert st.outcome().asking            # the same paste
     st.observe_record(pasted)
     seq = st.outcome().seq
     st.observe_paste_app(first, 4321)
     assert (st.outcome().seq, st.outcome().app, st.outcome().words) == (seq, 4321, 4)
+    assert not st.outcome().asking
+    st.observe_record(pasted)
+    assert (st.outcome().app, st.outcome().asking) == (4321, False)
     # Only the result of that paste: not one where nothing was pasted.
     second = st.observe_paste()
     for tell in (lambda: st.observe_record({"status": "empty"}),
