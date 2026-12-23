@@ -2,7 +2,7 @@
 menu bar app. It never touches AppKit. It reports to an `AppState`, and every blocking call (model
 load, microphone open, the hotkey listener) happens on its own thread, never the main one.
 
-`start()` runs: check memory, load the settings, build the session, take over what was chosen
+`start()` runs: load the settings, check memory, build the session, take over what was chosen
 meanwhile, load the models (speech, voice detection, and the clean-up model with a dry run),
 prepare the audio library, then block in the hotkey loop until it ends. The microphone itself is
 opened only while a dictation records.
@@ -215,9 +215,9 @@ class Engine:
         except BaseException as exc:  # noqa: BLE001 - the thread must end in a message, not a traceback
             self.state.fail(errors.friendly_error(exc), engine_stopped=True)
         else:
-            # The hotkey loop returned without raising: the listener ended on its own.
-            if self.state.snapshot().error is None:
-                self.state.stopped()
+            # The hotkey loop returned without raising: the listener ended on its own. A message
+            # about the last dictation stays up.
+            self.state.stopped()
         finally:
             session, self.session = self.session, None
             # Cleared before the slow part, so Try again never finds a finished run still
@@ -235,6 +235,7 @@ class Engine:
     def _serve(self) -> None:
         from .. import cli
         from ..hotkey import describe_chord
+        from .home import dictionary
 
         cfg = self._load_cfg()
         self.cfg = cfg
@@ -242,7 +243,8 @@ class Engine:
         free = (self._free_ram_gb or cli.free_ram_gb)()
         if free < cfg.safety.min_free_ram_gb:
             raise MemoryError(f"{free:.1f} GB free, need {cfg.safety.min_free_ram_gb:.1f} GB")
-        seed_vocabulary(cfg.stt.vocabulary_path)
+        with dictionary.locked():   # so that it never writes over a word that is being added
+            seed_vocabulary(cfg.stt.vocabulary_path)
         build = self._build_session or cli.build_session
         # Counted only while the session saves history: turning history off in the Sayso window
         # stops the counting at once, as it stops the saving.

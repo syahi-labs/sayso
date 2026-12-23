@@ -617,10 +617,12 @@ class Home:
         """Off stops saving (and the said-again counts) at once; a number of days turns it back on
         at once and keeps that long. Both are written and both reach the running session."""
         days = m.RETENTION[choice]
-        if self.cfg.history.enabled != (days is not None):
-            self._write("history", "enabled", days is not None)
+        # The days first: a start between the two writes deletes every line older than the days it
+        # finds, and with the old ones that could be a line the person has just chosen to keep.
         if days is not None and days != self.cfg.history.history_days:
             self._write("history", "history_days", days)
+        if self.cfg.history.enabled != (days is not None):
+            self._write("history", "enabled", days is not None)
         self.app.engine.apply_history(self.cfg)
         if days is None:
             return

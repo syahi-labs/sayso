@@ -6,7 +6,7 @@ import pytest
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from sayso import config
 from sayso.app import controller as ctl, errors, menu_model as mm, report
-from sayso.app.engine import Engine
+from sayso.app.engine import Engine, prepare_config
 from sayso.app.permissions import LoginResult, MIC_GRANTED
 from sayso.app.settings import StubSmartHook
 from sayso.app.state import AppState
@@ -277,6 +277,22 @@ def test_try_again_after_a_failed_start_reads_the_settings_again_and_starts():
     assert c.cfg.audio.max_seconds == 60.0
 
 
+@pytest.mark.parametrize("corrected", ["[history]\nhistory_days = 90\n", None],
+                         ids=["corrected", "deleted"])
+def test_try_again_after_a_mistake_in_the_settings_file_is_gone_starts_sayso(corrected):
+    """The old message was taken for a new one, so only opening Sayso again helped."""
+    config.DEFAULT_CONFIG_PATH.write_text("[history\nhistory_days = 90\n", encoding="utf-8")
+    c, shell, engine, state, _ = make(granted(), seen=True, load_cfg=prepare_config)
+    c.launch()
+    c.handle("retry")   # nothing is corrected yet
+    assert state.snapshot().error.kind == errors.BAD_CONFIG and engine.starts == 0
+    config.DEFAULT_CONFIG_PATH.unlink()
+    if corrected is not None:
+        config.DEFAULT_CONFIG_PATH.write_text(corrected, encoding="utf-8")
+    c.handle("retry")
+    assert engine.starts == 1 and state.snapshot().error is None and shell.events == []
+
+
 @pytest.mark.parametrize("phase", ["starting", "ready"])
 def test_try_again_while_sayso_runs_starts_nothing_and_reads_nothing(phase):
     """A failed dictation leaves Sayso running. Try Again took that for one that is stopping."""
@@ -293,8 +309,29 @@ def test_try_again_while_sayso_runs_starts_nothing_and_reads_nothing(phase):
     assert shell.events == [] and reads == [] and engine.starts == 0
 
 
+@pytest.mark.parametrize("missing", ["a permission", "the speech model"])
+def test_try_again_while_sayso_runs_opens_the_guide_when_something_is_missing(missing):
+    """Taken away since the start. With the message gone the menu says Ready, and the next press
+    fails again."""
+    reads, permissions = [], granted()
+    c, shell, engine, state, _ = make(permissions, load_cfg=lambda: reads.append(1) or Config())
+    engine.running = True
+    state.ready()
+    state.fail("no microphone")
+    if missing == "a permission":
+        permissions.ax = False
+    else:
+        c._model_source = fake_model(present=False)
+    reads.clear()
+    c.handle("retry")
+    snap = state.snapshot()
+    assert shell.events == ["guide"] and not c.guide.setup_complete()
+    assert snap.error is None and snap.phase == "ready"   # it still runs
+    assert reads == [] and engine.starts == 0
+
+
 def test_try_again_starts_a_sayso_that_ended_after_a_failed_dictation():
-    """The message of the dictation was still up when the run ended, so the phase still says ready."""
+    """Whatever the phase says, a Sayso that does not run is started."""
     c, shell, engine, state, _ = make(granted())
     state.ready()
     state.fail("no microphone")

@@ -519,17 +519,20 @@ class AppController:
 
     def retry(self) -> None:
         """Try Again. While Sayso runs, only a dictation failed: there is nothing to start, and the
-        next press tries again. The settings file is not read either, because the running session
+        next press tries again. The guide opens when that would fail too, because a permission was
+        taken away or the speech model is gone. The settings file is not read: the running session
         would not follow it, and the window would show settings that do not run."""
         if self.engine.running and self.state.snapshot().phase in (STARTING, READY):
             self.state.clear_error()
+            self.guide = self._make_guide()
+            if not self.guide.setup_complete():
+                self.shell.show_guide()
             return
+        self.state.clear_error()   # the next line puts it back while the file has a mistake
         self.cfg = self._read_cfg()
         self.guide = self._make_guide()
-        if self.state.snapshot().error is not None and \
-                self.state.snapshot().error.kind == errors.BAD_CONFIG:
+        if self.state.snapshot().error is not None:
             return   # still broken; the menu keeps saying so
-        self.state.clear_error()
         if self.guide.setup_complete():
             if not self.engine.start():
                 self.shell.alert("Sayso", STILL_STOPPING)

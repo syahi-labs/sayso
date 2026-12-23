@@ -12,7 +12,7 @@ from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from test_app_engine import FakeSession
 from test_home_actions import FakeSmart, saved
 from test_smart_refiner import FakeLlama
-from sayso import cli, config, factories, fixcounts
+from sayso import cli, config, factories, fixcounts, vocabulary
 from sayso.app import controller as ctl, engine as eng, errors, menu_model as mm, settings
 from sayso.app.home import dictionary, model as m, text as t
 from sayso.app.home.home import Home
@@ -195,9 +195,11 @@ def test_a_smart_download_when_the_settings_already_say_smart_warms_up_a_new_ref
 
 # The session is built from the settings as they were, then the engine looks at the files again.
 # When the click comes:
+STARTER_WORDS = "while the very first start writes the starter words"
 BEFORE = "before the session is there"
 WRITTEN_LATE = "before the session is there, and saved only after the engine looked again"
 SETTINGS_READ = "while the engine looks at the settings again"
+LOCK_BACK = "as soon as the engine gives its lock back"
 WORDS_READ = "while it looks at the words again"
 AFTER = "after that"
 
@@ -226,7 +228,9 @@ def starting(monkeypatch):
                     name == (BEFORE if when == WRITTEN_LATE else when):
                 clicks.append(None)   # now, not after the start: the click itself comes by here
                 clicks[0] = thread(lambda: choose(home, app))
-                clicks[0].join(0.1)   # done by then, unless it has to wait for the engine
+                # At these three, nothing holds the click up. At the other moments it waits for the
+                # engine, which has to go on.
+                clicks[0].join(5 if when in (BEFORE, LOCK_BACK, AFTER) else 0.1)
 
         def save(*args, _real=settings.set_config_value):
             assert when != WRITTEN_LATE or looked_again.wait(5)
@@ -243,6 +247,31 @@ def starting(monkeypatch):
             if engine.session is not None:
                 moment(WORDS_READ)
             return words
+
+        class StarterWords(tuple):
+            """Read after the look for the file, and before it is written."""
+
+            def __iter__(self):
+                moment(STARTER_WORDS)
+                return super().__iter__()
+
+        class Lock:
+            """The engine's. A click can come in as soon as the engine gives it back, so it has to
+            keep it until the session has everything that was read."""
+
+            def __init__(self):
+                self.real, self.held = threading.RLock(), 0
+
+            def __enter__(self):
+                self.real.acquire()
+                self.held += 1
+
+            def __exit__(self, *exc):
+                self.held -= 1
+                free = not self.held
+                self.real.release()
+                if free and engine.session is not None:
+                    moment(LOCK_BACK)
 
         class Transcriber(fakes.FakeTranscriber):
             initial_prompt = ""
@@ -262,9 +291,11 @@ def starting(monkeypatch):
 
         monkeypatch.setattr(settings, "set_config_value", save)
         monkeypatch.setattr(dictionary, "parse_vocabulary", read_words)
+        monkeypatch.setattr(vocabulary, "SEED_ENTRIES", StarterWords(vocabulary.SEED_ENTRIES))
         engine = eng.Engine(AppState(), load_cfg=read_settings, build_session=build,
                             run_hotkey_loop=lambda chord, mode, session: stop.wait(10),
                             free_ram_gb=lambda: 99.0, run_async=thread)
+        engine._choices_lock = Lock()
         home, app = window(engine, eng.prepare_config)
         engine.start()
         wait_until_ready(engine)
@@ -305,7 +336,8 @@ CHOICES = {
 }
 
 
-@pytest.mark.parametrize("when", [BEFORE, WRITTEN_LATE, SETTINGS_READ, WORDS_READ, AFTER])
+@pytest.mark.parametrize("when", [BEFORE, WRITTEN_LATE, SETTINGS_READ, LOCK_BACK, WORDS_READ,
+                                  AFTER])
 @pytest.mark.parametrize("name", CHOICES)
 def test_a_choice_made_while_sayso_starts_is_the_one_that_runs(starting, name, when):
     """It was saved and the window showed it, but there was no session yet to give it to, and the
@@ -323,6 +355,14 @@ def test_without_the_click_something_else_runs(starting, name):
     _, runs, wanted, *typed = CHOICES[name]
     home, app, session = starting(None, None, *typed)
     assert runs(app, session) != wanted
+
+
+def test_a_word_added_while_the_starter_words_are_written_stays(starting):
+    """The very first start writes them. It wrote them over a word that was added meanwhile."""
+    home, app, session = starting(CHOICES["a new word"][0], STARTER_WORDS)
+    assert vocabulary.load_vocabulary(session.cfg.stt.vocabulary_path) == \
+        [*vocabulary.SEED_ENTRIES, "Koramangala"]
+    assert "Koramangala" in session.transcriber.initial_prompt
 
 
 def dictate(session):
@@ -345,6 +385,18 @@ def test_history_off_while_sayso_starts_saves_nothing_and_counts_nothing(startin
 def test_with_history_on_the_same_dictation_is_saved_and_counted(starting):
     home, app, session = starting()
     assert dictate(session) == (1, 1, 1)
+
+
+def test_keep_forever_chosen_while_sayso_starts_deletes_no_old_line(starting):
+    """A start deletes the lines that are older than the days in the settings. It did that by the
+    days from before the click."""
+    path = Config().history.path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = '{"ts": "2020-01-01T00:00:00+00:00", "status": "ok"}\n'
+    path.write_text(line, encoding="utf-8")
+    starting(lambda home, app: home.act(m.A_HISTORY, "forever"), BEFORE,
+             "[history]\nhistory_days = 30\n")
+    assert path.read_text(encoding="utf-8") == line
 
 
 # ---- Try Again -------------------------------------------------------------------------------------

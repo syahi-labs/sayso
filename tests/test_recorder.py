@@ -539,6 +539,50 @@ def device_recorder(streams, device, refreshes):
                     device_probe=lambda: device.id, refresh_devices=lambda: refreshes.append(1))
 
 
+def listing_recorder(streams, device):
+    """PortAudio lists the devices when it is loaded, and again only when it is asked to. Without a
+    microphone in its list, no stream opens."""
+    listed, real = [device.id], make_factory(streams, autofeed=0)
+
+    def factory(rate, callback):
+        if listed[0] is None:
+            raise RuntimeError("Error querying device -1")
+        return real(rate, callback)
+
+    return Recorder(16000, 10, stream_factory=factory, audio_init=lambda: None,
+                    device_probe=lambda: device.id,
+                    refresh_devices=lambda: listed.__setitem__(0, device.id))
+
+
+@pytest.mark.parametrize("presses", [0, 2], ids=["no press before", "after two presses"])
+def test_a_microphone_connected_after_the_start_works_on_the_next_press(presses):
+    """Sayso was opened with no microphone. Every later press failed, until it was opened again."""
+    streams, dev = [], Device(None)
+    r = listing_recorder(streams, dev)
+    r.prepare()
+    for _ in range(presses):   # there is still none
+        with pytest.raises(RuntimeError):
+            r.start()
+    dev.id = 57
+    r.start()
+    assert r.is_open and len(streams) == 1
+
+
+def test_the_same_microphone_connected_again_works_on_the_next_press():
+    """The devices were listed again while it was away. It can come back with the number it had, so
+    the number does not say that the list is old: the press that failed does."""
+    streams, dev = [], Device(41)
+    r = listing_recorder(streams, dev)
+    r.prepare()
+    dev.id = None
+    r.mark_stale()             # a press that heard nothing
+    with pytest.raises(RuntimeError):
+        r.start()
+    dev.id = 41
+    r.start()
+    assert r.is_open and len(streams) == 1
+
+
 def test_an_unchanged_device_opens_without_re_enumerating():
     streams, refreshes, dev = [], [], Device(41)
     r = device_recorder(streams, dev, refreshes)
@@ -572,10 +616,13 @@ def test_a_device_change_since_start_up_is_seen_on_the_first_press():
     assert refreshes == [1]
 
 
-def test_a_device_that_cannot_be_probed_never_forces_a_refresh():
-    streams, refreshes = [], []
+@pytest.mark.parametrize("answers", [0, 1], ids=["never", "only at the start"])
+def test_a_device_that_cannot_be_probed_never_forces_a_refresh(answers):
+    streams, refreshes, known = [], [], [41] * answers
 
     def broken():
+        if known:
+            return known.pop()
         raise OSError("no CoreAudio")
 
     r = Recorder(16000, 10, stream_factory=make_factory(streams), device_probe=broken,
