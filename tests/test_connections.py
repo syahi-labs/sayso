@@ -15,8 +15,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from sayso.config import Config
-from sayso.refine.endpoint import is_loopback_host
+from sayso.app.download import HubSource, source_for
+from sayso.config import Config, load_config
+from sayso.refine.endpoint import host_of, is_loopback_host
+from sayso.stt.models import DEFAULT_MODEL, MODELS
 from sayso.stt.whisper_local import make_weights_model_factory
 from sayso.stt.whispercpp import PyWhisperCppEngine
 
@@ -297,6 +299,19 @@ def test_the_text_below_the_table_names_the_same_addresses_and_settings():
     for row in rows:
         for name in re.findall(r"`([^`]+)`", " ".join(row.values())):
             assert name in rest, name
+
+
+def test_each_speech_model_is_in_the_row_of_the_host_it_comes_from():
+    where = {row["What"]: row["Where to"] for row in table_and_rest()[0]}
+    for model in MODELS.values():
+        row = SPEECH_MODEL if model.name == DEFAULT_MODEL else OTHER_SPEECH_MODELS
+        assert f"`{host_of(model.url)}`" in where[row], model.name
+    # The model that stands in for a speech server that does not answer is one of faster-whisper's.
+    away = load_config(None, {"stt.backend": "remote", "stt.remote_url": "https://speech.example.com"})
+    assert isinstance(source_for(away), HubSource)
+    when = {row["What"]: row["When"] for row in table_and_rest()[0]}
+    assert "speech server" in when[OTHER_SPEECH_MODELS]
+    assert "speech server" not in when[SPEECH_MODEL]
 
 
 def test_a_new_install_sends_nothing_to_a_server():
