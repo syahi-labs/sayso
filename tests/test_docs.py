@@ -1,6 +1,7 @@
 """The public docs say what the code does, and stay inside house style."""
 import dataclasses
 import re
+import tomllib
 import unicodedata
 from pathlib import Path
 
@@ -74,18 +75,20 @@ NOT_OUT_YET = {"README.md": "**The first download is not out yet.**",
 
 @pytest.mark.parametrize("name", FRONT)
 def test_the_version_line_stays_when_the_first_release_takes_out_the_note(name):
-    """docs/maintainers.md, "Version bump": the version has a line of its own, and the note about
-    the first download is a paragraph of its own, there only until 0.1.0."""
+    """docs/maintainers.md, "Version bump": the version has a line of its own in the box, and the
+    note about the first download is the two lines under it, there only until 0.1.0."""
     version = re.search(r'^version = "([^"]+)"', read("pyproject.toml"), re.M)[1]
-    paragraphs = read(name).split("\n\n")
-    line, = (p for p in paragraphs if f"version {version}" in p)
-    assert "\n" not in line and "download" not in line
-    notes = [p for p in paragraphs if NOT_OUT_YET[name] in p]
+    text = read(name)
+    block, = (p for p in text.split("\n\n") if f"version {version}" in p)
+    lines = block.splitlines()
     if version == "0.1.0.dev0":
-        note, = notes
-        assert note.startswith("<!-- At v0.1.0: take out") and "beta" not in note
+        comment, line, empty, note = lines
+        assert comment.startswith("<!-- At v0.1.0: take out this comment and the last two lines")
+        assert empty == ">" and note.startswith("> " + NOT_OUT_YET[name])
     else:
-        assert not notes and "At v0.1.0: take out" not in read(name)
+        line, = lines
+        assert "At v0.1.0" not in text and NOT_OUT_YET[name] not in text
+    assert line.startswith("> ") and "download" not in line
 
 
 def test_the_front_page_says_the_sizes_of_the_other_pages():
@@ -101,6 +104,20 @@ def test_the_front_page_numbers_are_the_defaults():
     assert "text for 90 days and the recordings for 3 days" in text
     assert "history_days = 90" in SEED_CONFIG and "recordings_days = 3" in SEED_CONFIG
     assert "up to two minutes" in text and Config().audio.max_seconds == 120.0
+    hindi = unicodedata.normalize("NFC", read("README.hi.md"))
+    for words in ("text 90 दिन और recordings 3 दिन रखता है", "एक बार में दो मिनट तक"):
+        assert unicodedata.normalize("NFC", words) in hindi, words
+
+
+def test_the_settings_table_and_the_keys_in_the_guide_are_the_defaults():
+    rows = re.findall(r"^\| `(\w+)\.(\w+)` \| `(.+?)` \|", read("docs/settings.md"), re.M)
+    assert len(rows) == 9
+    for section, key, default in rows:
+        value = tomllib.loads("value = " + default.replace("\\|", "|"))["value"]
+        assert getattr(getattr(Config(), section), key) == value, (section, key)
+    assert Config().hotkey.chord == "<fn>|<alt_r>"
+    guide = read("docs/guide.md")
+    assert "| Hold Fn (the Globe key) |" in guide and "use the right Option key the same way" in guide
 
 
 def examples(name: str) -> list[tuple[str, str, str]]:
@@ -164,13 +181,24 @@ def test_the_docs_call_a_vocabulary_word_a_hint_and_not_a_promise():
     assert "more often" in line and "always" not in line
 
 
+def slug(title: str) -> str:
+    """The anchor GitHub makes of a heading. It keeps marks, such as the vowel signs of Hindi."""
+    return "".join(c for c in title.lower() if c in "-_ " or unicodedata.category(c)[0] in "LMN"
+                   ).replace(" ", "-")
+
+
+def test_a_hindi_heading_keeps_its_vowel_signs_in_the_anchor():
+    assert slug("आपको क्या मिलता है?") == "आपको-क्या-मिलता-है"
+    assert slug("4. Release checks") == "4-release-checks"
+
+
 def anchors(name: str) -> set[str]:
     """The anchors GitHub gives the headings of a page."""
     found = set()
     for line in re.sub(r"(?ms)^```.*?^```", "", read(name)).splitlines():
         if re.match(r"#{1,6} ", line):
-            title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", line.lstrip("# ").strip()).lower()
-            found.add(re.sub(r"[^\w\- ]", "", title).replace(" ", "-"))
+            title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", line.lstrip("# ").strip())
+            found.add(slug(title))
     return found
 
 

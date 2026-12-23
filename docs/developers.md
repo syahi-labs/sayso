@@ -58,7 +58,7 @@ Always run the tests with `HOME` pointing at a temp folder, so they never touch 
 
     HOME=$(mktemp -d) uv run python scripts/draw_pictures.py
 
-This draws every picture of the app from the app's own code, light and dark, without showing a window or opening the microphone. Run it after a change to the look or the words of the app. The app icon comes from `packaging/make_icon.py`.
+This draws the pictures in `docs/images` from the app's own code, light and dark, without showing a window or opening the microphone. Run it after a change to the look or the words of the app. It draws everything except the menu bar icons. The app icon comes from `packaging/make_icon.py`.
 
 ## Stock phrases over silence
 

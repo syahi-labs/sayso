@@ -24,9 +24,9 @@ For Macs with an M1 chip or newer, macOS 13 or later.
 
 </div>
 
+<!-- At v0.1.0: take out this comment and the last two lines of the box below. The version line stays (docs/maintainers.md, "Version bump"). -->
 > Early beta, version 0.1.0.dev0.
-
-<!-- At v0.1.0: take out this comment and the next paragraph. The version line above stays (docs/maintainers.md, "Version bump"). -->
+>
 > **The first download is not out yet.** Until then the button opens an empty page.
 
 ## Start in three steps

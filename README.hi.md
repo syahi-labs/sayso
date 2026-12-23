@@ -24,9 +24,9 @@ M1 या उससे नए chip वाले Mac के लिए, macOS 13 �
 
 </div>
 
+<!-- At v0.1.0: take out this comment and the last two lines of the box below. The version line stays (docs/maintainers.md, "Version bump"). -->
 > अभी यह शुरुआती beta है, version 0.1.0.dev0।
-
-<!-- At v0.1.0: take out this comment and the next paragraph. The version line above stays (docs/maintainers.md, "Version bump"). -->
+>
 > **पहला download अभी आया नहीं है।** तब तक इस button से एक खाली page खुलेगा।
 
 ## तीन steps में शुरू करें
@@ -42,7 +42,7 @@ Internet धीमा या महँगा है? `Sayso-offline.dmg` (कर
 ## आपको क्या मिलता है
 
 - **जहाँ आप लिखते हैं, वहीं काम करता है:** mail, chat, notes, browser।
-- **बात साफ़ करके लिखता है।** "उम्म" और "um" हट जाते हैं। Spaces और पूर्ण विराम ठीक हो जाते हैं। आपके शब्द वही रहते हैं।
+- **बात साफ़ करके लिखता है।** "उम्म" और "um" हट जाते हैं। English के capital अक्षर, spaces और पूर्ण विराम ठीक हो जाते हैं। आपके शब्द वही रहते हैं।
 - **हिन्दी जैसे आप चाहें:** देवनागरी में, या Roman में, जैसे आप chat में लिखते हैं।
 - **आपकी असली बात सुरक्षित रहती है।** Control-Command-Z दबाइए, और सफ़ाई से पहले वाले शब्द वापस आ जाते हैं।
 - **नाम सीख सकता है।** नाम Dictionary में जोड़ दीजिए, तो Sayso उन्हें ज़्यादा बार सही लिखता है।
