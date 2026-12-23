@@ -19,6 +19,7 @@ from sayso.stt.models import ModelDownloadError
     ("RuntimeError: CUDA out of memory", errors.OUT_OF_MEMORY),
     (errors.ConfigError("hotkey.mode is 'x'"), errors.BAD_CONFIG),
     (errors.UnsafeSettingsChange("history.enabled"), errors.SETTINGS_NOT_SAVED),
+    (errors.SettingsNotWritten("history.enabled"), errors.SETTINGS_NOT_WRITTEN),
     (ValueError("something nobody planned for"), errors.OTHER),
 ])
 def test_each_problem_gets_its_kind(problem, kind):
@@ -27,7 +28,8 @@ def test_each_problem_gets_its_kind(problem, kind):
 
 @pytest.mark.parametrize("kind", [errors.MIC_MISSING, errors.MIC_PERMISSION, errors.HOTKEY_PERMISSION,
                                   errors.MODEL_MISSING, errors.OUT_OF_MEMORY, errors.BAD_CONFIG,
-                                  errors.SETTINGS_NOT_SAVED, errors.OTHER])
+                                  errors.SETTINGS_NOT_SAVED, errors.SETTINGS_NOT_WRITTEN,
+                                  errors.OTHER])
 def test_the_words_are_short_plain_and_free_of_dashes_and_tracebacks(kind):
     err = errors.make_error(kind, "Traceback")
     for text in (err.title, err.help, err.action_label):

@@ -2,6 +2,7 @@
 the Smart stub."""
 import ast
 import os
+import stat
 import tomllib
 from pathlib import Path
 
@@ -181,6 +182,9 @@ def test_a_string_is_replaced_whole_whatever_its_quotes(tmp_path, quotes):
 @pytest.mark.parametrize("text", [
     "history = {}\n", "history = { }", 'history = { path = "/{a}" }  # {b}\n', "[history]", "\n\n",
     "history.recordings_days = 3", "[audio]\nsound_effects = false",
+    # A string can end with one or two of its own quotes. More quotes come after it.
+    *(f"history = {{path = {q}/Meera {end}{q}}}\nrefine.model = {q[0]}qwen{q[0]}\n"
+      for q in ('"""', "'''") for end in (q[0], q[:2])),
     "# one line\u2028and more\x85\n[history]\n",
     'history.recordings_days = 3\nstt.initial_prompt = """\nhistory.x = 1\n"""\n',
     'refine.basic_fillers_extra = [\n  "haan",\n]\nhistory.recordings_days = 3  # days\n[audio]\n',
@@ -282,6 +286,44 @@ def test_a_file_that_others_cannot_read_stays_that_way(tmp_path):
     path.chmod(0o600)
     set_config_value(path, "history", "enabled", False)
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_new_text_left_from_an_earlier_try_does_not_stop_a_change(tmp_path):
+    path, left = tmp_path / "config.toml", tmp_path / "config.toml.tmp"
+    left.write_text("[history]\nena", encoding="utf-8")
+    left.chmod(0o400)
+    set_config_value(path, "history", "enabled", False)
+    assert read(path) == {"history": {"enabled": False}} and os.listdir(tmp_path) == ["config.toml"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.parametrize("name", ["config.toml", "sayso/config.toml"], ids=["there", "to be made"])
+def test_a_folder_that_cannot_be_written_to_is_the_reason_given(tmp_path, name):
+    tmp_path.chmod(0o500)
+    try:
+        with pytest.raises(errors.SettingsNotWritten):
+            set_config_value(tmp_path / name, "history", "enabled", False)
+    finally:
+        tmp_path.chmod(0o700)
+    assert os.listdir(tmp_path) == []
+
+
+@pytest.mark.skipif(not hasattr(os, "chflags"), reason="only macOS can lock a file")
+def test_a_file_that_is_locked_in_finder_can_be_changed_once_it_is_unlocked(tmp_path):
+    """It was read-only too, and so was the new text that a refused click left next to it. That one
+    stopped every later click."""
+    path = tmp_path / "config.toml"
+    path.write_text("[history]\nenabled = true\n", encoding="utf-8")
+    path.chmod(0o400)
+    os.chflags(path, stat.UF_IMMUTABLE)
+    try:
+        with pytest.raises(errors.SettingsNotWritten):
+            set_config_value(path, "history", "enabled", False)
+        assert read(path)["history"]["enabled"] and os.listdir(tmp_path) == ["config.toml"]
+    finally:
+        os.chflags(path, 0)
+    set_config_value(path, "history", "enabled", False)
+    assert not read(path)["history"]["enabled"]
 
 
 @pytest.mark.parametrize("there", [True, False], ids=["with its file", "without its file"])

@@ -18,6 +18,7 @@ MODEL_MISSING = "model_missing"
 OUT_OF_MEMORY = "out_of_memory"
 BAD_CONFIG = "bad_config"
 SETTINGS_NOT_SAVED = "settings_not_saved"  # a choice that could have damaged the settings file
+SETTINGS_NOT_WRITTEN = "settings_not_written"  # the settings folder or the file in it is locked
 OTHER = "other"
 
 # What the "fix" button of each kind does. The shell maps these to real actions.
@@ -34,6 +35,10 @@ class ConfigError(RuntimeError):
 class UnsafeSettingsChange(ValueError):
     """A setting could not be changed without harm to the rest of the settings file, or the file
     already has a mistake. It was left as it was. The message names the setting."""
+
+
+class SettingsNotWritten(OSError):
+    """The settings file or its folder could not be written to. The message names the setting."""
 
 
 @dataclass(frozen=True)
@@ -82,6 +87,11 @@ _MESSAGES = {
                          "so Sayso left it as it was. Open the settings folder, check config.toml, "
                          "then try again.",
                          ACTION_OPEN_SETTINGS_FOLDER, "Open Settings Folder"),
+    # For an alert. The guide has words of its own for this (guide.SCRIPT_NOT_SAVED).
+    SETTINGS_NOT_WRITTEN: ("Your choice was not saved",
+                           "Sayso could not save your choice. Check that your settings folder can "
+                           "be written to, then try again.",
+                           ACTION_OPEN_SETTINGS_FOLDER, "Open Settings Folder"),
     OTHER: ("Something went wrong",
             "Choose Check Setup to see what Sayso found, then choose Try Again.",
             ACTION_CHECK_SETUP, "Check Setup…"),
@@ -108,6 +118,8 @@ def _kind_of(name: str, text: str) -> str:
         return BAD_CONFIG
     if name == "UnsafeSettingsChange":
         return SETTINGS_NOT_SAVED
+    if name == "SettingsNotWritten":
+        return SETTINGS_NOT_WRITTEN
     if "no input device" in low or "querying device" in low or "no default input" in low or "invalid number of channels" in low \
             or ("portaudio" in low and "device" in low) or "no microphone" in low:
         return MIC_MISSING

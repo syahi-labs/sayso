@@ -1,5 +1,6 @@
 """The controller: what each click does, when the engine starts, and that nothing prompts."""
 import dataclasses
+import os
 
 import pytest
 
@@ -384,6 +385,26 @@ def test_a_tier_switch_does_not_reread_a_file_that_has_a_typo_elsewhere():
         '[hotkey]\nmdoe = "hold"\n\n[refine]\nbackend = "ollama"\n'
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_a_menu_choice_that_the_settings_folder_does_not_take_says_what_to_check():
+    c, shell, engine, *_ = make(granted())
+    folder = config.DEFAULT_CONFIG_PATH.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    before = c.cfg
+    folder.chmod(0o500)
+    try:
+        for action in ("tier:power", mm.ACT_SOUNDS, mm.ACT_BAR + "off"):
+            c.handle(action)
+            assert shell.events[-1] == ("alert", "Sayso",
+                                        errors.make_error(errors.SETTINGS_NOT_WRITTEN).help)
+        c.set_bar_position("left")   # a drag still holds for this run
+    finally:
+        folder.chmod(0o700)
+    assert c.cfg.recording_bar.position == "left"
+    assert dataclasses.replace(c.cfg, recording_bar=before.recording_bar) == before
+    assert engine.applied == []
+
+
 def test_a_menu_choice_that_cannot_be_saved_says_so_and_changes_nothing():
     c, shell, engine, *_ = make(granted())
     path = config.DEFAULT_CONFIG_PATH
@@ -394,7 +415,7 @@ def test_a_menu_choice_that_cannot_be_saved_says_so_and_changes_nothing():
         c.handle(action)
         assert shell.events[-1] == ("alert", "Sayso",
                                     errors.make_error(errors.SETTINGS_NOT_SAVED).help)
-    c.set_bar_position("left")   # a drag still holds for this run, as when the folder is read-only
+    c.set_bar_position("left")   # a drag still holds for this run
     assert c.cfg.recording_bar.position == "left"
     assert dataclasses.replace(c.cfg, recording_bar=before.recording_bar) == before
     assert engine.applied == [] and path.read_text(encoding="utf-8") == "[refine\n"
