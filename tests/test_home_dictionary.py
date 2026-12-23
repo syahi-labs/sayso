@@ -8,7 +8,7 @@ import pytest
 from sayso import config
 from sayso.app.home import dictionary as dic, text as t
 from sayso.names import NameCorrector
-from sayso.vocabulary import SEED_ENTRIES, parse_vocabulary
+from sayso.vocabulary import SEED_ENTRIES, build_prompt, parse_vocabulary
 
 DAY = date(2026, 12, 21)
 
@@ -25,6 +25,22 @@ def test_the_starter_hints_are_not_listed_as_words_someone_added(vocab):
     text = vocab.read_text(encoding="utf-8")
     assert all(entry in text for entry in SEED_ENTRIES)       # the seed stays in the file
     assert "# sayso: added by you 2026-12-21\nKoramangala\n" in text
+
+
+def test_a_word_added_here_is_a_hint_and_the_page_promises_no_more(vocab):
+    """It goes into the speech model's prompt, and nothing puts it right afterwards. Only a line
+    that names the spellings to replace does that."""
+    dic.add_word(vocab, "Koramangala")
+    assert "Koramangala" in build_prompt("", parse_vocabulary(vocab).prompt_terms())[0]
+    for heard in ("kora mangala jaana hai", "koramangala jaana hai"):
+        assert NameCorrector.from_path(vocab).correct(heard) == (heard, 0)
+    vocab.write_text("@Koramangala = kora mangala\n", encoding="utf-8")
+    assert NameCorrector.from_path(vocab).correct("kora mangala jaana hai")[0] == "Koramangala jaana hai"
+
+    assert t.DICTIONARY_SUBTITLE.endswith("but they can still come out wrong.")
+    assert "asks" not in t.DICTIONARY_SUBTITLE       # nothing notices that you fixed a word
+    for text in (t.DICTIONARY_SUBTITLE, t.REMOVE_ALL_TEXT):
+        assert "always" not in text and "your way" not in text
 
 
 def test_markers_say_where_a_word_came_from(vocab):

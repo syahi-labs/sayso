@@ -33,9 +33,9 @@ class Problem:
 _seq = itertools.count(1)
 
 
-def out(status="ok", injected=True, code="", words=0, original=False):
+def out(status="ok", injected=True, code="", words=0, original=False, app=0):
     """A fresh dictation outcome, as AppState.outcome() hands it out."""
-    return Outcome(next(_seq), status, injected, code, words, original)
+    return Outcome(next(_seq), status, injected, code, words, original, app)
 
 
 def dictate(m, *, start=0.0, outcome=None, error=None, through_processing=True):
@@ -104,6 +104,194 @@ def test_after_use_original_pasted_shows_again_with_the_originals_word_count():
     copied = out(code=bm.CODE_COPIED_NO_FIELD, words=6)
     v = m.update(inp(outcome=copied), 5.2)
     assert v.state == bm.COPIED
+
+
+# ---- where the text went -----------------------------------------------------------------------
+
+def naming(names, **kw):
+    """A bar that can look up the running apps in `names` by number. Returns it and what it asked."""
+    asked = []
+
+    def app_name(app):
+        asked.append(app)
+        return names.get(app, "")
+
+    m = bm.BarModel(app_name=app_name, **kw)
+    m.update(inp(), 0)
+    return m, asked
+
+
+def test_pasted_says_which_app_the_text_went_to():
+    m, asked = naming({11: "Mail", 12: "टिप्पणियाँ"})
+    done = out(words=9, app=11)
+    v = dictate(m, start=1.0, outcome=done)
+    assert v.state == bm.PASTED and v.label == "Pasted in Mail" and v.meta == "9 words"
+    assert v.spoken == "Pasted in Mail, 9 words" and v.lamp == bm.LAMP_DONE
+    for i in range(5):
+        assert m.update(inp(outcome=done), 4.0 + i / 10) == v
+    assert asked == [11]                      # once per result, not once per frame
+    assert dictate(m, start=10.0, outcome=out(words=1, app=12)).label == "Pasted in टिप्पणियाँ"
+    # Use Original's own Pasted: the same field, so the same app.
+    v = m.update(inp(outcome=out(words=6, app=12)), 13.1)
+    assert (v.label, v.meta, v.action) == ("Pasted in टिप्पणियाँ", "6 words", "")
+
+
+def test_without_a_name_it_says_pasted_as_before():
+    m, asked = naming({})
+    v = dictate(m, start=1.0, outcome=out(words=9))
+    assert (v.label, v.spoken) == ("Pasted", "Pasted, 9 words") and asked == []
+    v = dictate(m, start=10.0, outcome=out(words=9, app=11))   # it has no name, or has just quit
+    assert (v.label, v.spoken) == ("Pasted", "Pasted, 9 words") and asked == [11]
+    assert dictate(bm.BarModel(), outcome=out(words=9, app=11)).label == "Pasted"
+
+
+@pytest.mark.parametrize("fault", ["name", "measure"])
+def test_a_name_that_cannot_be_read_or_measured_never_leaves_the_bar_stuck(fault):
+    def boom(*_):
+        raise RuntimeError("no such app")
+
+    m = bm.BarModel(**({"app_name": boom} if fault == "name"
+                       else {"app_name": lambda app: "Mail", "measure": boom}))
+    m.update(inp(), 0)
+    done = out(words=9, app=11)
+    v = dictate(m, start=1.0, outcome=done)
+    assert v.state == bm.PASTED and v.label == "Pasted"
+    assert m.update(inp(outcome=done), 4.0 + bm.PASTED_HOLD_S + 0.001).state == bm.RESTING
+
+
+@pytest.mark.parametrize("original", [False, True])
+def test_a_name_never_makes_the_bar_wider_than_its_limit_and_is_never_cut(original):
+    """The whole name, or none: never a shortened one, and Use Original stays where it can be
+    reached."""
+    shown = []
+    for n in range(1, 60):
+        name = "K" * n
+        m, _ = naming({7: name}, measure=measure)
+        v = dictate(m, outcome=out(words=128, original=original, app=7))
+        assert v.label in ("Pasted", f"Pasted in {name}") and v.spoken.startswith(v.label + ",")
+        assert bm.layout(v, measure).width <= bm.NAMED_MAX_W
+        assert v.action == ("Use Original" if original else "")
+        if v.label != "Pasted":
+            shown.append(n)
+    assert shown and shown == list(range(1, shown[-1] + 1)) and shown[-1] < 40
+
+
+def test_the_name_is_gone_with_the_line_it_was_for():
+    """Shown and forgotten: at rest, after the next result, or when the next dictation starts,
+    nothing in the bar knows it any more."""
+    def fresh():
+        m, _ = naming({11: "Kavya Mail"})
+        done = out(words=9, app=11)
+        assert dictate(m, start=1.0, outcome=done).label == "Pasted in Kavya Mail"
+        return m, done
+
+    m, done = fresh()
+    assert m.update(inp(outcome=done), 4.0 + bm.PASTED_HOLD_S + 0.001).state == bm.RESTING
+    assert "Kavya" not in repr(vars(m))
+    m, done = fresh()
+    m.update(inp(R, outcome=done), 4.1)
+    assert m.state == bm.LISTENING and "Kavya" not in repr(vars(m))
+    m, done = fresh()
+    assert m.update(inp(outcome=out(code=bm.CODE_COPIED_NO_FIELD)), 4.1).label == bm.LABEL_COPIED
+    assert "Kavya" not in repr(vars(m))
+    m, done = fresh()
+    m.set_show(bm.SHOW_OFF)
+    assert not m.update(inp(outcome=done), 4.1).visible and "Kavya" not in repr(vars(m))
+
+
+def test_only_a_paste_is_ever_named():
+    m, asked = naming({11: "Mail"})
+    for i, o in enumerate((out("empty", False, app=11), out("low_confidence", False, app=11),
+                           out(code=bm.CODE_COPIED_NO_FIELD, app=11),
+                           out("cancelled", False, app=11),
+                           out(injected=False, code="no_original", app=11))):
+        assert "Mail" not in dictate(m, start=10.0 * (i + 1), outcome=o).label
+    assert asked == []
+
+
+def test_voiceover_hears_the_app_with_the_result():
+    m, _ = naming({11: "Mail"})
+    before = m.update(inp(P), 1.0)
+    assert bm.announcement(before, m.update(inp(outcome=out(words=1, app=11)), 2.0)) == \
+        "Pasted in Mail, 1 word"
+
+
+def test_with_the_bars_own_fonts_common_names_fit_and_the_limit_is_a_width_it_has_already():
+    pytest.importorskip("AppKit")
+    from functools import partial
+
+    from sayso.app import bar
+
+    width = partial(bar._width, bar._fonts())
+    m = bm.BarModel()
+    m.update(inp(hotkey_words="right Option"), 0)
+    m.hover = True
+    hint = bm.layout(m.view(0), width).width
+    assert abs(hint - bm.NAMED_MAX_W) <= 20    # the font is not the same in every version of macOS
+
+    def label(name, original):
+        m, _ = naming({7: name}, measure=width)
+        v = dictate(m, outcome=out(words=128, original=original, app=7))
+        assert bm.layout(v, width).width <= bm.NAMED_MAX_W
+        return v.label
+
+    for name in ("Mail", "Notes", "Slack", "Safari", "मेल"):
+        assert label(name, False) == label(name, True) == f"Pasted in {name}"
+    for name in ("WhatsApp", "Messages", "Google Chrome", "Visual Studio Code", "टिप्पणियाँ"):
+        assert label(name, False) == f"Pasted in {name}"
+    for name in ("कविता लैब्स की साझा टिप्पणियाँ और कामों की पूरी सूची",
+                 "Kavya Labs Shared Notes and Weekly Planning for Teams"):
+        assert label(name, False) == label(name, True) == "Pasted"
+
+
+def test_the_bar_on_screen_asks_macos_for_the_name_and_measures_it(monkeypatch):
+    """The model above gets both from the test. This is the bar that the app makes."""
+    AppKit = pytest.importorskip("AppKit")
+    if AppKit.NSScreen.mainScreen() is None:
+        pytest.skip("no window server")
+    from types import SimpleNamespace
+
+    from sayso import pasted_in
+    from sayso.app import bar
+
+    names = {7: "Kavya Mail", 8: "Kavya Labs Shared Notes and Weekly Planning for Teams"}
+    monkeypatch.setattr(pasted_in, "running_app",
+                        lambda pid: SimpleNamespace(localizedName=lambda: names[pid]))
+    b = bar.RecordingBar(make_controller()[0])      # made, never shown
+    b.model.update(inp(), 0)
+    assert dictate(b.model, outcome=out(words=9, app=7)).label == "Pasted in Kavya Mail"
+    assert dictate(b.model, outcome=out(words=9, app=8)).label == "Pasted"
+    b.close()
+
+
+def test_a_bar_that_has_faded_away_keeps_nothing_of_what_it_said():
+    """The last view stays drawn while the bar fades out. After that it is dropped, with the name
+    of the app in it."""
+    AppKit = pytest.importorskip("AppKit")
+    if AppKit.NSScreen.mainScreen() is None:
+        pytest.skip("no window server")
+    from sayso.app import bar
+
+    b = bar.RecordingBar(make_controller()[0])      # made, never shown
+    view = bm.BarView(bm.PASTED, "capsule", label="Pasted in Kavya Mail", meta="9 words",
+                      action="Use Original", action_do=bm.DO_USE_ORIGINAL, lamp=bm.LAMP_DONE,
+                      spoken="Pasted in Kavya Mail, 9 words")
+
+    def said():
+        return repr((b.current, b.lay, vars(b.model), b._a11y_for, str(b.view.accessibilityLabel()),
+                     str(b.panel.accessibilityLabel())))
+
+    b.current, b.lay, b._shown = view, bm.layout(view, b._measure), True
+    b.panel.setAccessibilityLabel_(view.spoken)
+    assert len(b.accessibility_actions()) == 1 and "Kavya" in said()
+    fades = []
+    b._animate = lambda duration, change, done: fades.append(done)
+    b._render(bm.BarView())
+    assert b.current is view                         # still fading
+    fades.pop()()
+    assert "Kavya" not in said() and "Use Original" not in repr(b.lay)
+    assert b.accessibility_actions() == [] and not b.panel.isVisible()
+    b.close()
 
 
 @pytest.mark.parametrize("code, label", [
@@ -379,7 +567,8 @@ def test_reduce_motion_never_asks_for_30_ticks_a_second():
 
 
 def test_every_word_on_the_bar_follows_the_wording_standard():
-    words = [bm.LINE_TRANSCRIBING, bm.LABEL_PASTED, bm.LABEL_NO_SPEECH, bm.META_NOTHING_PASTED,
+    words = [bm.LINE_TRANSCRIBING, bm.LABEL_PASTED, bm.LABEL_PASTED_IN, bm.LABEL_NO_SPEECH,
+             bm.META_NOTHING_PASTED,
              bm.LABEL_NOTHING_PASTED, bm.LABEL_COPIED, bm.ACTION_DONE_TITLE, bm.ACTION_FIX_TITLE,
              bm.ACTION_CANCEL_TITLE,
              bm.ACTION_USE_ORIGINAL_TITLE, bm.HIDE_FOR_AN_HOUR, bm.HOVER_META,
@@ -402,6 +591,8 @@ def test_the_sample_views_cover_every_drawn_state():
     states = {v.state for v in bm.sample_views()}
     assert states == set(bm.STATES) - {bm.HIDDEN}
     assert all(v.visible for v in bm.sample_views())
+    pasted = [v.label for v in bm.sample_views() if v.state == bm.PASTED]
+    assert pasted == ["Pasted", "Pasted in Notes"]
 
 
 # ---- layout and placement ----------------------------------------------------------------------

@@ -116,7 +116,7 @@ The tag is annotated, so its tagger is the repo-local Syahi Labs identity. The p
 1. Download both DMGs from the draft release and run the real-Mac and fresh-Mac checks on them.
 2. Write the release notes: what is new, known limits, the first-launch "Open Anyway" step (the app is not notarised), and the SHA256 of each DMG (`shasum -a 256 *.dmg`). No personal names, no internal hosts.
 3. With the founder's OK, publish the draft.
-4. Check the "latest release" links in README.md and docs/install.md, and the issues link, now that they resolve.
+4. Check the "latest release" links in README.md and docs/install.md, Open Download Page in the menu, and the issues link, now that they resolve.
 5. Open the PR that moves `main` to the next `.dev0` version.
 
 If a published release turns out broken, do not delete it silently. Mark it in its notes, fix forward with a new patch version, and say what happened in the new notes.

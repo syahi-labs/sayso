@@ -2,6 +2,7 @@
 Nothing here opens a window: `selftest --ui` and `app` are called with the AppKit module faked."""
 import ast
 import importlib.util
+import re
 import subprocess
 import sys
 import types
@@ -195,6 +196,45 @@ def test_ui_creates_nothing_at_import_time_that_shows_or_asks():
     for forbidden in ("requestAccessForMediaType", "AXIsProcessTrustedWithOptions",
                       "CGRequestListenEventAccess", "registerAndReturnError"):
         assert forbidden not in text
+
+
+def test_web_pages_open_through_one_door_and_the_download_page_stands_once():
+    """PRIVACY.md: there is no update check. The address of the download page stands in one place,
+    only its menu item uses it, and only the shell's open_link shows a web page."""
+    src = ROOT / "src" / "sayso"
+    texts = {p.relative_to(src).as_posix(): p.read_text(encoding="utf-8")
+             for p in src.rglob("*.py")}
+
+    def where(pattern):
+        found = {name: len(re.findall(pattern, text)) for name, text in texts.items()}
+        return {name: n for name, n in found.items() if n}
+
+    assert where(r"/releases") == {"app/menu_model.py": 1}
+    assert where(r"(?<!ACT_)DOWNLOAD_PAGE\b") == {"app/menu_model.py": 1, "app/controller.py": 1}
+    assert where(r"openURL_\(|openURLs_|openURL_configuration") == {"app/ui.py": 2}
+    assert where(r"webbrowser|osascript|open location") == {}
+    calls = r"(?<!def )\bopen_link\("
+    assert where(calls) == {"app/controller.py": 1, "app/ui.py": 1}    # the item, and Learn More
+    guide_window = texts["app/ui.py"].split("class GuideWindow")[1].split("\nclass ")[0]
+    assert len(re.findall(calls, guide_window)) == 1
+
+
+def test_the_shell_opens_a_web_page_and_a_folder_through_macos(monkeypatch, tmp_path):
+    pytest.importorskip("AppKit")
+    from sayso.app import menu_model, ui
+
+    opened = []
+
+    class Workspace:
+        @staticmethod
+        def sharedWorkspace():
+            return types.SimpleNamespace(openURL_=lambda url: opened.append(url) or True)
+
+    monkeypatch.setattr(ui, "NSWorkspace", Workspace)
+    ui.AppKitShell.open_link(None, menu_model.DOWNLOAD_PAGE)
+    ui.AppKitShell.open_folder(None, tmp_path)
+    assert [str(url.scheme()) for url in opened] == ["https", "file"]
+    assert str(opened[0].absoluteString()) == menu_model.DOWNLOAD_PAGE
 
 
 def test_the_spec_is_a_menu_bar_app_with_the_usage_strings():

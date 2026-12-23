@@ -53,6 +53,34 @@ def test_readme_covers_the_basics():
         assert needle in text, needle
 
 
+def test_the_docs_say_what_open_download_page_does_and_link_to_the_same_page():
+    from sayso.app.menu_model import DOWNLOAD_PAGE
+
+    readme, privacy = read("README.md"), read("PRIVACY.md")
+    for name, text in (("README.md", readme), ("PRIVACY.md", privacy)):
+        assert "Open Download Page" in text and "no update check" in text, name
+    for name in ("README.md", "docs/install.md"):
+        assert f"]({DOWNLOAD_PAGE})" in read(name), name
+    assert f"`{DOWNLOAD_PAGE}`" in privacy
+
+
+def test_the_docs_say_that_the_bar_names_the_app_and_that_the_name_is_not_kept():
+    readme, privacy = read("README.md"), read("PRIVACY.md")
+    assert "Pasted in Mail" in readme
+    _, _, section = privacy.partition("\n### Recording bar\n")
+    section = section.partition("\n### ")[0]
+    assert "Pasted in Mail" in section and "not in `history.jsonl`" in section
+    assert "not in the counts and not in any log, and it is not sent anywhere" in section
+
+
+def test_the_readme_calls_a_vocabulary_word_a_hint_and_not_a_promise():
+    readme = read("README.md")
+    section = readme.partition("\n## Custom vocabulary\n")[2].partition("\n## ")[0]
+    line, = (line for line in readme.splitlines() if "vocabulary file" in line and line.startswith("- "))
+    for text in (section, line):
+        assert "hint" in text and "always" not in text
+
+
 def test_docs_cover_per_app_styles():
     readme, privacy = read("README.md"), read("PRIVACY.md")
     for needle in ("[refine.apps]", "com.apple.mail", "sayso styles", "--wait", "sayso once"):

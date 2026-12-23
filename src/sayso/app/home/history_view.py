@@ -2,16 +2,20 @@
 
 Everything is computed on this Mac from `history.jsonl`, read on a worker thread. Only dictations
 that pasted or kept text are listed (status ok with text). The text before clean-up is the
-record's `raw` field; a record without one shows no Show Original button."""
+record's `raw` field; a record without one shows no Show Original button. What clean-up did to the
+words is worked out from those two texts and never saved."""
 from __future__ import annotations
 
+import functools
 import json
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from ...cleaned import left_out
 from ...history import line_id, wrote_roman
+from ...names import NameCorrector
 from ...original import has_original
 from . import text as t
 
@@ -21,6 +25,8 @@ TYPING_WPM = 40
 # help anyone and slows the window.
 MAX_ROWS = 200
 MAX_QUERY = 200
+# Words named in the line about clean-up. The others are counted.
+MAX_NAMED = 5
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
@@ -32,19 +38,48 @@ class Dictation:
     original: str      # the text before clean-up, or "" when the record has none
     audio_s: float
     roman: bool = False   # it wrote its Hindi words in Roman script (history.wrote_roman)
+    # The Dictionary, when it spelled a name in this dictation: its work is not clean-up's.
+    names: NameCorrector | None = field(default=None, repr=False, compare=False)
 
     @property
     def words(self) -> int:
         return len(self.text.split())
+
+    @functools.cached_property
+    def note(self) -> str:
+        """`clean_up_note` for this dictation, worked out the first time it is asked for."""
+        try:
+            heard = self.names.correct(self.original)[0] if self.names else self.original
+            return clean_up_note(self.text, heard)
+        except Exception:  # noqa: BLE001 - no line about clean-up is worth losing the page
+            return ""
+
+
+def clean_up_note(text: str, heard: str) -> str:
+    """The line under a dictation that says what clean-up did to its words, or "" when `heard`
+    and `text` have the same words, whatever their marks, capitals and script."""
+    if not has_original(text, heard):
+        return ""
+    words = left_out(text, heard)
+    if words is None:
+        return t.CLEAN_UP_CHANGED
+    if not words:
+        return ""
+    named, more = ", ".join(words[:MAX_NAMED]), len(words) - MAX_NAMED
+    if more > 0:
+        return t.CLEAN_UP_REMOVED_MORE.format(words=named, count=more)
+    return t.CLEAN_UP_REMOVED.format(words=named)
 
 
 def _nfc_fold(text: str) -> str:
     return unicodedata.normalize("NFC", text).casefold()
 
 
-def read_dictations(path: Path) -> list[Dictation]:
+def read_dictations(path: Path, names: NameCorrector | None = None) -> list[Dictation]:
     """Every saved dictation with text, newest first. A missing file is an empty list; a line that
-    cannot be read is skipped, never fatal."""
+    cannot be read is skipped, never fatal. `names` is the Dictionary, for the line about clean-up.
+    That line is ready for as many dictations as a page shows; an older one gets its own when a
+    search finds it."""
     try:
         raw = Path(path).read_bytes()
     except FileNotFoundError:
@@ -73,8 +108,10 @@ def read_dictations(path: Path) -> list[Dictation]:
         out.append(Dictation(line_id(line), when, text.strip(),
                              original.strip() if isinstance(original, str) else "",
                              float(audio_s) if isinstance(audio_s, (int, float)) else 0.0,
-                             wrote_roman(rec)))
+                             wrote_roman(rec), names if rec.get("names_corrected") else None))
     out.sort(key=lambda d: d.when, reverse=True)
+    for d in out[:MAX_ROWS]:
+        d.note   # kept from here on: this is the worker, and the page is drawn on the main thread
     return out
 
 
@@ -145,6 +182,7 @@ class Row:
     text: str
     original: str          # "" when there is none, or it is the text itself (after NFC)
     original_open: bool
+    note: str = ""         # what clean-up did to the words, or ""
 
 
 @dataclass(frozen=True)
@@ -185,7 +223,7 @@ def build_page(dictations: list[Dictation] | None, *, enabled: bool, query: str,
         # compares a Roman script row's again, in that script (home.py, _original_for_use).
         original = d.original if has_original(d.text, d.original) else ""
         row = Row(d.id, format_time(d.when), format_words(d.words), d.text, original,
-                  d.id in open_ids and bool(original))
+                  d.id in open_ids and bool(original), d.note if original else "")
         if groups and groups[-1].title == title:
             groups[-1] = Group(title, groups[-1].rows + (row,))
         else:

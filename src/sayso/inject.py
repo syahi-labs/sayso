@@ -141,10 +141,12 @@ class Snapshot:
 class Focus:
     """What the focus question found. `text_field`: True, False, or None for unknown (see
     `judge_focus`). `start`: where the element's selected range starts, in UTF-16 units, when it
-    reported one and its role is not a password field; a number, never the text."""
+    reported one and its role is not a password field; a number, never the text. `pid`: the
+    process the element belongs to, a number too (see `pasted_in.app_of`)."""
 
     text_field: bool | None
     start: int | None = None
+    pid: int | None = None
 
 
 def judge_focus(role: str | None, has_selection: bool, value_settable: bool) -> bool | None:
@@ -170,8 +172,9 @@ def focused_text_field() -> Focus | None:
     costs at most one timeout.
 
     Reads only the element's role, its text selection range (where it starts is kept, as a
-    number, for Use Original), and whether its value can be set; never its text. Never asks for
-    a permission and never shows a prompt."""
+    number, for Use Original), whether its value can be set, and the number of the process it
+    belongs to (for the name of the app on the recording bar); never its text. Never asks for a
+    permission and never shows a prompt."""
     try:
         from ApplicationServices import (
             AXIsProcessTrusted,
@@ -207,7 +210,8 @@ def focused_text_field() -> Focus | None:
         if err not in answered:
             return None
         value_settable = err == kAXErrorSuccess and bool(settable)
-        return Focus(judge_focus(str(role), has_selection, value_settable), start)
+        return Focus(judge_focus(str(role), has_selection, value_settable), start,
+                     _process(element))
     except Exception:  # noqa: BLE001 - a question that cannot be answered is "unknown"
         return None
 
@@ -225,6 +229,18 @@ def _range_start(selection) -> int | None:
         start = int(rng[0] if start is None else start)
         return start if start >= 0 else None
     except Exception:  # noqa: BLE001 - not known: Use Original then only copies
+        return None
+
+
+def _process(element) -> int | None:
+    """The process an element belongs to, or None. macOS keeps the number in the element: this
+    asks the app nothing and cannot wait."""
+    try:
+        from ApplicationServices import AXUIElementGetPid, kAXErrorSuccess
+
+        err, pid = AXUIElementGetPid(element, None)
+        return int(pid) if err == kAXErrorSuccess and pid > 0 else None
+    except Exception:  # noqa: BLE001 - not known: the bar finds the app another way, or names none
         return None
 
 
@@ -440,7 +456,9 @@ class Injector:
     paste's path. `paste_start` is where the focused element's selection started when the focus
     question was asked (`Focus.start`), set once Cmd+V went out and nothing after it raised,
     and None otherwise, for the caller to take: a paste ends that far plus its own length, which
-    is all Use Original needs to know."""
+    is all Use Original needs to know. `on_paste`, when the app sets it, is told once Command-V
+    went out into a new place: it gets the process the text field belongs to, None when that is
+    not known."""
 
     def __init__(self, clipboard, paster, restore_clipboard: bool, paste_delay_ms: int,
                  focus: Callable[[], Focus | bool | None] | None = None,
@@ -458,6 +476,7 @@ class Injector:
         self._pending: _PendingRestore | None = None
         self.last_snapshot_ms: float | None = None
         self.paste_start: int | None = None
+        self.on_paste: Callable[[int | None], None] | None = None
 
     def _field(self) -> Focus:
         """The focus question's answer; a plain True, False or None from `focus` is the field
@@ -546,6 +565,11 @@ class Injector:
                 waiting.handle = self._schedule(self.paste_delay_ms / 1000.0,
                                                 lambda: self._restore(waiting))
             self.paste_start = focus.start   # only once Command-V went out and nothing raised
+        if self.on_paste is not None and send_if is None and not keep:
+            try:
+                self.on_paste(focus.pid)
+            except Exception:  # noqa: BLE001 - the text is in the app; nothing else matters here
+                pass
         return status.COPIED_NO_FIELD if keep else status.PASTED
 
     @staticmethod

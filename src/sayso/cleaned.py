@@ -1,0 +1,116 @@
+"""What clean-up did to the words of a dictation, worked out from the two texts History keeps: what
+was pasted, and what was heard. Pure: nothing is saved for it, and nothing is logged.
+
+Clean-up that only takes words out leaves the others in their order. So the two texts are read
+side by side, and a heard word that is not the next one in the pasted text was taken out. A word
+said twice and kept once was taken out once.
+
+Set aside, because none of it is a change of words:
+
+- capitals, and the marks around a word or inside it (don't and dont, p.m. and pm);
+- where the spaces are (web site and website, "ok.Then" and "Ok. Then");
+- script: a Hindi word in Roman script is the word it was in Devanagari (`to_roman`, the step that
+  writes it). Two words that are both in Devanagari must be spelled the same: कि and की are one word
+  in Roman script only.
+
+A number is compared as it is written, with its point, minus, percent and currency sign. It never
+runs together with the number after it."""
+from __future__ import annotations
+
+import re
+import unicodedata
+from operator import attrgetter
+
+from .roman import to_roman
+
+# Devanagari letters and signs, with the two joiners, which have no sound. Not the dandas, the
+# abbreviation sign or the digits.
+_DEVA = "\u0900-\u0963\u0971-\u097f\u200c\u200d"
+# What stands between words: spaces, sentence marks, dashes, quotes, brackets, slashes. Signs that
+# are said aloud (&, @, #, +, =) are words, or part of one.
+_BETWEEN = (r"\s.,;:!?\u2026\u0964\u0965\u0970\-\u2010\u2011\u2013\u2014\u2022\u00b7"
+            r"'\"\u2018\u2019\u201c\u201d\u201e\u00ab\u00bb\u2039\u203a`()\[\]{}<>/\\|*_~")
+# One of these between two letters is inside a word: don't, e-mail, example.com, and/or.
+_INSIDE = r"[.'\u2019\-\u2010\u2011/_]"
+_OTHER = rf"[^{_BETWEEN}\d{_DEVA}]"
+# A minus, a currency sign or # and a point belong to the number after them, unless a letter or a
+# digit comes right before (covid-19, No.5). "5 :30" is one time, as in textnorm.
+_NUMBER = (rf"(?:(?<![^\W_])(?<![{_DEVA}])[-+\u2013\u2212]?[#₹$€£]?\.?)?"
+           r"\d+(?:(?:[.,/]|[ \t]*:)\d+)*(?:[ \t]*%)?")
+_WORD = re.compile(rf"(?P<number>{_NUMBER})|[{_DEVA}]+(?:{_INSIDE}[{_DEVA}]+)*"
+                   rf"|{_OTHER}+(?:{_INSIDE}{_OTHER}+)*")
+_UNHEARD = re.compile(rf"{_INSIDE}|[\u200c\u200d]")
+_DIGITS = {0x0966 + digit: str(digit) for digit in range(10)}
+
+
+class _Word:
+    """One word as written (`text`), and as it is compared: `key`, and `roman` once it is needed."""
+
+    __slots__ = ("text", "key", "devanagari", "_roman")
+
+    def __init__(self, match: re.Match) -> None:
+        self.text = match.group()
+        self.devanagari, self._roman = False, None
+        if match.group("number"):
+            # Between two characters no word has, so that no other word can be a part of it.
+            self.key = "\0" + "".join(self.text.split()).translate(_DIGITS) + "\0"
+        else:
+            self.key = _UNHEARD.sub("", self.text).casefold()
+            self.devanagari = "\u0900" <= self.key[:1] <= "\u097f"
+
+    @property
+    def roman(self) -> str:
+        if self._roman is None:
+            self._roman = (_UNHEARD.sub("", to_roman(self.text).text).casefold()
+                           if self.devanagari else self.key)
+        return self._roman
+
+
+def _words(text: str) -> list[_Word]:
+    found = map(_Word, _WORD.finditer(unicodedata.normalize("NFC", text)))
+    return [word for word in found if word.key]
+
+
+def _step(heard: list[_Word], i: int, kept: list[_Word], j: int, form) -> tuple[int, int] | None:
+    """Where to go on when `heard[i]` is `kept[j]`, or None. Either may be written as more than one
+    word on the other side, so words are added to the shorter side until both are the same."""
+    a, b = form(heard[i]), form(kept[j])
+    while a != b:
+        if len(a) < len(b):
+            i += 1
+            if i == len(heard) or not b.startswith(a):
+                return None
+            a += form(heard[i])
+        else:
+            j += 1
+            if j == len(kept) or not a.startswith(b):
+                return None
+            b += form(kept[j])
+    return i + 1, j + 1
+
+
+def _missing(heard: list[_Word], kept: list[_Word], *, scripts: bool) -> list[str] | None:
+    """`left_out` for two lists of words. `scripts`: also compare across the two scripts."""
+    out: dict[str, str] = {}
+    i = j = 0
+    while i < len(heard):
+        step = None
+        if j < len(kept):
+            step = _step(heard, i, kept, j, attrgetter("key"))
+            if step is None and scripts and not (heard[i].devanagari and kept[j].devanagari):
+                step = _step(heard, i, kept, j, attrgetter("roman"))
+        if step is None:
+            out.setdefault(heard[i].key, heard[i].text)
+            i += 1
+        else:
+            i, j = step
+    return list(out.values()) if j == len(kept) else None
+
+
+def left_out(text: str, heard: str) -> list[str] | None:
+    """The words of `heard` that `text` leaves out: each different one once, as it was heard, in
+    that order. [] when none is missing. None when `text` is not `heard` with words left out: one
+    was changed, added or moved."""
+    said, kept = _words(heard), _words(text)
+    out = _missing(said, kept, scripts=False)
+    return _missing(said, kept, scripts=True) if out is None else out

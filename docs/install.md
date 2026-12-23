@@ -80,6 +80,8 @@ You can open the guide again at any time from the menu bar icon, under Setup Gui
 
 ## After an update
 
+For a newer version, choose Open Download Page from the Sayso menu. It opens the [latest release](https://github.com/syahi-labs/sayso/releases/latest) in your browser; Sayso does not look for updates by itself. Quit Sayso before you drag the new one to Applications.
+
 Sayso is not signed with a paid Apple certificate, so each new build looks like a different app to macOS. After you install an update, macOS may forget the permissions. If dictation stops, open System Settings > Privacy & Security. For Microphone, turn Sayso off and on again in the list, or run `tccutil reset Microphone sh.syahi.sayso` in Terminal. For Accessibility and Input Monitoring, remove Sayso with the minus button and add it again with the plus button. Then choose Setup Guide from the Sayso menu.
 
 ## Where Sayso keeps things

@@ -16,7 +16,7 @@ import threading
 from pathlib import Path
 from typing import Callable
 
-from .. import config as config_module, fixcounts
+from .. import config as config_module, fixcounts, pasted_in
 from ..config import Config, load_config, seed_config
 from ..vocabulary import parse_vocabulary, seed_vocabulary
 from . import errors
@@ -314,6 +314,10 @@ class Engine:
             from ..original import UseOriginal
 
             session.originals = UseOriginal(AXField(), front_app=front_app_bundle_id)
+        injector = getattr(session, "injector", None)
+        if injector is not None:
+            # For "Pasted in Mail" on the recording bar: which app got the text, as a number.
+            injector.on_paste = lambda pid: self.state.observe_paste(pasted_in.app_of(pid))
         self.session = session
         self._take_saved_choices(session, cfg)
         session.transcriber.warmup()

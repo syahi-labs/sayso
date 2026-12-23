@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import signal
 import sys
-import webbrowser
 from pathlib import Path
 from typing import Callable
 
@@ -366,7 +365,7 @@ class GuideWindow:
     def _open_link(self) -> None:
         link = self.controller.guide.view().link
         if link:
-            webbrowser.open(link[1])
+            self.controller.shell.open_link(link[1])
 
     # ---- drawing -----------------------------------------------------------------------------
 
@@ -753,6 +752,9 @@ class AppKitShell:
     def open_folder(self, path: Path) -> None:
         NSWorkspace.sharedWorkspace().openURL_(NSURL.fileURLWithPath_(str(path)))
 
+    def open_link(self, url: str) -> None:
+        NSWorkspace.sharedWorkspace().openURL_(NSURL.URLWithString_(url))
+
     def show_home(self, tab: str = "") -> None:
         if self._home is None:
             from .home.window import HomeWindow
@@ -819,6 +821,7 @@ class _QuietShell:
     def show_about(self, version, credits): ...
     def alert(self, title, text, button=""): return False
     def open_folder(self, path): ...
+    def open_link(self, url): ...
     def copy_text(self, text): ...
     def show_home(self, tab=""): ...
     def quit(self): ...

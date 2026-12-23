@@ -2,8 +2,11 @@
 import json
 from datetime import datetime, timedelta
 
+import pytest
+
 from sayso.app.home import history_view as hv, text as t
 from sayso.history import line_id
+from sayso.names import NameCorrector
 
 NOW = datetime(2026, 12, 23, 16, 30)   # a Wednesday
 
@@ -144,3 +147,78 @@ def test_only_the_newest_rows_are_drawn_and_it_says_so():
     page = hv.build_page(items, enabled=True, query="", now=NOW)
     assert sum(len(g.rows) for g in page.groups) == hv.MAX_ROWS
     assert page.more and page.total == hv.MAX_ROWS + 5
+
+
+# ---- what clean-up did to the words --------------------------------------------------------------
+
+def notes(items, query=""):
+    page = hv.build_page(items, enabled=True, query=query, now=NOW)
+    return [row.note for group in page.groups for row in group.rows]
+
+
+FORTY = " ".join(f"filler{chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(40))
+
+
+@pytest.mark.parametrize("text, heard, note", [
+    ("Kal milte hain.", "um matlab kal milte hain", "Clean-up removed: um, matlab"),
+    ("Theek hai.", "um uh hmm so like theek hai", "Clean-up removed: um, uh, hmm, so, like"),
+    ("Theek hai.", "um uh hmm so like matlab theek hai",
+     "Clean-up removed: um, uh, hmm, so, like and 1 more"),
+    ("Theek hai.", FORTY + " theek hai",
+     "Clean-up removed: filleraa, fillerab, fillerac, fillerad, fillerae and 35 more"),
+    ("We ship on Monday.", "we ship on on Monday", "Clean-up removed: on"),    # said twice
+    ("Kal milte hain.", "अं कल मिलते हैं", "Clean-up removed: अं"),                 # as it was heard
+    ("Let us meet tomorrow.", "um kal milte hain", "Clean-up changed some words"),
+    ("Hain kal milte.", "kal milte hain", "Clean-up changed some words"),      # another order
+    ("Kal milte hain.", "kal milte hain", ""),                                 # marks and capitals
+    ("Kal milte hain.", "कल मिलते हैं", ""),                                     # script
+    ("Kal milte hain.", "Kal milte hain.", ""), ("Kal milte hain.", "", ""),   # nothing to compare
+])
+def test_a_row_says_what_clean_up_did_to_its_words(text, heard, note):
+    assert notes([d(text, NOW, original=heard)]) == [note]
+
+
+def test_a_name_the_dictionary_spelled_is_not_put_down_to_clean_up(tmp_path):
+    path = tmp_path / "history.jsonl"
+    vocabulary = tmp_path / "vocabulary.txt"
+    vocabulary.write_text("@Laxmi = लक्ष्मी, lakshmi\n", encoding="utf-8")
+    names = NameCorrector.from_path(vocabulary)
+    corrected = {**rec("Laxmi ji ko call karo.", NOW, raw="um lakshmi ji ko call karo"),
+                 "names_corrected": 1}
+    # The same words with no name corrected: there something else changed the word.
+    changed = {**rec("Laxmi ji ko call karo.", NOW - timedelta(minutes=1),
+                     raw="um lakshmi ji ko call karo"), "names_corrected": 0}
+    write(path, corrected, changed)
+    assert notes(hv.read_dictations(path, names)) == ["Clean-up removed: um",
+                                                      "Clean-up changed some words"]
+    assert notes(hv.read_dictations(path))[0] == "Clean-up changed some words"   # no Dictionary
+
+
+def test_notes_are_worked_out_once_for_the_newest_as_the_file_is_read_and_else_when_shown(
+        tmp_path, monkeypatch):
+    """Reading runs on the worker. The page is drawn on the main thread, once a second."""
+    path = tmp_path / "history.jsonl"
+    write(path, *(rec(f"Note {i}.", NOW - timedelta(minutes=i), raw=f"um note {i}")
+                  for i in range(hv.MAX_ROWS + 5)))
+    asked = []
+    real = hv.left_out
+    monkeypatch.setattr(hv, "left_out", lambda text, heard: asked.append(text) or real(text, heard))
+    items = hv.read_dictations(path)
+    assert asked == [f"Note {i}." for i in range(hv.MAX_ROWS)]
+    asked.clear()
+    assert notes(items) == ["Clean-up removed: um"] * hv.MAX_ROWS and asked == []
+    old = f"Note {hv.MAX_ROWS + 3}."
+    assert notes(items, query=old) == ["Clean-up removed: um"] and asked == [old]
+    assert notes(items, query=old) == ["Clean-up removed: um"] and asked == [old]
+
+
+def test_a_note_that_cannot_be_worked_out_never_costs_the_page(tmp_path, monkeypatch):
+    path = tmp_path / "history.jsonl"
+    write(path, rec("Kal milte hain.", NOW, raw="um kal milte hain"))
+
+    def broken(text, heard):
+        raise ValueError(text)
+
+    monkeypatch.setattr(hv, "left_out", broken)
+    items = hv.read_dictations(path)
+    assert [item.text for item in items] == ["Kal milte hain."] and notes(items) == [""]

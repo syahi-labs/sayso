@@ -1,7 +1,7 @@
 """The History list in AppKit: a view-based NSTableView whose rows are reused, so a page of
 hundreds of dictations redraws only the rows on screen. Copy, Show Original, Delete, a search and
-a new dictation each update in a few milliseconds. An open original has its own Use Original
-button, under its text.
+a new dictation each update in a few milliseconds. The line that says what clean-up did to the
+words is right under the text. An open original has its own Use Original button, under its text.
 
 Each row is laid out by hand from one measurement (`geometry`), and the same measurement gives
 the table its row height, so the text can never be cut short: the label is exactly as tall as
@@ -21,6 +21,7 @@ from . import text as t
 
 PAD_X, PAD_Y, GAP = 14.0, 12.0, 6.0
 META_H = 16.0
+NOTE_GAP = 4.0               # between the text and the line about clean-up
 BUTTON_GAP = 6.0
 SIDE_GAP = 16.0
 MIN_TEXT_BESIDE = 300.0      # narrower than this, the buttons go under the text
@@ -28,7 +29,7 @@ BOX_PAD_X, BOX_PAD_Y, BOX_TITLE_H = 12.0, 10.0, 14.0
 BOX_GAP = 8.0                # between the original and its Use Original button
 DAY_H, MORE_H = 34.0, 32.0
 WEIGHT_SEMIBOLD = 0.3
-BODY_SIZE, ORIGINAL_SIZE = 14.0, 13.0
+BODY_SIZE, ORIGINAL_SIZE, NOTE_SIZE = 14.0, 13.0, 12.0
 _CACHE_MAX = 4000
 
 DAY, ROW, MORE = "day", "row", "more"
@@ -44,6 +45,7 @@ class _Measure:
     def __init__(self) -> None:
         self.body = self._field(BODY_SIZE)
         self.original = self._field(ORIGINAL_SIZE)
+        self.note = self._field(NOTE_SIZE)
         probe = NSButton.buttonWithTitle_target_action_("x", None, None)
         self.button_h = math.ceil(probe.fittingSize().height)
         self._widths: dict[str, float] = {}
@@ -90,6 +92,12 @@ class Geometry:
         body_h = measure.height(measure.body, row.text, text_w)
         self.body = (PAD_X, y, text_w, body_h)
         y += body_h
+        self.note = None
+        if row.note:
+            y += NOTE_GAP
+            note_h = measure.height(measure.note, row.note, text_w)
+            self.note = (PAD_X, y, text_w, note_h)
+            y += note_h
         bh = measure.button_h
         self.box = self.box_title = self.original = self.use_original = None
         if row.original_open:
@@ -334,6 +342,7 @@ class HistoryList:
         cell.meta.setStringValue_(f"{value.time} · {value.words}")
         cell.body.setStringValue_(value.text)
         cell.body.setAccessibilityLabel_(value.text)
+        cell.note.setStringValue_(value.note)
         cell.original.setStringValue_(value.original)
         self.place(cell)
         return cell
@@ -360,10 +369,12 @@ class HistoryList:
         cell.box = _box(NSColor.textBackgroundColor(), NSColor.separatorColor())
         cell.meta = _label(12, secondary=True)
         cell.body = _label(BODY_SIZE, wrap=True)
+        cell.note = _label(NOTE_SIZE, wrap=True, secondary=True)
         cell.box_title = _label(11, WEIGHT_SEMIBOLD, secondary=True)
         cell.box_title.setStringValue_(t.ORIGINAL.upper())
         cell.original = _label(ORIGINAL_SIZE, wrap=True)
-        for view in (cell.background, cell.box, cell.meta, cell.body, cell.box_title, cell.original):
+        for view in (cell.background, cell.box, cell.meta, cell.body, cell.note, cell.box_title,
+                     cell.original):
             cell.addSubview_(view)
         cell.targets = []
         cell.buttons = {}
@@ -392,6 +403,9 @@ class HistoryList:
         g = self.geometry(row)
         cell.meta.setFrame_(NSMakeRect(*g.meta))
         cell.body.setFrame_(NSMakeRect(*g.body))
+        cell.note.setHidden_(g.note is None)
+        if g.note is not None:
+            cell.note.setFrame_(NSMakeRect(*g.note))
         opened = g.box is not None
         for view in (cell.box, cell.box_title, cell.original, cell.use_original):
             view.setHidden_(not opened)

@@ -313,6 +313,36 @@ def test_use_original_shows_as_a_result_with_its_word_count_and_notice():
     assert st.snapshot().notice == "Copied. Press Command-V to paste."
 
 
+def test_a_pasted_dictation_keeps_the_number_of_the_app_it_went_to_and_nothing_else_does():
+    from sayso import original, status
+
+    st = AppState("Fn")
+    st.ready()
+    pasted = {"status": "ok", "refined": "Meera ko call karo.", "injected": True}
+    assert st.outcome().app == 0
+    st.observe_record(pasted)
+    assert st.outcome().app == 0          # nobody said where it went
+    st.observe_paste(4321)
+    st.observe_record(pasted)
+    assert st.outcome().app == 4321
+    # Nothing was pasted: no app to name.
+    for rec in ({**pasted, "code": status.COPIED_NO_FIELD}, {"status": "empty"},
+                {"status": "low_confidence", "injected": False}, {"status": "cancelled"},
+                {"status": "ok", "refined": "", "injected": False}, {"status": "error"}):
+        st.observe_record(rec)
+        assert st.outcome().app == 0, rec
+    # Use Original puts the words before clean-up into the field of that same paste.
+    st.observe_use_original(original.SAME)
+    assert st.outcome().app == 0
+    st.observe_use_original(original.SWAPPED, 5)
+    assert st.outcome().app == 4321
+    st.observe_use_original(original.COPIED, 5, "Copied. Press Command-V to paste.")
+    assert st.outcome().app == 0
+    st.observe_paste(0)                   # the next one: macOS does not say
+    st.observe_record(pasted)
+    assert st.outcome().app == 0
+
+
 NOTHING_TO_USE_LINE = "There is no original to use yet."
 
 
