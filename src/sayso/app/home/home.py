@@ -2,10 +2,10 @@
 
 The window asks it for pages (plain data) and sends clicks back as `act(action, value)`. Every
 action is named in `ACTIONS` with a check on its value; anything else is ignored, so a control can
-never write a setting it was not built for. Settings go through `settings.set_config_value`, the
-same line-by-line writer the menu uses, and are applied to the running engine where the engine
-allows. A setting it reads only at start (the shortcut, where speech runs) shows "Quit and reopen
-Sayso to use this." until the session that runs was started with it.
+never write a setting it was not built for. Settings go through `settings.set_config_value`, as
+those in the menu do, and are applied to the running engine where the engine allows. A setting it
+reads only at start (the shortcut, where speech runs) shows "Quit and reopen Sayso to use this."
+until the session that runs was started with it.
 
 Threads. `act`, `refresh` and the page builders run on the main thread. File reads and writes run
 on the app's worker (`app._run_async`) and come back through `shell.on_main`, then `on_change`
@@ -73,7 +73,7 @@ ACTIONS: dict[str, Callable[[object], bool]] = {
     m.A_FOLDER: _none,
 }
 # With a settings file that does not load, the app runs on defaults that are not the person's:
-# these would write one more line into the broken file, so they wait until it is fixed.
+# these would change a file with a mistake in it, so they wait until it is fixed.
 NEEDS_GOOD_CONFIG = {m.A_SCRIPT, m.A_STRENGTH, m.A_KEY, m.A_MODE, m.A_SPEECH, m.A_SERVER,
                      m.A_SMART, m.A_BAR, m.A_SOUNDS, m.A_LOGIN, m.A_HISTORY, m.A_ORIGINAL_KEY}
 

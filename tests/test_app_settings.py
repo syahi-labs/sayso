@@ -1,7 +1,9 @@
 """Where the app keeps things, changing one setting in config.toml, the clean-up tier switch, and
 the Smart stub."""
+import ast
 import os
 import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -99,6 +101,22 @@ FORMS = {"under its section": "[{s}]\n{k} = {v}  # mine\n",
          "inline": "{s} = {{ {k} = {v} }}  # mine, {{ }}\n"}
 
 
+def test_written_is_every_setting_the_window_and_the_menu_write():
+    """A new switch must be tried in every form too, so its setting cannot be missing up there."""
+    named, unnamed = set(), []
+    for path in Path(settings.__file__).parent.rglob("*.py"):
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(call, ast.Call) and ast.unparse(call.func).endswith(
+                    ("set_config_value", "self._write")):
+                section, key = call.args[-3:-1]
+                if isinstance(section, ast.Constant) and isinstance(key, ast.Constant):
+                    named.add((section.value, key.value))
+                else:
+                    unnamed.append(f"{ast.unparse(section)}.{ast.unparse(key)}")
+    assert unnamed == ["section.key"]   # the window's own `_write`, whose callers are counted here
+    assert named == {(section, key) for section, key, _ in WRITTEN}
+
+
 def typed(form, section, line):
     """A settings file with `line` ("key = value") of `section` typed in `form`, among settings that
     must not change. One is a multi-line string whose lines look like the section and the line."""
@@ -152,10 +170,12 @@ def test_a_missing_setting_is_added_in_the_form_of_its_section(tmp_path, form, n
 
 @pytest.mark.parametrize("quotes", ['"', "'", '"""', "'''", '"""\n'])
 def test_a_string_is_replaced_whole_whatever_its_quotes(tmp_path, quotes):
-    old = f"{quotes}light, or # {{ not }}{quotes.strip()}"
-    _, after = change(tmp_path / "config.toml", f"refine.strength = {old}  # mine\n", "\n",
-                      "refine", "strength", "off")
-    assert after == ['refine.strength = "off"  # mine', ""]
+    end = quotes.strip()
+    old = "light, or # { not }" + (' \\"' if '"' in quotes else "")
+    rest = f"  # {end}mine{end}\nrefine.model = {quotes}qwen{end}\n"
+    text = f"refine.strength = {quotes}{old}{end}{rest}"
+    _, after = change(tmp_path / "config.toml", text, "\n", "refine", "strength", "off")
+    assert "\n".join(after) == f'refine.strength = "off"{rest}'
 
 
 @pytest.mark.parametrize("text", [
@@ -163,9 +183,120 @@ def test_a_string_is_replaced_whole_whatever_its_quotes(tmp_path, quotes):
     "history.recordings_days = 3", "[audio]\nsound_effects = false",
     "# one line\u2028and more\x85\n[history]\n",
     'history.recordings_days = 3\nstt.initial_prompt = """\nhistory.x = 1\n"""\n',
-    'refine.basic_fillers_extra = [\n  "haan",\n]\nhistory.recordings_days = 3  # days\n[audio]\n'])
+    'refine.basic_fillers_extra = [\n  "haan",\n]\nhistory.recordings_days = 3  # days\n[audio]\n',
+    'stt.initial_prompt = """\nhistory = {\n"""\n'])
 def test_odd_but_good_files_take_a_new_setting(tmp_path, text):
     change(tmp_path / "config.toml", text, "\n", "history", "enabled", False)
+
+
+@pytest.mark.parametrize("text, want", [
+    ("history = { enabled = true, recordings_days = 3 }  # mine\n",
+     "history = { enabled = false, recordings_days = 3 }  # mine\n"),
+    ("history={recordings_days=3,enabled=true}\n", "history={recordings_days=3,enabled=false}\n"),
+    ("  history={recordings_days=3 }\n", "  history={recordings_days=3, enabled = false }\n"),
+    ("  [history]\n  enabled = true# mine\n", "  [history]\n  enabled = false# mine\n"),
+    ("  [history]\n  recordings_days = 3\n\n  [audio]\n  max_seconds = 60.0\n",
+     "  [history]\n  recordings_days = 3\nenabled = false\n\n  [audio]\n  max_seconds = 60.0\n"),
+    ("  history.recordings_days = 3\n  audio.max_seconds = 60.0\n",
+     "  history.recordings_days = 3\nhistory.enabled = false\n  audio.max_seconds = 60.0\n")])
+def test_two_settings_in_one_table_and_indented_lines(tmp_path, text, want):
+    _, after = change(tmp_path / "config.toml", text, "\n", "history", "enabled", False)
+    assert "\n".join(after) == want
+
+
+@pytest.mark.parametrize("nl", ["\n", "\r\n"], ids=["mac", "windows"])
+@pytest.mark.parametrize("text, want", [
+    # The comment stays with the setting it is about.
+    ('# My own filler words\n# and a few more\nrefine.basic_fillers_extra = [\n  "haan",\n]\n',
+     'refine.strength = "off"\n# My own filler words\n# and a few more\n'
+     'refine.basic_fillers_extra = [\n  "haan",\n]\n'),
+    ('stt.initial_prompt = """\nMeera\n# Iyer"""\nrefine.basic_fillers_extra = [\n  "haan",\n]\n',
+     'stt.initial_prompt = """\nMeera\n# Iyer"""\nrefine.strength = "off"\n'
+     'refine.basic_fillers_extra = [\n  "haan",\n]\n'),
+    # A section in { } can go on over several lines too, in a list.
+    ('refine = { fallback = "raw", basic_fillers_extra = [\n  "haan",\n] }  # mine\n',
+     'refine = { fallback = "raw", basic_fillers_extra = [\n  "haan",\n], strength = "off" }'
+     '  # mine\n'),
+    ('refine = {basic_fillers_extra = [\n  "}",  # } or "haan\n]}\n',
+     'refine = {basic_fillers_extra = [\n  "}",  # } or "haan\n], strength = "off" }\n'),
+    ('refine = { apps = { "com.apple.Notes" = "formal" }, fallback = "raw" }\n',
+     'refine = { apps = { "com.apple.Notes" = "formal" }, fallback = "raw", strength = "off" }\n')])
+def test_a_setting_is_added_beside_one_that_goes_on_over_several_lines(tmp_path, text, want, nl):
+    _, after = change(tmp_path / "config.toml", text, nl, "refine", "strength", "off")
+    assert "\n".join(after) == want
+
+
+def test_a_comment_right_after_the_value_stays(tmp_path):
+    _, after = change(tmp_path / "config.toml", "[history]\nenabled = false#work\n", "\n",
+                      "history", "enabled", True)
+    assert after == ["[history]", "enabled = true#work", ""]
+
+
+@pytest.mark.parametrize("text, want", [
+    # The comment under the last setting can be about it, or about the section that comes next.
+    ("[history]\nhistory_days = 30\nrecordings_days = 3\n# or 7 in March\n[audio]\n",
+     "[history]\nhistory_days = 30\nenabled = false\nrecordings_days = 3\n# or 7 in March\n"
+     "[audio]\n"),
+    ("[history]\n# For the invoices\nrecordings_days = 3\n  # or 7 in March\n\n[audio]\n",
+     "[history]\nenabled = false\n# For the invoices\nrecordings_days = 3\n  # or 7 in March\n\n"
+     "[audio]\n"),
+    ("history.history_days = 30\nhistory.recordings_days = 3\n# or 7 in March\n",
+     "history.history_days = 30\nhistory.enabled = false\nhistory.recordings_days = 3\n"
+     "# or 7 in March\n"),
+    ("  # For the invoices\nhistory.history_days = 30\n# and\nhistory.recordings_days = 3\n# or 7\n",
+     "history.enabled = false\n  # For the invoices\nhistory.history_days = 30\n# and\n"
+     "history.recordings_days = 3\n# or 7\n")])
+def test_a_new_setting_does_not_come_between_a_setting_and_its_comments(tmp_path, text, want):
+    _, after = change(tmp_path / "config.toml", text, "\n", "history", "enabled", False)
+    assert "\n".join(after) == want
+
+
+@pytest.mark.parametrize("text, want", [
+    (b"[audio]\r\nmax_seconds = 60.0\r\n[history]\nrecordings_days = 3\n",
+     b"[audio]\r\nmax_seconds = 60.0\r\n[history]\nrecordings_days = 3\nenabled = false\n"),
+    (b"history.recordings_days = 3\n[audio]\r\nmax_seconds = 60.0\r\n",
+     b"history.recordings_days = 3\nhistory.enabled = false\n[audio]\r\nmax_seconds = 60.0\r\n")])
+def test_every_line_keeps_its_own_ending_in_a_file_that_mixes_them(tmp_path, text, want):
+    path = tmp_path / "config.toml"
+    path.write_bytes(text)
+    set_config_value(path, "history", "enabled", False)
+    assert path.read_bytes() == want
+
+
+@pytest.mark.parametrize("text", [b"[history]\renabled = true\r[audio]\rmax_seconds = 60.0\r",
+                                  b"[history]\r\r\nenabled = true\r\r\n"])
+def test_the_line_endings_of_an_old_mac_do_not_stop_a_change(tmp_path, text):
+    """Sayso reads such a file, so a click must be able to change it."""
+    path = tmp_path / "config.toml"
+    path.write_bytes(text)
+    before = config.load_config(path)
+    assert before.history.enabled
+    set_config_value(path, "history", "enabled", False)
+    after = config.load_config(path)
+    assert not after.history.enabled and after.audio == before.audio
+
+
+def test_a_file_that_others_cannot_read_stays_that_way(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("[audio]\nmax_seconds = 60.0\n", encoding="utf-8")
+    path.chmod(0o600)
+    set_config_value(path, "history", "enabled", False)
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("there", [True, False], ids=["with its file", "without its file"])
+def test_a_settings_file_that_is_a_link_stays_a_link(tmp_path, there):
+    real, link = tmp_path / "dotfiles" / "sayso.toml", tmp_path / "sayso" / "config.toml"
+    real.parent.mkdir()
+    link.parent.mkdir()
+    if there:
+        real.write_text("[audio]\nmax_seconds = 60.0\n", encoding="utf-8")
+    link.symlink_to(real)
+    set_config_value(link, "history", "enabled", False)
+    assert link.is_symlink() and not real.is_symlink()
+    assert read(real) == {**({"audio": {"max_seconds": 60.0}} if there else {}),
+                          "history": {"enabled": False}}
+    assert os.listdir(link.parent) == ["config.toml"] and os.listdir(real.parent) == ["sayso.toml"]
 
 
 @pytest.mark.parametrize("text", [
@@ -178,12 +309,13 @@ def test_a_new_setting_does_not_go_into_a_multi_line_string(tmp_path, text):
     assert new.endswith('backend = "remote"') and after.index(new) <= 1
 
 
-def test_a_new_setting_comes_after_the_others_of_its_section(tmp_path):
-    _, after = change(tmp_path / "config.toml",
-                      "history.enabled = true\nhistory.recordings_days = 3  # days\n\n[audio]\n", "\n",
+@pytest.mark.parametrize("text, name", [
+    ("history.enabled = true\nhistory.recordings_days = 3  # days\n", "history.history_days"),
+    ("[history]\nenabled = true\nrecordings_days = 3  # days\n", "history_days")])
+def test_a_new_setting_comes_after_the_others_of_its_section(tmp_path, text, name):
+    _, after = change(tmp_path / "config.toml", text + "\n[audio]\n", "\n",
                       "history", "history_days", 30)
-    assert after == ["history.enabled = true", "history.recordings_days = 3  # days",
-                     "history.history_days = 30", "", "[audio]", ""]
+    assert "\n".join(after) == f"{text}{name} = 30\n\n[audio]\n"
 
 
 def test_a_new_setting_does_not_come_between_a_comment_and_its_section(tmp_path):
@@ -196,13 +328,19 @@ def test_a_new_setting_does_not_come_between_a_comment_and_its_section(tmp_path)
         '[recording_bar]\nshow = "off"\n')
 
 
+@pytest.mark.parametrize("nl", ["\n", "\r\n"], ids=["mac", "windows"])
 @pytest.mark.parametrize("end", ["", "\n", "\n\n"])
-def test_a_new_section_comes_after_one_blank_line(tmp_path, end):
+def test_a_new_section_comes_after_one_blank_line(tmp_path, end, nl):
+    _, after = change(tmp_path / "config.toml", "[audio]\nmax_seconds = 60.0" + end, nl,
+                      "history", "enabled", False)
+    assert "\n".join(after) == "[audio]\nmax_seconds = 60.0\n\n[history]\nenabled = false\n"
+
+
+def test_a_setting_that_sayso_does_not_know_does_not_stop_a_change(tmp_path):
     path = tmp_path / "config.toml"
-    path.write_text("[audio]\nmax_seconds = 60.0" + end, encoding="utf-8")
+    path.write_text("[history]\nenabled = true\nsince = 2026-12-01\n", encoding="utf-8")
     set_config_value(path, "history", "enabled", False)
-    assert path.read_text(encoding="utf-8") == \
-        "[audio]\nmax_seconds = 60.0\n\n[history]\nenabled = false\n"
+    assert path.read_text(encoding="utf-8") == "[history]\nenabled = false\nsince = 2026-12-01\n"
 
 
 def test_a_value_that_starts_inside_a_string_does_not_hide_the_real_one(tmp_path):
