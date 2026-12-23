@@ -57,6 +57,18 @@ LISTS = [
     "1. दूध 2* 2. ब्रेड 3* 1. चावल 4* 2. दाल 5*",   # two lists
     "जवाब हैं 1. 41 2. 48 3. 78* ठीक है*",
     " ".join(f"{n}. चीज़" for n in range(1, 13)) + "*",
+    "कोड है 1. 2. 3. चलो*",
+    "१. २. शुरू करो*",
+    "जवाब हैं 1. 1* 2. 2.",     # each answer is the same as its number; "2. 2." has no word
+    "जवाब हैं 1. 4। 2. 1। 3. 3। 4. 4।",
+    "जवाब हैं 1. 1* 2. 4. ठीक है*",
+    "जवाब हैं 1. 1* 2. 2.5 किलो*",
+    "जवाब हैं 1. 1* 2. 2. 3. दूध*",
+    # A sentence that ends in 1, and then a list of numbers.
+    "कमरा 1* 1. 2. 2. 3.",
+    "कमरा 1* 1. 2. 2. 4. 3. 1. ठीक है*",
+    "कमरा 1* 1. 2. 2. दूध* 3. 4.",
+    "कमरा १*\n१. १*\n२. ३*",
 ]
 NO_LISTS = [
     "यह ठीक है* चलो*",
@@ -69,8 +81,17 @@ NO_LISTS = [
     "कमरा 1* फिर कमरा 2*",           # nothing comes after the 2
     "पहले 1* फिर 2002* चलो*",
 ]
+# A danda that was heard after a number with no word in its sentence.
+ONLY_A_NUMBER = [
+    "ठीक है। 500।",
+    "ठीक है। 500। चलो।",
+    "ठीक है* ₹1,200। (600)। 5:30। चलो*",
+    "ठीक है? 500। चलो।",
+    "कुल रु. 500।\n600।\nफिर चलो*",
+    "500। ठीक है। 600।",
+]
 LINES = [line.replace("{}", a) for line in AROUND_AN_ABBREVIATION for a in ABBREVIATIONS]
-LINES += AFTER_A_NUMBER + LISTS + NO_LISTS
+LINES += AFTER_A_NUMBER + LISTS + NO_LISTS + ONLY_A_NUMBER
 
 
 def shape(text):
