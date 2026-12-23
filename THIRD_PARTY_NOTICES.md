@@ -81,7 +81,7 @@ Both are used unmodified. certifi: Mozilla Foundation (CA bundle), packaged by K
 | ctranslate2 | 4.8.2 | all | MIT | OpenNMT |
 | diskcache (extra `smart`) | 5.6.4 | macOS | Apache-2.0 | Copyright 2016-2022 Grant Jenks |
 | faster-whisper | 1.2.1 | all | MIT | Copyright (c) 2023 SYSTRAN |
-| filelock | 4.2.7 | all | MIT | Copyright (c) 2025 Bernát Gábor and contributors |
+| filelock | 4.3.3 | all | MIT | Copyright (c) 2025 Bernát Gábor and contributors |
 | flatbuffers | 25.12.19 | all | Apache-2.0 | Derek Bailey and the FlatBuffers authors (Google) |
 | fsspec | 2026.7.0 | all | BSD-3-Clause | Copyright (c) 2018, Martin Durant |
 | h11 | 0.16.0 | all | MIT | Copyright (c) 2016 Nathaniel J. Smith and other contributors |
