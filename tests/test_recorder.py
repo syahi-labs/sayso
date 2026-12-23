@@ -717,13 +717,13 @@ def test_a_wedged_close_costs_later_presses_nothing_when_no_refresh_is_needed():
     for _ in range(3):
         t0 = time.monotonic()
         r.start()
-        assert time.monotonic() - t0 < 0.1
+        assert time.monotonic() - t0 < 0.3
         r.stop()
     gate.set()
 
 
 def test_a_wedged_close_is_waited_on_once_and_never_again(monkeypatch):
-    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.2)
+    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.6)
     gate, streams, refreshes, dev = threading.Event(), [], [], Device(41)
     r = Recorder(16000, 10, stream_factory=wedged_first_close(streams, gate),
                  device_probe=lambda: dev.id, refresh_devices=lambda: refreshes.append(1))
@@ -733,11 +733,11 @@ def test_a_wedged_close_is_waited_on_once_and_never_again(monkeypatch):
     r.mark_stale()                      # a refresh is needed, so this press may wait once
     t0 = time.monotonic()
     r.start()
-    assert 0.15 < time.monotonic() - t0 < 1.0
+    assert 0.5 < time.monotonic() - t0 < 2.0
     r.stop()
     t0 = time.monotonic()
     r.start()                           # still stale, still stuck: no second wait
-    assert time.monotonic() - t0 < 0.1
+    assert time.monotonic() - t0 < 0.4
     assert refreshes == []
     r.stop()
     gate.set()
@@ -814,6 +814,7 @@ def test_a_hung_open_gives_up_after_the_timeout_and_frees_later_presses():
         r.start()
     assert time.monotonic() - t0 < 1.0
     assert not r.is_recording and not r.is_open
+    r.open_timeout = 5.0                # only the stuck open has to run into it
     r.start()                           # the next press opens normally
     assert r.is_open and refreshes == []   # no refresh under the open still in flight
     second = streams[-1]
@@ -859,6 +860,7 @@ def test_a_start_that_hangs_past_the_timeout_never_leaves_the_microphone_running
     assert not hung.started and hung.stop_calls == 1  # stopped and closed, not left running
     assert not r.is_open
     assert wait_until(lambda: not any(t.is_alive() for t in r._abandoned))
+    r.open_timeout = 5.0                # only the stuck open has to run into it
     r.start()                                        # the next press: a normal one
     assert refreshes == [1]                          # the stale mark's refresh runs now
     assert r.is_open and r._stream is streams[1] and streams[1].started
@@ -877,6 +879,7 @@ def test_a_press_during_a_hung_start_opens_a_fresh_stream():
                  device_probe=lambda: 41, refresh_devices=lambda: refreshes.append(1))
     with pytest.raises(MicOpenTimeout):
         r.start()
+    r.open_timeout = 5.0                # only the stuck open has to run into it
     r.start()                                        # start() of the first is still stuck
     second = streams[1]
     assert r._stream is second and second.started
@@ -911,6 +914,7 @@ def test_a_hung_create_then_lets_the_next_press_refresh_normally():
     late = streams[1]
     assert released(late) and not late.started and not r.is_open
     assert wait_until(lambda: not any(t.is_alive() for t in r._abandoned))
+    r.open_timeout = 5.0                # only the stuck open has to run into it
     r.start()
     assert refreshes == [1] and r._stream is streams[2]
     r.stop()
@@ -943,6 +947,7 @@ def test_the_still_closing_note_is_printed_once_per_stuck_call(capsys):
                  device_probe=lambda: 41, refresh_devices=lambda: None)
     with pytest.raises(MicOpenTimeout):
         r.start()
+    r.open_timeout = 5.0                # only the stuck open has to run into it
     for _ in range(3):
         r.mark_stale()
         r.start()

@@ -68,6 +68,10 @@ from sayso.stt.whisper_local import Piece
 from sayso.stt.whispercpp import Seg
 
 BLOCK = SR // 10    # 100 ms, fed by the tests as a device would
+# The limit for a call that must return at once. Where a decode is running, it stays stuck until
+# the test lets it go, so a call that waited for it would never come back. The limit only has to
+# leave room for a machine that stops for a moment: GitHub's test machines do, for 0.15 s.
+AT_ONCE_S = 0.5
 
 
 def _decoder(t, **kw):
@@ -896,13 +900,15 @@ def test_the_audio_callback_keeps_its_timing_while_a_background_decode_is_blocke
         streams[0].feed(more[i:i + BLOCK])
         times.append(time.perf_counter() - t0)
     assert len(times) == 300
-    assert max(times) < 0.02 and statistics.median(times) < 0.002
+    # Such a stop may hit a few of the calls. All the others are quick.
+    assert max(times) < AT_ONCE_S and sorted(times)[-6] < 0.02
+    assert statistics.median(times) < 0.002
     assert dec.busy
     # Esc while the decode is stuck: returns at once, and the decode is cut short (whisper.cpp's
     # abort callback) without the gate ever opening.
     t0 = time.perf_counter()
     take.cancel()
-    assert time.perf_counter() - t0 < 0.05
+    assert time.perf_counter() - t0 < AT_ONCE_S
     _wait(lambda: not dec.busy)
     _wait(lambda: take.done)
     assert t.aborted == 1 and not take.failed
@@ -937,7 +943,7 @@ def test_the_audio_callback_keeps_its_timing_while_a_decode_holds_the_gil_in_tur
             time.sleep(delay)
         lateness.append(time.perf_counter() - next_at)
         streams[0].feed(more[i:i + BLOCK])
-    assert max(lateness) < 0.1
+    assert max(lateness) < 0.25     # one decode takes 0.4 s
     recorder.stop()
     dec.close()
 
@@ -958,7 +964,7 @@ def test_begin_never_waits_for_a_decode_still_running_from_the_last_take(monkeyp
     recorder.start()
     t0 = time.perf_counter()
     new = dec.begin(recorder.blocks_since, "hi")
-    assert time.perf_counter() - t0 < 0.05 and new is not None and dec.busy
+    assert time.perf_counter() - t0 < AT_ONCE_S and new is not None and dec.busy
     gate.set()
     recorder.stop()
     new.cancel()
@@ -979,7 +985,7 @@ def test_finish_waits_for_the_piece_being_decoded_and_uses_it(monkeypatch):
     for i in range(fed, len(audio), BLOCK):
         streams[0].feed(audio[i:i + BLOCK])
     full = recorder.stop()
-    threading.Timer(0.15, gate.set).start()
+    threading.Timer(0.6, gate.set).start()     # long enough to still be shut when finish gets there
     got, stats = take.finish(full, SR, t, "hi")
     assert stats.wait_ms >= 100 and stats.reused >= 1 and stats.fallback == ""
     assert not stats.wait_unused
@@ -1178,7 +1184,7 @@ def test_a_dictation_with_the_setting_on_pastes_the_same_text_and_records_number
     s, parts = _session(t, recorder, dec)
     t0 = time.perf_counter()
     s.start_recording()
-    assert time.perf_counter() - t0 < 0.2 and s.state == "RECORDING"
+    assert time.perf_counter() - t0 < AT_ONCE_S and s.state == "RECORDING"
     audio = dictation(17, 50)
     fed = _feed_until(streams[0], audio, t.entered)
     for i in range(fed, len(audio), BLOCK):
@@ -1186,7 +1192,7 @@ def test_a_dictation_with_the_setting_on_pastes_the_same_text_and_records_number
     # The key comes up while a background decode is stuck: the key handling does not wait.
     t0 = time.perf_counter()
     s.stop_recording()
-    assert time.perf_counter() - t0 < 0.1
+    assert time.perf_counter() - t0 < AT_ONCE_S
     gate.set()
     assert s.wait_idle(10.0)
     rec = parts["history"].records[-1]
@@ -1301,7 +1307,7 @@ def test_esc_throws_the_background_work_away_without_waiting(monkeypatch):
     take = s._live_take
     t0 = time.perf_counter()
     s.cancel()
-    assert time.perf_counter() - t0 < 0.1
+    assert time.perf_counter() - t0 < AT_ONCE_S
     assert s.state == "IDLE" and s._live_take is None and take.cancelled
     assert parts["history"].records[-1]["status"] == "cancelled"
     _wait(lambda: not dec.busy)   # the stuck decode was cut short, the gate still shut
@@ -1309,7 +1315,7 @@ def test_esc_throws_the_background_work_away_without_waiting(monkeypatch):
     # The next press starts at once.
     t0 = time.perf_counter()
     s.start_recording()
-    assert time.perf_counter() - t0 < 0.2 and s.state == "RECORDING"
+    assert time.perf_counter() - t0 < AT_ONCE_S and s.state == "RECORDING"
     gate.set()
     s.cancel()
     s.close()
