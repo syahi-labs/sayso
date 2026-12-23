@@ -278,7 +278,7 @@ Short version. The full text is in [PRIVACY.md](PRIVACY.md).
 - `~/.local/share/sayso/history.jsonl` holds your dictated text, with file mode 0600. Turn it off with `history.enabled = false`. Wipe it with `sayso wipe`.
 - `~/.local/share/sayso/fix-counts.json` holds counts only: how many dictations were pasted and how many you said again within 30 seconds. No text. Zero it with `sayso stats --reset`.
 - Recordings are kept for 3 days and history for 90 days on a new config. Change `recordings_days` and `history_days`, or set `keep_audio_days = 0` to save no audio.
-- `sayso doctor` prints a `privacy` line that names every machine your dictation can be sent to.
+- `sayso doctor` prints a `privacy` line that names every server on another machine that your dictation can be sent to.
 
 ## Development
 

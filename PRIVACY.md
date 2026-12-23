@@ -137,13 +137,15 @@ Sayso has no default server. If `stt.remote_url` is empty, the remote backend re
 
 A web proxy is a machine that web requests go through. Offices often have one. It is set in System Settings or in the environment (`http_proxy`).
 
-To reach a server on your own Mac, Sayso never uses it, so your words and your audio do not pass through it. This holds for every server that `sayso doctor` counts as local.
+**A server on your own Mac**, at an address such as `http://127.0.0.1:11434` or `http://localhost:8000`: Sayso goes straight to it and never through the proxy. If the server answers with a redirect, Sayso does not follow it. This holds for every server that `sayso doctor` counts as local. Your Mac's own name on the network, such as `meera-mac.local`, does not count as local.
 
-To reach another machine, Sayso uses it, as other programs do. With an `http://` address the proxy can read what you dictate. `sayso doctor` then names the server and not the proxy. Clean-up with an OpenAI-compatible server is the exception: it never goes through a proxy.
+**A server on another machine:** Sayso uses the proxy that is set for its kind of address, `http` or `https`. With `http` the proxy can read what you dictate. Sayso may use the proxy even for a machine that System Settings lists as an exception, but not for one named in `no_proxy` in the environment. `sayso doctor` names the server and not the proxy.
+
+Clean-up with an OpenAI-compatible server never goes through a proxy.
 
 ### How to check
 
-`sayso doctor` prints a `privacy` line that names every machine your dictation can be sent to. In local mode with no Ollama or OpenAI-compatible server on another machine it says `none: local only`.
+`sayso doctor` prints a `privacy` line that names every server on another machine that your dictation can be sent to. In local mode with no Ollama or OpenAI-compatible server on another machine it says `none: local only`.
 
 ## 4. Deleting it
 
