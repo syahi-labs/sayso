@@ -145,7 +145,12 @@ IN_ROMAN_SCRIPT = [
     ("यह API ठीक है।.OTP आ गया", "yeh API theek hai. .OTP aa gaya", "Yeh API theek hai. .OTP aa gaya."),
     ("ठीक है।example.com देखो", "theek hai. example.com dekho", "Theek hai. example.com dekho."),
     ("वह डॉ०। कल आना", "woh Dr. kal aana", "Woh Dr. Kal aana."),      # one full stop, not two
-    ("वह डॉ०. कल आना", "woh Dr. kal aana", "Woh Dr. Kal aana."),
+    ("डॉ०. साहब आए", "Dr. sahab aaye", "Dr. sahab aaye."),            # as डॉ. is written
+    ("डॉ. साहब आए", "Dr. sahab aaye", "Dr. sahab aaye."),
+    ("डॉ\u0970. साहब आए", "Dr. sahab aaye", "Dr. sahab aaye."),
+    ("कुल रु०.५० हुए", "kul ru0.50 hue", "Kul ru0.50 hue."),            # a point is no full stop
+    ("कुल रु०.50 हुए", "kul ru0.50 hue", "Kul ru0.50 hue."),
+    ("ठीक है?।कल आना", "theek hai? kal aana", "Theek hai? Kal aana."),
     ("कुल 500 रु०।", "kul 500 ru.", "Kul 500 ru."),
     ("500।", "500.", "500."),
     ("12 34 56।", "12 34 56.", "12 34 56."),
@@ -172,6 +177,17 @@ def test_a_danda_in_roman_script_is_a_full_stop_that_joins_no_words(heard, off, 
                                   "ठीक है। 500। चलो।"])
 def test_a_danda_that_stays_one_gets_no_space(line):
     assert normalize(line) == line
+
+
+@pytest.mark.parametrize("line, want", [
+    ("is it ok?।kal aana", "is it ok? kal aana"), ("is it ok?।5 log", "is it ok? 5 log"),
+    ("(ok?)।(yes)", "(ok?) (yes)"), ("wow!।।.env", "wow! .env"),
+    ("is it ok?। kal aana", "is it ok? kal aana"), ("is it ok?।", "is it ok?"),
+    ("क्या हुआ?।कल", "क्या हुआ?।कल"),
+])
+def test_a_danda_dropped_after_a_question_mark_joins_no_words(line, want):
+    assert normalize(line) == want
+    assert normalize(want) == want
 
 
 def test_smart_leaves_the_danda_of_a_number_between_hindi_sentences():

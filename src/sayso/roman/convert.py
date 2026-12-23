@@ -79,10 +79,11 @@ _TYPED_AA = re.compile("[ॉऑ](?=[ंँ](?:$|[चखघछझठढधभ]))"
 _AA = {"ॉ": "ा", "ऑ": "आ"}
 # A colon typed for the visarga of दुः and निः, the two prefixes that end in one: दु:ख, नि:शुल्क.
 # Neither is a word, so it is no label before a colon. And a run of letters that each end in a
-# Devanagari zero, for the abbreviation sign: डॉ०, कि०मी०.
+# Devanagari zero, for the abbreviation sign: डॉ०, कि०मी०. A full stop after it says the same once
+# more, and goes, also after the sign itself. A point before a digit does not: रु०.५० is a number.
 _LETTER = "\u0900-\u0963\u0971-\u097f"
-_STAND_INS = re.compile(rf"(?<![०{_LETTER}])(?:(?:दु|नि)(:)(?=[{_LETTER}])"
-                        rf"|((?:[{_LETTER}]+०)+)(?![०-९0-9{_LETTER}])(\.(?!\.))?)")
+_STAND_INS = re.compile(rf"(?<![०\u0970{_LETTER}])(?:(?:दु|नि)(:)(?=[{_LETTER}])"
+                        rf"|((?:[{_LETTER}]+[०\u0970])+)(?![०-९0-9{_LETTER}]|\.\d)(?:\.(?!\.))?)")
 # The English a of app at the start of a word, as it is typed for ऍ. The rules would write ॲसिड (acid)
 # as "esid", so a word with it is read only if the English list has it.
 _TYPED_E = ("\u0972", "\u0905\u0945", "\u090f\u0945")
@@ -178,18 +179,19 @@ def _typed_aa(word: str) -> str:
     return _TYPED_AA.sub(lambda m: _AA[m[0]], rules.compose(word))
 
 
-def _stand_ins(text: str) -> str:
-    """`text` with the colon of दु:ख as ः and the zero of डॉ० as ॰, one character for one. A zero
-    only in an abbreviation that textnorm knows. A full stop right after such a zero ends the
-    sentence: it becomes a danda, and textnorm makes one full stop of the two."""
+def _stand_ins(text: str, mask: bytearray) -> str:
+    """`text` with the colon of दु:ख as ः and the zero of डॉ० as ॰, but not in a part copied as it
+    is (`mask`). A zero only in an abbreviation that textnorm knows. A full stop right after it goes:
+    डॉ०. and डॉ॰. are डॉ॰, as डॉ. is."""
     def read(match: re.Match) -> str:
+        if any(mask[match.start():match.end()]):
+            return match[0]
         if match[1]:
             return match[0].replace(":", rules.VISARGA)
-        short = unicodedata.normalize("NFC", match[2].replace("०", "."))
+        sign = match[2].replace("०", "\u0970")
+        short = unicodedata.normalize("NFC", sign.replace("\u0970", "."))
         known = short in _HINDI_TITLES or is_hindi_abbreviation(short)
-        if not known:
-            return match[0]
-        return match[2].replace("०", "\u0970") + ("।" if match[3] else "")
+        return sign if known else match[0]
     return _STAND_INS.sub(read, text)
 
 
@@ -354,11 +356,9 @@ def _convert(segment: str) -> tuple[str, bool]:
 
 def _read(text: str, index: dict) -> str:
     """`text` with its stand-ins (`_stand_ins`) read, but not in a part copied as it is."""
-    read = _stand_ins(text)
-    if read == text:
+    if not _STAND_INS.search(text):
         return text
-    mask = _protected(text, _words(text), index)
-    return "".join(typed if kept else sign for typed, sign, kept in zip(text, read, mask))
+    return _stand_ins(text, _protected(text, _words(text), index))
 
 
 def _pieces(text: str, index: dict) -> tuple[list[list], int, int]:

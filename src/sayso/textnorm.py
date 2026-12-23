@@ -251,7 +251,7 @@ def fix_sentence_enders(text: str, roman: bool = False) -> str:
                     while j < n and text[j] == "।":
                         chars[j] = ""
                         j += 1
-                    if j > dropped and _abbreviation_starts(text, j):   # as in `_needs_space`
+                    if j > dropped and _needs_space(text, j):
                         chars[dropped] = " "
         # A dot that is part of a ".." run is an ellipsis, never a full stop to swap: the swap
         # would leave "मैं..।". It still closes the sentence for the next one's start.
