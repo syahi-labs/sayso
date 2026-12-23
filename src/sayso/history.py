@@ -155,17 +155,18 @@ class History:
         return audio_policy(self.keep_audio_days, self.recordings_days)[1]
 
     def _stale_tmp_files(self) -> list[Path]:
-        """Regular files matching this history's prune-tmp prefix."""
+        """The files that a rewrite of this history left behind (`_replace`): regular files, with
+        the name that `tempfile` gives them and nothing after it."""
         if not os.path.isdir(self.path.parent):
             return []
-        prefix = self.path.name + ".prune-tmp"
+        name = re.compile(re.escape(self.path.name + ".prune-tmp") + "[A-Za-z0-9_]+")
         stale: list[Path] = []
         try:
             entries = list(self.path.parent.iterdir())
         except OSError:
             return []
         for entry in entries:
-            if entry.name.startswith(prefix) and entry != self.path:
+            if name.fullmatch(entry.name) and entry != self.path:
                 try:
                     if stat.S_ISREG(entry.lstat().st_mode):
                         stale.append(entry)
@@ -180,12 +181,19 @@ class History:
             return False
         return True
 
-    def _remove_stale_tmp(self) -> None:
+    def _remove_stale_tmp(self) -> tuple[int, int]:
+        """Return how many went and how many could not be deleted. One that went by itself in the
+        meantime is neither, here and in `wipe`."""
+        removed = kept = 0
         for tmp in self._stale_tmp_files():
             try:
                 tmp.unlink()
-            except OSError:
+                removed += 1
+            except FileNotFoundError:
                 pass
+            except OSError:
+                kept += 1
+        return removed, kept
 
     @contextlib.contextmanager
     def _locked(self, create: bool = False, wait_s: float | None = None):
@@ -411,8 +419,9 @@ class History:
             hist = 0
         return audio, hist
 
-    def count(self) -> tuple[int, int, int]:
-        """Return (history entries, recordings, left_alone) as a wipe would count them, touching nothing."""
+    def count(self) -> tuple[int, int, int, int]:
+        """Return (history entries, recordings, leftover files, left_alone) as a wipe would count
+        them, touching nothing."""
         entries = 0
         left_alone = 0
         try:
@@ -437,13 +446,15 @@ class History:
                             recordings += 1
                         else:
                             left_alone += 1
+                    except FileNotFoundError:
+                        pass
                     except OSError:
                         left_alone += 1
             except OSError:
                 pass
         elif self._audio_dir_exists_not_dir():
             left_alone += 1
-        return entries, recordings, left_alone
+        return entries, recordings, len(self._stale_tmp_files()), left_alone
 
     def _audio_dir_exists_not_dir(self) -> bool:
         """True if the recordings path exists by lstat but is not a real directory."""
@@ -453,32 +464,34 @@ class History:
             return False
         return not stat.S_ISDIR(st.st_mode)
 
-    def wipe(self) -> tuple[int, int, int]:
-        """Delete the history file and every regular recording.
+    def wipe(self) -> tuple[int, int, int, int]:
+        """Delete the history file, every regular recording and what a rewrite of the history
+        that was cut short left behind.
 
-        Returns (entries, recordings, left_alone). Only regular files are removed; symlinks,
-        directories and any other file are left exactly where they are and counted in
-        left_alone, as are files that cannot be deleted. A symlinked recordings directory is
-        not followed and is counted as one left-alone item. The lock file is left in place.
-        Raises WipeLockError, having deleted nothing, when the lock cannot be taken; never
-        raises otherwise."""
+        Returns (entries, recordings, leftover files, left_alone). Only regular files are removed.
+        In the place of the history or among the recordings, symlinks, directories and any other
+        file are left exactly where they are and counted in left_alone, as are files that cannot
+        be deleted. A symlinked recordings directory is not followed and is counted as one
+        left-alone item. The lock file is left in place. Raises WipeLockError, having deleted
+        nothing, when the lock cannot be taken; never raises otherwise."""
         data_dir_exists = os.path.isdir(self.path.parent)
         with self._locked() as held:
             if not held:
                 if data_dir_exists:
                     raise WipeLockError(self._lock_path)
-                return (0, 0, 0)
-            entries, recordings, left_alone = 0, 0, 0
+                return (0, 0, 0, 0)
+            entries, recordings = 0, 0
             self._move_mark()
-            self._remove_stale_tmp()   # under the lock: never another process's live temp file
+            # under the lock: never another process's live temp file
+            leftovers, left_alone = self._remove_stale_tmp()
             try:
                 st = self.path.lstat()
                 if stat.S_ISREG(st.st_mode):
-                    entries, _, _ = self.count()
+                    entries = self.count()[0]
                     try:
                         self.path.unlink()
-                    except OSError:
-                        left_alone += 1
+                    except OSError as e:
+                        left_alone += not isinstance(e, FileNotFoundError)
                         entries = 0
                 else:
                     left_alone += 1
@@ -493,13 +506,12 @@ class History:
                         try:
                             fst = f.lstat()
                             if stat.S_ISREG(fst.st_mode) and REC_RE.fullmatch(f.name):
-                                try:
-                                    f.unlink()
-                                    recordings += 1
-                                except OSError:
-                                    left_alone += 1
+                                f.unlink()
+                                recordings += 1
                             else:
                                 left_alone += 1
+                        except FileNotFoundError:
+                            pass
                         except OSError:
                             left_alone += 1
                 except OSError:
@@ -511,7 +523,7 @@ class History:
             elif self._audio_dir_exists_not_dir():
                 left_alone += 1
 
-            return entries, recordings, left_alone
+            return entries, recordings, leftovers, left_alone
 
     def remove(self, wanted: str) -> bool:
         """Delete one dictation, found by the `line_id` of its line, and the recording it names.

@@ -123,7 +123,7 @@ Two settings under `[history]` in `~/.config/sayso/config.toml`:
 
 An older config with no `history_days` keeps history forever. One with no `recordings_days` falls back to `keep_audio_days`, which is 3 by default. `keep_audio_days = 0` is the master off switch for audio: no new recordings are saved. Recordings already on disk stay until you run `sayso wipe`.
 
-`sayso run` prunes once at start-up and then every hour while it runs. Pruning only deletes regular files that carry a name the recorder wrote, inside a real `recordings/` folder, and history lines it can date. A recording changed in the last hour is never deleted, so a dictation still in progress is safe. A history line with no usable date is kept as it is. A symbolic link, a folder, or any other file is left alone. A symlinked `recordings/` folder is never followed. Pruning never touches files outside the data folder.
+`sayso run` prunes once at start-up and then every hour while it runs. Pruning only deletes regular files that carry a name the recorder wrote, inside a real `recordings/` folder, history lines it can date, and the leftover file of a rewrite of the history that was interrupted (see [Deleting it](#4-deleting-it) below). A recording changed in the last hour is never deleted, so a dictation still in progress is safe. A history line with no usable date is kept as it is. A symbolic link, a folder, or any other file is left alone. A symlinked `recordings/` folder is never followed. Pruning never touches files outside the data folder.
 
 A small `history.jsonl.lock` file sits beside the history file. It stops two Sayso processes from writing at once. Its date is when the history was last wiped or its file was made anew, so that the app can forget a text from before that. If the lock cannot be taken, a new dictation is still appended after a short wait so it is never lost. Pruning and wiping are skipped and say so.
 
@@ -201,7 +201,7 @@ Clean-up on your own server never goes through a proxy, on your Mac or elsewhere
 
 In the Sayso window, Delete on one dictation removes that one line from `history.jsonl` (the file is rewritten with mode 0600 and every other line kept as it was) and the recording it names, if that recording is in the `recordings/` folder. Delete All History… in its Settings page does what `sayso wipe` does, after asking.
 
-`sayso wipe` deletes the history file and every recording that carries a name the recorder wrote. It asks first. Use `--yes` to skip the question. It prints only counts. It does not touch your config, vocabulary or the said-again counts. Stop `sayso run` first. `sayso stats --reset` zeroes those counts.
+`sayso wipe` deletes the history file and every recording that carries a name the recorder wrote. If the Mac or Sayso stopped while Sayso was rewriting the history, a file with a name such as `history.jsonl.prune-tmpab12cd34` can be left beside it, with dictations in it: `sayso wipe` deletes that too, also when nothing else is there. It asks first. Use `--yes` to skip the question. It prints only counts. It does not touch your config, vocabulary or the said-again counts. Stop `sayso run` first. `sayso stats --reset` zeroes those counts.
 
 After Delete, Delete All History… or `sayso wipe`, Copy Last Transcript, Paste Last Transcript and Use Original no longer offer what was deleted, even with history off, when they take the text from memory. ([Use Original](#use-original) above names the one case that `sayso wipe` does not reach.)
 
