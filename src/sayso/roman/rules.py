@@ -18,6 +18,7 @@ was rather than guess. Pure: no I/O, no state, nothing logged.
 """
 from __future__ import annotations
 
+import re
 import unicodedata
 from dataclasses import dataclass
 
@@ -60,12 +61,18 @@ ANUSVARA, CHANDRABINDU, VISARGA = "ं", "ँ", "ः"
 AVAGRAHA = "ऽ"   # marks a drawn-out vowel ("अरेऽ"): it adds no letter
 OM = "ॐ"
 ZERO_WIDTH = "\u200c\u200d"   # zero-width non-joiner and joiner
-# Vowels typed as two signs that look like one: ा and ॅ for the ॉ of कॉफी. NFC does not join them,
-# and no word has such a pair for another reason. Letters come first: अ, ा and े are आ and े, so ओ.
+# The marks after a letter, and the place of each: the nukta, ा, another vowel sign, the nasal mark.
+_MARKS = re.compile(f"[{NUKTA}ा-ौ{ANUSVARA}{CHANDRABINDU}]{{2,}}")
+_PLACE = {NUKTA: 0, "ा": 1, ANUSVARA: 3, CHANDRABINDU: 3}
+# Signs that are also typed as two, and the one the two stand for: ॅ and ं for the ँ of हाँ, ा and ॅ
+# for the ॉ of कॉफी. NFC does not join them, and no word has such a pair for another reason. The
+# order counts: ॅ belongs to a nasal mark before it belongs to ा, so हाॅं is हाँ, not हॉं.
 _TWO_SIGNS = {
-    "\u0905\u093e": "आ", "\u0906\u0945": "ऑ", "\u0905\u0949": "ऑ",
-    "\u0906\u0947": "ओ", "\u0906\u0948": "औ", "\u090f\u0947": "ऐ",
+    "\u0945\u0902": "ँ", "\u0945\u0901": "ँ",
     "\u093e\u0945": "ॉ", "\u093e\u0947": "ो", "\u093e\u0948": "ौ",
+    "\u0905\u093e": "आ", "\u0930\u094d\u0907": "ई", "\u0909\u0941": "ऊ", "\u090f\u0947": "ऐ",
+    "\u0905\u0949": "ऑ", "\u0905\u094b": "ओ", "\u0905\u094c": "औ",
+    "\u0906\u0945": "ऑ", "\u0906\u0947": "ओ", "\u0906\u0948": "औ",
 }
 
 
@@ -91,17 +98,21 @@ def is_devanagari_letter(ch: str) -> bool:
 
 
 def compose(word: str) -> str:
-    """`word` in NFC, and each vowel typed as two signs as the one it looks like (`_TWO_SIGNS`)."""
+    """`word` in NFC and without joiners, with every mark in its place and every sign that is typed
+    as two as the one they stand for (`_TWO_SIGNS`)."""
+    for joiner in ZERO_WIDTH:
+        word = word.replace(joiner, "")
+    word = _MARKS.sub(lambda m: "".join(sorted(m[0], key=lambda c: _PLACE.get(c, 2))), word)
     word = unicodedata.normalize("NFC", word)
-    for typed, vowel in _TWO_SIGNS.items():
-        word = word.replace(typed, vowel)
+    for typed, sign in _TWO_SIGNS.items():
+        word = word.replace(typed, sign)
     return word
 
 
 def parse(word: str) -> list[Unit] | None:
     """The word's units, or None when it holds a character this module does not know."""
     units: list[Unit] = []
-    chars = [c for c in compose(word) if c not in ZERO_WIDTH]
+    chars = compose(word)
     i, n = 0, len(chars)
     while i < n:
         ch = chars[i]

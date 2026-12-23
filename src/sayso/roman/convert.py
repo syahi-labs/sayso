@@ -19,8 +19,8 @@
   an English word that Whisper wrote in Devanagari (`english.py`: मीटिंग meeting); and otherwise
   the spelling rules in `rules.py`. The two tables are looked up by `fold`, which ignores only
   the spelling differences that never change a word: the optional nukta of क़ ख़ ग़ ज़ फ़,
-  chandrabindu against anusvara, a half nasal against anusvara, a vowel typed as two signs, and
-  zero-width joiners.
+  chandrabindu against anusvara, a half nasal against anusvara, a sign typed as two, and zero-width
+  joiners. Where two signs can be read in two ways, the tables decide (`_key`).
 - With `capitalize`, a converted word that starts a sentence gets a capital first letter, the way
   the Basic clean-up writes a Latin word there. A word the English list writes with capitals of
   its own is left as it is.
@@ -92,18 +92,15 @@ class Romanized:
 
 
 def fold(word: str) -> str:
-    """The lookup key of a Devanagari word: composed (`rules.compose`), without zero-width joiners,
-    without the optional nukta, with every nasal written as an anusvara. Two spellings with one key
-    are one word."""
-    text = unicodedata.normalize("NFD", word)
+    """The lookup key of a Devanagari word: composed (`rules.compose`), without the optional nukta,
+    with every nasal written as an anusvara. Two spellings with one key are one word."""
+    text = unicodedata.normalize("NFD", rules.compose(word))
     out: list[str] = []
     for ch in text:
-        if ch in _ZERO_WIDTH:
-            continue
         if ch == _NUKTA and out and out[-1] in _OPTIONAL_NUKTA:
             continue
         out.append(ch)
-    text = rules.compose("".join(out)).replace("ँ", "ं")
+    text = unicodedata.normalize("NFC", "".join(out)).replace("ँ", "ं")
     return _HALF_NASAL.sub("ं", text)
 
 
@@ -117,6 +114,18 @@ def _tables() -> tuple[dict[str, str], dict[str, str], frozenset[str]]:
     never = frozenset(fold(w) for w in NEVER_ENGLISH)
     english = {k: v for k, v in english_table(fold).items() if k not in never}
     return hindi_table(fold), english, never
+
+
+def _key(word: str) -> str:
+    """`fold(word)`, or the key of its other reading where a word list has that one: after ा, ॅ and
+    ं are the ँ of हाँ or the ॉ and the nasal of लॉन्च, and ॉ and ं are also typed for ाँ."""
+    hindi, english, _ = _tables()
+    key = fold(word)
+    if "ॅ" in word:
+        other, table = key.replace("ां", "ॉं"), english
+    else:
+        other, table = key.replace("ॉं", "ां"), hindi
+    return other if other in table else key
 
 
 def _is_word_char(ch: str) -> bool:
@@ -155,7 +164,7 @@ def _words(text: str) -> list[tuple[int, int]]:
 # ---- the Dictionary's own Devanagari words ------------------------------------------------------
 
 def _kept_key(word: str) -> str:
-    return fold(word).casefold()
+    return _key(word).casefold()
 
 
 def _separator(gap: str) -> str:
@@ -267,7 +276,7 @@ class _Unknown(Exception):
 def _convert(segment: str) -> tuple[str, bool]:
     """(Roman spelling, came back as English) for one Devanagari segment."""
     hindi, english, never = _tables()
-    key = fold(segment)
+    key = _key(segment)
     if key in hindi:
         return hindi[key], False
     if key in english:

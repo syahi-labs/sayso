@@ -159,14 +159,35 @@ def test_a_danda_next_to_a_number_becomes_a_full_stop_but_no_decimal_point(line,
     ("कल \u0906\u0945फिस जाना है और शाम को meeting है",
      "Kal office jana hai aur shaam ko meeting hai."),
     ("\u0905\u093eज बारिश है", "Aaj barish hai."),
+    ("चाय \u0905\u094cर क\u0947\u093eई फल", "Chai aur koi phal."),
+    ("भा\u0930\u094d\u0907 \u090f\u0947सा नह\u0902\u0940 है", "Bhai aisa nahi hai."),
+    ("बड\u093e\u093c घर", "Bada ghar."),
+    # The nasal mark as two signs. After ा they make no ॉ: these are हाँ and पाँच, not हॉं and पॉंच.
+    ("ह\u093e\u0945\u0902, मैं प\u093e\u0945\u0902च बजे आऊँगा", "Haan, main paanch baje aaunga."),
+    ("यह\u093e\u0945\u0902 आ जाओ", "Yahan aa jao."),
+    ("कल ल\u093e\u0945\u0902च है", "Kal launch hai."),
+    ("ह\u0945\u0902सी आ गई", "Hansi aa gayi."),
 ])
-def test_a_vowel_typed_as_two_signs_does_not_keep_a_dictation_in_devanagari(line, basic):
+def test_a_sign_typed_as_two_does_not_keep_a_dictation_in_devanagari(line, basic):
     """With Hindi words in Devanagari the two signs stay, as the speech model wrote them."""
     cfg = RefineCfg(backend="basic", **ROMAN)
     fin = finalize(line, cfg, BasicRefiner.from_cfg(cfg))
     assert fin.text == basic and fin.roman_reason == ""
     cfg = dataclasses.replace(cfg, hindi_script=HINDI_SCRIPT_DEVANAGARI)
     assert finalize(line, cfg, BasicRefiner.from_cfg(cfg)).text == line + "।"
+
+
+@pytest.mark.parametrize("word, spelled", [
+    ("हाँ", "haan"), ("हाँजी", "haanji"), ("यहाँ", "yahan"), ("वहाँ", "wahan"), ("कहाँ", "kahan"),
+    ("जहाँ", "jahan"), ("माँ", "maa"), ("गाँव", "gaon"), ("पाँच", "paanch"), ("चाँद", "chaand"),
+    ("खाँसी", "khaansi"), ("आँखें", "aankhein"), ("छुट्टियाँ", "chhuttiyan"),
+])
+def test_a_word_with_a_nasal_after_an_a_reads_the_same_when_the_mark_is_two_signs(word, spelled):
+    """Every word with ाँ or आँ in the Hindi list and in the test sets."""
+    cfg = RefineCfg(backend="basic", **ROMAN)
+    for heard in (word, word.replace("\u0901", "\u0945\u0902")):
+        fin = finalize(f"फिर {heard} लिखो", cfg, BasicRefiner.from_cfg(cfg))
+        assert fin.text == f"Phir {spelled} likho."
 
 
 def test_on_basic_a_name_right_after_a_danda_leaves_no_word_in_devanagari():
