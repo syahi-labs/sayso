@@ -103,6 +103,8 @@ LINE = script.Line("en", "Meera Iyer owes ₹1,250 since 4:30 pm, do not call Ro
     ("Rohan", "him", ["name"]),
     ("write", "never write", ["no added"]),
     ("since", "in 2 parts since", ["number added"]),
+    ("write", "write two of", ["number added"]),
+    ("write", "na write", ["no added"]),
 ])
 def test_what_is_wrong_with_a_text(old, new, wrong):
     assert old in LINE.heard
@@ -116,6 +118,8 @@ def test_hindi_is_compared_the_same_way():
     assert script.problems(line, "\u095eराह 5 बजे नहीं आएगी।मत रुकना।") == []
     assert script.problems(line, "फ़राह 5 बजे आएगी। मत रुकना।") == [("no", "नहीं")]
     assert script.problems(line, "फराह 5 बजे नहीं आएगी। मत रुकना।") == [("respelled", "फ़राह")]
+    assert script.problems(line, "फ़राह 5 बजे नहीं आएगी। न मत रुकना।") == [("no added", "नहीं न मत")]
+    assert script.problems(line, "फ़राह 5 बजे नहीं आएगी। दो मत रुकना।") == [("number added", "5 दो")]
 
 
 def test_a_name_that_is_gone_is_not_taken_for_another_spelling():

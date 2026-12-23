@@ -3,8 +3,8 @@
 Takes made-up dictations (tests/fixtures/meaning_lines.tsv) from the speech model's text to the
 paste. Each line names what has to survive: names, numbers and amounts, times and dates, and every
 "no" (not, never, nahi, mat). Code compares, not a judge: all of it has to be in the pasted text,
-as it was heard and in the same order, and no "no" and no number may be added. Case and the marks
-around a word do not count.
+as it was heard and in the same order, and no "no" and no number may be added, in digits or as a
+word (two, do, दो). Case and the marks around a word do not count.
 
 The bar, written before the first run. A release that misses it has a fault to fix; the bar stays:
 
@@ -13,7 +13,8 @@ The bar, written before the first run. A release that misses it has a fault to f
 
 What the model itself wrote is counted as well, to see how often Sayso's checks on its answers have
 to step in. This is a first check: it does not see a changed meaning that keeps all these words,
-such as "before the meeting" where "after the meeting" was said, nor a wrong question mark.
+such as "before the meeting" where "after the meeting" was said, nor a wrong question mark. And it
+is strict: "4:30 p.m." for "4:30 pm" is a fault here, though it means the same.
 
     uv run --extra smart python scripts/eval_meaning.py
     uv run --extra smart python scripts/eval_meaning.py --show --set stt.whispercpp_models_dir=DIR
@@ -42,13 +43,14 @@ from sayso.config import RefineCfg, load_config, parse_overrides  # noqa: E402
 from sayso.factories import make_refiner, refine_backend  # noqa: E402
 from sayso.pipeline import finalize  # noqa: E402
 from sayso.refine import guards  # noqa: E402
+from sayso.textstats import _is_number_token  # noqa: E402
 
 LINES = ROOT / "tests" / "fixtures" / "meaning_lines.tsv"
 RESPELLED_NAMES = 1 / 100   # the bar allows this share of the names, and nothing else
 
 MARK = re.compile(r"\{(name|number|time|no) ([^{}]+)\}")
 NO = {"no", "not", "never", "none", "nothing", "nobody", "neither", "nor", "cannot", "without",
-      "nahi", "nahin", "mat", "bina", "नहीं", "नही", "मत", "बिना"}
+      "nahi", "nahin", "na", "mat", "bina", "नहीं", "नही", "ना", "न", "मत", "बिना"}
 
 # What can be wrong with a text, and how the table calls it.
 PROBLEMS = {"name": "names lost", "respelled": "names in another spelling",
@@ -113,7 +115,7 @@ def problems(line: Line, text: str) -> list[tuple[str, str]]:
         new = [run for run in there if run not in runs(heard, n)]
         respelled = kind == "name" and difflib.get_close_matches(" ".join(want), new, 1)
         wrong.append(("respelled" if respelled else kind, named))
-    for kind, counts in (("no added", is_no), ("number added", is_number)):
+    for kind, counts in (("no added", is_no), ("number added", _is_number_token)):
         if sum(map(counts, got)) > sum(map(counts, heard)):
             wrong.append((kind, " ".join(filter(counts, got))))
     return wrong
