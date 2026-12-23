@@ -135,6 +135,34 @@ def test_a_bad_config_is_named_not_traceback():
     assert state.snapshot().error.kind == errors.BAD_CONFIG
 
 
+def test_a_mistake_saved_while_sayso_starts_ends_that_start_with_the_message():
+    """The settings file is read again once the session is there."""
+    listened, answers = [], [Config(), errors.ConfigError("hotkey.mode is 'x'"), Config(), Config()]
+    engine, state, sessions = make(hotkey=lambda chord, mode, session: listened.append(chord))
+
+    def load():
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    engine._load_cfg = load
+    engine.start()
+    snap = state.snapshot()
+    assert snap.error.kind == errors.BAD_CONFIG and snap.phase == "stopped"
+    assert listened == [] and sessions[0].closed == 1 and engine.session is None
+    engine.start()   # and once it is corrected, the next start works
+    assert len(listened) == 1 and state.snapshot().error is None
+
+
+def test_a_run_that_ends_by_itself_is_stopped_also_while_a_message_is_up():
+    """The menu said Ready and had no Try Again, and nothing listened for the shortcut."""
+    engine, state, _ = make(hotkey=lambda chord, mode, session: state.fail("no microphone"))
+    engine.start()
+    snap = state.snapshot()
+    assert snap.phase == "stopped" and snap.error is not None and not engine.running
+
+
 def test_a_model_that_cannot_load_is_the_model_message():
     def build(cfg, on_record=None):
         s = FakeSession(cfg)

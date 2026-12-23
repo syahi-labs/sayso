@@ -618,24 +618,20 @@ class Home:
         """Off stops saving (and the said-again counts) at once; a number of days turns it back on
         at once and keeps that long. Both are written and both reach the running session."""
         days = m.RETENTION[choice]
-        history = getattr(self._session(), "history", None)
-        if days is None:
-            if self.cfg.history.enabled:
-                self._write("history", "enabled", False)
-            if history is not None:
-                history.enabled = False
-            return
-        if not self.cfg.history.enabled:
-            self._write("history", "enabled", True)
-        if days != self.cfg.history.history_days:
+        # The days first: a start between the two writes deletes every line older than the days it
+        # finds, and with the old ones that could be a line the person has just chosen to keep.
+        if days is not None and days != self.cfg.history.history_days:
             self._write("history", "history_days", days)
-        if history is not None:
-            history.enabled = True
-            history.history_days = days
-            prune = history.prune
-        else:
+        if self.cfg.history.enabled != (days is not None):
+            self._write("history", "enabled", days is not None)
+        self.app.engine.apply_history(self.cfg)
+        if days is None:
+            return
+        history = getattr(self._session(), "history", None)
+        if history is None:
             h = self.cfg.history
-            prune = History(h.path, True, h.keep_audio_days, h.recordings_days, days).prune
+            history = History(h.path, True, h.keep_audio_days, h.recordings_days, days)
+        prune = history.prune
 
         def work() -> None:   # a shorter time applies at once, not at the next hourly prune
             prune()
