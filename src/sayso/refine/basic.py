@@ -41,7 +41,7 @@ import re
 import unicodedata
 from typing import Iterable
 
-from ..textnorm import _ABBREVIATIONS, _last_letter_token_scripts
+from ..textnorm import _ABBREVIATIONS, _OWN_POINT, _last_letter_token_scripts
 from ..textstats import _tokenize
 from .base import MODES, REASON_SCRIPT_FLIP, REASON_WORD_DRIFT, RefineResult
 from .guards import script_flipped
@@ -65,8 +65,10 @@ OPENERS = "\"'“‘([{"
 _EDGE = " \t.,;:!?()[]{}\"'“”‘’।॥…"
 
 _HSPACE = re.compile(r"[ \t]+")
-_SPACE_BEFORE = re.compile(r"[ \t]+([,.?!।])")
+# The same exceptions as in textnorm: .5 and .env keep the space before them, "5 ,600" keeps its own.
+_SPACE_BEFORE = re.compile(rf"[ \t]+(?!{_OWN_POINT}|,\d)([,.?!।])")
 _PUNCT_RUN = re.compile(r"[,.?!।]{2,}")
+_STARTS_WITH_POINT = re.compile(_OWN_POINT)
 _COMMA_LETTER = re.compile(rf"(,)(?=[A-Za-z{_DEVA}])")
 _DANDA_ALNUM = re.compile(rf"(।)(?=[A-Za-z0-9{_DEVA}])")
 _MARK_CAPITAL = re.compile(rf"(?<=[a-z{_DEVA}])([.?!])(?=[A-Z{_DEVA}])")
@@ -95,6 +97,9 @@ def _free_sentinels(text: str) -> tuple[str, str]:
 @functools.lru_cache(maxsize=8)
 def _hole_rules(hole: str):
     gap = rf"[ \t\n,;:.?!।॥…{hole}]*"
+    # A removed filler takes the marks after it, but not the full stop of .5 or .env. The last full
+    # stop of "um ...then" is not one of those.
+    not_own = rf"(?!(?<!\.){_OWN_POINT})"
     pairs = [
         (re.compile(re.escape(o) + gap + hole + gap + re.escape(c)), hole) for o, c in _PAIRS
     ] + [
@@ -113,12 +118,13 @@ def _hole_rules(hole: str):
         # keeps its comma, as it always did.
         (re.compile(rf"{hole}[ \t]*[,;:]+(?![,;:]|[ \t]*{_ANY_CLOSE})"), hole),
         (re.compile(rf"[,;:]+[ \t]*({hole})(?=[.?!।॥])"), r"\1"),  # "ship; um?" is "ship?"
-        (re.compile(rf"(?m)^[ \t]*{hole}[ \t,;:.?!।…{hole}]*"), ""),  # a line led by one
+        (re.compile(rf"(?m)^[ \t]*{hole}(?:{not_own}[ \t,;:.?!।…{hole}])*"), ""),  # a line led by one
         (re.compile(rf"([(\[{{“‘]|{_OPEN_CTX}[\"'])[ \t\n]*{hole}"), dangling),
-        (re.compile(rf"([(\[{{“‘]|{_OPEN_CTX}[\"'])[ \t\n]*{hole}[ \t\n,;:.?!।…]*"), r"\1"),
+        (re.compile(rf"([(\[{{“‘]|{_OPEN_CTX}[\"'])[ \t\n]*{hole}(?:{not_own}[ \t\n,;:.?!।…])*"),
+         r"\1"),
         (re.compile(rf"[ \t]*[,;:]*[ \t]*{hole}[ \t]*{_BRACKET_CLOSE}"), ""),
         (re.compile(rf"[ \t]*{hole}[ \t]*{_QUOTE_CLOSE}"), ""),
-        (re.compile(rf"([{_DEVA}][)\]}}”’\"']*)[ \t,;:]*{hole}[ \t]*\.(?!\.)"), r"\1।"),
+        (re.compile(rf"([{_DEVA}][)\]}}”’\"']*)[ \t,;:]*{hole}[ \t]*{not_own}\.(?!\.)"), r"\1।"),
     ]
     return pairs, rules
 
@@ -177,6 +183,13 @@ def _collapse_run(match: re.Match) -> str:
     text, a, b = match.string, match.start(), match.end()
     if a > 0 and b < len(text) and text[a - 1].isdigit() and text[b].isdigit():
         return run  # 1..10 is a range, not a slip
+    after = text[b:b + 1]
+    if run[-1] == "." and run[-2] in "।?!" and _STARTS_WITH_POINT.match(text, b - 1):
+        return run[:-1] + " ."  # "।.5" and "?.env" keep their own full stop, after a space
+    if "." in run and (after.isdigit() or after == "/"):
+        return run  # so do "..5" and "../src", and ".,5" must not become .5
+    if run[-2] != "." and _STARTS_WITH_POINT.match(text, b - 1):
+        return run  # so does ",.env"; "ok..then" is a slip
     if len(set(run)) == 1:
         if run[0] != ".":
             return run[0]

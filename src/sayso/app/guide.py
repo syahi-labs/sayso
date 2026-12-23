@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Callable, Protocol
 
 from ..config import HINDI_SCRIPT_DEVANAGARI, HINDI_SCRIPT_ROMAN, HINDI_SCRIPTS
-from . import download as dl
+from . import download as dl, errors
 from .menu_model import PRIVACY_LINE
 from .permissions import (GLOBE_DO_NOTHING, MIC_DENIED, MIC_GRANTED, MIC_RESTRICTED,
                           MIC_UNDETERMINED, PANE_ACCESSIBILITY, PANE_DICTATION,
@@ -442,6 +442,9 @@ class Guide:
         elif step == SCRIPT:
             try:
                 self._save_script(self.script_choice)
+            except errors.UnsafeSettingsChange as exc:   # the file's own text, not the folder
+                self._problem = errors.friendly_error(exc).help
+                return False
             except Exception:  # noqa: BLE001 - say so on the step, never crash the window
                 self._problem = SCRIPT_NOT_SAVED
                 return False
