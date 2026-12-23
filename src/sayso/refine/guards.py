@@ -36,7 +36,8 @@ NUMBER_MODES = ("clean", "formal")
 _WORD = r"A-Za-z0-9\u0900-\u0963\u0966-\u097f"
 # Digits, with a comma only where it groups them: 1,2,3 is three numbers, and 25,2026 is two. The
 # {0,5} keeps a long list of groups fast. A fraction sign counts too, alone or as in 1½.
-_DIGITS = r"(?:\d{1,3}(?:,\d{2,3}){0,5},\d{3}(?!\d)|\d+|[¼½¾⅐-⅞])"
+_FRACTIONS = "¼½¾⅐-⅟↉"
+_DIGITS = r"(?:\d{1,3}(?:,\d{2,3}){0,5},\d{3}(?!\d)|\d+|" + f"[{_FRACTIONS}])"
 # A number with all that belongs to it: -5, ₹.50, 3.5, 5:30, 12/03/2026, 10,000-15,000, 50%, 10+. A
 # sign is its own unless a letter, a digit or a sign is right before it (covid-19), and so is a full
 # stop unless a digit or another one is (wait...5).
@@ -58,12 +59,14 @@ _SPELLING = str.maketrans({"\u0901": "\u0902", "\u093c": None})
 _READ_OUT = {word.translate(_SPELLING) for word in (*_NUMBER_WORDS, *unicodedata.normalize("NFC", (
     "point पॉइंट पॉइन्ट प्वाइंट दशमलव साढ़े पौने saadhe sadhe paune "
     "hundreds thousands millions billions")).split())}
-# A word that belongs to a number in digits, one group for each meaning: साढ़े 5, point 5, 5 lakh.
+# A word that belongs to a number in digits or a fraction sign, one group for each meaning: साढ़े 5,
+# point 5, 5 lakh, 1½ lakh.
 _BESIDE = re.compile(unicodedata.normalize("NFC", (
     rf"(?<![{_WORD}])(?:(साढ़े|saa?dhe)|(सवा|sava)|(पौने|paune)|(point|पॉइंट|पॉइन्ट|प्वाइंट|दशमलव)|"
-    r"(minus|माइनस))(?= \d)|"
-    r"(?<=\d) ?(?:(k|thousand|हज़ार|hazaa?r)|(lakh|lac|लाख)|(crore|karod|करोड़)|(hundred|सौ|sau)|"
-    rf"(million)|(billion|अरब)|and (?:a )?(half))s?(?![{_WORD}])")).translate(_SPELLING))
+    rf"(minus|माइनस))(?= [\d{_FRACTIONS}])|"
+    rf"(?<=[\d{_FRACTIONS}]) ?(?:(k|thousand|हज़ार|hazaa?r)|(lakh|lac|लाख)|(crore|karod|करोड़)|"
+    rf"(hundred|सौ|sau)|(million)|(billion|अरब)|and (?:a )?(half))s?(?![{_WORD}])"
+)).translate(_SPELLING))
 
 
 def script_flipped(mode: str, text: str, out: str) -> bool:

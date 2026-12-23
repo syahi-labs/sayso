@@ -294,7 +294,7 @@ def _is_number_token(key: str) -> bool:
     stripped = key.strip(_EDGE_PUNCT)
     if not stripped:
         return False
-    if any(ch.isdigit() for ch in stripped):
+    if any(ch.isnumeric() for ch in stripped):      # ½ too, which is no digit
         return True
     return all(part in _NUMBER_WORDS for part in stripped.split("-"))
 

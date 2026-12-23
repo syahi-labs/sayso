@@ -96,7 +96,7 @@ CHANGED_CLEAN = [
     ("do do we have time", "Do we have time?"),
     ("the one one we saw", "The one we saw."),
 ]
-FRACTIONS = "¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞"
+FRACTIONS = "¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅟↉"      # all that Unicode has
 # In formal mode the words may change, so no other check sees these.
 CHANGED_FORMAL = [
     *[(f"it was {sign}5 yesterday", "It was 5 yesterday.") for sign in "-+\u2013\u2212₹$€£"],
@@ -131,6 +131,10 @@ CHANGED_FORMAL = [
     *[(f"add 1{part} cups of milk", "Add 1 cup of milk.") for part in FRACTIONS],
     *[(f"add {part} cup of milk", "Add a cup of milk.") for part in FRACTIONS],
     ("take ⅓ cup of oil", "Take ⅔ cup of oil."),
+    ("the flat is 1½ lakh okay", "The flat is 1½ crore."),
+    ("कीमत ¾ लाख है", "कीमत ¾ करोड़ है।"),
+    ("it is minus ½ degree outside", "It is ½ degree outside."),
+    ("पौने ½ कप दूध डालो", "½ कप दूध डालो।"),
     # A word that belongs to a number in digits.
     ("so take point 5 mg twice a day", "Take 5 mg twice a day."),
     ("so it is minus 5 degrees outside", "It is 5 degrees outside."),
@@ -226,6 +230,10 @@ GOOD_FORMAL = [
       for size in ("hundred", "thousand", "lac", "million", "billion")],
     *[(f"so add 1{part} cups of milk okay", f"Add 1{part} cups of milk.") for part in FRACTIONS],
     ("so we need 5 um lakh by monday okay", "We need 5 lakh by Monday."),
+    ("so the flat is 1½ lakhs okay", "The flat is 1½ lakh."),
+    ("तो कीमत ¾ करोड है ठीक है", "कीमत ¾ करोड़ है।"),
+    ("so it is minus ½ degree outside okay", "It is minus ½ degree outside."),
+    ("तो माइनस ½ डिग्री है ठीक है", "माइनस ½ डिग्री है।"),
     ("so there are 5 kids okay", "There are 5 children."),
     ("तो मतलब 5 हज़ार और साढ़े 5 बजे ठीक है", "5 हजार और साढ़े 5 बजे।"),
     ("so say example dot com okay", "Say example.com."),
@@ -252,9 +260,11 @@ BEFORE = [["साढ़े", "saadhe", "sadhe"], ["सवा", "sava"], ["प�
           ["point", "पॉइंट", "पॉइन्ट", "प्वाइंट", "दशमलव"], ["minus", "माइनस"], [""]]
 
 
-@pytest.mark.parametrize("line, meanings", [("it was 5 {} only", AFTER), ("it was {} 5 only", BEFORE)],
+@pytest.mark.parametrize("number", ["5", "५", "1½", *FRACTIONS])
+@pytest.mark.parametrize("line, meanings", [("it was N {} only", AFTER), ("it was {} N only", BEFORE)],
                          ids=["after", "before"])
-def test_a_word_that_belongs_to_a_number_in_digits_keeps_its_meaning(line, meanings):
+def test_a_word_that_belongs_to_a_number_in_digits_keeps_its_meaning(line, meanings, number):
+    line = line.replace("N", number)
     words = [(meaning, word) for meaning, spellings in enumerate(meanings) for word in spellings]
     for (was, heard), (now, said) in itertools.product(words, words):
         changed = number_changed("formal", line.format(heard), line.format(said))

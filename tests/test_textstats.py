@@ -397,6 +397,9 @@ def test_hindi_teens_number_words_are_never_collapsed():
     "5 crores 5 crores 5 crores 5 crores",
     "5 lakhs 5 lakhs 5 lakhs 5 lakhs",
     "5 lacs 5 lacs 5 lacs 5 lacs",
+    "add ½ ½ ½ ½ ½ ½ cup",
+    "कप ⅓ ⅓ ⅓ ⅓ ⅓ ⅓",
+    "1 ½ 1 ½ 1 ½ 1 ½",
     "ओटीपी जीरो जीरो जीरो जीरो जीरो जीरो",
 ])
 def test_larger_number_words_are_never_collapsed(text):
