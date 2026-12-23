@@ -3,11 +3,17 @@ at once with `NetworkBlocked`. This Mac itself (localhost, 127.0.0.1, ::1) and U
 
 tests/conftest.py turns this on for the test run. The file is called `sitecustomize` because Python
 imports a module of that name when it starts, if one is on its path: conftest.py puts this folder on
-PYTHONPATH, so a Python process that a test starts has the guard as well.
+PYTHONPATH, so a Python process that a test starts has the guard as well. It also turns off every
+proxy, because one on this Mac would be a way out.
+
+The Mac's own name (socket.gethostname()) counts as another computer: a lookup for it can go to the
+name server of the network. So a small server gets the address 127.0.0.1, not "" or 0.0.0.0, for
+which http.server looks that name up.
 
 It covers what goes through Python's socket module, as urllib, httpx and huggingface_hub do. It does
-not cover a child process that is not Python or that is given a PYTHONPATH of its own, nor compiled
-code that opens its own connections (hf_xet, a macOS framework)."""
+not cover a child process that is not Python, that is given a PYTHONPATH of its own, or that starts
+with -I, -E or -S. Nor does it cover a host name given to _socket itself, or compiled code that opens
+its own connections (hf_xet, a macOS framework)."""
 import functools
 import ipaddress
 import os
@@ -54,6 +60,7 @@ def is_this_mac(host) -> bool:
         address = ipaddress.ip_address(host)
     except ValueError:
         return False
+    address = getattr(address, "ipv4_mapped", None) or address   # ::ffff:127.0.0.1 is 127.0.0.1
     return address.is_loopback or address.is_unspecified
 
 

@@ -1,6 +1,7 @@
 import os
 import stat
 import tempfile
+import uuid
 from pathlib import Path
 
 import numpy as np
@@ -15,8 +16,12 @@ from sayso import cli
 network_guard.install()
 os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [
     str(Path(network_guard.__file__).parent), os.environ.get("PYTHONPATH")]))
-os.environ[network_guard.RECORD] = str(Path(tempfile.gettempdir()) / f"sayso-tests-network-{os.getpid()}.txt")
-network_guard.tried()   # drops what a run that was stopped may have left under the same number
+os.environ[network_guard.RECORD] = str(Path(tempfile.gettempdir()) / f"sayso-tests-network-{uuid.uuid4()}.txt")
+# A proxy on this Mac would take a request out, and the guard would only see 127.0.0.1. With "*"
+# nobody reads the proxy in System Settings either. A test about proxies deletes no_proxy first.
+for _name in [name for name in os.environ if name.lower().endswith("_proxy")]:
+    del os.environ[_name]
+os.environ["no_proxy"] = "*"
 
 # The real home, captured at import: before any fixture moves HOME. Only ever READ, to prove at the
 # end of the session that nothing in the suite touched the data a real user keeps there. Tests get

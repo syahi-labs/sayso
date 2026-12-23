@@ -7,6 +7,7 @@ import re
 import socket
 import subprocess
 import sys
+import urllib.request
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +25,7 @@ ONLY_THIS_MAC = """(version 1)(allow default)(deny network-outbound)
 MISTAKES = '''
 import contextlib
 import http.server
+import os
 import socket
 import subprocess
 import sys
@@ -115,6 +117,15 @@ def test_a_unix_socket(tmp_path, monkeypatch):
         server.bind("socket")
         server.listen(1)
         client.connect("socket")
+
+
+def test_a_child_process_still_has_the_path_that_this_person_set():
+    assert python("import no_network.sitecustomize").returncode == 0
+
+
+def test_the_proxies_of_this_person_are_gone():
+    """So a test that deletes no_proxy, to set a proxy of its own, does not meet them."""
+    assert [name for name in os.environ if name.lower().endswith("_proxy")] == ["no_proxy"]
 '''
 
 
@@ -129,8 +140,12 @@ def mistakes(tmp_path_factory) -> SimpleNamespace:
     # As a person starts pytest, so without the guard that this run gives to its child processes.
     others = [path for path in os.environ.get("PYTHONPATH", "").split(os.pathsep)
               if path and path != str(TESTS / "no_network")]
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(TESTS), *others]),
-           "HF_ENDPOINT": "https://models.example"}   # huggingface_hub asks this host for everything
+    # With a proxy on this Mac, as some people have: a test must not get out through it. Nothing
+    # listens on this port, and huggingface_hub asks models.example for everything.
+    proxies = {name: "http://127.0.0.1:9" for name in ("http_proxy", "HTTPS_PROXY", "ALL_PROXY")}
+    env = {**os.environ, **proxies, "PYTHONPATH": os.pathsep.join([str(TESTS), *others]),
+           "HF_ENDPOINT": "https://models.example", "HF_HUB_OFFLINE": "0"}
+    env.pop("no_proxy", None)   # from this run, as the guard's folder above
     env.pop("PYTEST_ADDOPTS", None)
     done = subprocess.run(
         [SANDBOX_EXEC, "-p", ONLY_THIS_MAC, sys.executable, "-m", "pytest", "-q", "-p", "conftest",
@@ -175,8 +190,10 @@ def test_a_test_that_fails_for_another_reason_shows_the_try_as_well(mistakes):
     assert mistakes.printed.count("- Network -") == 1   # the others need no second mention
 
 
-@pytest.mark.parametrize("name", ["this_mac", "a_unix_socket"])
-def test_this_mac_itself_stays_open(mistakes, name):
+@pytest.mark.parametrize("name", [
+    "this_mac", "a_unix_socket", "the_proxies_of_this_person_are_gone",
+    "a_child_process_still_has_the_path_that_this_person_set"])
+def test_what_is_no_mistake_passes(mistakes, name):
     assert mistakes.failure[f"test_{name}"] == ""
 
 
@@ -202,18 +219,38 @@ def test_the_guard_is_on_in_this_run_and_says_where_the_try_came_from(event, arg
 
 
 @pytest.mark.parametrize("host", [None, "", "localhost", "LocalHost", b"localhost", "127.0.0.1",
-                                  b"127.0.0.1", "127.5.5.5", "::1", "0.0.0.0", "::"])
+                                  b"127.0.0.1", "127.5.5.5", "::1", "0.0.0.0", "::",
+                                  "::ffff:127.0.0.1"])
 def test_every_name_of_this_mac_is_let_through(host):
     sys.audit("socket.getaddrinfo", host, 443, 0, 0, 0)
     assert network_guard.tried() == ""
 
 
 @pytest.mark.parametrize("host", ["models.example", "localhost.example", "127.0.0.1.example", "192.0.2.1",
-                                  "10.0.0.5", "169.254.1.1", "2001:db8::1", "fe80::1", "studio.local"])
+                                  "10.0.0.5", "169.254.1.1", "2001:db8::1", "fe80::1", "::ffff:192.0.2.1",
+                                  "studio.local"])
 def test_any_other_host_is_another_computer(host):
     with pytest.raises(network_guard.NetworkBlocked):
         sys.audit("socket.getaddrinfo", host, 443, 0, 0, 0)
     assert f"tried to reach {host}, port 443 " in network_guard.tried()
+
+
+PROXY = "http://127.0.0.1:9"
+
+
+def test_no_proxy_of_this_mac_is_used_not_even_the_one_in_system_settings(monkeypatch):
+    """A proxy on this Mac would take a request out, and the guard would only see 127.0.0.1."""
+    if sys.platform == "darwin":
+        monkeypatch.setattr(urllib.request, "getproxies_macosx_sysconf", lambda: {"https": PROXY})
+    assert urllib.request.getproxies() == {"no": "*"}   # httpx asks this function too
+    assert urllib.request.proxy_bypass("models.example")
+
+
+def test_a_test_about_proxies_can_still_set_one(monkeypatch):
+    monkeypatch.delenv("no_proxy")
+    monkeypatch.setenv("https_proxy", PROXY)
+    assert urllib.request.getproxies() == {"https": PROXY}
+    assert not urllib.request.proxy_bypass("models.example")
 
 
 def test_the_stand_ins_that_the_message_names_exist_and_contributing_has_the_rule():
