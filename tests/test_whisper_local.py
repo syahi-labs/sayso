@@ -268,6 +268,78 @@ def test_whisper_cache_present_true_with_a_symlinked_model_bin(tmp_path):
     assert whisper_cache_present("small", hub_dir=tmp_path) is True
 
 
+def test_the_repository_table_is_faster_whispers_own():
+    """The cache check, the app's download and doctor must look where faster-whisper loads from.
+    A faster-whisper upgrade that moves a model, or adds one, fails here first."""
+    from faster_whisper.utils import _MODELS
+
+    assert whisper_local.FASTER_WHISPER_REPOS == _MODELS
+
+
+def test_a_repository_id_is_its_own_repository(tmp_path):
+    """faster-whisper also takes a repository id as the model name; its cache is that repo's."""
+    repo = "Kavya-Labs/whisper-hinglish-ct2"
+    assert whisper_local.whisper_repo(repo) == repo
+    assert whisper_cache_present(repo, hub_dir=tmp_path) is False
+    _made_up_snapshot(tmp_path, repo)
+    assert whisper_cache_present(repo, hub_dir=tmp_path) is True
+
+
+def _made_up_snapshot(hub: Path, repo: str) -> Path:
+    """A made-up model in huggingface_hub's cache layout: refs/main names a snapshot holding the
+    files faster-whisper asks for."""
+    from huggingface_hub.file_download import repo_folder_name
+
+    folder = hub / repo_folder_name(repo_id=repo, repo_type="model")
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    snapshot = folder / "snapshots" / commit
+    snapshot.mkdir(parents=True)
+    for name in ("config.json", "preprocessor_config.json", "model.bin", "tokenizer.json",
+                 "vocabulary.json"):
+        (snapshot / name).write_text("{}")
+    (folder / "refs").mkdir()
+    (folder / "refs" / "main").write_text(commit)
+    return snapshot
+
+
+@pytest.mark.parametrize("name", sorted(whisper_local.FASTER_WHISPER_REPOS))
+def test_every_cached_model_loads_without_a_request(name, tmp_path, monkeypatch):
+    """README and PRIVACY.md promise that a model on disk works offline. For every name
+    faster-whisper accepts, with that model in the cache, the load asks for local files only,
+    finds them and sends nothing. faster-whisper's lookup and huggingface_hub are the real ones;
+    only the request layer and the weights load are stand-ins."""
+    import faster_whisper
+    import httpx
+    import huggingface_hub.constants
+    from faster_whisper.utils import _MODELS, download_model
+
+    hub = tmp_path / "hub"
+    snapshot = _made_up_snapshot(hub, _MODELS[name])
+    monkeypatch.setattr(whisper_local, "HF_HUB_DIR", hub)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(hub))
+    sent = []
+
+    def no_network(self, request, *args, **kwargs):
+        sent.append(f"{request.method} {request.url}")
+        raise httpx.ConnectError("no network in tests", request=request)
+
+    monkeypatch.setattr(httpx.Client, "send", no_network)
+    loaded = {}
+
+    def whisper_model(model_size, device, compute_type, local_files_only=False, **kw):
+        # WhisperModel's own first step with what it was given; no weights are loaded.
+        loaded["local_files_only"] = local_files_only
+        loaded["path"] = download_model(model_size, local_files_only=local_files_only)
+        return "model"
+
+    monkeypatch.setattr(faster_whisper, "WhisperModel", whisper_model)
+
+    assert whisper_local._default_model_factory(name, "int8", "cpu") == "model"
+    assert sent == []
+    assert loaded["local_files_only"] is True
+    assert Path(loaded["path"]).resolve() == snapshot.resolve()
+
+
 def _fake_faster_whisper(monkeypatch, captured):
     module = types.ModuleType("faster_whisper")
 

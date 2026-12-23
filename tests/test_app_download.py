@@ -3,10 +3,12 @@ import hashlib
 import threading
 from pathlib import Path
 
+import pytest
 from app_fakes import FakeSource, run_now
 from sayso.app import download as dl
 from sayso.app.download import ModelDownload
 from sayso.stt import models
+from sayso.stt.whisper_local import FASTER_WHISPER_REPOS
 from test_ggml_models import GOOD_SHA, PAYLOAD, FakeNet
 
 
@@ -247,6 +249,31 @@ def test_hub_fetch_reports_bytes_and_can_be_cancelled(tmp_path, monkeypatch):
     import pytest
     with pytest.raises(dl.DownloadCancelled):
         src.fetch(stop)
+
+
+@pytest.mark.parametrize("name", sorted(FASTER_WHISPER_REPOS))
+def test_the_app_downloads_the_model_faster_whisper_loads(name, tmp_path, monkeypatch):
+    """For every name faster-whisper accepts, the download asks for the repository faster-whisper
+    loads for it, and once that is on disk the app sees it and offers no download."""
+    import huggingface_hub
+    from faster_whisper.utils import _MODELS
+    from huggingface_hub.file_download import repo_folder_name
+
+    asked = []
+
+    def fake_snapshot(repo, allow_patterns=None, tqdm_class=None, cache_dir=None):
+        asked.append(repo)
+        folder = Path(cache_dir) / repo_folder_name(repo_id=repo, repo_type="model")
+        snap = folder / "snapshots" / "abc"
+        snap.mkdir(parents=True)
+        (snap / "model.bin").write_bytes(b"x")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot)
+    src = dl.HubSource(name, hub_dir=tmp_path)
+    assert not src.present()
+    src.fetch(lambda phase, done, total: None)
+    assert asked == [_MODELS[name]]
+    assert src.present()
 
 
 def test_ggml_bundled_uses_the_shared_helper(tmp_path, monkeypatch):

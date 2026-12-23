@@ -30,6 +30,34 @@ from .guards import (all_devanagari, collapse_repeat, drop_edge_stock_phrases,
 HF_HUB_DIR = Path("~/.cache/huggingface/hub")
 CHUNK_LANGUAGE_MODES = ("auto", "configured")
 
+# The Hugging Face repository faster-whisper loads for each model name it accepts (its own table,
+# `faster_whisper.utils._MODELS`, in faster-whisper 1.2.1). Most are
+# `Systran/faster-whisper-<name>`, but not all: `large` is large-v3, large-v3-turbo comes from
+# another publisher, and the distil models have names of their own. Kept here rather than imported
+# so the app's download and `sayso doctor` need no faster-whisper import;
+# tests/test_whisper_local.py keeps it equal to faster-whisper's table.
+FASTER_WHISPER_REPOS = {
+    "tiny.en": "Systran/faster-whisper-tiny.en",
+    "tiny": "Systran/faster-whisper-tiny",
+    "base.en": "Systran/faster-whisper-base.en",
+    "base": "Systran/faster-whisper-base",
+    "small.en": "Systran/faster-whisper-small.en",
+    "small": "Systran/faster-whisper-small",
+    "medium.en": "Systran/faster-whisper-medium.en",
+    "medium": "Systran/faster-whisper-medium",
+    "large-v1": "Systran/faster-whisper-large-v1",
+    "large-v2": "Systran/faster-whisper-large-v2",
+    "large-v3": "Systran/faster-whisper-large-v3",
+    "large": "Systran/faster-whisper-large-v3",
+    "distil-large-v2": "Systran/faster-distil-whisper-large-v2",
+    "distil-medium.en": "Systran/faster-distil-whisper-medium.en",
+    "distil-small.en": "Systran/faster-distil-whisper-small.en",
+    "distil-large-v3": "Systran/faster-distil-whisper-large-v3",
+    "distil-large-v3.5": "distil-whisper/distil-large-v3.5-ct2",
+    "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+}
+
 # The one-shot English retry (see WhisperLocalTranscriber._english_retry). Measured on
 # a set of clips under 20 s, on large-v3 fp16 on CUDA: for every clip that came out
 # all-Devanagari, p(hi) + p(ur) was 0.29 or less on the English clips and 0.91 and 0.94 on
@@ -47,23 +75,33 @@ ENGLISH_RETRY_P_HINDI_BELOW = 0.5
 PROBE_MAX_NEW_TOKENS = 4
 
 
+def whisper_repo(model_size: str) -> str:
+    """The Hugging Face repository faster-whisper loads for `model_size`. A name with a "/" in it
+    is a repository id already, as faster-whisper reads it. An unknown name keeps the Systran
+    pattern; faster-whisper refuses it either way."""
+    if "/" in model_size:
+        return model_size
+    return FASTER_WHISPER_REPOS.get(model_size, f"Systran/faster-whisper-{model_size}")
+
+
 def whisper_cache_present(model_size: str, hub_dir: Path | None = None) -> bool:
-    """True when faster-whisper's snapshot for `model_size` is fully on disk.
+    """True when the snapshot faster-whisper loads for `model_size` is fully on disk.
 
     faster-whisper hands an uncached-looking model id to huggingface_hub, which then calls
     huggingface.co to resolve the revision even when every file is present. Passing
-    local_files_only for a model we can see on disk is what keeps `run` off the network.
+    local_files_only for a model we can see on disk is what keeps `run` off the network, so the
+    check looks in the folder of the repository faster-whisper itself loads (`whisper_repo`):
+    for large-v3-turbo that is not a Systran one.
 
     huggingface_hub creates the repo directory (and `refs/`) before any model bytes are
-    fetched, so a bare `models--Systran--faster-whisper-<size>` directory is not proof of a
-    usable cache: a first-run download interrupted a second in can leave exactly that. Only
-    a snapshot that actually contains the CTranslate2 weights file counts. huggingface_hub
-    lays snapshots out as symlinks into a `blobs/` cache, so `model.bin` being a symlink is
-    the normal case, not a corruption sign; a broken symlink (missing blob) still reports
-    absent, which is correct.
+    fetched, so a bare `models--<org>--<name>` directory is not proof of a usable cache: a
+    first-run download interrupted a second in can leave exactly that. Only a snapshot that
+    actually contains the CTranslate2 weights file counts. huggingface_hub lays snapshots out
+    as symlinks into a `blobs/` cache, so `model.bin` being a symlink is the normal case, not a
+    corruption sign; a broken symlink (missing blob) still reports absent, which is correct.
     """
     root = HF_HUB_DIR.expanduser() if hub_dir is None else Path(hub_dir)
-    snapshots = root / f"models--Systran--faster-whisper-{model_size}" / "snapshots"
+    snapshots = root / ("models--" + whisper_repo(model_size).replace("/", "--")) / "snapshots"
     if not snapshots.is_dir():
         return False
     return any((snapshot / "model.bin").exists() for snapshot in snapshots.iterdir())

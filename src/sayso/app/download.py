@@ -17,7 +17,7 @@ from typing import Callable, Protocol
 
 from ..config import Config
 from ..stt import models as ggml
-from ..stt.whisper_local import whisper_cache_present
+from ..stt.whisper_local import whisper_cache_present, whisper_repo
 
 # idle -> downloading -> verifying -> done, or failed / cancelled (retry goes back to downloading)
 IDLE, DOWNLOADING, VERIFYING, DONE, FAILED, CANCELLED = (
@@ -135,7 +135,7 @@ class HubSource:
         kwargs = {"allow_patterns": HUB_ALLOW, "tqdm_class": Bar}
         if self.hub_dir:
             kwargs["cache_dir"] = str(self.hub_dir)
-        huggingface_hub.snapshot_download(f"Systran/faster-whisper-{self.size}", **kwargs)
+        huggingface_hub.snapshot_download(whisper_repo(self.size), **kwargs)
         report("done", total, total)
 
 
