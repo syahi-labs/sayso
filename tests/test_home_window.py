@@ -1,6 +1,7 @@
 """The Sayso window drawn offscreen, never shown: at any width no text is cut or pushed
 out of the window, and a History of hundreds of dictations updates fast. Needs AppKit and a
 window server (a logged-in Mac); skipped without them."""
+import dataclasses
 import json
 import time
 from datetime import timedelta
@@ -75,7 +76,6 @@ def cut_labels(window):
 def long_everything(paths):
     from sayso import config
     from sayso.config import Config
-    import dataclasses
 
     write_history(paths["history"], LONG, "Chhota sa note.", raw=LONG.lower() + " umm")
     paths["vocab"].write_text(
@@ -193,8 +193,12 @@ def controls(view, kind):
 
 
 def login_switch(window):
+    return a_switch(window, t.LOGIN)
+
+
+def a_switch(window, label):
     (switch,) = [x for x in controls(window.window.contentView(), AppKit.NSSwitch)
-                 if x.accessibilityLabel() == t.LOGIN]
+                 if x.accessibilityLabel() == label]
     return switch
 
 
@@ -217,6 +221,22 @@ def test_a_switch_that_failed_goes_back_to_what_applies(paths):
         window._set(m.A_LOGIN, True)
         assert login_switch(window).state() == 0
     assert app.login.calls == [True, True]
+
+
+def test_the_talking_switch_is_dimmed_with_its_choice_kept_while_a_server_does_the_speech(paths):
+    cfg, _ = long_everything(paths)
+    cfg = dataclasses.replace(cfg, stt=dataclasses.replace(cfg.stt, transcribe_while_talking=True))
+    home, app, _, _ = make(paths, cfg=cfg)
+    window = build(home, app)
+    window.show_tab(t.TAB_SETTINGS)
+    settle(window)
+    switch = a_switch(window, t.TALKING)
+    assert switch.state() == 1 and not switch.isEnabled()
+    shown = [str(x.stringValue()) for x in labels(window.window.contentView())]
+    assert t.TALKING_RULED_OUT["server"] in shown and t.TALKING_DESC in shown
+    home.act(m.A_SPEECH, m.SPEECH_LOCAL)
+    switch = a_switch(window, t.TALKING)
+    assert switch.state() == 1 and switch.isEnabled()
 
 
 def test_a_refused_server_address_puts_the_pop_up_back_on_this_mac(paths):

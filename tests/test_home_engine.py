@@ -5,12 +5,16 @@ import dataclasses
 import threading
 import time
 
+import numpy as np
 import pytest
 
 import fakes
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
-from test_app_engine import FakeSession
+from fakes import FakeInjector, FakeRefiner, FakeSounds
+from live_fakes import SR, PieceTranscriber, install_vad
+from test_app_engine import FakeHistory, FakeSession
 from test_home_actions import FakeSmart, saved
+from test_live import LiveRecorder
 from test_smart_refiner import FakeLlama
 from sayso import cli, config, factories, fixcounts, vocabulary
 from sayso.app import controller as ctl, engine as eng, errors, menu_model as mm, settings
@@ -21,6 +25,7 @@ from sayso.config import Config
 from sayso.names import load_name_corrector
 from sayso.pipeline import finalize
 from sayso.refine import smart as smart_mod, smart_model
+from sayso.session import Session
 
 SERVER = "https://speech.kavyalabs.example"
 
@@ -50,13 +55,13 @@ def running(tmp_path):
     """A started Engine whose hotkey loop waits until the test ends, in an AppController."""
     started = []
 
-    def start(cfg):
+    def start(cfg, build=FakeSession):
         cfg = dataclasses.replace(cfg, history=dataclasses.replace(
             cfg.history, path=tmp_path / "history.jsonl"),
             stt=dataclasses.replace(cfg.stt, vocabulary_path=tmp_path / "vocabulary.txt"))
         stop = threading.Event()
         engine = eng.Engine(AppState(), load_cfg=lambda: cfg,
-                            build_session=lambda c, on_record=None: FakeSession(c, on_record),
+                            build_session=lambda c, on_record=None: build(c, on_record),
                             run_hotkey_loop=lambda chord, mode, session: stop.wait(10),
                             free_ram_gb=lambda: 99.0,
                             run_async=lambda fn: threading.Thread(target=fn, daemon=True).start())
@@ -110,6 +115,49 @@ def test_a_shortcut_change_keeps_its_note_through_a_clean_up_change(running):
     assert rows(home)["shortcut"].note == t.RESTART_NOTE
     home.act(m.A_MODE, "auto")
     assert rows(home)["shortcut"].note == ""
+
+
+def real_session(cfg, on_record):
+    """The real Session, with no microphone and a made-up model that decodes in pieces."""
+    transcriber = PieceTranscriber(chunk_language=cfg.stt.chunk_language)
+    transcriber.warmup = lambda: 0.0
+    return Session(cfg, LiveRecorder(np.zeros(SR, dtype=np.float32)), transcriber, FakeRefiner(),
+                   FakeInjector(), FakeHistory(), FakeSounds(), run_async=lambda fn: fn(),
+                   on_record=on_record)
+
+
+def test_the_talking_switch_reaches_the_next_dictation_and_never_the_one_under_way(running,
+                                                                                   monkeypatch):
+    install_vad(monkeypatch)
+    home, app, engine = running(Config(), build=real_session)
+    session = engine.session
+    session.start_recording()
+    assert home.act(m.A_TALKING, True)
+    assert saved()["stt"] == {"transcribe_while_talking": True}
+    assert session.state == "RECORDING" and session._live_take is None
+    session.cancel()
+    session.start_recording()                        # the next one, with no restart
+    take, thread = session._live_take, session.live._thread
+    assert take is not None and rows(home)["talking"].note == ""
+    home.act(m.A_TALKING, False)
+    assert saved()["stt"] == {"transcribe_while_talking": False}
+    assert session._live_take is take and not take.cancelled
+    session.cancel()
+    thread.join(5.0)
+    assert not thread.is_alive()                     # nothing is left running
+    session.start_recording()
+    assert session._live_take is None and rows(home)["talking"].note == ""
+    session.cancel()
+
+
+def test_the_talking_switch_carries_no_other_speech_setting_with_it(running, monkeypatch):
+    install_vad(monkeypatch)
+    home, app, engine = running(Config(), build=real_session)
+    home.act(m.A_SERVER, SERVER)                     # waits for the next start
+    home.act(m.A_SPEECH, m.SPEECH_LOCAL)
+    home.act(m.A_TALKING, True)
+    assert engine.cfg.stt.transcribe_while_talking and engine.cfg.stt.remote_url == ""
+    assert engine.session.cfg.stt == engine.cfg.stt
 
 
 def test_history_off_in_the_window_stops_the_running_session_saving(running):
@@ -207,8 +255,10 @@ AFTER = "after that"
 @pytest.fixture
 def starting(monkeypatch):
     """Sayso from its start: the real window, controller, engine, session and files, with no
-    microphone and no speech model. `choose(home, app)` is one click, made on a thread of its own
-    at the moment `when`. Returns the window, the controller and the session once Sayso is ready."""
+    microphone and a made-up speech model. `choose(home, app)` is one click, made on a thread of
+    its own at the moment `when`. Returns the window, the controller and the session once Sayso is
+    ready."""
+    install_vad(monkeypatch)
     stop, looked_again, threads = threading.Event(), threading.Event(), []
 
     def thread(fn):
@@ -273,16 +323,15 @@ def starting(monkeypatch):
                 if free and engine.session is not None:
                     moment(LOCK_BACK)
 
-        class Transcriber(fakes.FakeTranscriber):
-            initial_prompt = ""
-
+        class Transcriber(PieceTranscriber):
             def warmup(self):
                 moment(AFTER)
                 return 0.0
 
         def build(cfg, on_record=None):
             sounds = cli.Sounds(lambda name: None, enabled=cfg.audio.sound_effects)
-            session, _ = fakes.build(cfg=cfg, on_record=on_record, transcriber=Transcriber(),
+            session, _ = fakes.build(cfg=cfg, on_record=on_record,
+                                     transcriber=Transcriber(odd=False),
                                      refiner=factories.make_refiner(cfg), sounds=sounds,
                                      history=cli.make_history(cfg),
                                      names=load_name_corrector(cfg.stt.vocabulary_path))
@@ -329,6 +378,15 @@ CHOICES = {
                     lambda app, s: s.cfg.refine.hindi_script, "roman"),
     "sound effects off": (lambda home, app: home.act(m.A_SOUNDS, False),
                           lambda app, s: s.sounds.enabled, False),
+    "transcribe while talking on": (lambda home, app: home.act(m.A_TALKING, True),
+                                    lambda app, s: (s.live is not None,
+                                                    app.engine.cfg.stt.transcribe_while_talking),
+                                    (True, True)),
+    "transcribe while talking off": (lambda home, app: home.act(m.A_TALKING, False),
+                                     lambda app, s: (s.live is not None,
+                                                     app.engine.cfg.stt.transcribe_while_talking),
+                                     (False, False),
+                                     "[stt]\ntranscribe_while_talking = true\n"),
     "a new word": (lambda home, app: home.act(m.A_ADD, "Koramangala"),
                    lambda app, s: "Koramangala" in s.transcriber.initial_prompt, True),
     "no Use Original shortcut": (lambda home, app: home.act(m.A_ORIGINAL_KEY, "off"),
@@ -413,3 +471,14 @@ def test_try_again_after_a_failed_dictation_only_clears_the_message(starting):
     snap = app.state.snapshot()
     assert snap.error is None and snap.phase == "ready"
     assert app.shell.events == [] and app.cfg is before and app.engine.session is session
+
+
+def test_try_again_after_an_edit_by_hand_leaves_the_talking_switch_as_sayso_runs(starting):
+    """Sayso runs in English, where the switch can do nothing. The file says Hindi now, but only
+    the next start reads it."""
+    home, app, session = starting(typed='[stt]\nlanguage = "en"\n')
+    config.DEFAULT_CONFIG_PATH.write_text('[stt]\nlanguage = "hi"\n', encoding="utf-8")
+    session.on_record({"status": "error", "error": "Error querying device -1"})
+    app.handle(mm.ACT_RETRY)
+    row = rows(home)["talking"]
+    assert row.note == t.TALKING_RULED_OUT["language"] and not row.switch.enabled

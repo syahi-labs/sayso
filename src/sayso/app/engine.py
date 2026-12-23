@@ -83,8 +83,9 @@ class Engine:
         # Held while a choice is handed to the running session (_take_saved_choices says why).
         self._choices_lock = threading.RLock()
         self.session = None
-        # The settings the running session was built with. Only the clean-up part changes while it
-        # runs (apply_refine_backend); everything else here is what runs until the next start.
+        # The settings the running session was built with. Only the clean-up part
+        # (apply_refine_backend) and transcribe while talking (apply_transcribe_while_talking)
+        # change while it runs; everything else here is what runs until the next start.
         self.cfg: Config | None = None
         # The running session is to have the words of a Dictionary that Sayso could not read, as
         # soon as it can (look_for_words).
@@ -130,6 +131,7 @@ class Engine:
             self.apply_refine_backend(saved)
             self.apply_sounds(saved)
             self.apply_history(saved)
+            self.apply_transcribe_while_talking(saved)
         self._take_words(session, cfg)
 
     def _take_words(self, session, cfg: Config) -> None:
@@ -223,6 +225,18 @@ class Engine:
             # dry run, so the first dictation after the switch does not pay for it. A dictation
             # made while it loads does not wait: it gets Basic, recorded with reason "loading".
             self._run_async(session.refiner.warmup)
+
+    def apply_transcribe_while_talking(self, cfg: Config) -> None:
+        """Turn transcribing while talking on or off on the running session, from its next
+        recording. Only this one speech setting is taken: any other one saved since the start is
+        not running yet, and `self.cfg` must keep saying so."""
+        with self._choices_lock:
+            if self.session is None:
+                return
+            on = cfg.stt.transcribe_while_talking
+            self.session.set_transcribe_while_talking(on)
+            self.cfg = dataclasses.replace(self.cfg, stt=dataclasses.replace(
+                self.cfg.stt, transcribe_while_talking=on))
 
     def stop(self) -> None:
         """Give the microphone back. Called as the app quits."""

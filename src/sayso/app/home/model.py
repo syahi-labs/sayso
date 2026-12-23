@@ -20,6 +20,7 @@ A_DICTIONARY_FOLDER = "dictionary.folder"
 A_SCRIPT, A_STRENGTH = "styles.script", "styles.strength"
 A_KEY, A_MODE, A_SPEECH, A_SERVER = "settings.key", "settings.mode", "settings.speech", "settings.server"
 A_ORIGINAL_KEY = "settings.use_original"
+A_TALKING = "settings.talking"
 A_SMART, A_SMART_CANCEL = "settings.smart", "settings.smart_cancel"
 A_BAR, A_SOUNDS, A_LOGIN, A_HISTORY = "settings.bar", "settings.sounds", "settings.login", "settings.history"
 A_FOLDER = "settings.folder"
@@ -245,9 +246,12 @@ def _speech_note(saved: Config, running: Config | None) -> str:
 
 def settings_rows(cfg: Config, *, running: Config | None, login_status: str,
                   smart_present: bool, smart_view=None, smart_size: str = "",
-                  use_original_status: str = "") -> tuple[SettingRow, ...]:
+                  use_original_status: str = "", talking_ruled_out: str = "",
+                  ) -> tuple[SettingRow, ...]:
     """`use_original_status` says whether the Use Original shortcut is registered: a
-    global_shortcut status (TAKEN and the like), "" when it is or Sayso is not running."""
+    global_shortcut status (TAKEN and the like), "" when it is or Sayso is not running.
+    `talking_ruled_out` says why transcribe while talking can do nothing here
+    (live.ruled_out_by), "" when it can."""
     from ...hotkey import describe_chord
     from ..menu_model import LOGIN_NEEDS_APPROVAL, LOGIN_ON, LOGIN_UNAVAILABLE
 
@@ -287,6 +291,16 @@ def settings_rows(cfg: Config, *, running: Config | None, login_status: str,
             Choice(SPEECH_LOCAL, t.SPEECH_LOCAL),
             Choice(SPEECH_SERVER, t.SPEECH_SERVER if on_server else t.SPEECH_SERVER_ASK)),
             SPEECH_SERVER if on_server else SPEECH_LOCAL),)))
+
+    # Transcribe while talking (stt.transcribe_while_talking): applied from the next dictation, so
+    # the restart note is there only while a change of where speech runs still waits for one. Where
+    # it can do nothing the switch is dimmed and keeps showing the saved choice.
+    rows.append(SettingRow(
+        "talking", t.TALKING, t.TALKING_DESC,
+        note=t.TALKING_RULED_OUT.get(talking_ruled_out)
+        or _restart_note(cfg, running, (("stt", "backend"),)),
+        switch=Switch(A_TALKING, t.TALKING, cfg.stt.transcribe_while_talking,
+                      enabled=not talking_ruled_out)))
 
     # Smart clean-up: the one download. Not offered while a Custom Server does the clean-up:
     # Download… there would change nothing.

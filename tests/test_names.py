@@ -203,6 +203,18 @@ def test_spelling_variants_of_a_listed_alias_match_without_being_listed(nc):
     assert nc.correct("सन्देश जी") == ("Sandesh ji", 1)
 
 
+def test_a_name_with_a_sign_typed_as_two_is_that_name_on_both_sides(tmp_path):
+    nc = make(tmp_path, "@Komal Iyer = कोमल अय्यर\n@Jon = ज\u093e\u0945न\n@Kaushik = कौशिक\n"
+                        "@Kavya = काव्या !before(क\u093e\u0945फी)\n"
+                        "@Gaurav = गौरव !after(क\u093e\u0945फी)\n")
+    assert nc.correct("क\u093e\u0947मल अय्यर जी") == ("Komal Iyer ji", 1)
+    assert nc.correct("क\u093e\u0948शीक जी") == ("Kaushik ji", 1)   # and a long i
+    assert nc.correct("जॉन और ज\u093e\u200d\u0945न") == ("Jon और Jon", 2)   # too short for variants
+    assert nc.correct("काव्या कॉफी") == ("Kavya कॉफी", 1)
+    assert nc.correct("काव्या क\u093e\u0945फी") == ("Kavya क\u093e\u0945फी", 1)
+    assert nc.correct("कॉफी गौरव") == ("कॉफी Gaurav", 1)
+
+
 def test_a_skeleton_match_never_reaches_a_different_ordinary_word(nc):
     # रंक (pauper) shares its consonants with रिंकी and must not collapse into it.
     for text in ("उसकी हालत रंक जैसी है", "रंक जी", "कमाल साहब", "विवेच"):
