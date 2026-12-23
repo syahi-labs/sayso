@@ -29,15 +29,16 @@ How it stays the same decode:
   background piece is used only for a chunk with exactly the same start and end, whose audio has
   the same digest and whose detected language is the one the piece was decoded in, when the
   transcriber, the language setting and the prompt are still the ones the recording started with,
-  and when no guard changed that piece on its own (a prompt echo, a repeat collapse, a stock
-  phrase at its edge, a word in a third script). Every other chunk is decoded at key-up, as
-  today, and every guard runs on the joined text as today.
+  when no guard changed that piece on its own (a prompt echo, a repeat collapse, a stock phrase
+  at its edge, a word in a third script), and when the piece has text. Every other chunk is
+  decoded at key-up, as today, and every guard runs on the joined text as today.
 - A background piece that is not used is said why, in `fallback` (the first reason seen):
   `setting_changed`, `boundary_moved` (its audio is not exactly the audio of a final chunk),
-  `guard`, or `other_language` (key-up detected another language in the chunk than the piece was
-  decoded in: on whisper.cpp, after a third language came first and the piece was decoded as
-  Hindi, or after a language step that failed). Its chunk is then decoded at key-up like any
-  other.
+  `guard`, `empty` (it came back without text: a decode that fails inside whisper.cpp is not
+  reported by pywhispercpp and leaves the piece empty), or `other_language` (key-up detected
+  another language in the chunk than the piece was decoded in: on whisper.cpp, after a third
+  language came first and the piece was decoded as Hindi, or after a language step that failed).
+  Its chunk is then decoded at key-up like any other.
 - When a guard blanks the joined text (`last_reason`) and a background piece gave some of that
   text, those chunks are decoded again at key-up and the clip is joined again. The voice
   detection, the language detections and the chunks already decoded at key-up are kept from the
@@ -105,6 +106,7 @@ SETTING_CHANGED = "setting_changed"
 BOUNDARY_MOVED = "boundary_moved"
 GUARD = "guard"
 OTHER_LANGUAGE = "other_language"
+EMPTY = "empty"
 
 
 def lower_thread_priority() -> None:
@@ -234,6 +236,10 @@ class PieceCache:
                 self._set_aside(key, BOUNDARY_MOVED)
             elif guard_changed(piece):
                 self._set_aside(key, GUARD)
+            elif not piece.text.strip():
+                # A decode that fails inside whisper.cpp is not reported by pywhispercpp: the
+                # piece comes back empty. Key-up has the chunk's audio and decodes it itself.
+                self._set_aside(key, EMPTY)
 
     def chunk_language(self, chunk: Chunk, detect: Callable[[], str | None]) -> str | None:
         key = (chunk.start, chunk.end)

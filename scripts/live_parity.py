@@ -81,11 +81,11 @@ Pass, with either decoding:
 - of the chunks that could have been reused (`reusable`, counted once for each run with the
   setting on), at least `--min-chunk-share` (0.5) were (`reused`, with the English ones as
   `en`), with reuse on real speech (`--real`) and with `stt.language = auto`. A piece is rightly
-  left unused when key-up detects another language in it or a guard flags it; the runs that used
-  fewer than they could are listed with the reason for each reusable chunk they did not use: the
-  app's word for a piece set aside (`other_language`, `guard`, `boundary_moved`...), or
-  `not_decoded` (the background had not reached it by key-up), `timed_out` (key-up waited for its
-  decode until the wait ran out),
+  left unused when key-up detects another language in it, a guard flags it, or it came back
+  without text; the runs that used fewer than they could are listed with the reason for each
+  reusable chunk they did not use: the app's word for a piece set aside (`other_language`,
+  `guard`, `empty`, `boundary_moved`...), or `not_decoded` (the background had not reached it by
+  key-up), `timed_out` (key-up waited for its decode until the wait ran out),
   `background_failed`, or `no_reason` when nothing set its piece aside;
 - when some run could reuse two or more chunks, some playback reused two or more: a build whose
   reuse stops after the first piece of a dictation fails here, whatever the mix of clips;
@@ -94,10 +94,12 @@ Pass, with either decoding:
   reused: a build that decodes English pieces in another language than key-up fails here, and
   so does a set that shows nothing about English pieces;
 - no playback had key-up wait for a background piece and then not use it (`wait ms` says
-  `unused`, with the reason): that wait bought nothing. Whether key-up had to wait at all is
-  only reported (a note when no playback waited): on a fast machine the background may be done
-  with every piece before the key comes up, and then this rule was not put to the test. The
-  `-short` clips from `--english-first` are made to have key-up wait.
+  `unused`, with the reason): that wait bought nothing. A piece that came back without text
+  (`empty`) is the exception, listed in a note: its decode failed, which key-up could not know
+  before it waited. Whether key-up had to wait at all is only reported (a note when no playback
+  waited): on a fast machine the background may be done with every piece before the key comes
+  up, and then this rule was not put to the test. The `-short` clips from `--english-first` are
+  made to have key-up wait.
 
 With `--decoding deterministic`, also:
 
@@ -1348,7 +1350,12 @@ def evaluate(report: Report) -> Report:
         if not any(r.language == "auto" for r in did):
             failures.append("no run with stt.language = auto used a background piece: keep auto "
                             "in --languages")
-    lost = [(r, i, o) for r in ok for i, o in enumerate(r.on, 1) if o.wait_unused]
+    from sayso.live import EMPTY
+
+    waits = [(r, i, o) for r in ok for i, o in enumerate(r.on, 1) if o.wait_unused]
+    # A piece that came back without text: its decode failed, which key-up could not know.
+    failed_decode = [(r, i, o) for r, i, o in waits if o.wait_reason == EMPTY]
+    lost = [(r, i, o) for r, i, o in waits if o.wait_reason != EMPTY]
     if lost:
         failures.append(
             f"{len(lost)} playback(s) waited at key-up for a background piece and then did not "
@@ -1393,6 +1400,12 @@ def evaluate(report: Report) -> Report:
     if short and not share_failed:
         notes.append(f"{len(short)} run(s) with the setting on used fewer chunks than they "
                      f"could, within the share allowed: {_shortfall(short)}")
+    if failed_decode:
+        notes.append(
+            f"{len(failed_decode)} playback(s) waited at key-up for a background piece that came "
+            "back without text (a failed decode) and decoded its chunk again: " + ", ".join(
+                f"{r.clip} {r.language} #{r.repeat} on {i}: {o.wait_ms} ms"
+                for r, i, o in failed_decode))
     ons = [o for r in ok for o in r.on]
     if ons and not any(o.wait_ms or o.wait_unused for o in ons):
         notes.append("no playback made key-up wait for a background piece, so the rule against "

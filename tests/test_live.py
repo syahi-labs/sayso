@@ -38,6 +38,7 @@ from sayso import original
 from sayso.config import Config, load_config
 from sayso.live import (
     BOUNDARY_MOVED,
+    EMPTY,
     GUARD,
     NOT_CHUNKED,
     OTHER_LANGUAGE,
@@ -473,6 +474,28 @@ def test_a_flagged_background_piece_is_decoded_again_on_its_own(monkeypatch, fla
     assert stats.reused == len(chunks) - 2 and stats.decoded == len(t.decodes) == 2
 
 
+@pytest.mark.parametrize("text", ["", " "])
+def test_a_background_piece_without_text_is_decoded_again_at_key_up(monkeypatch, text):
+    """A decode that fails inside whisper.cpp is not reported by pywhispercpp: the piece comes
+    back empty. Used as it is, its words would be missing from the text; key-up has the chunk's
+    audio, so it decodes that chunk itself and says why."""
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    audio = dictation(6, 60)
+    take, chunks = _prefilled(t, audio)
+    assert len(chunks) >= 3
+    key = (chunks[0].start, chunks[0].end)
+    digest, lang, piece = take.cache.background[key]
+    assert piece.text.strip()
+    take.cache.background[key] = (digest, lang, dataclasses.replace(piece, segs=(), text=text))
+    want = PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
+    _reset(t)
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert got == want and stats.fallback == EMPTY
+    # Only the empty chunk and the last one (never decoded early) are decoded at key-up.
+    assert stats.reused == len(chunks) - 2 and stats.decoded == len(t.decodes) == 2
+
+
 @pytest.mark.parametrize("mess", ["doubled", "foreign"])
 def test_a_guard_on_a_piece_decoded_at_key_up_is_handled_as_today(monkeypatch, mess):
     """Whisper's leftovers on the last chunk, which is always decoded at key-up (a doubled block,
@@ -532,7 +555,8 @@ def test_a_guard_on_the_joined_text_costs_no_more_than_the_setting_off(monkeypat
 
 def test_a_guard_that_blanks_only_key_up_text_decodes_nothing_again(monkeypatch):
     """The prompt handed back by the last chunk alone (decoded at key-up), the background pieces
-    saying nothing: the guard blanks the text as today, and no background chunk is redone."""
+    saying nothing: those are not used (`empty`), so key-up decodes their chunks, the guard
+    blanks the text as today, and nothing is decoded a second time: the setting off's work."""
     install_vad(monkeypatch)
     audio = dictation(8, 60)
     chunks = get_chunks(audio, SR)
@@ -546,7 +570,7 @@ def test_a_guard_that_blanks_only_key_up_text_decodes_nothing_again(monkeypatch)
     _reset(t)
     got, stats = take.finish(audio, SR, t, "hi")
     assert got == want and t.last_reason == "prompt_echo"
-    assert stats.fallback == "" and stats.reused == len(chunks) - 1 and len(t.decodes) == 1
+    assert stats.fallback == EMPTY and stats.reused == 0 and len(t.decodes) == len(chunks)
 
 
 # ---- languages (review S3) -------------------------------------------------------------------
