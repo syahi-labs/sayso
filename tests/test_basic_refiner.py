@@ -62,6 +62,29 @@ def test_a_filler_that_carried_the_full_stop_hands_it_back():
     assert clean("क्या तुम आओगे, हम्म?") == "क्या तुम आओगे?"
 
 
+@pytest.mark.parametrize("raw,want", [
+    ("um .env file", ".env file."),
+    ("um ../src is here", "../src is here."),
+    ("um , .5 mg", ".5 mg."),
+    ("um ... .5 mg", ".5 mg."),
+    ("(um , .5 mg)", "(.5 mg)."),
+    ("हम उम्म , .5 गोली लेते हैं", "हम .5 गोली लेते हैं।"),
+    ("खोलो um .env फ़ाइल", "खोलो .env फ़ाइल।"),
+])
+def test_a_removed_filler_never_takes_the_full_stop_of_a_number_or_a_name(raw, want):
+    assert clean(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("um .Then we go", "Then we go."),
+    ("um ...then we go", "Then we go."),   # the last full stop of an ellipsis starts no name
+    ("(um ...then we go)", "(Then we go)."),
+    ("हम उम्म . फिर चलेंगे", "हम। फिर चलेंगे।"),
+])
+def test_a_removed_filler_still_takes_a_full_stop_of_its_own(raw, want):
+    assert clean(raw) == want
+
+
 def test_filler_heavy_input_is_judged_without_the_fillers():
     assert clean("um um um um um भाई") == "भाई।"
 
@@ -254,6 +277,51 @@ def test_doubled_punctuation_collapses_but_numbers_and_ellipsis_survive():
     assert clean("wait... what happened") == "Wait... what happened."
     assert clean("the total is 1,000 and 3.5 percent.") == "The total is 1,000 and 3.5 percent."
     assert clean("see example.com or v1.2 now.") == "See example.com or v1.2 now."
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("दवाई छोटी है। .5 mg लेना", "दवाई छोटी है। .5 mg लेना।"),
+    ("दवाई छोटी है । .५ गोली लेना", "दवाई छोटी है। .५ गोली लेना।"),
+    ("take .5 mg twice a day", "Take .5 mg twice a day."),
+    ("open .env and .gitignore", "Open .env and .gitignore."),
+    ("यह .env में है", "यह .env में है।"),
+    ("open the .MD file", "Open the .MD file."),
+    ("run ./build.sh in ../src", "Run ./build.sh in ../src."),
+    ("take .5 mg .", "Take .5 mg."),
+    ("room 5 .6, room 5 ,600", "Room 5 .6, room 5 ,600."),   # closed up, two numbers would read as one
+])
+def test_a_mark_that_is_part_of_a_number_or_a_name_keeps_the_space_before_it(raw, want):
+    assert clean(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("दवाई छोटी है।.5 mg लेना", "दवाई छोटी है। .5 mg लेना।"),
+    ("um take this ।.5 mg now", "Take this। .5 mg now."),
+    ("is it small?.5 mg is", "Is it small? .5 mg is."),
+    ("yes!.5 mg is fine", "Yes! .5 mg is fine."),
+    ("take this,.5 mg", "Take this,.5 mg."),
+    ("take this..5 mg", "Take this..5 mg."),
+    ("take this.,5 mg", "Take this.,5 mg."),   # nor does it give a number one: 5 is not .5
+    ("फ़ाइल यहाँ है।.env खोलो", "फ़ाइल यहाँ है। .env खोलो।"),
+    ("open this,.env first", "Open this,.env first."),
+    ("../src is the folder", "../src is the folder."),
+])
+def test_a_mark_run_never_takes_the_full_stop_of_a_number_or_a_name(raw, want):
+    assert clean(raw) == want
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("ok .", "Ok."),
+    ("है ।", "है।"),
+    ("the total is 5 .", "The total is 5."),
+    ("wait ... what", "Wait... what."),
+    ("we ship .Then we rest", "We ship. Then we rest."),
+    ("है।. फिर", "है। फिर।"),
+    ("हम ।।5 लोग हैं", "हम। 5 लोग हैं।"),   # a danda is never part of a number
+    ("wait..what happened", "wait.what happened."),   # a doubled full stop is a slip, not a name
+])
+def test_a_mark_that_ends_a_sentence_is_tidied_as_before(raw, want):
+    assert clean(raw) == want
 
 
 def test_the_word_i_is_capitalised_only_as_a_word():

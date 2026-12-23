@@ -81,10 +81,10 @@ def roman_original(original: str, kept: Iterable[str] = ()) -> str:
     with `kept`, the Dictionary's own Devanagari words, as listed, and with no capital, since the
     original is the words as heard and a capital is the clean-up's. Each sentence then ends in
     the mark of its last word's script, as in the pasted text (a danda after a word in Roman
-    script is a full stop), also when the step had no word to write. Nothing else changes, not
-    a space and not a name. When the step fails closed (a letter it does not know, its guard, or
-    a bug), the original as it is, marks included. The history keeps the words as heard, for
-    Show Original."""
+    script is a full stop, with a space before a number or a name such as .env right after it),
+    also when the step had no word to write. Nothing else changes, not a space and not a name.
+    When the step fails closed (a letter it does not know, its guard, or a bug), the original as
+    it is, marks included. The history keeps the words as heard, for Show Original."""
     roman = to_roman(original, kept=kept, capitalize=False)
     if roman.reason:
         return original
