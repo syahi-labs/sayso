@@ -14,7 +14,7 @@ import numpy as np
 
 from . import globe
 from .config import Config
-from .connect import hostname_of, is_this_mac
+from .connect import REDIRECTS, hostname_of, is_redirect, is_this_mac
 from .history import describe_retention
 from .keylayout import resolve_paste_keycode
 from .refine.endpoint import is_loopback_host, shown_address
@@ -46,6 +46,8 @@ def whispercpp_install_fix() -> str:
     return WHISPERCPP_FROZEN_FIX if getattr(sys, "frozen", False) else WHISPERCPP_INSTALL_FIX
 REMOTE_STT_FIX = ("check that the server is running and reachable "
                   "(or wait: /health says ready=false while it is loading or waiting for GPU memory)")
+REMOTE_STT_REDIRECTS_FIX = ("let the server answer at /health itself, or put its new address into "
+                            "stt.remote_url")
 REMOTE_STT_TIMEOUT_S = 3.0
 MIC_RMS_FLOOR = 1e-4
 # The probe's own join: the stall allowance below (open plus first block, counted from before
@@ -418,10 +420,12 @@ def _openai_checks(cfg: Config, p: dict) -> list[Check]:
         return [Check("refiner_server", False, str(e), "fix refine.base_url"),
                 Check("refiner_model", False, "skipped", "")]
     except Exception as e:  # noqa: BLE001
-        why = getattr(e, "reason", type(e).__name__)
-        return [Check("refiner_server", False, f"unreachable: {why}",
-                      "start the server (LM Studio: Developer tab, Start Server) and check "
-                      "refine.base_url"),
+        why, fix = (getattr(e, "reason", type(e).__name__),
+                    "start the server (LM Studio: Developer tab, Start Server) and check "
+                    "refine.base_url")
+        if is_redirect(e):
+            why, fix = REDIRECTS, "put that address into refine.base_url"
+        return [Check("refiner_server", False, f"unreachable: {why}", fix),
                 Check("refiner_model", False, "skipped", "")]
     has = cfg.refine.model in models
     return [Check("refiner_server", True, f"{len(models)} models at {shown}"),
@@ -498,9 +502,11 @@ def _finish_checks(cfg: Config, p: dict, out: list[Check]) -> list[Check]:
             out.append(Check("remote_stt", ready, detail if ready else f"not ready: {health}",
                              "" if ready else REMOTE_STT_FIX))
         except Exception as e:  # noqa: BLE001 - an unreachable box is a finding, not a crash
+            why, fix = type(e).__name__, REMOTE_STT_FIX
+            if is_redirect(e):
+                why, fix = REDIRECTS, REMOTE_STT_REDIRECTS_FIX
             out.append(Check("remote_stt", False,
-                             f"unreachable at {shown_address(cfg.stt.remote_url)}: {type(e).__name__}",
-                             REMOTE_STT_FIX))
+                             f"unreachable at {shown_address(cfg.stt.remote_url)}: {why}", fix))
 
     try:
         devices = p["input_devices"]()

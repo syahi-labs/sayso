@@ -22,6 +22,8 @@ from urllib.parse import urlsplit
 # What stands right before the host: "//", at the start or behind the scheme. Further on in the
 # address it is part of a path.
 _BEFORE_THE_HOST = re.compile(r"([a-z][a-z0-9+.-]*:)?//", re.IGNORECASE)
+# What doctor and the terminal say in place of the name of an error, see `is_redirect`.
+REDIRECTS = "redirects to another address"
 
 
 def hostname_of(url: str) -> str:
@@ -80,3 +82,11 @@ def open_url(request: str | urllib.request.Request, timeout_s: float):
     if is_this_mac(hostname_of(url)):
         return _straight().open(request, timeout=timeout_s)
     return urllib.request.build_opener(_HttpsRedirectOnly).open(request, timeout=timeout_s)
+
+
+def is_redirect(error: Exception) -> bool:
+    """Whether a request failed because the server redirects and Sayso does not follow. The server
+    is running then, so "start it" would be the wrong advice. urllib keeps the number of the answer
+    in `code`, refine/openai_refiner.py in `reason`."""
+    number = getattr(error, "code", None) or str(getattr(error, "reason", "")).removeprefix("http_")
+    return str(number) in ("301", "302", "303", "307", "308")

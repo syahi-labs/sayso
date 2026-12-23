@@ -22,7 +22,7 @@ from typing import Callable
 
 import numpy as np
 
-from ..connect import open_url
+from ..connect import REDIRECTS, is_redirect, open_url
 from ..refine.endpoint import validate_remote_url
 from .base import WHISPER_SR, Transcript, is_prompt_echo, to_16k
 
@@ -406,7 +406,7 @@ class RemoteTranscriber:
         try:
             health = self._get(f"{self.url}/health", min(HEALTH_TIMEOUT_S, self.timeout_s))
         except Exception as e:  # noqa: BLE001 - reported, not raised
-            self.last_warmup_error = type(e).__name__
+            self.last_warmup_error = REDIRECTS if is_redirect(e) else type(e).__name__
             if self.fallback is not None:
                 try:
                     self.fallback.warmup()

@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..config import Config
+from ..connect import REDIRECTS
 from ..doctor import GLOBE_KEY_ACTIONS, MIC_PROBE_TIMEOUT, Check, remote_hosts, run_checks
 from ..history import describe_retention
 
@@ -146,6 +147,12 @@ def _bad_text(c: Check, cfg: Config) -> str:
         return NOT_CHECKED
     if c.name == "whisper_cache" and cfg.stt.whisper_weights:
         return "Your custom speech model was not found, so Sayso uses the standard one."
+    if c.detail.endswith(REDIRECTS):
+        if c.name == "remote_stt":
+            return ("Your speech server sends Sayso on to another address, so Sayso cannot tell "
+                    "whether it is ready. If the server has moved, enter its new address in "
+                    "Settings.")
+        return "Your server sends Sayso on to another address. Put that address in your settings."
     if c.name == "refiner_server" and not c.detail.startswith("unreachable"):
         return "The server address in your settings is not valid."
     if c.name == "stt_fallback":
