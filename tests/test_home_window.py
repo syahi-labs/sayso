@@ -79,6 +79,10 @@ def long_everything(paths):
     from sayso.config import Config
 
     write_history(paths["history"], LONG, "Chhota sa note.", raw=LONG.lower() + " umm")
+    with open(paths["history"], "a", encoding="utf-8") as f:   # five long words, and 35 more
+        gone = " ".join(f"{'matlab' * 6}{chr(97 + i % 26)}{i // 26 * 'a'}" for i in range(40))
+        f.write(json.dumps({"ts": (NOW - timedelta(hours=1)).isoformat(), "status": "ok",
+                            "refined": "Theek hai.", "raw": f"{gone} theek hai"}) + "\n")
     paths["vocab"].write_text(
         "# sayso: added by you 2026-12-20\n"
         "@Kavya Labs Koramangala Indiranagar Whitefield Research Studio = kavya labs, kavya lab, "
@@ -662,3 +666,59 @@ def test_an_open_original_has_its_own_use_original_button_inside_its_box(paths):
     button.performClick_(None)   # an action in this process: no key, no other app
     assert ("copy", "umm meera iyer ko call karo") in shell.events
     assert home.notices[t.TAB_HISTORY] == t.ORIGINAL_COPIED
+
+
+def clean_up_labels(window):
+    return [label for label in labels(window.window.contentView())
+            if str(label.stringValue()).startswith("Clean-up ")]
+
+
+def clean_up_lines(window):
+    return [str(label.stringValue()) for label in clean_up_labels(window)]
+
+
+def test_a_row_shows_what_clean_up_did_and_the_next_text_in_that_row_shows_its_own(paths):
+    with open(paths["history"], "w", encoding="utf-8") as f:
+        for i, (text, heard) in enumerate([("Pehla note.", "um pehla note"), ("Doosra note.", "doosra note"),
+                                           ("Third one.", "teesra wala")]):
+            f.write(json.dumps({"ts": (NOW - timedelta(minutes=i)).isoformat(), "status": "ok",
+                                "refined": text, "raw": heard}) + "\n")
+    home, app, _, _ = make(paths)
+    home.refresh()
+    window = build(home, app)
+    window.show_tab(t.TAB_HISTORY)
+    settle(window)
+    assert clean_up_lines(window) == ["Clean-up removed: um", "Clean-up changed some words"]
+    for query, lines in (("Doosra", []), ("Third", ["Clean-up changed some words"]),
+                         ("Pehla", ["Clean-up removed: um"])):   # one row each time, drawn again
+        home.act(m.A_SEARCH, query)
+        settle(window)
+        assert clean_up_lines(window) == lines, query
+        cell = window.history_list.table.viewAtColumn_row_makeIfNecessary_(0, 1, True)   # 0: the day
+        assert cell.note.isHidden() == (not lines), query     # and VoiceOver finds no empty line
+
+
+@pytest.mark.parametrize("width", [w.MIN_WIDTH, 1040, WIDEST])
+def test_the_line_about_clean_up_is_under_the_text_and_above_the_rest(paths, width):
+    long_everything(paths)
+    home, app, _, _ = make(paths)
+    home.refresh()
+    home.open_ids.update(d.id for d in home._dictations)
+    window = build(home, app, width=width)
+    window.show_tab(t.TAB_HISTORY)
+    settle(window)
+    rows = [value for kind, value in window.history_list.items if kind == "row"]
+    assert [bool(row.note) for row in rows] == [True, True, True]
+    for row in rows:
+        g = window.history_list.geometry(row)
+        assert g.note[1] >= g.body[1] + g.body[3]
+        assert g.note[1] + g.note[3] <= g.box[1]
+        assert (g.note[0], g.note[2]) == (g.body[0], g.body[2])   # as wide as the text
+    places = {row.note: window.history_list.geometry(row).note for row in rows}
+    drawn = clean_up_labels(window)
+    assert drawn
+    for label in drawn:
+        frame = label.frame()
+        assert (frame.origin.x, frame.origin.y, frame.size.width, frame.size.height
+                ) == places[str(label.stringValue())]
+        assert label.cell().wraps()      # a long one goes on in the next line, it is not cut

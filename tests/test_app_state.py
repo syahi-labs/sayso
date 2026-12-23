@@ -313,6 +313,82 @@ def test_use_original_shows_as_a_result_with_its_word_count_and_notice():
     assert st.snapshot().notice == "Copied. Press Command-V to paste."
 
 
+def test_a_pasted_dictation_keeps_the_number_of_the_app_it_went_to_and_nothing_else_does():
+    from sayso import original, status
+
+    st = AppState("Fn")
+    st.ready()
+    pasted = {"status": "ok", "refined": "Meera ko call karo.", "injected": True}
+    assert st.outcome().app == 0
+    st.observe_record(pasted)
+    assert st.outcome().app == 0          # nobody said where it went
+    st.observe_paste_app(st.observe_paste(), 4321)
+    st.observe_record(pasted)
+    assert st.outcome().app == 4321
+    # Nothing was pasted: no app to name.
+    for rec in ({**pasted, "code": status.COPIED_NO_FIELD}, {"status": "empty"},
+                {"status": "low_confidence", "injected": False}, {"status": "cancelled"},
+                {"status": "ok", "refined": "", "injected": False}, {"status": "error"}):
+        st.observe_record(rec)
+        assert st.outcome().app == 0, rec
+    # Use Original puts the words before clean-up into the field of that same paste.
+    st.observe_use_original(original.SAME)
+    assert st.outcome().app == 0
+    st.observe_use_original(original.SWAPPED, 5)
+    assert st.outcome().app == 4321
+    st.observe_use_original(original.COPIED, 5, "Copied. Press Command-V to paste.")
+    assert st.outcome().app == 0
+    st.observe_paste()                    # the next one: not certain
+    st.observe_record(pasted)
+    assert st.outcome().app == 0
+
+
+def test_the_app_of_a_paste_may_come_after_its_record_but_never_after_the_next_paste():
+    from sayso import original
+
+    st = AppState("Fn")
+    st.ready()
+    pasted = {"status": "ok", "refined": "Meera ko call karo.", "injected": True}
+    first = st.observe_paste(asking=True)
+    st.observe_record(pasted)
+    assert st.outcome().asking
+    st.observe_record({"status": "empty"})
+    assert not st.outcome().asking        # nothing was pasted
+    st.observe_use_original(original.COPIED, 5)
+    assert not st.outcome().asking
+    st.observe_use_original(original.SWAPPED, 5)
+    assert st.outcome().asking            # the same paste
+    st.observe_record(pasted)
+    seq = st.outcome().seq
+    st.observe_paste_app(first, 4321)
+    assert (st.outcome().seq, st.outcome().app, st.outcome().words) == (seq, 4321, 4)
+    assert not st.outcome().asking
+    st.observe_record(pasted)
+    assert (st.outcome().app, st.outcome().asking) == (4321, False)
+    # Only the result of that paste: not one where nothing was pasted.
+    second = st.observe_paste()
+    for tell in (lambda: st.observe_record({"status": "empty"}),
+                 lambda: st.observe_use_original(original.SAME),
+                 lambda: st.observe_use_original(original.COPIED, 5)):
+        st.observe_record(pasted)
+        tell()
+        st.observe_paste_app(second, 4321)
+        assert st.outcome().app == 0
+    st.observe_use_original(original.SWAPPED, 5)
+    st.observe_paste_app(second, 55)
+    assert st.outcome().app == 55
+    # A paste with no record yet leaves the result before it alone, and an answer that comes after
+    # the next paste is dropped.
+    third = st.observe_paste()
+    st.observe_paste_app(second, 66)
+    st.observe_paste_app(third, 77)
+    assert st.outcome().app == 55
+    st.observe_paste()
+    st.observe_paste_app(third, 88)
+    st.observe_record(pasted)
+    assert st.outcome().app == 0
+
+
 NOTHING_TO_USE_LINE = "There is no original to use yet."
 
 

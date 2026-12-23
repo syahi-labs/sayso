@@ -32,6 +32,7 @@ ACT_CHECK_SETUP = "check_setup"
 ACT_OPEN_SETTINGS = "open_settings"
 ACT_HOME = "home"             # the Sayso window
 ACT_ABOUT = "about"
+ACT_DOWNLOAD_PAGE = "download_page"
 ACT_GUIDE = "guide"
 ACT_QUIT = "quit"
 ACT_RETRY = "retry"
@@ -39,6 +40,10 @@ ACT_SMART_CANCEL = "smart_cancel"
 ACT_COPY_LAST = "copy_last"
 ACT_PASTE_LAST = "paste_last"
 ACT_FIX_PREFIX = "fix:"       # + an errors.ACTION_ value
+
+# Where the newest version is. Sayso itself never looks: "Open Download Page" shows this page in
+# the browser, and nothing else uses the address (PRIVACY.md: no update check).
+DOWNLOAD_PAGE = "https://github.com/syahi-labs/sayso/releases/latest"
 
 KIND_ITEM, KIND_SEPARATOR, KIND_HEADER = "item", "separator", "header"
 
@@ -164,6 +169,7 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
     items.append(MenuItem(title="Settings…", action=ACT_HOME, key=","))
     items.append(separator())
     items.append(MenuItem(title="About Sayso", action=ACT_ABOUT))
+    items.append(MenuItem(title="Open Download Page", action=ACT_DOWNLOAD_PAGE))
     items.append(MenuItem(title="Quit Sayso", action=ACT_QUIT, key="q"))
     return items
 

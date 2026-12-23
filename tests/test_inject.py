@@ -427,10 +427,10 @@ def test_the_default_paster_resolves_through_carbon():
 # ---- round 1 review -------------------------------------------------------------------------------
 
 def fake_ax(monkeypatch, *, trusted=True, focused=(0, "el"), role=(0, "AXTextArea"),
-            selection=(0, "range"), settable=(0, True), unpack=None):
+            selection=(0, "range"), settable=(0, True), unpack=None, pid=None):
     """A fake ApplicationServices. Each answer is (error, value); 0 is success. `unpack`: what
     AXValueGetValue makes of the selection, as (ok, range); None leaves it out, as a framework
-    that cannot unpack one."""
+    that cannot unpack one. `pid`: what AXUIElementGetPid answers, None to leave it out too."""
     import sys
     import types
 
@@ -462,6 +462,8 @@ def fake_ax(monkeypatch, *, trusted=True, focused=(0, "el"), role=(0, "AXTextAre
             return unpack
 
         ax.AXValueGetValue = get_value
+    if pid is not None:
+        ax.AXUIElementGetPid = lambda element, _: pid
     monkeypatch.setitem(sys.modules, "ApplicationServices", ax)
     return reads
 
@@ -547,6 +549,24 @@ def test_no_start_is_kept_for_a_password_field_or_without_a_range(monkeypatch, a
 def test_a_framework_that_cannot_unpack_the_range_keeps_no_start(monkeypatch):
     fake_ax(monkeypatch)   # no AXValueGetValue
     assert focused_text_field() == Focus(True, None)
+
+
+def test_the_process_of_the_field_is_part_of_the_answer_and_asks_the_app_nothing_more(monkeypatch):
+    """For "Pasted in Mail" on the recording bar: the number of the process the field belongs to.
+    macOS keeps it in the element itself, so the app gets the same four questions as before."""
+    reads = fake_ax(monkeypatch, unpack=(True, Range(42, 0)), pid=(0, 4321))
+    assert focused_text_field() == Focus(True, 42, 4321)
+    assert reads == ["AXFocusedUIElement", "AXRole", "AXSelectedTextRange", "unpack",
+                     "settable:AXValue"]
+    fake_ax(monkeypatch, role=(0, "AXWindow"), selection=NO_VALUE, settable=(0, False),
+            pid=(0, 77))
+    assert focused_text_field() == Focus(None, None, 77)   # not known to be text: still its app
+
+
+@pytest.mark.parametrize("pid", [None, (-25204, 0), (-25204, 4321), (0, 0), (0, -1), (0, None)])
+def test_without_a_process_number_the_answer_about_the_field_stands(monkeypatch, pid):
+    fake_ax(monkeypatch, pid=pid)
+    assert focused_text_field() == Focus(True)
 
 
 def test_a_password_managers_copy_is_never_put_back():
@@ -877,6 +897,71 @@ def test_a_swap_keeps_no_start():
     inj.paste_start = 4
     assert inj.inject("umm meera", send_if=lambda: True) == status.PASTED
     assert inj.paste_start is None
+
+
+# ---- which app a paste went to, for the recording bar -------------------------------------------
+
+def told(inj):
+    """What `on_paste` hears, with how many Command-Vs had gone out by then."""
+    heard = []
+    inj.on_paste = lambda pid: heard.append((pid, len(inj.paster.pasted)))
+    return heard
+
+
+@pytest.mark.parametrize("restore", [True, False], ids=["restore-on", "restore-off"])
+def test_on_paste_hears_the_fields_process_once_command_v_went_out(restore):
+    inj, _ = injector(FakeClipboard(), focus=lambda: Focus(True, 9, 4321), restore=restore)
+    heard = told(inj)
+    assert inj.inject("Meera ko call karna.") == status.PASTED
+    assert heard == [(4321, 1)]
+
+
+@pytest.mark.parametrize("focus", [None, lambda: None, lambda: True, lambda: Focus(None),
+                                   lambda: 1 / 0])
+def test_on_paste_hears_none_when_the_process_is_not_known(focus):
+    """The app still gets its paste, and the bar then names no app."""
+    inj, _ = injector(FakeClipboard(), focus=focus)
+    heard = told(inj)
+    assert inj.inject("Meera ko call karna.") == status.PASTED
+    assert heard == [(None, 1)]
+
+
+def test_on_paste_hears_nothing_when_nothing_was_pasted():
+    cb = FakeClipboard()
+    inj, _ = injector(cb, focus=lambda: Focus(False, None, 4321))
+    heard = told(inj)
+    assert inj.inject("Meera ko call karna.") == status.COPIED_NO_FIELD   # no text field
+    assert inj.inject("  ") is None and inj.copy("Kal milte hain.") == status.COPIED_NO_FIELD
+    # Use Original's swap goes to the field of the last paste: nothing new to say.
+    assert inj.inject("umm meera", send_if=lambda: True) == status.PASTED
+    assert inj.inject("umm meera", send_if=lambda: False) == status.COPIED_NO_FIELD
+    assert heard == []
+
+    class Broken(FakePaster):
+        def paste(self):
+            raise RuntimeError("no event tap")
+
+    inj, _ = injector(cb, focus=lambda: Focus(True, 9, 4321), paster=Broken(cb))
+    heard = told(inj)
+    with pytest.raises(RuntimeError):
+        inj.inject("Meera ko call karna.")
+    assert heard == []
+
+
+def test_an_on_paste_that_fails_never_touches_the_paste():
+    cb = FakeClipboard()
+    inj, sched = injector(cb, focus=lambda: Focus(True, 9, 4321))
+    inj.on_paste = lambda pid: 1 / 0
+    assert inj.inject("Meera ko call karna.") == status.PASTED
+    assert inj.paste_start == 9
+    sched.run()
+    assert cb.text == "old stuff"       # and the clipboard comes back as always
+
+
+def test_nobody_listens_unless_told_to():
+    """`sayso run` has no bar, so it asks nothing about the app a paste went to."""
+    inj, _ = injector(FakeClipboard(), focus=lambda: Focus(True, 9, 4321))
+    assert inj.on_paste is None and inj.inject("Hello there.") == status.PASTED
 
 
 def fake_quartz(monkeypatch, flags):

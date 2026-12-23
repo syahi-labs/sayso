@@ -16,7 +16,7 @@ import threading
 from pathlib import Path
 from typing import Callable
 
-from .. import config as config_module, fixcounts
+from .. import config as config_module, fixcounts, pasted_in
 from ..config import Config, load_config, seed_config
 from ..vocabulary import parse_vocabulary, seed_vocabulary
 from . import errors
@@ -90,6 +90,8 @@ class Engine:
         # The running session is to have the words of a Dictionary that Sayso could not read, as
         # soon as it can (look_for_words).
         self.waits_for_words = False
+        # Whether the recording bar can show which app got the text. The controller sets it.
+        self.bar_shows: Callable[[], bool] = lambda: False
 
     @staticmethod
     def _thread(fn: Callable[[], None]) -> None:
@@ -120,6 +122,17 @@ class Engine:
     # choice to the file first and takes its step second. With no session the step does nothing: a
     # start reads the file again once its session is there and takes every step itself
     # (_take_saved_choices).
+
+    def _observe_paste(self, pid: int | None) -> None:
+        """Command-V just went out, into a field of this process (None: not known). Which app that
+        is, is for "Pasted in Mail" on the recording bar. It means asking the app once more, so it
+        happens on a thread of its own: neither the paste nor its record waits for the answer. With
+        the bar off nobody would see the name, so nothing is asked."""
+        asking = pid is not None and self.bar_shows()
+        paste = self.state.observe_paste(asking)
+        if asking:
+            self._run_async(
+                lambda: self.state.observe_paste_app(paste, pasted_in.app_of(pid)))
 
     def _take_saved_choices(self, session, cfg: Config) -> None:
         """Hand a new session what was chosen while it was being built from `cfg`: whatever a click
@@ -314,6 +327,9 @@ class Engine:
             from ..original import UseOriginal
 
             session.originals = UseOriginal(AXField(), front_app=front_app_bundle_id)
+        injector = getattr(session, "injector", None)
+        if injector is not None:
+            injector.on_paste = self._observe_paste
         self.session = session
         self._take_saved_choices(session, cfg)
         session.transcriber.warmup()

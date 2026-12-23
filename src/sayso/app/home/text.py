@@ -32,6 +32,10 @@ DAY_TODAY, DAY_YESTERDAY = "Today", "Yesterday"
 COPY, PASTE, DELETE = "Copy", "Paste", "Delete"
 SHOW_ORIGINAL, HIDE_ORIGINAL = "Show Original", "Hide Original"
 ORIGINAL = "Original"
+# Under a dictation whose words are not the ones that were heard (history_view.clean_up_note).
+CLEAN_UP_REMOVED = "Clean-up removed: {words}"
+CLEAN_UP_REMOVED_MORE = "Clean-up removed: {words} and {count} more"
+CLEAN_UP_CHANGED = "Clean-up changed some words"
 # Inside an open original: the original in place of Sayso's last paste, or on the clipboard.
 USE_ORIGINAL = "Use Original"
 ORIGINAL_COPIED = "Copied. Press Command-V to paste."
@@ -56,14 +60,15 @@ DELETE_ALL_BUSY = "Sayso could not delete your history right now. Try again in a
 
 # Dictionary.
 DICTIONARY_TITLE = "Dictionary"
-DICTIONARY_SUBTITLE = "Names and words Sayso should spell your way. Your spelling always wins."
+DICTIONARY_SUBTITLE = ("Names and words Sayso should know. It listens for them, but they can "
+                       "still come out wrong.")
 ADD_PLACEHOLDER = "Add a word or name, like Koramangala"
 ADD = "Add"
 REMOVE = "Remove"
 REMOVE_ALL = "Remove All Words…"
 REMOVE_ALL_TITLE = "Remove All Words?"
-REMOVE_ALL_TEXT = ("This removes all {count} from your Dictionary. Sayso will stop spelling them "
-                   "your way. It cannot be undone.")
+REMOVE_ALL_TEXT = ("This removes all {count} from your Dictionary. Sayso will stop using them. "
+                   "It cannot be undone.")
 REMOVE_ALL_BUTTON = "Remove All"
 ADDED_BY_YOU = "Added by you"
 ADDED_FROM_FIX = "Added from your fix · {date}"

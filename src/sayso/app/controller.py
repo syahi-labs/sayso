@@ -75,6 +75,9 @@ class Shell(Protocol):
         action was chosen; without it, a plain OK and False."""
         ...
     def open_folder(self, path: Path) -> None: ...
+    def open_link(self, url: str) -> None:
+        """Show a web page in the person's browser."""
+        ...
     def show_home(self, tab: str = "") -> None:
         """Show the Sayso window (History, Dictionary, Styles, Settings), at `tab` when given."""
         ...
@@ -140,6 +143,7 @@ class AppController:
         self.use_original_status = ""
         self._next_look = 0.0   # when to look for missing words (_look_for_words)
         self.cfg = self._read_cfg()
+        self.engine.bar_shows = lambda: self.cfg.recording_bar.show != bar_model.SHOW_OFF
         # After the settings are read: the Smart hook finds its folder from them.
         self.smart = smart or self._default_smart()
         self.guide = self._make_guide()
@@ -533,6 +537,8 @@ class AppController:
             self.shell.show_home()
         elif action == mm.ACT_ABOUT:
             self.shell.show_about(mm.about_version(), mm.about_credits())
+        elif action == mm.ACT_DOWNLOAD_PAGE:
+            self.shell.open_link(mm.DOWNLOAD_PAGE)
         elif action == mm.ACT_GUIDE or action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_GUIDE:
             self.shell.show_guide()
         elif action == mm.ACT_RETRY or action == mm.ACT_FIX_PREFIX + errors.ACTION_RETRY:

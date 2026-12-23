@@ -298,7 +298,7 @@ def test_refresh_reads_history_once_and_again_only_when_it_changes(paths, monkey
     reads = []
     real = home_module.history_view.read_dictations
     monkeypatch.setattr(home_module.history_view, "read_dictations",
-                        lambda p: reads.append(p) or real(p))
+                        lambda p, *names: reads.append(p) or real(p, *names))
     home.refresh()
     home.refresh()
     assert len(reads) == 1 and [d.text for d in home._dictations] == ["Pehli."]
@@ -311,9 +311,34 @@ def test_history_off_is_never_read(paths, monkeypatch):
     home, *_ = make(paths, enabled=False)
     write_history(paths["history"], "Secret.")
     monkeypatch.setattr(home_module.history_view, "read_dictations",
-                        lambda p: (_ for _ in ()).throw(AssertionError("read")))
+                        lambda *_: (_ for _ in ()).throw(AssertionError("read")))
     home.refresh()
     assert home.history_page().empty == t.HISTORY_OFF
+
+
+def notes(home):
+    return [row.note for group in home.history_page().groups for row in group.rows]
+
+
+def test_a_row_says_what_clean_up_took_out_and_not_what_the_dictionary_spelled(paths):
+    home, *_ = make(paths)
+    paths["vocab"].write_text("@Laxmi = lakshmi\n", encoding="utf-8")
+    write_history(paths["history"], "Laxmi ko call karo.", raw="um lakshmi ko call karo",
+                  names_corrected=1)
+    home.refresh()
+    assert notes(home) == ["Clean-up removed: um"]
+
+
+@pytest.mark.parametrize("unreadable", [b"\xff\xfe not text", None], ids=["not text", "a folder"])
+def test_history_is_shown_whatever_the_dictionary_file_is(paths, unreadable):
+    home, *_ = make(paths)
+    if unreadable is None:
+        paths["vocab"].mkdir()
+    else:
+        paths["vocab"].write_bytes(unreadable)
+    write_history(paths["history"], "Kal milte hain.", raw="um kal milte hain", names_corrected=1)
+    home.refresh()
+    assert notes(home) == ["Clean-up removed: um"]
 
 
 def test_copy_search_and_show_original(paths):
@@ -1230,6 +1255,6 @@ def test_a_build_check_home_reads_no_file(paths, monkeypatch):
     write_history(paths["history"], "Secret.")
     home = Home(app, load=False)
     monkeypatch.setattr(home_module.history_view, "read_dictations",
-                        lambda p: (_ for _ in ()).throw(AssertionError("read")))
+                        lambda *_: (_ for _ in ()).throw(AssertionError("read")))
     home.refresh()
     assert home.history_page().empty and home.words() == []

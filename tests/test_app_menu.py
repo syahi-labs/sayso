@@ -34,7 +34,7 @@ def test_the_menu_has_every_entry_the_brief_asks_for():
     for needed in ("Paste Last Transcript", "Copy Last Transcript", "Clean-up", "Basic",
                    "Speech runs on this Mac", "Open at Login", "Sound Effects",
                    "Check Setup…", "Setup Guide…", "Settings…", "About Sayso",
-                   "Quit Sayso"):
+                   "Open Download Page", "Quit Sayso"):
         assert needed in t
     assert any(x.startswith("Smart") for x in t)
     assert [i.action for i in menu(st) if i.action.startswith(mm.ACT_TIER)] == [
@@ -48,7 +48,8 @@ def test_the_menu_follows_the_wording_standard():
         assert "..." not in item.title                       # the one-character ellipsis only
         assert "Power" not in item.title and "whisper" not in item.title.lower()
         assert "Said again" not in item.title and "Reset" not in item.title
-    assert __version__ not in titles(menu(st))[-2]          # no version in About Sayso
+    [about] = [i for i in menu(st) if i.action == mm.ACT_ABOUT]
+    assert __version__ not in about.title
 
 
 def test_quit_and_settings_have_their_mac_keys():
@@ -58,6 +59,20 @@ def test_quit_and_settings_have_their_mac_keys():
     assert mm.ACT_OPEN_SETTINGS not in by   # the folder is a button on the Settings page now
     assert by[mm.ACT_ABOUT].title == "About Sayso" and by[mm.ACT_ABOUT].key == ""
     assert all(i.key == "" for i in menu() if i.action not in (mm.ACT_QUIT, mm.ACT_HOME))
+
+
+def test_the_download_page_is_under_about_in_every_state_and_promises_no_check():
+    """Sayso never looks for a newer version, so the item says what it does: it opens a page."""
+    stopped, failed, needed, ready = (AppState("Fn") for _ in range(4))
+    failed.fail("boom", engine_stopped=True)
+    needed.needs_setup()
+    ready.ready()
+    for st, complete in ((stopped, True), (failed, True), (needed, False), (ready, True)):
+        items = menu(st, complete=complete)
+        assert titles(items)[-3:] == ["About Sayso", "Open Download Page", "Quit Sayso"]
+        page = items[-2]
+        assert page.action == mm.ACT_DOWNLOAD_PAGE and page.enabled and page.key == ""
+        assert not any("update" in t.lower() for t in titles(items))
 
 
 def test_the_fix_counts_are_not_in_the_menu():

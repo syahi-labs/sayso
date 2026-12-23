@@ -25,6 +25,7 @@ from ... import config as config_module, original as original_module, session as
 from ...config import CLEANUP_OFF, CLEANUP_POLISHED, CLEANUP_STRENGTHS
 from ...history import History, WipeLockError
 from ...live import ruled_out_by
+from ...names import load_name_corrector
 from ...pipeline import roman_original
 from ...vocabulary import parse_vocabulary
 from .. import errors, menu_model as mm, settings
@@ -145,7 +146,7 @@ class Home:
         if self.cfg.history.enabled:
             key = _stat_key(self.cfg.history.path)
             if key != self._history_key:
-                self._read("history", key, lambda: history_view.read_dictations(self.cfg.history.path))
+                self._read("history", key, self._read_dictations)
         key = _stat_key(self.cfg.stt.vocabulary_path)
         if key != self._vocab_key or self._words_problem:
             self._read("words", key, self._read_words)
@@ -157,6 +158,12 @@ class Home:
             return dictionary.read_page(self.cfg.stt.vocabulary_path)
         finally:
             self.app.engine.look_for_words()
+
+    def _read_dictations(self) -> list[history_view.Dictation]:
+        """On the worker. The Dictionary goes along, so that a name it spelled is not put down to
+        clean-up. One that Sayso cannot read has no names."""
+        return history_view.read_dictations(self.cfg.history.path,
+                                            load_name_corrector(self.cfg.stt.vocabulary_path))
 
     def forget(self) -> None:
         """The window closed: drop the dictations it read, so they are not held in memory until

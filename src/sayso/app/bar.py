@@ -21,6 +21,7 @@ Rules it keeps, the same as `ui.py`:
 * With the setting Off there is no bar at all: no panel, no timer, no level meter."""
 from __future__ import annotations
 
+import functools
 import gc
 import math
 import sys
@@ -48,6 +49,7 @@ from AppKit import (NSAccessibilityAnnouncementKey,
                     NSWindowStyleMaskNonactivatingPanel, NSWorkspace)
 from Foundation import NSObject, NSRunLoop, NSRunLoopCommonModes
 
+from .. import pasted_in
 from . import bar_model as bm
 from .menu_model import ACT_FIX_PREFIX
 
@@ -84,6 +86,21 @@ def _round_rect(x: float, y: float, w: float, h: float, radius: float):
 
 def _oval(x: float, y: float, d: float):
     return NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(x, y, d, d))
+
+
+def _fonts() -> dict:
+    """The font of each kind of text on the bar."""
+    return {
+        "label": NSFont.systemFontOfSize_weight_(13, NSFontWeightMedium),
+        "meta": NSFont.monospacedDigitSystemFontOfSize_weight_(13, NSFontWeightMedium),
+        "action": NSFont.systemFontOfSize_weight_(12, NSFontWeightSemibold),
+        "cancel": NSFont.systemFontOfSize_weight_(15, NSFontWeightSemibold),
+    }
+
+
+def _width(fonts: dict, text: str, kind: str) -> float:
+    return NSAttributedString.alloc().initWithString_attributes_(
+        text, {NSFontAttributeName: fonts[kind]}).size().width
 
 
 # ---- AppKit classes ---------------------------------------------------------------------------
@@ -247,7 +264,10 @@ class RecordingBar:
     def __init__(self, controller, *, on_use_original: Callable[[], None] | None = None) -> None:
         self.controller = controller
         cfg = controller.cfg.recording_bar
-        self.model = bm.BarModel(cfg.show)
+        self._fonts = _fonts()
+        # Not a method: the model keeps it, and a method would tie the bar to its own model.
+        self._measure = functools.partial(_width, self._fonts)
+        self.model = bm.BarModel(cfg.show, app_name=pasted_in.name_of, measure=self._measure)
         self.edge = cfg.position
         self._cfg_position = cfg.position   # the setting as last synced
         self.meter = bm.LevelMeter()
@@ -261,12 +281,6 @@ class RecordingBar:
         self.panel = _make_panel()
         self.view = _BarView.alloc().initWithBar_(self)
         self.panel.setContentView_(self.view)
-        self._fonts = {
-            "label": NSFont.systemFontOfSize_weight_(13, NSFontWeightMedium),
-            "meta": NSFont.monospacedDigitSystemFontOfSize_weight_(13, NSFontWeightMedium),
-            "action": NSFont.systemFontOfSize_weight_(12, NSFontWeightSemibold),
-            "cancel": NSFont.systemFontOfSize_weight_(15, NSFontWeightSemibold),
-        }
         self._shown = False
         self._frame: bm.Rect | None = None
         self._visible: bm.Rect | None = None   # the visible frame of the screen in use
@@ -277,7 +291,7 @@ class RecordingBar:
         self._ticker = _Call.alloc().initWithFn_(self.tick)
         self._hide_target = _Call.alloc().initWithFn_(self._hide_for_an_hour)
         self._a11y: list = []                    # the VoiceOver actions; they hold no bar
-        self._a11y_view: bm.BarView | None = None
+        self._a11y_for: list = []                # the buttons they are for
         self._t0 = time.monotonic()
         self._failed = False
         self._sharing: bool | None = None
@@ -294,7 +308,7 @@ class RecordingBar:
         self.meter.active = False
         self._shown = False
         self.panel.orderOut_(None)
-        self._a11y, self._a11y_view = [], None
+        self._a11y, self._a11y_for = [], []
 
     def sync(self, cfg) -> None:
         """The recording_bar settings, as the controller has them now, and a look at the app
@@ -391,9 +405,6 @@ class RecordingBar:
         except Exception:  # noqa: BLE001
             return False
 
-    def _measure(self, text: str, kind: str) -> float:
-        return self._text(text, kind).size().width
-
     def _text(self, text: str, kind: str, alpha: float = 1.0):
         return NSAttributedString.alloc().initWithString_attributes_(
             text, {NSFontAttributeName: self._fonts[kind],
@@ -467,10 +478,10 @@ class RecordingBar:
     def accessibility_actions(self) -> list:
         """The current buttons as NSAccessibilityCustomActions. The targets are kept here (an
         action holds its target weakly) and hold the bar weakly themselves."""
-        if self._a11y_view != self.current:
-            self._a11y_view = self.current
-            self._a11y = []
-            for name, what in bm.accessible_actions(self.current):
+        buttons = bm.accessible_actions(self.current)
+        if self._a11y_for != buttons:
+            self._a11y_for, self._a11y = buttons, []
+            for name, what in buttons:
                 target = _BarAction.alloc().initWithBar_what_(self, what)
                 action = NSAccessibilityCustomAction.alloc().initWithName_target_selector_(
                     name, target, "perform:")
@@ -510,6 +521,9 @@ class RecordingBar:
             if not self._shown:   # not shown again while it faded
                 self.panel.orderOut_(None)
                 self.panel.setAlphaValue_(1.0)
+                # Nothing it said stays behind, the name of an app least of all.
+                self.current, self.lay = bm.BarView(), bm.Layout(0.0, 0.0)
+                self.panel.setAccessibilityLabel_(bm.SPOKEN_RESTING)
 
         self._animate(bm.SHRINK_S, lambda p: p.setAlphaValue_(0.0), done)
 

@@ -436,3 +436,96 @@ def test_a_use_original_already_given_is_kept():
     engine, _, _ = make(build=build)
     engine.start()
     assert built[0].originals is mine and mine.field is None
+
+
+# ---- where a paste went ------------------------------------------------------------------------
+
+def test_the_app_hears_where_a_paste_went_beside_the_paste(monkeypatch):
+    """The session tells the app which process the field belongs to. Which app that is means asking
+    the app once more, so neither the paste nor its record waits for it. A Session on its own, as
+    `sayso run` builds, tells nobody and so asks nothing."""
+    from types import SimpleNamespace
+
+    from sayso import pasted_in
+
+    asked, waiting = [], []
+    monkeypatch.setattr(pasted_in, "app_of", lambda pid: asked.append(pid) or 77)
+
+    injector = SimpleNamespace(on_paste=None)
+
+    def build(c, on_record=None):
+        s = FakeSession(c, on_record)
+        s.injector = injector
+        return s
+
+    engine, state, _ = make(build=build)
+    engine.start()
+    engine._run_async = waiting.append
+    shows = [True]
+    engine.bar_shows = lambda: shows[0]
+    pasted = {"status": "ok", "refined": "Meera ko call karo.", "injected": True}
+    injector.on_paste(4321)
+    assert asked == [] and len(waiting) == 1
+    state.observe_record(pasted)
+    before = state.outcome()
+    assert before.app == 0 and before.asking
+    waiting.pop()()
+    assert asked == [4321] and state.outcome() == dataclasses.replace(before, app=77, asking=False)
+    injector.on_paste(None)               # the field did not say: nothing to ask
+    state.observe_record(pasted)
+    assert waiting == [] and state.outcome().app == 0 and not state.outcome().asking
+    shows[0] = False                      # the bar is off: nobody would see the name
+    injector.on_paste(4321)
+    state.observe_record(pasted)
+    assert waiting == [] and asked == [4321]
+    assert state.outcome().app == 0 and not state.outcome().asking
+
+
+def test_an_engine_that_no_bar_belongs_to_asks_nothing():
+    assert make()[0].bar_shows() is False
+
+
+def test_the_app_a_paste_went_to_is_on_the_bar_and_nowhere_else(monkeypatch, tmp_path, capfd):
+    """One whole dictation through the real injector, history and counts. The name is asked for
+    when the bar shows the result, and is in no file, no output and nothing the menu reads."""
+    import json
+
+    from sayso import fixcounts, pasted_in
+    from sayso.app import bar_model as bm
+    from sayso.history import History
+    from sayso.inject import Focus, Injector
+    from test_inject import FakeClipboard, FakePaster
+
+    name, number = "Kavya Mail", 987654
+    monkeypatch.setattr(pasted_in, "app_of", lambda pid: number if pid == 4321 else 0)
+    history = History(tmp_path / "history.jsonl")
+    clipboard = FakeClipboard()
+    injector = Injector(clipboard, FakePaster(clipboard), restore_clipboard=False,
+                        paste_delay_ms=0, focus=lambda: Focus(True, 9, 4321))
+
+    def build(cfg, on_record=None):
+        return real_session(cfg=cfg, history=history, injector=injector, on_record=on_record)[0]
+
+    def dictate(chord, mode, session):
+        session.start_recording()
+        session.stop_recording()
+
+    cfg = Config()
+    cfg = dataclasses.replace(cfg, history=dataclasses.replace(
+        cfg.history, path=tmp_path / "history.jsonl"))
+    engine, state, _ = make(build=build, hotkey=dictate, cfg=cfg)
+    engine.bar_shows = lambda: True
+    model = bm.BarModel(app_name={number: name}.get)
+    model.update(bm.BarInput(ready=True, outcome=state.outcome()), 0.0)
+    engine.start()
+    assert injector.paster.pasted and state.outcome().app == number
+    view = model.update(bm.BarInput(ready=True, outcome=state.outcome()), 1.0)
+    assert view.label == "Pasted in Kavya Mail"
+
+    [record] = [json.loads(x) for x in (tmp_path / "history.jsonl").read_text().splitlines()]
+    assert record["status"] == "ok" and record["injected"] is True
+    files = [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert fixcounts.path_for(cfg) in files
+    for text in [p.read_text(encoding="utf-8", errors="replace") for p in files] + [
+            repr(state.snapshot()), *capfd.readouterr()]:
+        assert "Kavya" not in text and str(number) not in text and "4321" not in text

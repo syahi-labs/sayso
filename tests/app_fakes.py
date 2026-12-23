@@ -104,6 +104,9 @@ class FakeShell:
     def open_folder(self, path: Path):
         self.events.append(("folder", path))
 
+    def open_link(self, url):
+        self.events.append(("link", url))
+
     def copy_text(self, text):
         self.events.append(("copy", text))
 

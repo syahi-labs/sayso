@@ -53,6 +53,7 @@ def make(perms=None, *, cfg=None, login=None, seen=False, source_present=True, l
     shell, state = FakeShell(), AppState()
     engine = FakeEngine(state)
     marks = []
+    kw.setdefault("smart", StubSmartHook())   # the real one downloads its model when chosen
     c = ctl.AppController(shell, state=state, engine=engine, permissions=perms or FakePermissions(),
                           login=login or FakeLogin(), load_cfg=load_cfg or (lambda: cfg or Config()),
                           run_async=run_async, guide_seen=lambda: seen,
@@ -306,6 +307,28 @@ def test_about_and_quit():
     assert kind == "about" and version == mm.about_version() and "Runs on this Mac" in credits
     c.handle("quit")
     assert engine.stopped == 1 and shell.events[-1] == "quit"
+
+
+def test_open_download_page_hands_the_page_to_the_browser_and_does_nothing_else():
+    c, shell, engine, state, _ = make(granted())
+    before = state.snapshot()
+    c.handle("download_page")
+    assert shell.events == [("link", "https://github.com/syahi-labs/sayso/releases/latest")]
+    assert engine.starts == 0 and engine.stopped == 0 and state.snapshot() == before
+
+
+def test_nothing_but_its_own_item_opens_the_download_page():
+    """No start, no tick, no other item: Sayso looks for a newer version only when it is asked."""
+    c, shell, engine, state, _ = make(granted(), check_runner=lambda cfg, last: [])
+    c.launch()
+    for _ in range(5):
+        c.tick()
+        c.menu()
+    for item in c.menu():
+        if item.action and item.action != mm.ACT_DOWNLOAD_PAGE:
+            c.handle(item.action)
+    assert "quit" in shell.events                     # so every other item was really clicked
+    assert not [e for e in shell.events if e[0] == "link"]
 
 
 def test_quit_still_quits_when_stopping_the_engine_fails():

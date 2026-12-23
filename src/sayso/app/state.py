@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 
 from ..original import (COPIED as ORIGINAL_COPIED, FAILED as ORIGINAL_FAILED, NO_ORIGINAL,
@@ -107,6 +107,8 @@ class Outcome:
     code: str = ""          # a status code (copied_no_field), or ""
     words: int = 0          # how many words were pasted; the text itself is not kept here
     original: bool = False  # it was pasted, and the words before clean-up differ: Use Original
+    app: int = 0            # it was pasted: the number of the app it went to, 0 when not known
+    asking: bool = False    # which app that was is being asked right now
 
 
 NO_OUTCOME = Outcome()
@@ -124,6 +126,13 @@ class AppState:
         self._no_speech = False
         self._last_text = ""
         self._outcome = NO_OUTCOME
+        # The app the last paste went to, as the number macOS gives a running app. Never its name:
+        # the bar asks macOS for that, shows it and forgets it (pasted_in.py).
+        self._paste_app = 0
+        self._paste_asking = False
+        # Pastes are counted, because the app of one can become known after the next went out.
+        self._pastes = 0
+        self._outcome_paste = 0   # the paste `_outcome` is about, 0 for none
         self._notice = ""
         self._clock = clock
         self._transient = ""
@@ -244,6 +253,25 @@ class AppState:
 
     # ---- the last dictation's outcome, for the recording bar -----------------------------------
 
+    def observe_paste(self, asking: bool = False) -> int:
+        """A paste went out, into an app that is not known yet. `asking`: `observe_paste_app` will
+        say, with the number that this returns. The record of the same dictation comes a moment
+        later."""
+        with self._lock:
+            self._pastes += 1
+            self._paste_app, self._paste_asking = 0, asking
+            return self._pastes
+
+    def observe_paste_app(self, paste: int, app: int) -> None:
+        """The app that paste number `paste` went to (0: not certain), before or after its record.
+        Too late for a paste that is no longer the last one."""
+        with self._lock:
+            if paste != self._pastes:
+                return
+            self._paste_app, self._paste_asking = app, False
+            if self._outcome_paste == paste:
+                self._outcome = replace(self._outcome, app=app, asking=False)
+
     def _note_outcome(self, rec: dict) -> None:
         """Every record but a dropped busy press is the result of one dictation: keep what came
         of it. Only the word count is kept, never the text."""
@@ -260,20 +288,24 @@ class AppState:
         # alone (original.same_words); the shortcut and History still use it. With Hindi words in
         # Roman script the session has compared them in that script, as Use Original puts them
         # back, and says when the words are the same (session.py, original_same).
-        original = (status == "ok" and injected and code != COPIED_NO_FIELD
-                    and has_original(text, raw) and not same_words(text, raw)
+        pasted = status == "ok" and injected and code != COPIED_NO_FIELD
+        original = (pasted and has_original(text, raw) and not same_words(text, raw)
                     and not rec.get("original_same"))
         with self._lock:
             seq = self._outcome.seq + 1
             self._outcome = Outcome(seq, str(status or ""), injected,
-                                    code if isinstance(code, str) else "", words, original)
+                                    code if isinstance(code, str) else "", words, original,
+                                    self._paste_app if pasted else 0,
+                                    self._paste_asking if pasted else False)
+            self._outcome_paste = self._pastes if pasted else 0
 
     def observe_use_original(self, outcome: str, words: int = 0, notice: str = "") -> None:
         """What came of a Use Original (original.py), from a worker. `notice` is the status
         line's sentence, "" for none. Only counts and codes are kept, never the text.
 
         - In place: the bar shows Pasted with the original's word count (and no Use Original
-          button: it is used), and the status line goes back to its usual words.
+          button: it is used), and the status line goes back to its usual words. It went into
+          the field of the last paste, so into the same app.
         - On the clipboard: the bar shows "Copied. Press Command-V to paste", and the status
           line keeps that sentence until the next dictation, as after one that found no field.
         - Nothing to use (no original, or it is already in place), or it failed: the bar says
@@ -288,7 +320,10 @@ class AppState:
                 self._no_speech = False
                 self._notice = notice
                 code = COPIED_NO_FIELD if outcome == ORIGINAL_COPIED else ""
-                self._outcome = Outcome(self._outcome.seq + 1, "ok", True, code, words)
+                self._outcome = Outcome(self._outcome.seq + 1, "ok", True, code, words,
+                                        app=0 if code else self._paste_app,
+                                        asking=False if code else self._paste_asking)
+                self._outcome_paste = 0 if code else self._pastes
                 return
             if notice:
                 self._transient = notice
@@ -296,6 +331,7 @@ class AppState:
                 self._transient_busy = outcome == PASTE_BUSY
             if outcome in (NO_ORIGINAL, ORIGINAL_SAME, ORIGINAL_FAILED):
                 self._outcome = Outcome(self._outcome.seq + 1, "ok", False, outcome)
+                self._outcome_paste = 0
 
     def outcome(self) -> Outcome:
         """What came of the last dictation, with a number that goes up once per dictation."""

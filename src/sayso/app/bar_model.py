@@ -13,8 +13,8 @@ States, in the order a dictation goes through them:
     LISTENING     push to talk: bars from the real microphone level and a timer
     HANDS_FREE    the same, with cancel and Done
     TRANSCRIBING  "Transcribing…" with three dots
-    PASTED        "Pasted" and the word count, with Use Original when clean-up changed the words,
-                  then back to rest
+    PASTED        "Pasted in Mail" and the word count, with Use Original when clean-up changed the
+                  words, then back to rest. "Pasted" alone when the app has no name or a long one
     NO_SPEECH     "No speech detected", nothing pasted
     NOTHING_PASTED  speech, but nothing to paste (only fillers, or too unsure to paste); also a
                   Use Original with nothing to use, in its own words
@@ -26,7 +26,7 @@ from __future__ import annotations
 import math
 from collections import deque
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 
 from ..original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, SAME as ORIGINAL_SAME
@@ -59,6 +59,7 @@ EDGES = (EDGE_CENTRE, EDGE_LEFT, EDGE_RIGHT)
 CODE_COPIED_NO_FIELD = COPIED_NO_FIELD
 
 LABEL_PASTED = "Pasted"
+LABEL_PASTED_IN = "Pasted in {app}"
 LABEL_NO_SPEECH = "No speech detected"
 LABEL_NOTHING_PASTED = "Nothing pasted"
 META_NOTHING_PASTED = "Nothing pasted"
@@ -97,7 +98,9 @@ LAMP_ATTENTION = "#EF4444"
 GROW_S = 0.12              # resting or hidden to full size
 SHRINK_S = 0.2             # full size back to rest
 PASTED_HOLD_S = 0.6        # how long Pasted stays before the bar shrinks back
+PASTED_NAMED_HOLD_S = 1.2  # the same with the name of the app: long enough to read it
 PASTED_ORIGINAL_HOLD_S = 3.0   # the same with Use Original on it: long enough to reach it
+NAME_WAIT_S = 0.5          # how long VoiceOver waits for the app, longer than macOS may take to say
 NO_SPEECH_HOLD_S = 1.5
 COPIED_HOLD_S = 4.0        # long enough to read what to press
 ATTENTION_HOLD_S = 8.0
@@ -132,6 +135,7 @@ class BarView:
     wave: bool = False
     dots: bool = False
     spoken: str = ""      # for VoiceOver
+    waiting: bool = False   # the line may still get the app's name: VoiceOver says it after that
 
     @property
     def visible(self) -> bool:
@@ -163,7 +167,11 @@ class BarModel:
     returns the `BarView` to draw. Hide for 1 Hour is measured on `wall` (wall-clock seconds),
     which keeps counting while the Mac sleeps; the monotonic clock does not."""
 
-    def __init__(self, show: str = SHOW_ALWAYS, wall: Callable[[], float] = time.time) -> None:
+    def __init__(self, show: str = SHOW_ALWAYS, wall: Callable[[], float] = time.time,
+                 app_name: Callable[[int], str] = lambda app: "",
+                 measure: Callable[[str, str], float] = lambda text, kind: 0.0) -> None:
+        """`app_name`: the name of the app a paste went to, for its number (`Outcome.app`), ""
+        when there is none. `measure`: the width of a text, as `layout` takes it."""
         self.show = show if show in SHOW_CHOICES else SHOW_ALWAYS
         self.state = HIDDEN
         self.hover = False
@@ -175,8 +183,11 @@ class BarModel:
         self._seen_error: object | None = None    # the last problem already shown or settled
         self._error: object | None = None         # the problem ATTENTION shows
         self._seen_seq: int | None = None   # the last dictation outcome already accounted for
+        self._app_name, self._measure = app_name, measure
         self._words = 0
         self._original = False              # the Pasted state offers Use Original
+        self._app = ""                      # the app Pasted names, only while it shows
+        self._asked = 0                     # the number of the app whose name was asked for last
         self._nothing = LABEL_NOTHING_PASTED   # what the Nothing pasted capsule says
         self._input = BarInput()
 
@@ -195,12 +206,14 @@ class BarModel:
 
     def _enter(self, state: str, now: float) -> None:
         if state != self.state:
-            self.state, self._since = state, now
+            self._result(state, now)
 
     def _result(self, state: str, now: float) -> None:
         """A new result shows for its full time, also when it replaces the same state (Use
         Original's own Pasted over the dictation's)."""
         self.state, self._since = state, now
+        if state != PASTED:
+            self._app = ""   # it was for that one line
 
     def _rest_state(self, inp: BarInput, now: float) -> str:
         if self.show == SHOW_ALWAYS and inp.ready and self._wall() >= self.hidden_until:
@@ -234,6 +247,10 @@ class BarModel:
             self._seen_error = self._error = inp.error
             self._enter(ATTENTION, now)
 
+        if (self.state == PASTED and inp.outcome.seq == self._seen_seq
+                and inp.outcome.app != self._asked):
+            # Which app it was is found out beside the paste, so it can come a moment later.
+            self._app, self._asked = self._name_that_fits(inp.outcome.app), inp.outcome.app
         self._expire(inp, now)
         return self.view(now)
 
@@ -268,6 +285,7 @@ class BarModel:
             self._result(COPIED, now)
         elif out.status == "ok" and out.injected:
             self._words, self._original = out.words, out.original
+            self._app, self._asked = self._name_that_fits(out.app), out.app
             self._result(PASTED, now)
         elif out.status == "ok" and out.code in LABELS_NOTHING_TO_USE:
             # A Use Original with nothing to use: said briefly, never a silent press.
@@ -280,8 +298,19 @@ class BarModel:
         else:
             self._enter(self._rest_state(inp, now), now)   # cancelled (Esc, the cancel button)
 
+    def _name_that_fits(self, app: int) -> str:
+        """The name of the app for Pasted, asked for once per result. "" when there is none, and
+        when the bar would be wider with it than NAMED_MAX_W: a name is never cut."""
+        try:
+            name = self._app_name(app) if app else ""
+            fits = name and layout(self._pasted(name), self._measure).width <= NAMED_MAX_W
+        except Exception:  # noqa: BLE001 - the result has to show, with a name or without
+            return ""
+        return name if fits else ""
+
     def _expire(self, inp: BarInput, now: float) -> None:
-        holds = {PASTED: PASTED_ORIGINAL_HOLD_S if self._original else PASTED_HOLD_S,
+        holds = {PASTED: (PASTED_ORIGINAL_HOLD_S if self._original else
+                          PASTED_NAMED_HOLD_S if self._app else PASTED_HOLD_S),
                  NO_SPEECH: NO_SPEECH_HOLD_S,
                  NOTHING_PASTED: NO_SPEECH_HOLD_S, COPIED: COPIED_HOLD_S,
                  ATTENTION: ATTENTION_HOLD_S}
@@ -296,6 +325,13 @@ class BarModel:
             self.hover = False   # nothing on screen to be over
 
     # ---- what to draw -------------------------------------------------------------------------
+
+    def _pasted(self, app: str) -> BarView:
+        label = LABEL_PASTED_IN.format(app=app) if app else LABEL_PASTED
+        return BarView(PASTED, "capsule", label=label, meta=words_meta(self._words),
+                       action=ACTION_USE_ORIGINAL_TITLE if self._original else "",
+                       action_do=DO_USE_ORIGINAL if self._original else "",
+                       lamp=LAMP_DONE, spoken=f"{label}, {words_meta(self._words)}")
 
     def view(self, now: float) -> BarView:
         s, inp = self.state, self._input
@@ -318,10 +354,9 @@ class BarModel:
             return BarView(s, "capsule", label=LINE_TRANSCRIBING, lamp=LAMP_TRANSCRIBING,
                            dots=True, spoken=LINE_TRANSCRIBING)
         if s == PASTED:
-            return BarView(s, "capsule", label=LABEL_PASTED, meta=words_meta(self._words),
-                           action=ACTION_USE_ORIGINAL_TITLE if self._original else "",
-                           action_do=DO_USE_ORIGINAL if self._original else "",
-                           lamp=LAMP_DONE, spoken=f"{LABEL_PASTED}, {words_meta(self._words)}")
+            out = inp.outcome
+            return replace(self._pasted(self._app), waiting=out.asking and out.seq == self._seen_seq
+                           and now - self._since < NAME_WAIT_S)
         if s == NO_SPEECH:
             return BarView(s, "capsule", label=LABEL_NO_SPEECH, meta=META_NOTHING_PASTED,
                            lamp=LAMP_NO_SPEECH, spoken=f"{LABEL_NO_SPEECH}. {META_NOTHING_PASTED}.")
@@ -357,10 +392,11 @@ ANNOUNCED = (TRANSCRIBING, PASTED, NO_SPEECH, NOTHING_PASTED, COPIED, ATTENTION)
 
 
 def announcement(previous: BarView, view: BarView) -> str:
-    """What VoiceOver should say for the change from `previous` to `view`, or ""."""
-    if view.state == previous.state and view.label == previous.label:
+    """What VoiceOver should say for the change from `previous` to `view`, or "". A line that may
+    still get the name of the app is said once, when that is settled."""
+    if view.state == previous.state and view.label == previous.label and not previous.waiting:
         return ""
-    if view.state not in ANNOUNCED:
+    if view.waiting or view.state not in ANNOUNCED:
         return ""
     return view.spoken
 
@@ -519,6 +555,10 @@ END_SPACER = 6.0
 BOTTOM_MARGIN = 16.0      # above the Dock (the screen's visible frame already leaves it out)
 SIDE_MARGIN = 16.0
 DRAG_SLOP = 4.0           # a press that moves less than this is a click
+# How wide the bar may get with the name of an app on it. It is that wide already without one, with
+# the longest hint on it (hold right Option, or click), so a name takes no more of the screen and
+# Use Original stays within reach.
+NAMED_MAX_W = 360.0
 
 
 @dataclass(frozen=True)
@@ -668,13 +708,13 @@ def same_screen(previous: Rect, visibles: list[Rect]) -> int | None:
 
 
 def sample_views(hotkey_words: str = "Fn or right Option") -> list[BarView]:
-    """One view of every state the design shows, plus the hover and copied ones, for the
-    offscreen build check (`selftest --ui`) and the tests."""
+    """One view of every state the design shows, plus the hover and copied ones and Pasted with
+    the name of an app, for the offscreen build check (`selftest --ui`) and the tests."""
 
     class _Problem:
         title, action = "No microphone found", "retry"
 
-    m = BarModel(SHOW_ALWAYS)
+    m = BarModel(SHOW_ALWAYS, app_name=lambda app: "Notes")
     ready = BarInput(ready=True, hotkey_words=hotkey_words, can_start=True)
     rec = BarInput(ready=True, session=SESSION_RECORDING, hotkey_words=hotkey_words)
     views = [m.update(ready, 0.0)]
@@ -687,14 +727,15 @@ def sample_views(hotkey_words: str = "Fn or right Option") -> list[BarView]:
     m.hover = False
     views.append(m.update(BarInput(ready=True, session=SESSION_RECORDING, hands_free=True), 9.0))
     views.append(m.update(BarInput(ready=True, session=SESSION_PROCESSING), 10.0))
-    pasted = Outcome(1, "ok", True, "", 5, original=True)
-    views.append(m.update(BarInput(ready=True, outcome=pasted), 11.0))
+    for seq, app in ((1, 0), (2, 1)):
+        pasted = Outcome(seq, "ok", True, "", 5, original=True, app=app)
+        views.append(m.update(BarInput(ready=True, outcome=pasted), 11.0))
     # Use Original with nothing to use comes before "Nothing pasted", which is drawn the same.
     for seq, (out, error) in enumerate(((Outcome(0, "empty"), None),
                                         (Outcome(0, "ok", False, NO_ORIGINAL), None),
                                         (Outcome(0, "low_confidence"), None),
                                         (Outcome(0, "ok", True, CODE_COPIED_NO_FIELD, 4), None),
-                                        (Outcome(0, "error"), _Problem())), start=2):
+                                        (Outcome(0, "error"), _Problem())), start=3):
         m.update(rec, 20.0)
         out = Outcome(seq, out.status, out.injected, out.code, out.words)
         views.append(m.update(BarInput(ready=True, outcome=out, error=error), 21.0))
