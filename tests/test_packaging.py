@@ -1110,6 +1110,135 @@ def test_the_app_entry_sets_the_variable_before_importing_sayso():
     assert order == ["set", "import"]
 
 
+def test_the_app_entry_defaults_huggingface_hub_settings_before_importing_sayso():
+    import ast
+
+    tree = ast.parse((PACKAGING / "entry.py").read_text(encoding="utf-8"))
+    order = []
+    for node in tree.body:
+        text = ast.unparse(node)
+        for name in ("HF_HUB_DISABLE_TELEMETRY", "HF_HUB_DISABLE_IMPLICIT_TOKEN"):
+            if isinstance(node, ast.Expr) and f"setdefault('{name}', '1')" in text:
+                order.append(name)
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("sayso"):
+            order.append("import")
+    assert order == ["HF_HUB_DISABLE_TELEMETRY", "HF_HUB_DISABLE_IMPLICIT_TOKEN", "import"]
+
+
+# ---- huggingface_hub: telemetry and a saved token --------------------------------------------------
+
+# A fresh Python that imports sayso first, as the app and the sayso command do, with the real
+# huggingface_hub. Every request is kept and refused, except the list of AI coding tools, which
+# gets a made-up answer naming one tool. One of the steps below follows, then the requests are
+# printed. `sys.argv[1]` is a temporary folder.
+_HUB_PREAMBLE = r"""
+import json, pathlib, socket, sys, time
+import sayso
+import httpx
+
+def no_socket(*args, **kwargs):
+    raise OSError("no network in tests")
+
+socket.socket.connect = no_socket
+socket.create_connection = no_socket
+sent = []
+
+def answer(self, request, *args, **kwargs):
+    sent.append({"url": str(request.url), "user_agent": request.headers.get("user-agent", ""),
+                 "token": "authorization" in request.headers})
+    if request.url.path == "/api/agent-harnesses":
+        return httpx.Response(200, request=request, json={
+            "standardEnvVars": ["AI_AGENT"],
+            "harnesses": {"kavya-coder": {"envVars": {"KAVYA_CODER": "1"}}}})
+    raise httpx.ConnectError("no network in tests", request=request)
+
+httpx.Client.send = answer
+time.sleep = lambda seconds: None   # huggingface_hub retries a refused request after 1 to 8 s
+tmp = pathlib.Path(sys.argv[1])
+"""
+
+# A first-run download of faster-whisper's model by the app.
+_APP_DOWNLOAD = r"""
+from sayso.app.download import HubSource
+try:
+    HubSource("medium", hub_dir=tmp / "hub").fetch(lambda phase, done, total: None)
+except Exception:
+    pass   # no model on disk and no network: the download fails, which is fine here
+"""
+
+# Loading `stt.whisper_weights` from a folder without tokenizer.json. faster-whisper then fetches
+# the tokenizer of openai/whisper-tiny through the tokenizers library, which takes no token
+# argument from Sayso. The speech model is never loaded: a stand-in takes its place.
+_WEIGHTS_WITHOUT_TOKENIZER = r"""
+import ctranslate2.models
+from sayso.stt import whisper_local
+
+class SpeechModel:
+    is_multilingual = True
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+ctranslate2.models.Whisper = SpeechModel
+weights = tmp / "my-weights"
+weights.mkdir()
+(weights / "model.bin").write_bytes(b"made up")
+try:
+    whisper_local.make_weights_model_factory(str(weights))("large-v3", "int8")
+except Exception:
+    pass   # no tokenizer on disk and no network: the load fails, which is fine here
+"""
+
+
+def _hub_requests(tmp_path, step: str, **env) -> list[dict]:
+    """The requests of `step`, started from the made-up tool (KAVYA_CODER=1), with a made-up
+    saved token (HF_TOKEN, what `hf auth login` would give). No Hugging Face variable of this
+    environment is passed on, the test session's own included: importing sayso sets them."""
+    import json
+    import subprocess
+
+    clean = {k: v for k, v in os.environ.items()
+             if not k.startswith(("HF_", "HUGGINGFACE_"))
+             and k not in ("DISABLE_TELEMETRY", "DO_NOT_TRACK", "TRANSFORMERS_OFFLINE")}
+    clean.update(HOME=str(tmp_path), HF_HOME=str(tmp_path / "hf"), KAVYA_CODER="1",
+                 HF_TOKEN="hf_madeUpTestToken0000", **env)
+    out = subprocess.run([sys.executable, "-c", _HUB_PREAMBLE + step + "print(json.dumps(sent))\n",
+                          str(tmp_path)], capture_output=True, text=True, env=clean, check=True,
+                         timeout=60)
+    return json.loads(out.stdout.splitlines()[-1])
+
+
+def test_importing_sayso_switches_huggingface_hub_telemetry_off(tmp_path):
+    sent = _hub_requests(tmp_path, _APP_DOWNLOAD)
+    assert any("/api/models/Systran/faster-whisper-medium/" in r["url"] for r in sent)
+    assert [r["url"] for r in sent if r["url"].endswith("/api/agent-harnesses")] == []
+    assert [r["user_agent"] for r in sent if "agent/" in r["user_agent"]] == []
+
+
+def test_a_huggingface_hub_telemetry_setting_of_the_person_is_left_alone(tmp_path):
+    """HF_HUB_DISABLE_TELEMETRY=0 set by the person stays, so the list is fetched and the tool is
+    named. It also shows that the test above would see both."""
+    sent = _hub_requests(tmp_path, _APP_DOWNLOAD, HF_HUB_DISABLE_TELEMETRY="0")
+    assert any(r["url"].endswith("/api/agent-harnesses") for r in sent)
+    assert any("agent/kavya-coder" in r["user_agent"] for r in sent)
+
+
+def test_weights_without_a_tokenizer_send_no_saved_token(tmp_path):
+    """The tokenizer fetch for a weights folder without tokenizer.json takes no token argument,
+    so only HF_HUB_DISABLE_IMPLICIT_TOKEN=1, set by importing sayso, keeps the token back."""
+    sent = _hub_requests(tmp_path, _WEIGHTS_WITHOUT_TOKENIZER)
+    asked = [r for r in sent if "openai/whisper-tiny" in r["url"]]
+    assert any("tokenizer.json" in r["url"] for r in asked)   # the fetch did start
+    assert [r["url"] for r in sent if r["token"]] == []
+
+
+def test_an_implicit_token_setting_of_the_person_is_left_alone(tmp_path):
+    """HF_HUB_DISABLE_IMPLICIT_TOKEN=0 set by the person stays, so the saved token goes along with
+    that tokenizer fetch. It also shows that the test above would see it."""
+    sent = _hub_requests(tmp_path, _WEIGHTS_WITHOUT_TOKENIZER, HF_HUB_DISABLE_IMPLICIT_TOKEN="0")
+    assert any("openai/whisper-tiny" in r["url"] and r["token"] for r in sent)
+
+
 def test_an_executable_without_a_pyinstaller_archive_fails(check, tmp_path):
     # Fail closed: if the archive cannot be found, its packed files were not scanned.
     app = _make_app(tmp_path)

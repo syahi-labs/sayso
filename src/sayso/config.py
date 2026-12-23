@@ -123,6 +123,8 @@ class SttCfg:
     # `~` is expanded. whisper_model stays the model NAME for ids, logic and logs (so clients
     # that ask for whisper-large-v3 keep working). A path that does not exist or has no
     # model.bin logs one line and falls back to the stock weights; see stt/whisper_local.py.
+    # Put the model's tokenizer.json in the directory too: without it faster-whisper fetches
+    # openai/whisper-tiny's from Hugging Face at each load (PRIVACY.md).
     whisper_weights: str = ""
     compute_type: str = "int8"
     # cpu | cuda, passed to faster-whisper. A Mac stays on cpu.

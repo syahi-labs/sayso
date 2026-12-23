@@ -365,6 +365,9 @@ def test_a_first_run_download_sends_no_saved_token(tmp_path, monkeypatch):
     from huggingface_hub.errors import LocalEntryNotFoundError
 
     monkeypatch.setenv("HF_TOKEN", "hf_madeUpTestToken0000")   # what `hf auth login` would give
+    # As when the person has set HF_HUB_DISABLE_IMPLICIT_TOKEN=0: importing sayso sets it to 1,
+    # and then no token would go out even without the argument this test is about.
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_DISABLE_IMPLICIT_TOKEN", False)
     hub = tmp_path / "hub"
     monkeypatch.setattr(whisper_local, "HF_HUB_DIR", hub)
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(hub))
