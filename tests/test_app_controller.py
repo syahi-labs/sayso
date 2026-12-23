@@ -978,6 +978,23 @@ def test_a_wipe_from_another_process_takes_the_text_in_memory_too(tmp_path, monk
     assert shell.events[-1] == ("copy", NEXT)
 
 
+def test_the_menu_does_not_go_by_an_answer_from_before_the_wipe(tmp_path):
+    """The file is read on a worker, so until that is done the menu has only the old answer."""
+    from sayso.history import History
+
+    c, shell, say, history, _ = dictating(tmp_path)
+    queue = []
+    c._run_async = queue.append
+    say(CALL)
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled
+    while queue:
+        queue.pop(0)()
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled and c._history_cache[1] == CALL
+    History(history.path).wipe()
+    say("")
+    assert not last_items(c)[mm.ACT_COPY_LAST].enabled and queue   # not read again yet
+
+
 def test_with_history_off_a_wipe_of_what_was_saved_takes_the_text_in_memory(tmp_path):
     from sayso.history import History
 

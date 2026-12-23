@@ -7,6 +7,7 @@ import tomllib
 from datetime import datetime, timedelta
 
 import pytest
+import unicodedata
 
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from sayso import config, session as session_module
@@ -721,6 +722,20 @@ def test_a_deleted_dictation_does_not_come_back_when_history_is_turned_off(paths
     app.state.observe_record({"status": "ok", "refined": ROW})
     shell.alert_answer = True
     home.act(action, *([ids[0]] if action == m.A_DELETE else []))
+    assert app.state.snapshot().last_text == ""
+    app.cfg = dataclasses.replace(app.cfg, history=dataclasses.replace(
+        app.cfg.history, enabled=False))
+    assert app.last_transcript() == ""
+
+
+def test_delete_knows_its_text_whatever_the_spaces_and_the_unicode_form(paths):
+    """The row shows it stripped, and memory has it as it was pasted."""
+    home, app, *_ = make(paths)
+    text = "\u095b\u0930\u0942\u0930 aana.\n"   # a letter that has a second spelling in Unicode
+    ids = write_history(paths["history"], text)
+    home.refresh()
+    app.state.observe_record({"status": "ok", "refined": unicodedata.normalize("NFD", text)})
+    home.act(m.A_DELETE, ids[0])
     assert app.state.snapshot().last_text == ""
     app.cfg = dataclasses.replace(app.cfg, history=dataclasses.replace(
         app.cfg.history, enabled=False))

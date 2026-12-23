@@ -14,7 +14,7 @@ from typing import Callable
 
 from ..original import (COPIED as ORIGINAL_COPIED, FAILED as ORIGINAL_FAILED, NO_ORIGINAL,
                         SAME as ORIGINAL_SAME, SWAPPED as ORIGINAL_SWAPPED, has_original,
-                        same_words)
+                        same_text, same_words)
 from ..session import IDLE, PASTE_BUSY, PROCESSING, RECORDING
 from ..status import COPIED_NO_FIELD
 from .errors import FriendlyError, friendly_error, record_error, record_notice
@@ -166,7 +166,7 @@ class AppState:
         """The history was deleted, or the dictation with this `text`: what memory still has of it
         for Copy Last Transcript goes too."""
         with self._lock:
-            if text is None or text == self._last_text:
+            if text is None or same_text(text, self._last_text):
                 self._last_text, self._last_text_unsaved = "", False
 
     def set_hotkey_words(self, words: str) -> None:

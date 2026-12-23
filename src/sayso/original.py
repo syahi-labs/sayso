@@ -180,6 +180,11 @@ def utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
+def same_text(text: str, other: str) -> bool:
+    """Whether the two are one text for History, which shows it without the spaces around it."""
+    return _nfc(text).strip() == _nfc(other).strip()
+
+
 def _nfc(text: str) -> str:
     return unicodedata.normalize("NFC", text)
 
@@ -313,7 +318,7 @@ class UseOriginal:
         not change this: the last paste is still that dictation."""
         with self._lock:
             last = self._last
-        if last is not None and _nfc(last.text).strip() == _nfc(text).strip():
+        if last is not None and same_text(last.text, text):
             return last.original
         return None
 
@@ -325,8 +330,7 @@ class UseOriginal:
         same words drops it too, which errs on the side of forgetting."""
         with self._lock:
             last = self._last
-            if text is None or (last is not None
-                                and _nfc(last.text).strip() == _nfc(text).strip()):
+            if text is None or (last is not None and same_text(last.text, text)):
                 self._last = None
 
     def can_try(self, text: str, original: str) -> bool:
