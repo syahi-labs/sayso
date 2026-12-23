@@ -6,7 +6,7 @@ import wave
 
 import numpy as np
 import pytest
-from fakes import FakeTranscriber, build
+from fakes import FakeRefiner, FakeTranscriber, build
 
 from sayso import history as history_module
 from sayso.history import History
@@ -252,9 +252,9 @@ class SwitchingTranscriber(FakeTranscriber):
         return super().transcribe(*args, **kw)
 
 
-def dictate(history, transcriber):
+def dictate(history, transcriber, **parts):
     records = []
-    session, _ = build(history=history, transcriber=transcriber, on_record=records.append)
+    session, _ = build(history=history, transcriber=transcriber, on_record=records.append, **parts)
     session.toggle()
     session.toggle()
     return records[-1], [p.name for p in history.audio_dir.iterdir()]
@@ -267,6 +267,44 @@ def test_off_while_a_dictation_is_in_hand_leaves_no_line_and_no_recording(tmp_pa
     rec, recordings = dictate(history, SwitchingTranscriber(history, False, **kw))
     assert rec["status"] == ends and rec["history_saved"] is False and "audio_path" not in rec
     assert recordings == [] and not history.path.exists()
+
+
+class SwitchingRefiner(FakeRefiner):
+    """The same while the clean-up works."""
+
+    def __init__(self, history):
+        super().__init__()
+        self.history = history
+
+    def refine(self, text, mode):
+        assert len(list(self.history.audio_dir.iterdir())) == 1
+        self.history.enabled = False
+        return super().refine(text, mode)
+
+
+def test_off_while_the_clean_up_works_leaves_no_line_and_no_recording(tmp_path):
+    history = History(tmp_path / "history.jsonl", keep_audio_days=3)
+    refiner = SwitchingRefiner(history)
+    rec, recordings = dictate(history, FakeTranscriber(), refiner=refiner)
+    assert refiner.modes and rec["status"] == "ok" and rec["history_saved"] is False
+    assert "history_failed" not in rec and "audio_path" not in rec
+    assert recordings == [] and not history.path.exists()
+
+
+def test_the_mark_moves_only_when_the_history_starts_anew(tmp_path):
+    h = History(tmp_path / "history.jsonl")
+    assert h.mark() is None
+    h.append({"status": "ok", "refined": "one"})
+    first = h.mark()
+    h.append({"status": "ok", "refined": "two"})
+    h.last_ok()
+    h.prune()
+    assert first is not None and h.mark() == first
+    History(h.path).wipe()
+    wiped = h.mark()
+    assert wiped != first
+    h.append({"status": "ok", "refined": "three"})
+    assert h.mark() not in (first, wiped)
 
 
 def test_off_and_on_again_keeps_both(tmp_path):

@@ -59,6 +59,7 @@ class Snapshot:
     transient: str = ""
     # `last_text` has no line in the history file: the write failed, or history was off then.
     last_text_unsaved: bool = False
+    last_text_mark: int | None = None   # `History.mark` when it was dictated
 
     @property
     def icon(self) -> str:
@@ -128,6 +129,7 @@ class AppState:
         self._no_speech = False
         self._last_text = ""
         self._last_text_unsaved = False
+        self._last_text_mark: int | None = None
         self._outcome = NO_OUTCOME
         # The app the last paste went to, as the number macOS gives a running app. Never its name:
         # the bar asks macOS for that, shows it and forgets it (pasted_in.py).
@@ -158,12 +160,13 @@ class AppState:
                 self._transient = ""
             return Snapshot(self._phase, self._session_state, self._error, self._hotkey_words,
                             self._last_problem, self._no_speech, self._last_text, self._notice,
-                            self._transient, self._last_text_unsaved)
+                            self._transient, self._last_text_unsaved, self._last_text_mark)
 
-    def forget_unsaved_text(self) -> None:
-        """The history was deleted: a last dictation that never got a line there goes with it."""
+    def forget_text(self, text: str | None = None) -> None:
+        """The history was deleted, or the dictation with this `text`: what memory still has of it
+        for Copy Last Transcript goes too."""
         with self._lock:
-            if self._last_text_unsaved:
+            if text is None or text == self._last_text:
                 self._last_text, self._last_text_unsaved = "", False
 
     def set_hotkey_words(self, words: str) -> None:
@@ -254,6 +257,7 @@ class AppState:
                 if isinstance(text, str) and text.strip():
                     self._last_text = text
                     self._last_text_unsaved = rec.get("history_saved") is False
+                    self._last_text_mark = rec.get("history_mark")
                     if rec.get("code") != COPIED_NO_FIELD:
                         self._dictations += 1
         elif status == "empty":

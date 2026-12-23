@@ -713,6 +713,30 @@ def test_delete_all_also_forgets_a_last_dictation_that_has_no_line(paths):
     assert app.last_transcript() == "" and app.state.snapshot().last_text == ""
 
 
+@pytest.mark.parametrize("action", [m.A_DELETE_ALL, m.A_DELETE])
+def test_a_deleted_dictation_does_not_come_back_when_history_is_turned_off(paths, action):
+    home, app, shell, _ = make(paths)
+    ids = write_history(paths["history"], ROW)
+    home.refresh()
+    app.state.observe_record({"status": "ok", "refined": ROW})
+    shell.alert_answer = True
+    home.act(action, *([ids[0]] if action == m.A_DELETE else []))
+    assert app.state.snapshot().last_text == ""
+    app.cfg = dataclasses.replace(app.cfg, history=dataclasses.replace(
+        app.cfg.history, enabled=False))
+    assert app.last_transcript() == ""
+
+
+def test_deleting_an_older_dictation_leaves_the_last_one(paths):
+    home, app, *_ = make(paths)
+    ids = write_history(paths["history"], ROW)
+    home.refresh()
+    app.state.observe_record({"status": "ok", "refined": "Call Meera at five.",
+                              "history_saved": False})
+    home.act(m.A_DELETE, ids[0])
+    assert app.state.snapshot().last_text == "Call Meera at five."
+
+
 def test_paste_while_sayso_is_not_running_says_so_and_pastes_nothing(paths):
     home, _, _, engine = make(paths, ready=False)
     ids = write_history(paths["history"], "Kal milte hain.")

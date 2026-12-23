@@ -56,20 +56,21 @@ def test_off_strength_notes_say_what_happens():
 
 
 def test_the_light_note_says_what_light_does():
-    """Each thing the note names is what the clean-up really does, and it leaves numbers alone."""
+    """Each thing the note names is what the clean-up really does, and it leaves the rest alone."""
     import numpy as np
     from fakes import FakeTranscriber, build
 
     from sayso.factories import make_refiner
 
     assert t.STRENGTH_NOTES["light"] == (
-        "Removes umm and repeats, fixes spacing and punctuation, and starts sentences with a "
+        "Removes umm and uh, fixes spacing and punctuation, and starts sentences with a "
         "capital. Never changes your words.")
     cfg = Config()
     assert m.strength_of(cfg) == config.CLEANUP_LIGHT
     for heard, pasted in (
-            ("umm we can meet", "We can meet."),
-            ("send it to Meera. " * 4, "Send it to Meera."),
+            ("umm we can uh meet", "We can meet."),
+            ("we should we should go", "We should we should go."),   # said twice, it stays twice
+            ("matlab matlab kal chalein", "Matlab matlab kal chalein."),
             ("yes  , we can meet", "Yes, we can meet."),
             ("take twenty five at five thirty", "Take twenty five at five thirty."),
             ("take 25 at 5 30", "Take 25 at 5 30.")):

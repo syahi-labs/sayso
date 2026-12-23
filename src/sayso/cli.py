@@ -172,6 +172,7 @@ def format_record(rec: dict) -> str:
         # Never the transcript: it is in history.jsonl (raw), and the point is that it was not
         # trusted enough to paste.
         kept = ("saved to history" if rec.get("history_saved", True)
+                else "discarded, the history file could not be written" if rec.get("history_failed")
                 else "discarded, history is off")
         return ("[low_confidence] server unavailable and the local guess looked unreliable; "
                 f"not pasted, {kept}")

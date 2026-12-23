@@ -1386,6 +1386,22 @@ def test_a_low_confidence_record_says_whether_history_kept_it():
     assert "discarded" in cli.format_record(rec) and "saved" not in cli.format_record(rec)
 
 
+def test_a_low_confidence_record_that_could_not_be_written_does_not_say_history_is_off():
+    class FullDisk(FakeHistory):
+        enabled = True
+
+        def append(self, record):
+            raise OSError(28, "No space left on device")
+
+    seen = []
+    s, _ = build(transcriber=FallbackTranscriber(-1.51), history=FullDisk(), on_record=seen.append)
+    s.toggle(); s.toggle()
+    assert seen[0]["status"] == "low_confidence" and seen[0]["history_saved"] is False
+    from sayso import cli
+    line = cli.format_record(seen[0])
+    assert line.endswith("not pasted, discarded, the history file could not be written")
+
+
 def test_the_real_local_only_shape_is_never_gated():
     """What a Mac with stt.backend = "whisper" actually produces: the transcriber's name and the
     transcript's backend are both "whisper", whatever the score."""

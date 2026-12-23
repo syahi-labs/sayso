@@ -121,6 +121,21 @@ class History:
         self._lock = threading.Lock()
         self._lock_path = self.path.parent / (self.path.name + ".lock")
 
+    def mark(self) -> int | None:
+        """A number that changes each time the history starts anew: it was wiped, or its file was
+        made again after someone deleted it. Compared with an earlier one, it says whether a text
+        kept in memory is older than that. None before the first time. A stat, no read."""
+        try:
+            return os.stat(self._lock_path).st_mtime_ns
+        except OSError:
+            return None
+
+    def _starts_anew(self) -> None:
+        """Move `mark` on. It is the time of the lock file, which nothing else sets and no wipe
+        deletes. Every process sees it: `sayso wipe` runs beside the app."""
+        with contextlib.suppress(OSError):
+            os.utime(self._lock_path)
+
     @property
     def audio_dir(self) -> Path:
         return self.path.parent / AUDIO_DIR_NAME
@@ -241,6 +256,8 @@ class History:
             # of ours can run, since both block on it and neither gives up. A write failure
             # raises OSError, which Session._record swallows.
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            if not self._history_file_exists():
+                self._starts_anew()
             fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
             try:
                 _write_all(fd, line)
@@ -442,6 +459,7 @@ class History:
                     raise WipeLockError(self._lock_path)
                 return (0, 0, 0)
             entries, recordings, left_alone = 0, 0, 0
+            self._starts_anew()
             self._remove_stale_tmp()   # under the lock: never another process's live temp file
             try:
                 st = self.path.lstat()
