@@ -678,18 +678,19 @@ def test_should_yield_defaults_to_querying_ollamas_own_host(monkeypatch):
     REAL nvidia-smi call on whatever machine runs this suite."""
     import io
     import subprocess
-    import urllib.request
+
+    from sayso.refine import gpu_yield
 
     seen = []
 
-    def fake_urlopen(url, timeout=None):
-        seen.append((url, timeout))
+    def fake_open_url(url, timeout_s):
+        seen.append((url, timeout_s))
         return io.BytesIO(b'{"models": []}')
 
     def must_not_run(*a, **kw):
         raise AssertionError("this test must never shell out to a real nvidia-smi")
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(gpu_yield, "open_url", fake_open_url)
     monkeypatch.setattr(subprocess, "run", must_not_run)
     r = OllamaRefiner("qwen2.5:1.5b", HOST, 8.0, "30m", free_mem_fetcher=lambda: 30 * 1024 ** 3)
     assert r.should_yield() == (False, [])

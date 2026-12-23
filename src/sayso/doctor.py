@@ -8,12 +8,12 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from urllib.parse import urlsplit
 
 import numpy as np
 
 from . import globe
 from .config import Config
+from .connect import hostname_of, is_this_mac, ollama_client
 from .history import describe_retention
 from .keylayout import resolve_paste_keycode
 from .refine.endpoint import is_loopback_host
@@ -83,9 +83,7 @@ def _free_ram_gb() -> float:
 
 
 def _ollama_models(host: str) -> list[str]:
-    import ollama
-
-    resp = ollama.Client(host=host, timeout=3).list()
+    resp = ollama_client(host, 3).list()
     models = resp["models"] if isinstance(resp, dict) else resp.models
     return [m["model"] if isinstance(m, dict) else m.model for m in models]
 
@@ -264,52 +262,27 @@ DEFAULT_PROBES = {
 }
 
 
-def _hostname_of(url: str) -> str:
-    stripped = url.strip()
-    if not stripped:
-        return ""
-    try:
-        host = urlsplit(stripped if "//" in stripped else "//" + stripped).hostname
-    except ValueError:
-        return stripped.lower()
-    return (host or stripped).lower()
-
-
-def _is_local(host: str) -> bool:
-    if not host:
-        return False
-    if host == "localhost" or host.endswith(".localhost"):
-        return True
-    try:
-        import ipaddress
-        addr = ipaddress.ip_address(host)
-        return addr.is_loopback or int(addr) == 0
-    except ValueError:
-        pass
-    return False
-
-
 def remote_hosts(cfg: Config) -> list[str]:
     """Every machine other than this one that dictation can be sent to."""
     hosts: list[str] = []
     seen: set[str] = set()
     if cfg.stt.backend == "remote":
-        h = _hostname_of(cfg.stt.remote_url)
-        if h and not _is_local(h) and h not in seen:
+        h = hostname_of(cfg.stt.remote_url)
+        if h and not is_this_mac(h) and h not in seen:
             hosts.append(h)
             seen.add(h)
     from .factories import refine_backend
 
     backend = refine_backend(cfg)   # clean-up off sends the text to no clean-up server
     if backend == "ollama":
-        h = _hostname_of(cfg.refine.host)
-        if h and not _is_local(h) and h not in seen:
+        h = hostname_of(cfg.refine.host)
+        if h and not is_this_mac(h) and h not in seen:
             hosts.append(h)
             seen.add(h)
     elif backend == "openai":
         # The same test the address validator applies, so the privacy line and the refusal of
         # plain http agree on what "this Mac" means (0.0.0.0 and a .localhost name are not it).
-        h = _hostname_of(cfg.refine.base_url)
+        h = hostname_of(cfg.refine.base_url)
         if h and not is_loopback_host(h) and h not in seen:
             hosts.append(h)
             seen.add(h)

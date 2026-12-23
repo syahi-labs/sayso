@@ -133,6 +133,14 @@ With a remote backend, how long the server keeps your audio and text is that ser
 
 Sayso has no default server. If `stt.remote_url` is empty, the remote backend refuses to start.
 
+### If your Mac uses a web proxy
+
+A web proxy is a machine that web requests go through. Offices often have one. It is set in System Settings or in the environment (`http_proxy`).
+
+To reach a server on your own Mac, Sayso never uses it, so your words and your audio do not pass through it. This holds for every server that `sayso doctor` counts as local.
+
+To reach another machine, Sayso uses it, as other programs do. With an `http://` address the proxy can read what you dictate. `sayso doctor` then names the server and not the proxy. Clean-up with an OpenAI-compatible server is the exception: it never goes through a proxy.
+
 ### How to check
 
 `sayso doctor` prints a `privacy` line that names every machine your dictation can be sent to. In local mode with no Ollama or OpenAI-compatible server on another machine it says `none: local only`.
