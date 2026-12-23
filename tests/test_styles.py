@@ -2,7 +2,7 @@ import dataclasses
 import json
 
 import pytest
-from fakes import FakeRefiner, FakeTranscriber, build, with_ollama_refiner
+from fakes import FakeRefiner, FakeTranscriber, build, with_own_server
 
 from sayso import cli, styles
 from sayso.config import Config, load_config
@@ -201,7 +201,7 @@ def test_an_unquoted_dotted_key_gets_a_hint_to_quote_it(tmp_path):
 # ---- session -----------------------------------------------------------------------------------
 
 def session_with(front, **kw):
-    cfg = with_ollama_refiner(Config())
+    cfg = with_own_server(Config())
     resolver = StyleResolver(TABLE, cfg.refine.mode, provider=front)
     return build(cfg=cfg, styles=resolver, **kw)
 
@@ -239,7 +239,7 @@ def test_each_recording_gets_its_own_mode():
 
 
 def test_an_unknown_frontmost_app_uses_refine_mode():
-    cfg = with_ollama_refiner(Config())
+    cfg = with_own_server(Config())
     cfg = dataclasses.replace(cfg, refine=dataclasses.replace(cfg.refine, mode="hindi"))
     s, p = build(cfg=cfg, styles=StyleResolver(TABLE, "hindi", provider=Front("com.example.other")))
     s.toggle()
@@ -256,7 +256,7 @@ def test_a_missing_frontmost_app_uses_refine_mode():
 
 
 def test_the_default_session_reads_the_table_from_config():
-    cfg = with_ollama_refiner(Config())
+    cfg = with_own_server(Config())
     cfg = dataclasses.replace(cfg, refine=dataclasses.replace(cfg.refine, apps=TABLE))
     s, p = build(cfg=cfg)
     assert s.styles.table == TABLE and s.styles.default == "clean"
@@ -283,7 +283,7 @@ def test_history_and_log_records_never_carry_the_bundle_id():
         assert MAIL not in json.dumps(rec, ensure_ascii=False)
         assert "bundle" not in json.dumps(rec).lower()
     # The record has the same keys with or without a table; only the mode value differs.
-    plain, q = build(cfg=with_ollama_refiner(Config()))
+    plain, q = build(cfg=with_own_server(Config()))
     plain.toggle()
     plain.toggle()
     assert set(p["history"].records[0]) == set(q["history"].records[0])

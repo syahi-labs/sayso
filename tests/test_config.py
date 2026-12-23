@@ -1,8 +1,10 @@
+import dataclasses
 from pathlib import Path
 
 import pytest
 
-from sayso.config import load_config, parse_overrides
+from sayso.config import RefineCfg, load_config, parse_overrides
+from sayso.doctor import remote_hosts
 
 
 def test_defaults_when_no_file(tmp_path):
@@ -30,16 +32,10 @@ def test_defaults_when_no_file(tmp_path):
     assert cfg.refine.backend == "basic"
     assert cfg.refine.fallback == "basic"
     assert cfg.refine.basic_fillers_extra == () and cfg.refine.basic_keep == ()
-    assert cfg.refine.model == "qwen2.5-coder:7b"
+    assert cfg.refine.model == ""
     assert cfg.refine.mode == "clean"
     assert cfg.refine.timeout_s == 10.0
-    assert cfg.refine.keep_alive == "10m"
     assert cfg.refine.skip_short_words == 8
-    assert cfg.refine.yield_to_gpu_work is True
-    assert cfg.refine.yield_min_free_margin_gb == 2.0
-    assert cfg.refine.refiner_vram_gb_default == 20.0
-    assert cfg.refine.ollama_num_parallel == 1
-    assert cfg.refine.num_ctx == 4096
     assert cfg.inject.restore_clipboard is True
     assert cfg.inject.paste_delay_ms == 750
     assert cfg.inject.detect_text_field is True
@@ -60,41 +56,77 @@ def test_file_values_override_defaults(tmp_path):
 def test_dotted_overrides_win(tmp_path):
     p = tmp_path / "config.toml"
     p.write_text('[refine]\nbackend = "none"\n', encoding="utf-8")
-    cfg = load_config(p, overrides={"refine.backend": "ollama", "audio.max_seconds": 30})
-    assert cfg.refine.backend == "ollama"
+    cfg = load_config(p, overrides={"refine.backend": "smart", "audio.max_seconds": 30})
+    assert cfg.refine.backend == "smart"
     assert cfg.audio.max_seconds == 30.0
 
 
-def test_refiner_yield_settings_are_overridable(tmp_path):
+# ---- clean-up with Ollama, which Sayso no longer has ----------------------------------------
+
+OLD_FILE = """\
+[refine]
+backend = "ollama"
+host = "http://192.0.2.7:11434"
+model = "qwen2.5-coder:7b"
+"""
+ONLY_FOR_OLLAMA = ["host", "keep_alive", "num_ctx", "ollama_num_parallel",
+                   "refiner_vram_gb_default", "yield_min_free_margin_gb", "yield_to_gpu_work"]
+
+
+@pytest.mark.parametrize("ask", ["file", "override"])
+def test_ollama_in_the_settings_is_read_as_basic(tmp_path, ask):
+    """Nobody's dictation stops, and Basic runs on this Mac, so the text goes nowhere new."""
     p = tmp_path / "config.toml"
-    p.write_text('[refine]\nyield_to_gpu_work = false\nyield_min_free_margin_gb = 4\n'
-                 'refiner_vram_gb_default = 25\nollama_num_parallel = 4\n', encoding="utf-8")
+    p.write_text(OLD_FILE if ask == "file" else "", encoding="utf-8")
+    cfg = load_config(p, overrides={"refine.backend": "ollama"} if ask == "override" else None)
+    assert cfg.refine.backend == "basic" and cfg.ollama_removed
+    assert remote_hosts(cfg) == []
+    assert p.read_text(encoding="utf-8") == (OLD_FILE if ask == "file" else "")
+
+
+def test_the_rest_of_an_old_file_counts_as_before(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text(OLD_FILE + 'strength = "off"\n[stt]\nlanguage = "hi"\n', encoding="utf-8")
     cfg = load_config(p)
-    assert cfg.refine.yield_to_gpu_work is False
-    assert cfg.refine.yield_min_free_margin_gb == 4.0
-    assert cfg.refine.refiner_vram_gb_default == 25.0
-    assert cfg.refine.ollama_num_parallel == 4
+    assert (cfg.refine.strength, cfg.stt.language) == ("off", "hi")
+    with pytest.raises(ValueError, match="refine.bogus"):
+        load_config(p, overrides={"refine.bogus": "1"})
 
 
-def test_refine_num_ctx_is_configurable_from_the_file_and_an_override(tmp_path):
+@pytest.mark.parametrize("backend", ["basic", "smart", "none"])
+def test_another_backend_in_the_same_old_file_is_enough(tmp_path, backend):
     p = tmp_path / "config.toml"
-    p.write_text('[refine]\nnum_ctx = 24576\n', encoding="utf-8")
-    assert load_config(p).refine.num_ctx == 24576
-    assert load_config(p, overrides={"refine.num_ctx": "8192"}).refine.num_ctx == 8192
+    p.write_text(OLD_FILE, encoding="utf-8")
+    cfg = load_config(p, overrides={"refine.backend": backend})
+    assert cfg.refine.backend == backend and not cfg.ollama_removed
 
 
-@pytest.mark.parametrize("bad", ["0", "-4096", "4096.5", '"lots"', "true", '""'])
-def test_refine_num_ctx_must_be_a_positive_whole_number(tmp_path, bad):
+@pytest.mark.parametrize("text", ["ollama_removed = true\n", "[ollama_removed]\nx = 1\n"])
+def test_that_ollama_was_removed_is_not_a_setting(tmp_path, text):
     p = tmp_path / "config.toml"
-    p.write_text(f"[refine]\nnum_ctx = {bad}\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="refine.num_ctx"):
+    p.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="ollama_removed"):
         load_config(p)
 
 
-@pytest.mark.parametrize("bad", [0, -1, 2.5, "abc", True])
-def test_refine_num_ctx_override_is_checked_the_same_way(bad):
-    with pytest.raises(ValueError, match="refine.num_ctx"):
-        load_config(None, overrides={"refine.num_ctx": bad})
+@pytest.mark.parametrize("value", ["1", '"x"', "true", "-1"])
+@pytest.mark.parametrize("key", ONLY_FOR_OLLAMA)
+def test_what_only_ollama_read_does_nothing_in_an_old_file(tmp_path, key, value):
+    p = tmp_path / "config.toml"
+    p.write_text(f"[refine]\n{key} = {value}\ntimeout_s = 6\n", encoding="utf-8")
+    cfg = load_config(p)
+    assert cfg.refine == dataclasses.replace(RefineCfg(), timeout_s=6.0)
+    assert not hasattr(cfg.refine, key)
+
+
+@pytest.mark.parametrize("key", ONLY_FOR_OLLAMA)
+def test_what_only_ollama_read_is_unknown_everywhere_else(tmp_path, key):
+    with pytest.raises(ValueError, match=f"unknown config key: refine.{key}"):
+        load_config(None, overrides={f"refine.{key}": "1"})
+    p = tmp_path / "config.toml"
+    p.write_text(f"[stt]\n{key} = 1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=f"stt.{key}"):
+        load_config(p)
 
 
 def test_unknown_key_raises(tmp_path):

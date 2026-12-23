@@ -8,7 +8,7 @@ REASON_WORD_DRIFT = "word_drift"
 REASON_LENGTH_RATIO = "length_ratio"
 REASON_SCRIPT_FLIP = "script_flip"
 REASON_NUMBER_CHANGED = "number_changed"
-# must match the guardrail fallback reasons in OllamaRefiner.refine
+# must match the guardrail fallback reasons in guards.guard_reply
 GUARDRAIL_REASONS = frozenset({REASON_WORD_DRIFT, REASON_LENGTH_RATIO, REASON_SCRIPT_FLIP,
                                REASON_NUMBER_CHANGED})
 

@@ -5,7 +5,7 @@ import random
 import unicodedata
 
 import pytest
-from fakes import FakeInjector, FakeRefiner, FakeTranscriber, YieldingRefiner, build
+from fakes import FakeInjector, FakeRefiner, FakeTranscriber, build
 
 from sayso.config import RefineCfg, load_config
 from sayso.factories import make_refiner
@@ -523,28 +523,28 @@ LONG = "um hello there client is asking about the budget again today"
 CLEANED = "Hello there client is asking about the budget again today."
 
 
-def test_power_tier_falls_back_to_basic_by_default():
+def test_a_server_that_fails_falls_back_to_basic_by_default():
     ref = FakeRefiner(fallback=True, reason="word_drift")
-    fin = finalize(LONG, RefineCfg(backend="ollama"), ref)
+    fin = finalize(LONG, RefineCfg(backend="openai"), ref)
     assert fin.text == CLEANED
     assert fin.used_fallback is True and fin.reason == "word_drift" and fin.fallback_basic is True
     assert fin.refine_backend == "fake-ref"
 
 
-def test_power_tier_fallback_can_be_raw():
-    fin = finalize(LONG, RefineCfg(backend="ollama", fallback="raw"),
+def test_the_fallback_of_a_server_can_be_raw():
+    fin = finalize(LONG, RefineCfg(backend="openai", fallback="raw"),
                    FakeRefiner(fallback=True, reason="word_drift"))
     assert fin.text == LONG and fin.used_fallback is True and fin.fallback_basic is False
 
 
-def test_a_good_power_tier_answer_is_left_alone():
-    fin = finalize(LONG, RefineCfg(backend="ollama"), FakeRefiner(out="Hello there, client."))
+def test_a_good_answer_of_a_server_is_left_alone():
+    fin = finalize(LONG, RefineCfg(backend="openai"), FakeRefiner(out="Hello there, client."))
     assert fin.text == "Hello there, client." and fin.fallback_basic is False
 
 
 def test_when_basic_itself_trips_its_guard_the_chain_ends_at_raw(monkeypatch):
     monkeypatch.setattr(BasicRefiner, "clean", lambda self, t: ("Something else.", []))
-    fin = finalize(LONG, RefineCfg(backend="ollama"), FakeRefiner(fallback=True))
+    fin = finalize(LONG, RefineCfg(backend="openai"), FakeRefiner(fallback=True))
     assert fin.text == LONG and fin.used_fallback is True and fin.fallback_basic is False
 
 
@@ -680,15 +680,6 @@ def test_s5_a_removed_filler_leaves_the_closing_quote_and_bracket_behind():
 def test_s6_a_filler_with_an_ellipsis_is_removed_not_rejected():
     assert clean("Umm… we ship") == "We ship."
     assert clean("we ship um… on Monday") == "We ship on Monday."
-
-
-def test_s7_a_yielding_refiner_still_gets_the_basic_rules_unless_raw():
-    ref = YieldingRefiner(out="UNUSED")
-    fin = finalize("um hello there client", RefineCfg(backend="ollama"), ref)
-    assert fin.skipped == "yield:gpu_busy" and fin.text == "Hello there client."
-    assert fin.fallback_basic is True and fin.used_fallback is False
-    fin = finalize("um hello there client", RefineCfg(backend="ollama", fallback="raw"), ref)
-    assert fin.text == "um hello there client"
 
 
 def test_s8_other_modes_are_treated_as_clean():

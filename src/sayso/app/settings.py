@@ -20,15 +20,12 @@ from .. import config as config_module
 from .errors import SettingsNotWritten, UnsafeSettingsChange
 
 TIER_BASIC, TIER_SMART, TIER_POWER = "basic", "smart", "power"
-TIERS = (TIER_BASIC, TIER_SMART, TIER_POWER)
-# What a person sees. The "power" tier is shown as Custom Server: Ollama or another
-# OpenAI-compatible server the user runs. The internal name stays "power".
-TIER_LABELS = {TIER_BASIC: "Basic", TIER_SMART: "Smart", TIER_POWER: "Custom Server"}
-# tier -> the value of refine.backend the menu writes. Power stands for two backends (see
-# POWER_BACKENDS); the menu writes "ollama".
-TIER_BACKENDS = {TIER_BASIC: "basic", TIER_SMART: "smart", TIER_POWER: "ollama"}
-# Every refine.backend value that is the Power tier: Ollama, or any OpenAI-compatible server.
-POWER_BACKENDS = ("ollama", "openai")
+# The tiers a person chooses from. "power" is a server of their own (refine.backend = "openai"),
+# which only the settings file can turn on.
+TIERS = (TIER_BASIC, TIER_SMART)
+TIER_LABELS = {TIER_BASIC: "Basic", TIER_SMART: "Smart"}
+# tier -> the value of refine.backend.
+TIER_BACKENDS = {TIER_BASIC: "basic", TIER_SMART: "smart", TIER_POWER: "openai"}
 
 
 def smart_size() -> str:
@@ -40,12 +37,10 @@ def smart_size() -> str:
 
 
 def tier_title(tier: str, smart_present: bool) -> str:
-    """A tier's menu title. An ellipsis where choosing it asks or explains something first:
-    the Smart download, and the Custom Server note."""
+    """A tier's menu title. An ellipsis where choosing it asks something first: the Smart
+    download."""
     if tier == TIER_SMART and not smart_present:
         return f"Smart ({smart_size()} Download)…"
-    if tier == TIER_POWER:
-        return f"{TIER_LABELS[tier]}…"
     return TIER_LABELS[tier]
 
 
@@ -86,10 +81,8 @@ def mark_guide_seen() -> None:
 
 
 def tier_of(backend: str) -> str | None:
-    """The tier a `refine.backend` value stands for. Both Power backends (ollama and openai)
-    are Power. None only when clean-up is off (`none`) or the value is unknown."""
-    if backend in POWER_BACKENDS:
-        return TIER_POWER
+    """The tier a `refine.backend` value stands for. None only when clean-up is off (`none`) or the
+    value is unknown."""
     for tier, value in TIER_BACKENDS.items():
         if value == backend:
             return tier
@@ -196,6 +189,16 @@ def _reads_as(text: str, wanted: dict) -> bool:
         return exact(tomllib.loads(text)) == exact(wanted)
     except tomllib.TOMLDecodeError:
         return False
+
+
+def models_folder(path: Path) -> str:
+    """`stt.whispercpp_models_dir` alone, from a settings file that cannot be used because of
+    another setting. "" when it is not there or the file cannot be read at all."""
+    try:
+        folder = tomllib.loads(path.read_text(encoding="utf-8"))["stt"]["whispercpp_models_dir"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    return folder if isinstance(folder, str) else ""
 
 
 def set_config_value(path: Path, section: str, key: str, value: str | bool | int) -> None:

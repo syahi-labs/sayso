@@ -19,8 +19,9 @@ from pathlib import Path
 
 import pytest
 
+from test_refine import Server, make
+
 from sayso.names import NameCorrector
-from sayso.refine.ollama_refiner import OllamaRefiner
 from sayso.stt.guards import collapse_repeat
 from sayso.textstats import collapse_input_echo, trim_repetition_loops
 from sayso.vocabulary import parse_vocabulary
@@ -92,18 +93,8 @@ def test_the_exact_echo_case_still_collapses_even_for_a_filler_unit():
     assert collapse_input_echo("okay okay", "Okay, okay. Okay, okay.")[0] == "Okay, okay."
 
 
-class _FakeClient:
-    def __init__(self, reply):
-        self.reply = reply
-
-    def chat(self, **kw):
-        return iter([{"message": {"content": self.reply}}])
-
-
 def _refine(said, reply):
-    refiner = OllamaRefiner("qwen2.5:1.5b", "http://localhost:11434", 8.0, "30m",
-                            client_factory=lambda host, timeout: _FakeClient(reply))
-    return refiner.refine(said, "clean")
+    return make(Server(reply)).refine(said, "clean")
 
 
 @pytest.mark.parametrize("said,reply", [

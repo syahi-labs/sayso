@@ -1,4 +1,4 @@
-"""The guard pipeline every model-backed refiner shares (Ollama, OpenAI-compatible servers).
+"""The guard pipeline every model-backed refiner shares (Smart, OpenAI-compatible servers).
 
 A refiner's only job is to get a reply from a model. What happens to that reply, and to the
 input before it is sent, lives here once: the repetition-loop trim, the echo collapse, and the

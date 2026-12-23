@@ -27,7 +27,7 @@ must equal the content words of the input minus the fillers that were removed, i
 order and in the same script; every whitespace token must keep its letters and digits, with
 a space allowed only after a punctuation mark; and a mark between two digits (1,000, 3.5,
 1..10) must survive exactly. Any mismatch returns the input unchanged and names the reason,
-the same contract the Ollama refiner has. Devanagari is compared NFC-normalised and is never
+the same contract the refiners with a model have. Devanagari is compared NFC-normalised and is never
 matched with \\w or \\b.
 
 Known limits: a brand written in lower case (git, iphone) gets a capital at a sentence start;

@@ -85,26 +85,6 @@ class FakeRefiner:
         return 0.0
 
 
-class YieldingRefiner(FakeRefiner):
-    """A refiner that reports should_yield() itself, standing in for OllamaRefiner's own gate
-    without any real /api/ps or nvidia-smi behind it. Shared by test_pipeline.py,
-    test_server_run.py and test_server_app.py, which all need the same double for the same
-    "give way to other GPU work" behaviour."""
-
-    def __init__(self, yielding=True, holding=("qwen3-coder:30b-64k",), **kw):
-        super().__init__(**kw)
-        self.yielding, self.holding, self.yield_calls, self.warmups = \
-            yielding, list(holding), 0, 0
-
-    def should_yield(self):
-        self.yield_calls += 1
-        return self.yielding, self.holding
-
-    def warmup(self, timeout_s=None):
-        self.warmups += 1
-        return 0.0
-
-
 class FakeInjector:
     """Sends no key. As the real injector, it asks `send_if` (Use Original's last look at the
     field) right before Command-V; when that says no, the text stays on the clipboard (`kept`),
@@ -188,10 +168,11 @@ class FakeSounds:
         self.events.append("warn")
 
 
-def with_ollama_refiner(cfg):
+def with_own_server(cfg):
     """The shipped default is refine.backend = basic; these tests drive a fake refiner through
-    the path a real refiner takes, so they ask for the ollama backend, and for the raw fallback (the Basic fallback has its own tests)."""
-    return dataclasses.replace(cfg, refine=dataclasses.replace(cfg.refine, backend="ollama",
+    the path a refiner with a model takes, so they ask for the openai backend, and for the raw
+    fallback (the Basic fallback has its own tests)."""
+    return dataclasses.replace(cfg, refine=dataclasses.replace(cfg.refine, backend="openai",
                                                                fallback="raw"))
 
 
@@ -200,7 +181,7 @@ def build(audio_seconds=2.0, cfg=None, **kw):
     parts = dict(recorder=FakeRecorder(audio), transcriber=FakeTranscriber(), refiner=FakeRefiner(),
                  injector=FakeInjector(), history=FakeHistory(), sounds=FakeSounds())
     parts.update(kw)
-    s = Session(cfg or with_ollama_refiner(Config()), run_async=lambda fn: fn(), **parts)
+    s = Session(cfg or with_own_server(Config()), run_async=lambda fn: fn(), **parts)
     return s, parts
 
 

@@ -571,11 +571,12 @@ def test_seed_config_creates_the_file_exclusively(monkeypatch, tmp_path):
 
 
 def probes():
-    return dict(free_ram_gb=lambda: 8.0, ollama_models=lambda host: ["qwen2.5-coder:7b"],
+    return dict(free_ram_gb=lambda: 8.0,
                 whisper_cached=lambda size: True, input_devices=lambda: ["Mic"],
                 mic_rms=lambda: 0.02, accessibility_trusted=lambda: True,
                 paste_keycode=lambda: KeycodeResolution("ABC", 9, False),
                 input_monitoring=lambda: True, secure_input_pid=lambda: None,
+                openai_models=lambda base_url, key_env: ["m"],
                 remote_health=lambda url, timeout: {"ok": True, "ready": True, "model": "m",
                                                     "device": "cuda"})
 
@@ -585,15 +586,19 @@ def privacy(cfg: Config) -> str:
 
 
 def cfg_with(tmp_path, **overrides) -> Config:
-    overrides = {"refine.backend": "ollama", **overrides}
     return load_config(tmp_path / "none.toml", overrides=overrides)
 
 
-@pytest.mark.parametrize("host", ["localhost:11434", "127.0.0.1:11434", "0.0.0.0:11434",
-                                  "http://127.0.0.2:11434", "[::1]:11434", "LOCALHOST:11434",
-                                  "http://localhost", "127.0.0.1"])
-def test_doctor_counts_every_form_of_this_machine_as_local_for_the_refiner(tmp_path, host):
-    assert privacy(cfg_with(tmp_path, **{"refine.host": host})).startswith(
+def own_server(base_url: str) -> dict:
+    return {"refine.backend": "openai", "refine.model": "m", "refine.base_url": base_url}
+
+
+@pytest.mark.parametrize("url", ["http://localhost:11434/v1", "http://127.0.0.1:11434/v1",
+                                 "http://127.0.0.2:11434/v1", "http://[::1]:11434/v1",
+                                 "http://LOCALHOST:11434/v1", "http://localhost",
+                                 "https://localhost:8443/v1"])
+def test_doctor_counts_every_form_of_this_machine_as_local_for_the_refiner(tmp_path, url):
+    assert privacy(cfg_with(tmp_path, **own_server(url))).startswith(
         "remote host: none: local only;")
 
 
@@ -604,15 +609,17 @@ def test_doctor_counts_a_server_on_this_machine_as_local_too(tmp_path, url):
     assert privacy(cfg).startswith("remote host: none: local only;")
 
 
-@pytest.mark.parametrize("host,shown", [("192.0.2.7:11434", "192.0.2.7"),
-                                        ("http://Box.Example.COM:11434/x", "box.example.com"),
-                                        ("box.example.com", "box.example.com")])
-def test_doctor_names_a_remote_host_given_with_or_without_a_scheme(tmp_path, host, shown):
-    assert privacy(cfg_with(tmp_path, **{"refine.host": host})).startswith(f"remote host: {shown};")
+@pytest.mark.parametrize("url,shown", [("192.0.2.7:8765", "192.0.2.7"),
+                                       ("http://Box.Example.COM:8765/x", "box.example.com"),
+                                       ("box.example.com", "box.example.com")])
+def test_doctor_names_a_remote_host_given_with_or_without_a_scheme(tmp_path, url, shown):
+    cfg = cfg_with(tmp_path, **{"stt.backend": "remote", "stt.remote_url": url})
+    assert privacy(cfg).startswith(f"remote host: {shown};")
 
 
-def test_doctor_still_names_the_server_and_the_other_ollama_host(tmp_path):
-    cfg = cfg_with(tmp_path, **{"stt.backend": "remote", "stt.remote_url": "https://api.example.com", "refine.host": "http://192.0.2.7:11434"})
+def test_doctor_still_names_the_speech_server_and_the_clean_up_server(tmp_path):
+    cfg = cfg_with(tmp_path, **{"stt.backend": "remote", "stt.remote_url": "https://api.example.com"},
+                   **own_server("https://192.0.2.7:8443/v1"))
     assert privacy(cfg).startswith("remote hosts: api.example.com, 192.0.2.7;")
 
 

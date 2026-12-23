@@ -22,6 +22,7 @@ from typing import Callable
 
 import numpy as np
 
+from ..connect import open_url
 from .base import WHISPER_SR, Transcript, is_prompt_echo, to_16k
 
 REMOTE_NAME = "remote"
@@ -141,13 +142,13 @@ def encode_multipart(fields: dict[str, str], file_field: str, filename: str, con
 
 def _default_post(url: str, body: bytes, content_type: str, timeout_s: float) -> dict:
     req = urllib.request.Request(url, data=body, headers={"Content-Type": content_type})
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+    with open_url(req, timeout_s) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
 def _default_get(url: str, timeout_s: float) -> dict:
     try:
-        with urllib.request.urlopen(url, timeout=timeout_s) as resp:
+        with open_url(url, timeout_s) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         # /health answers 503 while the server is not ready (still loading, or waiting for
@@ -391,7 +392,7 @@ class RemoteTranscriber:
     def warmup(self) -> float:
         """GET /health, and never raise: an unreachable box is a warning, not a dead start.
 
-        Mirrors OllamaRefiner.warmup: the error is recorded on `last_warmup_error` so
+        Mirrors OpenAIRefiner.warmup: the error is recorded on `last_warmup_error` so
         `run` can print one line about it, and the fallback (if any) is warmed instead
         so the first dictation is not the one that pays for the model load.
 

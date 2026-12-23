@@ -110,12 +110,13 @@ def format_record(rec: dict) -> str:
         total = rec.get("latency_ms", {}).get("total", 0) / 1000.0
         tags = []
         # Two independent things can degrade, so both get a tag and they can appear
-        # together: the server being down and Ollama rewriting badly are unrelated failures,
-        # and a line that showed only one of them would send the reader to the wrong box.
+        # together: the speech server being down and the clean-up model rewriting badly are
+        # unrelated failures, and a line that showed only one of them would send the reader to
+        # the wrong box.
         if rec.get("stt_fallback_reason"):
             tags.append(f"stt:local {rec['stt_fallback_reason']}")
-        # A refiner fallback means the cleanup never ran; say so, or a dead Ollama looks
-        # like a normal dictation that quietly kept its fillers. A record never has both of
+        # A refiner fallback means the cleanup never ran; say so, or a dead clean-up server
+        # looks like a normal dictation that quietly kept its fillers. A record never has both of
         # these two: the skip path never calls the refiner, so it can never fall back either.
         if rec.get("refine_skipped"):
             tags.append(f"skip:{rec['refine_skipped']}")
@@ -395,6 +396,16 @@ def read_vocabulary(cfg: Config) -> Vocabulary:
     return vocabulary
 
 
+def say_ollama_removed(cfg: Config) -> None:
+    """One line for an old settings file. `run` and `doctor` say it and go on."""
+    from .factories import basic_replaces_ollama
+
+    if basic_replaces_ollama(cfg):
+        print("clean-up: Ollama was removed, so Basic runs. Set refine.backend to \"basic\" or "
+              "\"smart\", or to \"openai\" to use Ollama as a server of your own (see the README)",
+              file=sys.stderr, flush=True)
+
+
 def cmd_run(args) -> int:
     config_path = Path(args.config) if args.config else config_module.DEFAULT_CONFIG_PATH
     config_path_arg = bool(args.config)
@@ -419,6 +430,7 @@ def cmd_run(args) -> int:
     if problem:
         print(f"bad config: {problem}", file=sys.stderr)
         return 2
+    say_ollama_removed(cfg)
     if seed_vocabulary(cfg.stt.vocabulary_path):
         print(f"seeded custom vocabulary at {cfg.stt.vocabulary_path}", flush=True)
     _, _, vocab_dropped = effective_prompt(cfg)
@@ -465,16 +477,14 @@ def cmd_run(args) -> int:
         # The microphone opens on each press and closes after it. This only loads the audio
         # library and reads the device list, so the first press pays for its stream alone.
         session.recorder.prepare()
-        # The gate above ran before anything was loaded. Whisper and the Ollama model are
+        # The gate above ran before anything was loaded. The models on this Mac are
         # resident now, so ask again: warning, not a refusal, because a session that is already
         # warm is cheaper to keep than to restart.
         free_after = free_ram_gb()
         if free_after < cfg.safety.min_free_ram_gb:
-            free_hint = (f"free some with `ollama stop {cfg.refine.model}`"
-                         if cfg.refine.backend == "ollama" else "free some by closing apps")
             print(f"low memory: {free_after:.1f} GB free after warm-up, under the "
                   f"{cfg.safety.min_free_ram_gb:.1f} GB floor. Dictation will run but the Mac "
-                  f"will swap; {free_hint} or restart with "
+                  f"will swap; free some by closing apps or restart with "
                   f"--set refine.backend=none.", file=sys.stderr, flush=True)
         stt_warmup_error = getattr(session.transcriber, "last_warmup_error", "")
         if stt_warmup_error:
@@ -490,9 +500,8 @@ def cmd_run(args) -> int:
                 print(f"smart clean-up unavailable ({warmup_error}); using the fallback until it "
                       f"is", file=sys.stderr, flush=True)
             else:
-                server = "the refiner server" if cfg.refine.backend == "openai" else "Ollama"
-                print(f"refiner unreachable ({warmup_error}); pasting raw text until {server} "
-                      f"is up", file=sys.stderr, flush=True)
+                print(f"refiner unreachable ({warmup_error}); pasting raw text until the refiner "
+                      f"server is up", file=sys.stderr, flush=True)
         print(format_ready_line(cfg), flush=True)
         run_hotkey_loop(cfg.hotkey.chord, cfg.hotkey.mode, session)
     except HotkeyPermissionError as e:
@@ -680,7 +689,9 @@ def cmd_vocab(args) -> int:
 def cmd_doctor(args) -> int:
     from .doctor import run_checks
 
-    checks = run_checks(_cfg_from_args(args))
+    cfg = _cfg_from_args(args)
+    say_ollama_removed(cfg)
+    checks = run_checks(cfg)
     fatal = False
     for c in checks:
         mark = "ok " if c.ok else ("WARN" if not c.fix else "FAIL")

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from ...config import CLEANUP_LIGHT, CLEANUP_OFF, CLEANUP_POLISHED, CLEANUP_STRENGTHS, Config
+from ...factories import basic_replaces_ollama
 from ..bar_model import SHOW_CHOICES, SHOW_TITLES
 from . import text as t
 
@@ -123,13 +124,13 @@ def strength_of(cfg: Config) -> str:
     backend = cfg.refine.backend
     if cfg.refine.strength == CLEANUP_OFF or backend == "none":
         return CLEANUP_OFF
-    if backend in ("smart", "ollama", "openai"):
+    if backend in ("smart", "openai"):
         return CLEANUP_POLISHED
     return CLEANUP_LIGHT
 
 
-def on_custom_server(cfg: Config) -> bool:
-    return cfg.refine.backend in ("ollama", "openai")
+def on_own_server(cfg: Config) -> bool:
+    return cfg.refine.backend == "openai"
 
 
 def privacy_line(saved: Config, running: Config | None = None) -> str:
@@ -196,15 +197,17 @@ def styles_page(cfg: Config, *, smart_progress: str = "",
     """`app_name` turns a bundle id into the app's name (the window asks macOS)."""
     strength = strength_of(cfg)
     note = t.STRENGTH_NOTES[strength]
-    if strength == CLEANUP_POLISHED and on_custom_server(cfg):
+    if strength == CLEANUP_POLISHED and on_own_server(cfg):
         note = t.STRENGTH_POLISHED_SERVER
+    if basic_replaces_ollama(cfg):
+        note = f"{note} {t.STRENGTH_OLLAMA_REMOVED}"
     if smart_progress and strength != CLEANUP_POLISHED:
         note = t.STRENGTH_DOWNLOADING.format(progress=smart_progress)
     apps = tuple(AppStyle(app_name(bundle), t.APP_STYLE_TITLES.get(mode, mode), bundle)
                  for bundle, mode in cfg.refine.apps)
     if not apps:
         apps_note = t.BY_APP_NONE
-    elif cfg.refine.backend in ("ollama", "openai"):
+    elif on_own_server(cfg):
         apps_note = ""
     else:
         apps_note = t.BY_APP_ONLY_SERVER
@@ -302,10 +305,12 @@ def settings_rows(cfg: Config, *, running: Config | None, login_status: str,
         switch=Switch(A_TALKING, t.TALKING, cfg.stt.transcribe_while_talking,
                       enabled=not talking_ruled_out)))
 
-    # Smart clean-up: the one download. Not offered while a Custom Server does the clean-up:
+    # Smart clean-up: the one download. Not offered while the person's own server does it:
     # Download… there would change nothing.
     smart_desc = t.SMART_DESC.format(size=smart_size)
-    if on_custom_server(cfg) and smart_view is None:
+    if basic_replaces_ollama(cfg):
+        smart_desc = f"{smart_desc} {t.SMART_OLLAMA_REMOVED}"
+    if on_own_server(cfg) and smart_view is None:
         rows.append(SettingRow("smart", t.SMART, smart_desc, value=t.SMART_SERVER))
     elif smart_view is not None:
         progress = (t.SMART_VERIFYING if smart_view.state == "verifying"
