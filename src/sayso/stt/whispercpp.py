@@ -1,9 +1,9 @@
 """whisper.cpp through pywhispercpp: the same dictation pipeline, decoded on the Mac GPU (Metal).
 
 `WhisperCppTranscriber` subclasses `WhisperLocalTranscriber` and replaces only the model calls
-(`_decode`, `_language_probs`, `probe`). Chunking, the prompt, the per-chunk language vote, the
-English retry and every text guard in `guards.py` are the parent's own code, so a fix to a guard
-reaches both backends and the two cannot drift apart.
+(`_decode`, `_language_probs`, `_live_detect`, `probe`). Chunking, the prompt, the per-chunk
+language vote, the English retry and every text guard in `guards.py` are the parent's own code,
+so a fix to a guard reaches both backends and the two cannot drift apart.
 
 What whisper.cpp does not give us, and what stands in:
 
@@ -50,7 +50,11 @@ What whisper.cpp does not give us, and what stands in:
   spans before the decode, and segment times are mapped back onto the original timeline. A clip
   with no speech is never decoded.
 - Language detection comes from `Model.auto_detect_language` (all language probabilities), which
-  feeds the same hi-or-en vote and English-retry rule as faster-whisper's `detect_language`.
+  feeds the same hi-or-en vote and English-retry rule as faster-whisper's `detect_language`. It
+  keeps Python's GIL through the mel step and an encoder pass, so transcribe-while-talking's
+  background thread never calls it: it asks `whisper_full` for the top language instead
+  (`PyWhisperCppEngine.top_language`), which lets the GIL go as a decode does. Where the top
+  language is Hindi or English, the vote between the two picks the same.
 - whisper.cpp returns nothing for audio under 1 s ("input is too short"), so shorter audio is
   padded with silence to MIN_DECODE_S before it is decoded.
 - whisper.cpp writes "[BLANK_AUDIO]" and "(music)" style annotations; a segment that is only such an
@@ -241,6 +245,31 @@ class PyWhisperCppEngine:
         _, probs = self.model.auto_detect_language(np.ascontiguousarray(audio, dtype=np.float32))
         return {str(k): float(v) for k, v in probs.items()}
 
+    def top_language(self, audio: np.ndarray,
+                     abort: Callable[[], bool] | None = None) -> str | None:
+        """The language whisper.cpp ranks first for `audio`, found inside `whisper_full` with its
+        `detect_language` parameter: the mel step, one encoder pass and the language step, and no
+        decode. Unlike `language_probs` (`auto_detect_language`), it lets go of Python's GIL
+        while it runs, as a decode does; it gives the top language only. `abort` goes to
+        whisper.cpp as in a decode, though measured, whisper.cpp does not stop a detection part
+        way: it ends after its encoder pass, about when a decode told to stop at once ends. None
+        once `abort` says stop, or when whisper.cpp gives no language. If whisper.cpp fails
+        inside the call, what it reports is its last call's language: a wrong guess, which costs
+        at most one piece's reuse."""
+        import _pywhispercpp as pw
+
+        extra = {"abort_callback": abort} if abort is not None else {}
+        try:
+            self.model.transcribe(np.ascontiguousarray(audio, dtype=np.float32),
+                                  detect_language=True, **extra)
+        finally:
+            # pywhispercpp keeps every parameter a call sets: the next call must decode.
+            self.model._params.detect_language = False
+        if abort is not None and abort():
+            return None
+        lang_id = pw.whisper_full_lang_id(self.model._ctx)
+        return str(pw.whisper_lang_str(lang_id)) if lang_id >= 0 else None
+
 
 def pywhispercpp_import_problem() -> str:
     """"" when pywhispercpp's compiled module imports, else one short reason. Imports the module
@@ -370,6 +399,9 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
     # voice is real speech, not a hallucination. The doubt check uses the clip-wide mean logprob,
     # while the segment proxy judges each segment on its own.
     whole_clip_doubt_logprob = STOCK_LOW_LOGPROB
+    # Set on the first failure of the background's language detection (`_live_detect`), so a
+    # broken one prints one line, not one per piece.
+    _live_detect_failure_logged = False
 
     def __init__(self, model_name: str, initial_prompt: str, beam_size: int, *,
                  model_factory: Callable | None = None, chunk_language: str = "auto",
@@ -432,6 +464,7 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
             no_timestamps=False,
             translate=False,
             max_tokens=0,
+            detect_language=False,           # a decode, never only a language detection
             print_progress=False,
             print_realtime=False,
             print_timestamps=False,
@@ -555,6 +588,27 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
             if spans:
                 audio, _ = _crop_to_speech(audio16, spans)
         return self._language_probs_of(self._get_model(), audio)
+
+    def _live_detect(self, piece: np.ndarray, abort: Callable[[], bool] | None = None) -> str:
+        """Hindi or English for a piece decoded before key-up, on transcribe-while-talking's
+        background thread: the language whisper.cpp ranks first for it
+        (`PyWhisperCppEngine.top_language`, on the piece as key-up's vote sees it), or Hindi when
+        it ranks a third language first, gives none, or fails. Not `_language_probs`:
+        `auto_detect_language` keeps Python's GIL through the mel step and an encoder pass,
+        which would hold up the audio callback. Where the top language is Hindi or English,
+        key-up's vote between the two picks the same, so the piece is used."""
+        try:
+            with self._run_lock:
+                top = self._get_model().top_language(self._pad(piece), abort)
+        except Exception as e:  # noqa: BLE001 - a failed guess costs at most that piece's reuse
+            if not self._live_detect_failure_logged:
+                self._live_detect_failure_logged = True
+                # The type name only: a message can carry anything the model saw.
+                print(f"background language detection failed ({type(e).__name__}); pieces "
+                      f"decoded while talking are decoded as hi until this clears",
+                      file=sys.stderr, flush=True)
+            return "hi"
+        return top if top in ("hi", "en") else "hi"
 
     def probe(self) -> None:
         """Half a second of noise, a few decoder tokens, no fallback ladder: proves the encoder

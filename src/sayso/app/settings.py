@@ -11,12 +11,13 @@ import re
 import shutil
 import sys
 import tomllib
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator, Protocol
 
 from .. import config as config_module
-from .errors import UnsafeSettingsChange
+from .errors import SettingsNotWritten, UnsafeSettingsChange
 
 TIER_BASIC, TIER_SMART, TIER_POWER = "basic", "smart", "power"
 TIERS = (TIER_BASIC, TIER_SMART, TIER_POWER)
@@ -114,9 +115,10 @@ def _name(name: str) -> str:
     return rf"""(?:{name}|"{name}"|'{name}')"""
 
 
-# A string in any of TOML's four quotes.
-_STRING = "|".join((r'"""(?:[^\\]|\\[\s\S])*?"""', r"'''[\s\S]*?'''", r'"(?:[^"\\]|\\.)*"',
-                    r"'[^']*'"))
+# A string in any of TOML's four quotes. A long one can end with one or two quotes of its own, so
+# only the last three close it.
+_STRING = "|".join((r'"""(?:[^\\]|\\[\s\S])*?"""(?!")', r"'''[\s\S]*?'''(?!')",
+                    r'"(?:[^"\\]|\\.)*"', r"'[^']*'"))
 # The value of a setting Sayso writes: a string, or a word (true, 90).
 _VALUE = _STRING + r"|[^\s,#}]+"
 
@@ -202,7 +204,8 @@ def set_config_value(path: Path, section: str, key: str, value: str | bool | int
     (`section.key = value`, say), and everything else in the file stays as it is.
 
     The new text is read back before it replaces the file. If any other setting would change, or
-    the file cannot be read to begin with, the file is left alone: `UnsafeSettingsChange`."""
+    the file cannot be read to begin with, the file is left alone: `UnsafeSettingsChange`. So it is
+    when it or its folder cannot be written to: `SettingsNotWritten`."""
     name = f"{section}.{key}"
     path = path.resolve()   # a link (to a file kept with other dotfiles, say) stays one
     if isinstance(value, bool):
@@ -225,12 +228,18 @@ def set_config_value(path: Path, section: str, key: str, value: str | bool | int
     new = next((new for new in _edits(text, section, key, rendered) if _reads_as(new, wanted)), None)
     if new is None:
         raise UnsafeSettingsChange(name)
-    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(new.encode("utf-8"))
-    if path.exists():
-        shutil.copymode(path, tmp)   # a file that others cannot read stays that way
-    os.replace(tmp, path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.unlink(missing_ok=True)   # one left from an earlier try can be read-only
+        tmp.write_bytes(new.encode("utf-8"))
+        if path.exists():
+            shutil.copymode(path, tmp)   # a file that others cannot read stays that way
+        os.replace(tmp, path)
+    except OSError as exc:
+        with suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise SettingsNotWritten(name) from exc
 
 
 class SmartHook(Protocol):

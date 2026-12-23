@@ -181,9 +181,11 @@ class AppState:
                 self._phase = STOPPED
         return err
 
-    def clear_error(self) -> None:
+    def clear_error(self, kind: str = "") -> None:
+        """Take the error away. With `kind`, only an error of that kind."""
         with self._lock:
-            self._error = None
+            if not kind or (self._error is not None and self._error.kind == kind):
+                self._error = None
 
     def observe_session(self, state: str) -> None:
         """The session's own state (IDLE, RECORDING, PROCESSING), polled from the main thread.

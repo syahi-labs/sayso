@@ -204,7 +204,8 @@ def test_two_quick_adds_leave_the_session_with_both_words(vocab):
 
     class App:
         def __init__(self):
-            self.cfg, self.engine = cfg, type("E", (), {"session": session})()
+            self.cfg = cfg
+            self.engine = type("E", (), {"session": session, "look_for_words": lambda _: True})()
             self.shell = type("S", (), {"on_main": staticmethod(lambda fn: fn())})()
             self.threads = []
 

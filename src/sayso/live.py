@@ -16,34 +16,42 @@ How it stays the same decode:
   at a time with the same per-piece code the key-up path runs
   (`WhisperLocalTranscriber.decode_piece`). Nothing is written to disk. It starts nothing before
   the voice detector has been loaded by the start-up warm-up: loading it holds Python's GIL.
-- The background never runs a language detection: whisper.cpp's binding keeps Python's GIL
-  through it (and through the mel step before it), which would hold up the audio callback for the
-  length of an encoder pass. With `stt.chunk_language = "auto"` it decodes a piece as Hindi
-  (`WhisperLocalTranscriber.live_language`), the language most Hinglish pieces come out in.
+- Before it decodes a piece, the background finds the piece's language as key-up will, and
+  decodes it in that language (`WhisperLocalTranscriber.live_piece_language`). With
+  `stt.chunk_language = "auto"` that is Hindi or English. On faster-whisper it is key-up's own
+  vote, whose detection lets go of the GIL. On whisper.cpp it is the language whisper.cpp ranks
+  first, found inside its decode call (`PyWhisperCppEngine.top_language`), because the call
+  key-up's vote uses keeps the GIL through the mel step and an encoder pass, which would hold up
+  the audio callback; a third language ranked first, or none, is decoded as Hindi. Where
+  whisper.cpp ranks Hindi or English first, key-up's vote picks the same.
 - At key-up the normal `transcribe` runs on the whole clip, with the transcriber and the language
   setting of that moment, its own voice detection and its own per-chunk language detection. A
   background piece is used only for a chunk with exactly the same start and end, whose audio has
   the same digest and whose detected language is the one the piece was decoded in, when the
   transcriber, the language setting and the prompt are still the ones the recording started with,
-  and when no guard changed that piece on its own (a prompt echo, a repeat collapse, a stock
-  phrase at its edge, a word in a third script). Every other chunk is decoded at key-up, as
-  today, and every guard runs on the joined text as today.
+  when no guard changed that piece on its own (a prompt echo, a repeat collapse, a stock phrase
+  at its edge, a word in a third script), and when the piece has text. Every other chunk is
+  decoded at key-up, as today, and every guard runs on the joined text as today.
 - A background piece that is not used is said why, in `fallback` (the first reason seen):
   `setting_changed`, `boundary_moved` (its audio is not exactly the audio of a final chunk),
-  `guard`, or `other_language` (key-up detected English in a chunk decoded early as Hindi, which
-  is expected on Hinglish). Its chunk is then decoded at key-up like any other.
+  `guard`, `empty` (it came back without text: a decode that fails inside whisper.cpp is not
+  reported by pywhispercpp and leaves the piece empty), or `other_language` (key-up detected
+  another language in the chunk than the piece was decoded in: on whisper.cpp, after a third
+  language came first and the piece was decoded as Hindi, or after a language step that failed).
+  Its chunk is then decoded at key-up like any other.
 - When a guard blanks the joined text (`last_reason`) and a background piece gave some of that
   text, those chunks are decoded again at key-up and the clip is joined again. The voice
   detection, the language detections and the chunks already decoded at key-up are kept from the
   first pass, so this costs no more than the same dictation with the setting off.
-- At key-up a background decode still running is waited for only when its chunk is one of the
-  final chunks and nothing has ruled the background out; otherwise it is cut short. Esc, or any
-  other end of the recording without a transcript, cuts it short at once. whisper.cpp stops
-  through its abort callback, after the encoder pass or decoder step it is in; faster-whisper
-  cannot stop part way, so its decode runs on and the result is dropped, and key-up's own decodes
-  wait for it to end, as the model runs one decode at a time. `latency_ms.live_wait` does not
-  count that wait (it counts only a wait for a piece key-up could use); the time to the
-  transcript does.
+- At key-up the background's work on a piece (its language, then its decode) is waited for only
+  when its chunk is one of the final chunks and nothing has ruled the background out; otherwise
+  it is cut short. Esc, or any other end of the recording without a transcript, cuts it short at
+  once. whisper.cpp stops a decode through its abort callback, after the encoder pass or decoder
+  step it is in; a language detection ends after its encoder pass, and a piece whose take ended
+  meanwhile is not decoded. faster-whisper cannot stop part way, so its decode runs on and the
+  result is dropped, and key-up's own decodes wait for it to end, as the model runs one decode
+  at a time. `latency_ms.live_wait` does not count that wait (it counts only a wait for a piece
+  key-up could use); the time to the transcript does.
 
 Only counts, timings and short reason words go to history (`rec["live"]`, `latency_ms.live_wait`),
 never text. A dictation's pieces are let go when it ends, transcribed or not.
@@ -82,8 +90,9 @@ PLAN_EVERY_S = 1.0
 # Most pieces one dictation may decode in the background. The 120 s cap at the 25 s chunk size
 # is five; many short pieces split by long pauses stay well under this too.
 MAX_PIECES = 32
-# Longest key-up waits for a background decode still running whose piece it can use. Past it the
-# decode is cut short (or, where it cannot be, dropped) and key-up decodes that chunk itself.
+# Longest key-up waits for the background's work on a piece it can use (the piece's language
+# step, then its decode). Past it that work is cut short (or, where it cannot be, dropped) and
+# key-up decodes that chunk itself.
 FINISH_WAIT_S = 30.0
 # macOS quality-of-service class for the background thread: utility, under the default class of
 # the threads that record, handle keys and decode at key-up.
@@ -97,6 +106,7 @@ SETTING_CHANGED = "setting_changed"
 BOUNDARY_MOVED = "boundary_moved"
 GUARD = "guard"
 OTHER_LANGUAGE = "other_language"
+EMPTY = "empty"
 
 # Why none of this can be done with the settings, or the speech, in use (`ruled_out_by`).
 SERVER = "server"
@@ -128,10 +138,10 @@ def audio_digest(audio: np.ndarray) -> bytes:
 
 
 def decodes_pieces(transcriber) -> bool:
-    """True when `transcriber` can decode one chunk on its own (the local backends); not the
-    remote backend or a test double."""
+    """True when `transcriber` can find a chunk's language and decode it on its own (the local
+    backends); not the remote backend or a test double."""
     return all(hasattr(transcriber, name)
-               for name in ("decode_piece", "live_ready", "live_language"))
+               for name in ("decode_piece", "live_ready", "live_piece_language"))
 
 
 def guard_changed(piece: Piece) -> bool:
@@ -151,7 +161,7 @@ class LiveStats:
     background: int = 0      # pieces decoded during the recording
     chunks: int = 0          # final chunks at key-up; 0 when the clip was not split
     fallback: str = ""       # "" or the first reason a background piece was not used
-    wait_ms: int = 0         # key-up's wait for a background decode still running
+    wait_ms: int = 0         # key-up's wait for a piece's language step or decode
     wait_unused: bool = False   # key-up waited for a piece and then did not use it
     plan_ms_max: int = 0     # background CPU time of the longest look for finished pieces
     plan_ms_total: int = 0   # and of all of them
@@ -233,6 +243,10 @@ class PieceCache:
                 self._set_aside(key, BOUNDARY_MOVED)
             elif guard_changed(piece):
                 self._set_aside(key, GUARD)
+            elif not piece.text.strip():
+                # A decode that fails inside whisper.cpp is not reported by pywhispercpp: the
+                # piece comes back empty. Key-up has the chunk's audio and decodes it itself.
+                self._set_aside(key, EMPTY)
 
     def chunk_language(self, chunk: Chunk, detect: Callable[[], str | None]) -> str | None:
         key = (chunk.start, chunk.end)
@@ -317,32 +331,29 @@ class LiveTake:
     comes first wins: a `cancel` once `finish` has the take does nothing."""
 
     def __init__(self, owner: LiveDecoder, source: Callable[[int], tuple[int, list]],
-                 language: str, prompt: str, rec_take: int, blocks: list,
-                 piece_language: str | None) -> None:
+                 language: str, prompt: str, rec_take: int, blocks: list) -> None:
         self._owner = owner
         self._source = source
         self.language, self.prompt = language, prompt
-        # The chunk language background pieces are decoded with (`live_language`); key-up uses a
-        # piece only when its own detection picks the same.
-        self.piece_language = piece_language
         self.cache = PieceCache(language, prompt, self._settle)
         self.wake = threading.Event()
         # All below are changed under the owner's condition, except the audio and the planning
         # numbers, which only the background thread writes until the take has stopped.
         self.stopping = False
         self.cancelled = False
-        self.busy = False
+        self.busy = False   # the background is on a piece: its language step or its decode
         self.done = False
         self.failed = False
-        # Set once key-up has its final chunks and has waited (or not) for the decode running:
-        # from then on key-up reads the cache, and a decode still running is cut short and its
-        # result dropped.
+        # Set once key-up has its final chunks and has waited (or not) for the background's work
+        # on a piece (its language step or its decode): from then on key-up reads the cache, and
+        # work still running is cut short and its result dropped.
         self.sealed = False
         self.background = 0
         self.wait_ms = 0
         self.waited: tuple[int, int] | None = None   # the chunk key-up waited for, if any
         self.plan_ms_max = 0.0
         self.plan_ms_total = 0.0
+        # The chunk the background is on (its language step or its decode), if any.
         self._decoding: tuple[int, int] | None = None
         self._rec_take = rec_take
         self._taken = 0                       # recorder blocks read so far
@@ -357,7 +368,8 @@ class LiveTake:
 
     def stale(self) -> bool:
         """True once a background decode's piece can no longer be used: the take was cancelled,
-        or key-up has sealed the cache. whisper.cpp asks it while decoding (its abort callback)."""
+        or key-up has sealed the cache. whisper.cpp asks it while decoding (its abort callback),
+        and the background between a piece's language and its decode."""
         return self.cancelled or self.sealed
 
     def cancel(self) -> None:
@@ -419,7 +431,8 @@ class LiveTake:
 
     def _settle(self, chunks: list[Chunk] | None) -> None:
         """Once, at key-up, with the final chunks (None: none can use the background): wait for
-        the background decode still running only when its piece can be used, then seal."""
+        the background's work on a piece (its language, then its decode) only when the piece can
+        be used, then seal."""
         owner = self._owner
         with owner._cv:
             if self.sealed:
@@ -535,7 +548,7 @@ class LiveDecoder:
         self._take: LiveTake | None = None
         self._thread: threading.Thread | None = None
         self._closed = False
-        self._decoding = False
+        self._decoding = False   # on a piece, for any take: its language step or its decode
 
     def begin(self, source: Callable[[int], tuple[int, list]], language: str) -> LiveTake | None:
         """Start background work for the recording `source` reads (`Recorder.blocks_since`).
@@ -551,7 +564,7 @@ class LiveDecoder:
             return None
         rec_take, blocks = source(0)
         take = LiveTake(self, source, language, getattr(self.transcriber, "initial_prompt", ""),
-                        rec_take, blocks, self.transcriber.live_language(language))
+                        rec_take, blocks)
         with self._cv:
             old, self._take = self._take, take
             if old is not None and not old.stopping:
@@ -589,7 +602,8 @@ class LiveDecoder:
 
     @property
     def busy(self) -> bool:
-        """True while a background decode is running, for any take. For tests."""
+        """True while the background works on a piece (its language step or its decode), for any
+        take. For tests."""
         return self._decoding
 
     def _loop(self) -> None:
@@ -625,8 +639,10 @@ class LiveDecoder:
                 return
 
     def _step(self, take: LiveTake) -> bool:
-        """Look at the recording once and decode at most one settled piece. True when a piece
-        was decoded and kept. The background thread's unit of work; tests call it directly."""
+        """Look at the recording once and work on at most one settled piece: find its language
+        (`live_piece_language`), then decode it in that language, unless the take ended
+        meanwhile. True when a piece was decoded and kept. The background thread's unit of work;
+        tests call it directly."""
         job = take._next_job()
         if job is None:
             return False
@@ -636,20 +652,22 @@ class LiveDecoder:
                 return False
             take.busy = self._decoding = True
             take._decoding = (chunk.start, chunk.end)
-        piece = digest = None
+        piece = digest = language = None
         raised = False
         try:
-            piece = self.transcriber.decode_piece(audio, take.piece_language, take.prompt,
-                                                  abort=take.stale)
-            digest = audio_digest(audio)
+            language = self.transcriber.live_piece_language(audio, take.language,
+                                                            abort=take.stale)
+            if not take.stale():
+                piece = self.transcriber.decode_piece(audio, language, take.prompt,
+                                                      abort=take.stale)
+                digest = audio_digest(audio)
         except Exception:  # noqa: BLE001 - background work is never worth a failure
             raised = True   # DecodeAborted too: then the take is stale and this is no failure
         with self._cv:
             stale = take.stale()
             kept = piece is not None and not stale
             if kept:
-                take.cache.background[(chunk.start, chunk.end)] = (
-                    digest, take.piece_language, piece)
+                take.cache.background[(chunk.start, chunk.end)] = (digest, language, piece)
                 take.background += 1
             elif raised and not stale:
                 # It failed: key-up decodes this chunk itself, and the background stops here.
