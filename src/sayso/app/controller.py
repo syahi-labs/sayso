@@ -22,7 +22,7 @@ from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_NOT_PASTED,
                        PASTED)
 from .. import original as original_module, status
-from .state import NEEDS_SETUP, AppState
+from .state import NEEDS_SETUP, READY, STARTING, AppState
 
 LOGIN_APPROVAL = ("To finish, turn on Sayso in System Settings > General > Login Items & "
                   "Extensions.")
@@ -444,10 +444,7 @@ class AppController:
         # Not re-read from disk, for the same reason as a tier switch.
         self.cfg = dataclasses.replace(self.cfg, audio=dataclasses.replace(
             self.cfg.audio, sound_effects=on))
-        set_enabled = getattr(getattr(getattr(self.engine, "session", None), "sounds", None),
-                              "set_enabled", None)
-        if set_enabled is not None:
-            set_enabled(on)   # the running session follows at once; the next start reads cfg
+        self.engine.apply_sounds(self.cfg)   # the running session follows at once
 
     # ---- the recording bar --------------------------------------------------------------------
     #
@@ -519,12 +516,21 @@ class AppController:
             self.quit()
 
     def retry(self) -> None:
+        """Try Again. While Sayso runs, only a dictation failed: there is nothing to start, and the
+        next press tries again. The guide opens when that would fail too, because a permission was
+        taken away or the speech model is gone. The settings file is not read: the running session
+        would not follow it, and the window would show settings that do not run."""
+        if self.engine.running and self.state.snapshot().phase in (STARTING, READY):
+            self.state.clear_error()
+            self.guide = self._make_guide()
+            if not self.guide.setup_complete():
+                self.shell.show_guide()
+            return
+        self.state.clear_error()   # the next line puts it back while the file has a mistake
         self.cfg = self._read_cfg()
         self.guide = self._make_guide()
-        if self.state.snapshot().error is not None and \
-                self.state.snapshot().error.kind == errors.BAD_CONFIG:
+        if self.state.snapshot().error is not None:
             return   # still broken; the menu keeps saying so
-        self.state.clear_error()
         if self.guide.setup_complete():
             if not self.engine.start():
                 self.shell.alert("Sayso", STILL_STOPPING)
