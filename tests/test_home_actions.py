@@ -216,6 +216,38 @@ def test_a_handler_that_raises_becomes_an_alert_not_a_crash(paths, monkeypatch):
     assert shell.events and shell.events[-1][0] == "alert"
 
 
+def settings_file(paths, text):
+    paths["config"].parent.mkdir(parents=True, exist_ok=True)
+    paths["config"].write_text(text, encoding="utf-8")
+
+
+def test_a_setting_typed_as_section_dot_key_survives_a_click(paths):
+    """A click used to add a second [history], and the next start could not read the file."""
+    settings_file(paths, "history.enabled = false\n")
+    home, *_ = make(paths, cfg=config.load_config())
+    assert home.act(m.A_HISTORY, "30")
+    assert paths["config"].read_text(encoding="utf-8") == \
+        "history.enabled = true\nhistory.history_days = 30\n"
+    cfg = config.load_config()   # what the next start reads
+    assert cfg.history.enabled is True and cfg.history.history_days == 30
+
+
+@pytest.mark.parametrize("action, value", [
+    (m.A_STRENGTH, "off"), (m.A_SCRIPT, "roman"), (m.A_KEY, "fn"), (m.A_MODE, "hold"),
+    (m.A_ORIGINAL_KEY, "off"), (m.A_SERVER, "https://speech.kavyalabs.example"), (m.A_BAR, "off"),
+    (m.A_SOUNDS, False), (m.A_HISTORY, "off"), (m.A_HISTORY, "30")])
+def test_a_choice_that_cannot_be_saved_says_so_and_changes_nothing(paths, action, value):
+    """The settings file got a mistake while Sayso was running."""
+    home, app, shell, engine = make(paths)
+    settings_file(paths, "[history\nenabled = true\n")
+    before, history = app.cfg, dict(vars(engine.session.history))
+    assert home.act(action, value) is True
+    assert shell.events == [("alert", "Sayso", errors.make_error(errors.SETTINGS_NOT_SAVED).help)]
+    assert paths["config"].read_text(encoding="utf-8") == "[history\nenabled = true\n"
+    assert app.cfg == before and engine.applied == []   # the page goes back to what applies
+    assert vars(engine.session.history) == history
+
+
 # ---- History -------------------------------------------------------------------------------------
 
 def test_refresh_reads_history_once_and_again_only_when_it_changes(paths, monkeypatch):

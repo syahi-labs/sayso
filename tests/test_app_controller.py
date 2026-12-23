@@ -446,9 +446,30 @@ def test_try_again_while_the_old_run_is_still_closing_says_so():
 
 def test_a_tier_switch_does_not_reread_a_file_that_has_a_typo_elsewhere():
     c, shell, engine, state, _ = make(granted())
+    path = config.DEFAULT_CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[hotkey]\nmdoe = "hold"\n', encoding="utf-8")
     c.handle("tier:power")
     assert state.snapshot().error is None
     assert c.cfg.refine.backend == "ollama" and engine.applied == ["ollama"]
+    assert path.read_text(encoding="utf-8") == \
+        '[hotkey]\nmdoe = "hold"\n\n[refine]\nbackend = "ollama"\n'
+
+
+def test_a_menu_choice_that_cannot_be_saved_says_so_and_changes_nothing():
+    c, shell, engine, *_ = make(granted())
+    path = config.DEFAULT_CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[refine\n", encoding="utf-8")
+    before = c.cfg
+    for action in ("tier:power", mm.ACT_SOUNDS, mm.ACT_BAR + "off"):
+        c.handle(action)
+        assert shell.events[-1] == ("alert", "Sayso",
+                                    errors.make_error(errors.SETTINGS_NOT_SAVED).help)
+    c.set_bar_position("left")   # a drag still holds for this run, as when the folder is read-only
+    assert c.cfg.recording_bar.position == "left"
+    assert dataclasses.replace(c.cfg, recording_bar=before.recording_bar) == before
+    assert engine.applied == [] and path.read_text(encoding="utf-8") == "[refine\n"
 
 
 def test_test_microphone_while_listening_does_not_open_a_second_stream():

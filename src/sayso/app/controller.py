@@ -451,10 +451,6 @@ class AppController:
     # The controller only keeps the setting; the shell reads `self.cfg.recording_bar` on its tick
     # and builds, changes or removes the bar to match.
 
-    def _set_bar_value(self, key: str, value: str) -> None:
-        settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "recording_bar", key, value)
-        self._keep_bar_value(key, value)
-
     def _keep_bar_value(self, key: str, value: str) -> None:
         # Not re-read from disk, for the same reason as a tier switch.
         self.cfg = dataclasses.replace(self.cfg, recording_bar=dataclasses.replace(
@@ -462,7 +458,9 @@ class AppController:
 
     def _choose_bar(self, show: str) -> None:
         if show in bar_model.SHOW_CHOICES and show != self.cfg.recording_bar.show:
-            self._set_bar_value("show", show)
+            settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "recording_bar", "show",
+                                      show)
+            self._keep_bar_value("show", show)
 
     def set_bar_position(self, edge: str) -> None:
         """The bar was dragged to an edge (main thread). Remembered in config.toml."""
@@ -574,8 +572,8 @@ class AppController:
         if settings.tier_of(self.cfg.refine.backend) != tier:
             settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "backend",
                                       backend)
-            # Not re-read from disk: a typo elsewhere in the file must not turn a tier switch
-            # into an error while dictation is running.
+            # Not re-read from disk: a misspelled setting elsewhere in the file must not turn a
+            # tier switch into an error while dictation is running.
             self.cfg = dataclasses.replace(self.cfg, refine=dataclasses.replace(
                 self.cfg.refine, backend=backend))
             self.cleanup_on(tier, apply=False)
