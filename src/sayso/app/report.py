@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from ..config import Config
 from ..connect import REDIRECTS
-from ..doctor import GLOBE_KEY_ACTIONS, MIC_PROBE_TIMEOUT, Check, remote_hosts, run_checks
+from ..doctor import GLOBE_KEY_ACTIONS, MIC_PROBE_TIMEOUT, Check, remote_hosts, run_checks, uses_a_server
 from ..history import describe_retention
 
 OK, ATTENTION, NOTE = "ok", "attention", "note"
@@ -200,6 +200,7 @@ def privacy_text(cfg: Config) -> str:
     """Where dictation goes and what is kept, in sentences."""
     hosts = remote_hosts(cfg)
     where = (f"Dictations are sent to {', '.join(hosts)}." if hosts
+             else "Dictations are sent only to a server on this Mac." if uses_a_server(cfg)
              else "Everything stays on this Mac.")
     recordings, history = describe_retention(cfg.history.enabled, cfg.history.keep_audio_days,
                                              cfg.history.recordings_days, cfg.history.history_days)

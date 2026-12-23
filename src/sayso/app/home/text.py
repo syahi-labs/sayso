@@ -13,9 +13,11 @@ TAB_TITLES = {TAB_HISTORY: "History", TAB_DICTIONARY: "Dictionary", TAB_STYLES: 
               TAB_SETTINGS: "Settings"}
 
 # The privacy line. The first is the canonical one (the About panel and the setup guide carry its
-# second half); the second replaces it while a server on another computer is chosen.
+# second half); the others replace it while a server is chosen, on this Mac or another computer.
 PRIVACY_LOCAL = ("Runs on this Mac. No account needed. Your audio and text stay on this Mac "
                  "unless you choose a server on another computer.")
+PRIVACY_SERVER_HERE = ("No account needed. Sayso sends your audio or text only to the server you "
+                       "chose on this Mac.")
 PRIVACY_SERVER = ("No account needed. Your audio or text goes to {hosts}, the server you chose. "
                   "Everything else stays on this Mac.")
 PRIVACY_SERVERS = ("No account needed. Your audio or text goes to {hosts}, the servers you "

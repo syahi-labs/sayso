@@ -17,7 +17,7 @@ from .config import Config
 from .connect import REDIRECTS, hostname_of, is_redirect, is_this_mac
 from .history import describe_retention
 from .keylayout import resolve_paste_keycode
-from .refine.endpoint import is_loopback_host, shown_address
+from .refine.endpoint import is_cloud_model, is_loopback_host, shown_address
 from .stt.models import bundled_model_path, get_model, model_present, models_dir
 from .stt.whisper_local import whisper_cache_present as _whisper_cached, weights_dir, weights_label
 from .stt.whisper_local import hub_cache_dir, hub_cache_writable, whisper_repo, whisper_size
@@ -261,7 +261,8 @@ DEFAULT_PROBES = {
 
 
 def remote_hosts(cfg: Config) -> list[str]:
-    """Every machine other than this one that dictation can be sent to."""
+    """Every machine other than this one that dictation can be sent to, as far as Sayso can know:
+    with a cloud model, a clean-up server on this Mac passes the text on."""
     hosts: list[str] = []
     seen: set[str] = set()
     if cfg.stt.backend == "remote":
@@ -283,7 +284,17 @@ def remote_hosts(cfg: Config) -> list[str]:
             if h not in seen:
                 hosts.append(h)
                 seen.add(h)
+        elif h and is_cloud_model(cfg.refine.model):
+            hosts.append(f"the cloud that runs {cfg.refine.model.strip()}")
     return hosts
+
+
+def uses_a_server(cfg: Config) -> bool:
+    """True when dictation goes to a server, also to one on this Mac. What that one does with it,
+    Sayso cannot see, so nothing may say that it stays on this Mac."""
+    from .factories import refine_backend
+
+    return cfg.stt.backend == "remote" or refine_backend(cfg) == "openai"
 
 
 def _shown_host(url: str, host: str) -> str:
@@ -300,7 +311,8 @@ def privacy_detail(cfg: Config) -> str:
         where = ", ".join(hosts)
     else:
         label = "remote host"
-        where = "none: local only"
+        where = ("none: Sayso sends only to a server on this Mac" if uses_a_server(cfg)
+                 else "none: local only")
     recordings, history = describe_retention(
         cfg.history.enabled,
         cfg.history.keep_audio_days,

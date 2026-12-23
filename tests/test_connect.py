@@ -295,9 +295,9 @@ def test_the_warm_up_names_a_redirect(client, code, sends_on):
     assert client.last_warmup_error == "redirects to another address"
 
 
-# ---- doctor says "local only" for exactly the addresses that no proxy sees ------------------
+# ---- doctor says "only to this Mac" for exactly the addresses that no proxy sees ------------
 
-LOCAL_ONLY = "remote host: none: local only;"
+ONLY_HERE = "remote host: none: Sayso sends only to a server on this Mac;"
 
 
 def privacy_with_a_speech_server(url):
@@ -335,8 +335,8 @@ def test_the_host_is_read_from_its_place_in_the_address(address, host):
     ("http://0.0.0.0:8765", ("0.0.0.0", 8765)),
     ("https://[::1]:8443/x", ("::1", 8443)),
 ])
-def test_a_speech_server_where_doctor_says_local_only(url, first, proxy, wanted):
-    assert privacy_with_a_speech_server(url).startswith(LOCAL_ONLY)
+def test_a_speech_server_where_doctor_says_only_to_this_mac(url, first, proxy, wanted):
+    assert privacy_with_a_speech_server(url).startswith(ONLY_HERE)
     send_the_audio(url)
     ask_the_speech_server_if_it_is_ready(url)
     assert wanted == [first, first]
@@ -346,7 +346,7 @@ def test_a_speech_server_where_doctor_says_local_only(url, first, proxy, wanted)
                                  "http://localhost.example.com:8765", "http://notlocalhost",
                                  "http://[2001:db8::7]:8765"])
 def test_a_speech_server_where_doctor_names_another_machine(url, proxy, wanted):
-    assert not privacy_with_a_speech_server(url).startswith(LOCAL_ONLY)
+    assert not privacy_with_a_speech_server(url).startswith(ONLY_HERE)
     send_the_audio(url)
     ask_the_speech_server_if_it_is_ready(url)
     assert wanted == [PROXY, PROXY]

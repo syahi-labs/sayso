@@ -462,6 +462,33 @@ def test_privacy_line_names_a_remote_refiner_host_and_not_a_local_one(fake):
     assert "llm.example.com" in privacy_detail(remote)
 
 
+@pytest.mark.parametrize("model,cloud", [
+    ("gpt-oss:120b-cloud", True), ("made-up/kimi:Cloud", True),
+    ("gpt-oss:120b", False), ("cloud", False), ("my-cloud", False), ("cloud:7b", False),
+    ("x:cloudy", False)])
+def test_a_cloud_model_behind_a_server_on_this_mac_is_not_called_local(model, cloud):
+    """#82: Ollama on this Mac passes the text on to its cloud for these, by their name."""
+    from sayso.app.home.model import privacy_line
+    from sayso.app.report import privacy_text
+
+    settings = {"refine.backend": "openai", "refine.base_url": "http://127.0.0.1:11434/v1",
+                "refine.model": model}
+    cfg = load_config(None, settings)
+    said = [privacy_detail(cfg), privacy_text(cfg), privacy_line(cfg), privacy_line(Config(), cfg)]
+    for text in said:   # doctor, Check Setup, and the Sayso window, also before a restart
+        assert (f"the cloud that runs {model}" in text) == cloud
+        assert ("only to" in text) != cloud
+        assert not any(claim in text for claim in ("local only", "Everything stays", "Runs on"))
+    off = load_config(None, {**settings, "refine.strength": "off"})   # asks no clean-up server
+    assert "none: local only" in privacy_detail(off)
+    # Another computer is named by its address, whatever it does with the text.
+    there = load_config(None, {**settings, "refine.base_url": "https://llm.example.com/v1"})
+    assert remote_hosts(there) == ["llm.example.com"]
+    both = load_config(None, {**settings, "stt.backend": "remote",
+                              "stt.remote_url": "https://speech.example.com"})
+    assert remote_hosts(both) == ["speech.example.com"] + [f"the cloud that runs {model}"] * cloud
+
+
 # --- review round 1 ----------------------------------------------------------------------------
 
 def test_an_empty_key_variable_name_means_no_key_even_if_the_default_is_set(fake, monkeypatch):

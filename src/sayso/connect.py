@@ -4,8 +4,8 @@ followed only to https, so that no server can send Sayso on to an unencrypted ad
 
 `urllib.request` takes a proxy from the environment and from System Settings by itself, and it
 follows a redirect. On the way to another machine the proxy is right. On the way to a server on this Mac
-it would hand the audio of a dictation to another machine, as plain text, while `sayso doctor` says
-"local only" (#74). So doctor and what sends the audio ask the same question, `is_this_mac`, and
+it would hand the audio of a dictation to another machine, as plain text, while `sayso doctor`
+says that it goes to this Mac only (#74). So doctor and what sends the audio ask the same question, `is_this_mac`, and
 cannot come to different answers.
 
 The OpenAI-compatible clean-up opens its connections itself and never uses a proxy
