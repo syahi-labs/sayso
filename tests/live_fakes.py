@@ -23,6 +23,7 @@ QUIET_AMP = 0.001
 # ENGLISH_RMS loud is English, whatever its `hindi_share`. Speech at SPEECH_AMP never is.
 ENGLISH_AMP = 0.35
 ENGLISH_RMS = 0.27
+GATE_S = 10.0    # no test holds a decode this long on purpose
 
 LATIN = ("please", "send", "the", "report", "today", "meeting", "client", "numbers", "kal",
          "tak", "bhej", "dena", "Meera", "Kavya", "Labs", "review")
@@ -182,8 +183,11 @@ class PieceTranscriber(WhisperLocalTranscriber):
         self._model_lock_ = threading.Lock()   # one decode at a time, like whisper.cpp's
 
     def _wait(self, abort, gate) -> None:
-        """The gate and the delay, asking `abort` every millisecond or so when there is one."""
-        end = time.perf_counter() + self.delay
+        """The gate and the delay, asking `abort` every millisecond or so when there is one. A gate
+        that stays shut for GATE_S ends the decode with an error, so a call that waits for it by
+        mistake ends in a failed test, not in a suite that hangs."""
+        began = time.perf_counter()
+        end = began + self.delay
         while True:
             if abort is not None and abort():
                 self.aborted += 1
@@ -191,8 +195,10 @@ class PieceTranscriber(WhisperLocalTranscriber):
             gate_open = gate is None or gate.is_set()
             if gate_open and time.perf_counter() >= end:
                 return
+            if not gate_open and time.perf_counter() - began >= GATE_S:
+                raise TimeoutError(f"the gate of this decode stayed shut for {GATE_S:g} s")
             if abort is None and not gate_open:
-                gate.wait()
+                gate.wait(GATE_S)
             else:
                 time.sleep(0.001)
 

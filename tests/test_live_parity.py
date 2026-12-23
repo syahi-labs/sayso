@@ -456,14 +456,15 @@ class GilHolder(PieceTranscriber):
 
 
 def _gil_hold(ms):
-    """A shuffled list `sorted` takes at least `ms` to sort on this machine, and how long."""
+    """A shuffled list `sorted` takes at least `ms` to sort on this machine, and how long. In
+    processor time, so a machine that stops for a moment does not make a short list look long."""
     n = 1_000_000
     while True:
         items = list(range(n))
         random.Random(7).shuffle(items)
-        t0 = time.perf_counter()
+        t0 = time.thread_time()
         sorted(items)
-        took = (time.perf_counter() - t0) * 1000
+        took = (time.thread_time() - t0) * 1000
         if took >= ms or n >= 8_000_000:
             return items, took
         n = int(n * max(1.5, 1.2 * ms / max(took, 1.0)))
@@ -471,7 +472,7 @@ def _gil_hold(ms):
 
 def test_the_ticker_catches_a_background_decode_that_holds_the_gil(monkeypatch):
     install_vad(monkeypatch)
-    items, took = _gil_hold(300)
+    items, took = _gil_hold(700)     # more than twice a stop of 0.15 s in the playback without it
     t = GilHolder(items, odd=False, hindi_share=1.0)
     run = lp.run_clip("c", dictation(5, 30), t, "hi", 1, real=True, speed=20, on_runs=1,
                       decoder_factory=_fast)

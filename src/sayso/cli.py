@@ -36,7 +36,8 @@ from .stt.base import to_16k
 from .stt.chunking import warm_voice_detection
 from .stt.remote import BUSY_RETRY_MAX_S
 from .styles import StyleResolver
-from .vocabulary import CHECK_WARN_CHARS, DEFAULT_MAX_PROMPT_CHARS, build_prompt, effective_prompt, parse_vocabulary, seed_vocabulary
+from .vocabulary import (CHECK_WARN_CHARS, DEFAULT_MAX_PROMPT_CHARS, NOT_TEXT, Vocabulary, build_prompt,
+                         effective_prompt, parse_vocabulary, seed_vocabulary)
 
 STT_LANGUAGES = ("hi", "en", "auto")
 CHUNK_LANGUAGES = ("auto", "configured")
@@ -375,6 +376,25 @@ def _cfg_from_args(args) -> Config:
     return load_config(Path(args.config) if args.config else None, overrides)
 
 
+def read_vocabulary(cfg: Config) -> Vocabulary:
+    """The vocabulary file. One that is there and cannot be read is one line on stderr: every
+    command goes on without its words, and none writes over it. So is one from a newer Sayso,
+    whose words are used as far as this one can read them."""
+    path = cfg.stt.vocabulary_path
+    vocabulary = parse_vocabulary(path)
+    if vocabulary.unreadable == NOT_TEXT:
+        print(f"vocabulary: {path} is damaged or not saved as UTF-8 text, so its words are not "
+              f"used. Save it as UTF-8 text, then run Sayso again", file=sys.stderr, flush=True)
+    elif vocabulary.unreadable:
+        print(f"vocabulary: {path} cannot be opened, so its words are not used. Check that it is "
+              f"there, that it is a file and that you may read it, then run Sayso again",
+              file=sys.stderr, flush=True)
+    elif vocabulary.newer:
+        print(f"vocabulary: {path} is from a newer version of Sayso. This one uses the words it can "
+              f"read and never changes the file", file=sys.stderr, flush=True)
+    return vocabulary
+
+
 def cmd_run(args) -> int:
     config_path = Path(args.config) if args.config else config_module.DEFAULT_CONFIG_PATH
     config_path_arg = bool(args.config)
@@ -406,7 +426,7 @@ def cmd_run(args) -> int:
         entry_word = "entry" if vocab_dropped == 1 else "entries"
         print(f"vocabulary: dropped {vocab_dropped} {entry_word} to fit the "
               f"{cfg.stt.vocabulary_path} prompt cap", file=sys.stderr, flush=True)
-    vocab_problems = len(parse_vocabulary(cfg.stt.vocabulary_path).problems)
+    vocab_problems = len(read_vocabulary(cfg).problems)
     if vocab_problems:
         # The count only: a problem message can quote vocabulary text, `vocab --check` shows them.
         problem_word = "problem" if vocab_problems == 1 else "problems"
@@ -523,6 +543,7 @@ def cmd_run(args) -> int:
 def cmd_once(args) -> int:
     cfg = _cfg_from_args(args)
     audio, _ = read_wav(Path(args.file))
+    read_vocabulary(cfg)
     session = build_session(cfg, injector=PrintInjector() if args.print else None, sounds=NullSounds())
     try:
         rec = session.process_audio(audio, save_audio=False)  # the caller already has the file
@@ -619,6 +640,7 @@ def cmd_bench(args) -> int:
     from .bench import format_table, run_bench
 
     cfg = _cfg_from_args(args)
+    read_vocabulary(cfg)
     rows = run_bench(cfg, Path(args.fixtures), make_transcriber(cfg), make_refiner(cfg))
     print(format_table(rows))
     if args.json:
@@ -628,7 +650,9 @@ def cmd_bench(args) -> int:
 
 def cmd_vocab(args) -> int:
     cfg = _cfg_from_args(args)
-    vocabulary = parse_vocabulary(cfg.stt.vocabulary_path)  # read once, reused below for --check
+    vocabulary = read_vocabulary(cfg)  # read once, reused below for --check
+    if vocabulary.unreadable:
+        return 1
     entries = vocabulary.prompt_terms()
     names = NameCorrector.from_vocabulary(vocabulary)
     prompt, dropped = build_prompt(cfg.stt.initial_prompt, entries)

@@ -5,6 +5,12 @@ on:
   push:
     branches: [main]
 
+# A new commit on a pull request makes the run of the commit before it pointless, so that run is
+# cancelled. On main every commit keeps its own run.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   tests:
     # macOS runner: the suite imports pynput and sounddevice, whose Linux builds

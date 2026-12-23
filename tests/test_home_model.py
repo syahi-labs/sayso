@@ -4,11 +4,12 @@ import dataclasses
 
 import pytest
 
-from sayso import config
+from sayso import config, live
 from sayso.app import menu_model as mm
 from sayso.app.download import DownloadView
 from sayso.app.home import model as m, text as t
 from sayso.config import Config
+from sayso.stt.chunking import CHUNK_THRESHOLD_S
 
 
 def cfg_with(**sections):
@@ -262,6 +263,61 @@ def test_the_use_original_words_follow_the_wording_standard():
             assert banned not in w, (banned, w)
     assert t.USE_ORIGINAL == "Use Original"
     assert t.ORIGINAL_COPIED == "Copied. Press Command-V to paste."
+
+
+def test_transcribe_while_talking_sits_right_under_speech_and_is_off_by_default():
+    got = rows(Config())
+    assert list(got).index("talking") == list(got).index("speech") + 1
+    row = got["talking"]
+    assert (row.title, row.desc, row.note) == (t.TALKING, t.TALKING_DESC, "")
+    assert row.switch == m.Switch(m.A_TALKING, "Transcribe while talking", on=False)
+    on = rows(cfg_with(stt={"transcribe_while_talking": True}))["talking"]
+    assert on.switch.on and on.switch.enabled and on.note == ""
+
+
+@pytest.mark.parametrize("reason, words", [
+    (live.SERVER, "Works only when speech runs on this Mac."),
+    (live.GRAPHICS, "Works only when speech uses this Mac's graphics chip."),
+    (live.LANGUAGE, "Does not work with the language settings in your settings file. "
+                    "After a change there, quit and reopen Sayso."),
+    (live.AUDIO, "Does not work with the audio settings in your settings file. "
+                 "After a change there, quit and reopen Sayso."),
+    (live.LENGTH, "Does not work when your settings file limits a dictation to 20 seconds or "
+                  "less. After a change there, quit and reopen Sayso."),
+])
+@pytest.mark.parametrize("on", [False, True])
+def test_where_it_can_do_nothing_the_switch_is_dimmed_and_the_row_says_why(reason, words, on):
+    """The switch keeps showing the saved choice, which applies again once the reason is gone."""
+    cfg = cfg_with(stt={"transcribe_while_talking": on})
+    row = rows(cfg, talking_ruled_out=reason)["talking"]
+    assert row.note == words
+    assert row.switch.on is on and not row.switch.enabled
+
+
+def test_transcribe_while_talking_asks_for_a_restart_only_after_a_change_of_where_speech_runs():
+    on = cfg_with(stt={"transcribe_while_talking": True})
+    server = cfg_with(stt={"transcribe_while_talking": True, "backend": "remote",
+                           "remote_url": "https://speech.example.com"})
+    assert rows(on, running=on)["talking"].note == ""
+    assert rows(on, running=Config())["talking"].note == ""   # the next dictation follows it
+    # Back on this Mac, but Sayso still runs on the server until it is reopened.
+    back = rows(on, running=server)["talking"]
+    assert back.note == t.RESTART_NOTE and back.switch.enabled
+    # What rules it out comes first: reopening Sayso would not help.
+    assert rows(server, running=on, talking_ruled_out=live.SERVER)["talking"].note == (
+        t.TALKING_RULED_OUT[live.SERVER])
+
+
+def test_the_transcribe_while_talking_words_say_when_it_helps_and_that_it_is_new():
+    assert f"{CHUNK_THRESHOLD_S:.0f} seconds or more" in t.TALKING_DESC
+    assert "new and still being tested" in t.TALKING_DESC
+    assert set(t.TALKING_RULED_OUT) == {live.SERVER, live.GRAPHICS, live.LANGUAGE, live.AUDIO,
+                                        live.LENGTH}
+    assert f"{CHUNK_THRESHOLD_S:.0f} seconds or less" in t.TALKING_RULED_OUT[live.LENGTH]
+    for w in (t.TALKING, t.TALKING_DESC, *t.TALKING_RULED_OUT.values()):
+        assert chr(0x2014) not in w and chr(0x2013) not in w and "..." not in w
+        for banned in ("GPU", "Metal", "backend", "chunk", "decode", "model", "stt", "toml"):
+            assert banned not in w, (banned, w)
 
 
 def test_every_offered_shortcut_can_work_and_none_is_a_dictation_key():

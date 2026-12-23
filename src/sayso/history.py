@@ -230,6 +230,8 @@ class History:
         rec.setdefault("ts", datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"))
         line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
         with self._locked(create=True, wait_s=APPEND_LOCK_WAIT_S):
+            if not self.enabled:   # turned off while this line waited
+                return
             # The lock can be missing when another process (or a prune or wipe in this one)
             # held it for the whole wait, or when the lock file cannot be opened. The line is
             # written anyway: a dictation is never dropped for want of the lock, and a single
@@ -322,9 +324,10 @@ class History:
                     retention_lock_warning(self._lock_path)
                 return 0
             self._remove_stale_tmp()   # under the lock: never another process's live temp file
-            if self.history_days <= 0:
+            days = self.history_days   # read once: a click in the Sayso window can change it
+            if days <= 0:
                 return 0
-            cutoff = (time.time() if now is None else now) - self.history_days * SECONDS_PER_DAY
+            cutoff = (time.time() if now is None else now) - days * SECONDS_PER_DAY
             try:
                 st = self.path.lstat()
             except OSError:
