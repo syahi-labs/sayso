@@ -62,7 +62,10 @@ What whisper.cpp does not give us, and what stands in:
   ended. `PyWhisperCppEngine` keeps the code and raises `WhisperCppFailed` when it is not 0, so a
   failed decode is never taken for a whole one. A call that its abort callback told to stop
   also ends with a code that is not 0; that is no failure, and `_decode` ends it with
-  `DecodeAborted` as before.
+  `DecodeAborted` as before. One call keeps going after a failure: a repetition retry that
+  fails at key-up keeps the first decode, with one line in the log (in the background it raises,
+  and key-up decodes the piece again). A pywhispercpp that does not decode through the replaced
+  method raises `WhisperCppUnchecked`, at the warm-up already.
 - whisper.cpp writes "[BLANK_AUDIO]" and "(music)" style annotations; a segment that is only such an
   annotation is dropped (`is_annotation`).
 
@@ -216,6 +219,16 @@ class WhisperCppFailed(RuntimeError):
         self.code = code
 
 
+class WhisperCppUnchecked(RuntimeError):
+    """pywhispercpp decoded without the method Sayso replaces to read whisper.cpp's code (a
+    pywhispercpp other than the one in `uv.lock`): a failed decode could not be told from a
+    whole one, so nothing it gave is used."""
+
+    def __init__(self) -> None:
+        super().__init__("pywhispercpp did not call the method that reads whisper.cpp's code; "
+                         "Sayso needs the pywhispercpp version in uv.lock")
+
+
 class PyWhisperCppEngine:
     """pywhispercpp's `Model` behind the two calls the transcriber needs. Loading it is the only
     place in Sayso that touches whisper.cpp, and it is only ever reached from the lazy model
@@ -238,48 +251,63 @@ class PyWhisperCppEngine:
         if beam_size > 1:
             kwargs.update(params_sampling_strategy=1,
                           beam_search={"beam_size": int(beam_size), "patience": -1.0})
+
+        class CodeKeepingModel(Model):
+            """pywhispercpp's `Model` with its own `_transcribe`, which `Model.transcribe` calls:
+            pywhispercpp 1.5.1's, with one change. The code `whisper_full` returns (0 when it
+            worked) is kept in `last_code`, where pywhispercpp drops it. A subclass and not a
+            method set on the model, so that the model holds nothing that points back to this
+            engine and is freed as soon as its last user lets go of it."""
+
+            last_code: int | None = 0
+
+            def _transcribe(self, audio: np.ndarray, n_processors: int | None = None,
+                            extract_probability: bool = False):
+                import _pywhispercpp as pw
+
+                if n_processors:
+                    self.last_code = pw.whisper_full_parallel(self._ctx, self._params, audio,
+                                                              audio.size, n_processors)
+                else:
+                    self.last_code = pw.whisper_full(self._ctx, self._params, audio, audio.size)
+                n = pw.whisper_full_n_segments(self._ctx)
+                return Model._get_segments(self._ctx, 0, n, extract_probability)
+
         try:
-            self.model = Model(str(path), **kwargs)
+            self.model = CodeKeepingModel(str(path), **kwargs)
             log = Path(log_path).read_text(encoding="utf-8", errors="replace")
         finally:
             try:
                 os.unlink(log_path)
             except OSError:
                 pass
-        # pywhispercpp's `Model._transcribe` drops the code `whisper_full` returns; this
-        # instance's own copy of it keeps the code (`_whisper_full`).
-        self.last_code = 0
-        self.model._transcribe = self._whisper_full
         self.gpu: bool | None = parse_gpu(log) if use_gpu else False
         # The few lines about devices and backends, for a speed report. Never a path or a text.
         self.log_lines = [ln.strip() for ln in log.splitlines()
                           if _DEVICE_LINE.search(ln) and "loading model from" not in ln][:12]
 
-    def _whisper_full(self, audio: np.ndarray, n_processors: int | None = None,
-                      extract_probability: bool = False):
-        """pywhispercpp 1.5.1's `Model._transcribe`, which `Model.transcribe` calls, with one
-        change: the code `whisper_full` returns (0 when it worked) is kept in `last_code`."""
-        import _pywhispercpp as pw
-        from pywhispercpp.model import Model
+    @property
+    def last_code(self) -> int | None:
+        """The code whisper.cpp returned for the model's last decode (`CodeKeepingModel`)."""
+        return self.model.last_code
 
-        ctx, params = self.model._ctx, self.model._params
-        if n_processors:
-            self.last_code = pw.whisper_full_parallel(ctx, params, audio, audio.size, n_processors)
-        else:
-            self.last_code = pw.whisper_full(ctx, params, audio, audio.size)
-        n = pw.whisper_full_n_segments(ctx)
-        return Model._get_segments(ctx, 0, n, extract_probability)
+    def _code(self) -> int:
+        # None: the call did not go through `CodeKeepingModel._transcribe`, so its code is
+        # unknown. Said plainly, at the warm-up already, instead of a failure going unseen.
+        if self.model.last_code is None:
+            raise WhisperCppUnchecked()
+        return self.model.last_code
 
     def _failed(self, abort: Callable[[], bool] | None) -> bool:
         """whisper.cpp reported a failure in the last call. Not when the call was told to stop:
         whisper.cpp then ends with a code that is not 0 too, and the caller handles the stop."""
-        return self.last_code != 0 and not (abort is not None and abort())
+        return self._code() != 0 and not (abort is not None and abort())
 
     def transcribe(self, audio: np.ndarray, **params):
         """pywhispercpp Segments (`t0`/`t1` in 10 ms, `text`, `probability`). Raises
         `WhisperCppFailed` when whisper.cpp reports a failure, unless the call's
         `abort_callback` said stop: then the words decoded until then, as before."""
-        self.last_code = 0
+        self.model.last_code = None
         segments = self.model.transcribe(np.ascontiguousarray(audio, dtype=np.float32),
                                          extract_probability=True, **params)
         if self._failed(params.get("abort_callback")):
@@ -303,13 +331,14 @@ class PyWhisperCppEngine:
         import _pywhispercpp as pw
 
         extra = {"abort_callback": abort} if abort is not None else {}
-        self.last_code = 0
+        self.model.last_code = None
         try:
             self.model.transcribe(np.ascontiguousarray(audio, dtype=np.float32),
                                   detect_language=True, **extra)
         finally:
             # pywhispercpp keeps every parameter a call sets: the next call must decode.
             self.model._params.detect_language = False
+        self._code()
         if abort is not None and abort():
             return None
         if self._failed(None):
@@ -615,9 +644,20 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
             # Cut short: pywhispercpp hands back what was decoded so far, a fragment. No retry.
             raise DecodeAborted()
         if self.fallback_ladder and self._window_ratio(segs) > limit:
-            again = self._segments(self._run(engine, audio, self._params(
-                language, prompt, chunk=chunk, temperature=REPEAT_RETRY_TEMPERATURE), abort),
-                restore)
+            try:
+                again = self._segments(self._run(engine, audio, self._params(
+                    language, prompt, chunk=chunk, temperature=REPEAT_RETRY_TEMPERATURE), abort),
+                    restore)
+            except WhisperCppFailed as e:
+                if abort is not None:
+                    # In the background: key-up decodes the piece again, so the text is the one
+                    # the setting off gives.
+                    raise
+                # The first decode was whole: keep it, as when the retry does not repeat less.
+                # The code only: never a word of either decode.
+                print(f"repetition retry failed (whisper.cpp code {e.code}); the first decode "
+                      f"is kept", file=sys.stderr, flush=True)
+                again = []
             if abort is not None and abort():
                 raise DecodeAborted()
             if again and self._window_ratio(again) < self._window_ratio(segs):
@@ -659,7 +699,9 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
 
     def probe(self) -> None:
         """Half a second of noise, a few decoder tokens, no fallback ladder: proves the encoder
-        and decoder ran on the device (the first call also builds the Metal kernels)."""
+        and decoder ran on the device (the first call also builds the Metal kernels). A failure
+        whisper.cpp reports in it raises: the start ends with an error, and Try Again loads the
+        model and starts again."""
         noise = np.random.default_rng(0).normal(0, 0.01, WHISPER_SR // 2).astype(np.float32)
         params = self._params("hi", None, chunk=False)
         params.update(temperature_inc=0.0, max_tokens=PROBE_MAX_NEW_TOKENS, single_segment=True,

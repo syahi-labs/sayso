@@ -324,8 +324,9 @@ def test_configured_chunk_language_needs_no_background_detection():
 
 
 class FakeModel:
-    """pywhispercpp's `Model`, as far as `PyWhisperCppEngine.top_language` uses it: `transcribe`
-    sets every parameter it is given on `_params` and keeps it, as pywhispercpp does."""
+    """Sayso's `CodeKeepingModel`, as far as `PyWhisperCppEngine.top_language` uses it:
+    `transcribe` sets every parameter it is given on `_params` and keeps it, as pywhispercpp
+    does, and keeps the code of its call (0) in `last_code`."""
 
     def __init__(self, lang_id=0, fail=False):
         self._params = SimpleNamespace(detect_language=False, language="hi")
@@ -340,6 +341,7 @@ class FakeModel:
                 setattr(self._params, name, value)
         if self.fail:
             raise RuntimeError("whisper.cpp failed")
+        self.last_code = 0
         return []
 
 
@@ -396,19 +398,24 @@ def test_the_binding_has_what_top_language_reads():
 
 # ---- a failure whisper.cpp reports only in its return code ------------------------------------
 
+@pytest.mark.parametrize("words", [2, 0])
 @pytest.mark.parametrize("abort", [None, lambda: False])
 def test_a_decode_whisper_cpp_fails_part_way_raises_and_gives_none_of_its_words(
-        monkeypatch, tmp_path, abort):
+        monkeypatch, tmp_path, abort, words):
     """pywhispercpp drops the code `whisper_full` returns: the words decoded before the failure
-    would come back as if the decode had ended."""
-    c = CppStandIn(monkeypatch, tmp_path, script=[(2, -7)])
+    would come back as if the decode had ended, and a failure before the first word as a piece
+    with nothing said in it."""
+    c = CppStandIn(monkeypatch, tmp_path, script=[(words, -7)])
     extra = {"abort_callback": abort} if abort is not None else {}
     with pytest.raises(whispercpp.WhisperCppFailed) as failed:
         c.engine.transcribe(tone(), language="hi", **extra)
     assert failed.value.code == -7 and str(failed.value) == "whisper.cpp failed (code -7)"
-    assert c.decodes == [-7] and len(c.texts[0].split()) == 2   # it had two words when it failed
-    # The code is each call's own: the next decode ends normally and gives all its words.
-    assert [seg.text for seg in c.engine.transcribe(tone(), language="hi")] == [phrase_for(tone())]
+    assert c.decodes == [-7] and len(c.texts[0].split()) == words   # its words when it failed
+    # The code is each call's own: the next decode ends normally and gives all its words, with
+    # the probability whisper.cpp gave their tokens.
+    segs = c.engine.transcribe(tone(), language="hi")
+    assert [seg.text for seg in segs] == [phrase_for(tone())]
+    assert segs[0].probability == pytest.approx(0.9)
     assert c.decodes == [-7, 0]
 
 
@@ -425,9 +432,10 @@ def test_a_decode_told_to_stop_is_no_failure_and_ends_as_before(monkeypatch, tmp
     assert c.decodes == [-6, -6]
 
 
+@pytest.mark.parametrize("words", [2, 0])
 def test_a_dictation_whisper_cpp_fails_on_raises_instead_of_giving_a_text_with_a_hole(
-        monkeypatch, tmp_path):
-    c = CppStandIn(monkeypatch, tmp_path, script=[(2, -7)])
+        monkeypatch, tmp_path, words):
+    c = CppStandIn(monkeypatch, tmp_path, script=[(words, -7)])
     tr = make(c.engine)
     with pytest.raises(whispercpp.WhisperCppFailed):
         tr.transcribe(tone(), SR, "hi")
@@ -459,6 +467,43 @@ def test_the_copy_of_pywhispercpps_call_keeps_the_code_of_a_parallel_decode_too(
     assert c.parallel == 1 and c.engine.last_code == -7
 
 
+def _segments_seen(segs):
+    return [(s.t0, s.t1, s.text, None if math.isnan(s.probability) else s.probability)
+            for s in segs]
+
+
+@pytest.mark.parametrize("extract_probability", [True, False])
+@pytest.mark.parametrize("n_processors", [None, 2])
+@pytest.mark.parametrize("words, code", [(None, 0), (2, -7), (0, -7)])
+def test_the_copy_does_what_pywhispercpps_own_call_does_and_only_keeps_the_code(
+        monkeypatch, tmp_path, extract_probability, n_processors, words, code):
+    """`CodeKeepingModel._transcribe` replaces pywhispercpp's `Model._transcribe`. Side by side
+    on the same audio, the two take the same arguments, make the same calls into whisper.cpp
+    with the same arguments, and give the same segments, probabilities included; the copy also
+    keeps the code. A pywhispercpp whose method changes in any of these makes them differ here."""
+    c = CppStandIn(monkeypatch, tmp_path, script=[(words, code), (words, code)])
+    model = c.engine.model
+    own, copy = type(model).__base__._transcribe, type(model)._transcribe
+    assert own is not copy
+
+    def taken(f):
+        return [(p.name, p.kind, p.default) for p in inspect.signature(f).parameters.values()]
+
+    assert taken(own) == taken(copy)
+    audio = tone()
+    c.calls.clear()
+    theirs = own(model, audio, n_processors=n_processors, extract_probability=extract_probability)
+    their_calls = list(c.calls)
+    c.calls.clear()
+    model.last_code = None
+    ours = copy(model, audio, n_processors=n_processors, extract_probability=extract_probability)
+    assert c.calls == their_calls and their_calls
+    assert _segments_seen(ours) == _segments_seen(theirs)
+    assert c.decodes == [code, code] and c.engine.last_code == code
+    if extract_probability and ours:
+        assert ours[0].probability == pytest.approx(0.9)
+
+
 def test_pywhispercpp_still_decodes_through_the_call_sayso_replaces():
     """`PyWhisperCppEngine` keeps `whisper_full`'s code with its own copy of `Model._transcribe`.
     A pywhispercpp that stops calling it, or a binding that stops returning the code, must fail
@@ -474,6 +519,78 @@ def test_pywhispercpp_still_decodes_through_the_call_sayso_replaces():
 
 
 # ---- probe, warm-up, load ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("words", [2, 0])
+def test_a_repetition_retry_whisper_cpp_fails_on_keeps_the_whole_first_decode_at_key_up(
+        monkeypatch, tmp_path, capsys, words):
+    """The first decode was whole; the retry it looked repetitive enough for fails. At key-up
+    the dictation keeps the first decode, as when a retry does not repeat less. In the
+    background the piece's decode raises, so key-up decodes it again and the text is the one
+    the setting off gives."""
+    c = CppStandIn(monkeypatch, tmp_path, script=[(None, 0), (words, -7)] * 2)
+    tr = make(c.engine)
+    monkeypatch.setattr(tr, "_window_ratio", lambda segs: 9.0)   # every decode looks repetitive
+    segs, _ = tr._decode(tone(), language="hi", prompt=None, vad_filter=False)
+    assert [s.text for s in segs] == [phrase_for(tone())] and c.decodes == [0, -7]
+    err = capsys.readouterr().err
+    assert err.count("repetition retry failed (whisper.cpp code -7); the first decode is kept") == 1
+    assert not any(word in err for word in phrase_for(tone()).split())   # never a word
+    with pytest.raises(whispercpp.WhisperCppFailed):
+        tr._decode(tone(), language="hi", prompt=None, vad_filter=False, abort=lambda: False)
+    assert c.decodes == [0, -7, 0, -7] and capsys.readouterr().err == ""
+
+
+def test_a_warm_up_probe_whisper_cpp_fails_on_raises_and_the_next_start_warms_up(
+        monkeypatch, tmp_path):
+    """The start ends with an error (the app: "Something went wrong", `test_app_engine.py`);
+    Try Again warms up again, and with whisper.cpp working, the start goes through."""
+    c = CppStandIn(monkeypatch, tmp_path, script=[(0, -7)])
+    with pytest.raises(whispercpp.WhisperCppFailed):
+        make(c.engine).warmup()
+    assert make(c.engine).warmup() >= 0 and c.decodes == [-7, 0]
+
+
+def test_a_pywhispercpp_that_skips_the_replaced_method_says_so_at_the_warm_up(
+        monkeypatch, tmp_path):
+    """A pywhispercpp whose `transcribe` no longer calls `_transcribe` would hand back the first
+    words of a failed decode with no word said. The engine sees that the code was never read."""
+    import _pywhispercpp as pw
+
+    c = CppStandIn(monkeypatch, tmp_path, script=[(2, -7)])
+    own = type(c.engine.model).__base__   # pywhispercpp's `Model` (here the stand-in for it)
+
+    def transcribe(self, media, **params):
+        pw.whisper_full(self._ctx, self._params, media, media.size)
+        return own._get_segments(self._ctx, 0, pw.whisper_full_n_segments(self._ctx), True)
+
+    monkeypatch.setattr(own, "transcribe", transcribe)
+    with pytest.raises(whispercpp.WhisperCppUnchecked):
+        c.engine.transcribe(tone(), language="hi")
+    with pytest.raises(whispercpp.WhisperCppUnchecked):
+        make(c.engine).warmup()
+    with pytest.raises(whispercpp.WhisperCppUnchecked):
+        c.engine.top_language(tone())
+    assert len(c.decodes) == 3 and c.decodes[0] == -7   # each call did reach whisper.cpp
+
+
+def test_a_model_is_freed_as_soon_as_its_engine_is(monkeypatch, tmp_path):
+    """No reference loop between the engine and its model: `scripts/speed_whispercpp.py` loads
+    one model after another and counts on the one before being gone."""
+    import gc
+    import weakref
+
+    c = CppStandIn(monkeypatch, tmp_path)
+    c.engine.transcribe(tone(), language="hi")
+    model = weakref.ref(c.engine.model)
+    was_on = gc.isenabled()
+    gc.disable()   # freed by its count of references alone, not by a later collection
+    try:
+        c.engine = None
+        assert model() is None
+    finally:
+        if was_on:
+            gc.enable()
+
 
 def test_the_probe_is_a_tiny_decode_with_no_ladder():
     e = Engine()

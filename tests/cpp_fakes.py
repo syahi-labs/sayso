@@ -28,8 +28,10 @@ class CppStandIn:
     makes 0 when it worked. With the script used up, a decode gives its whole phrase and 0. A
     detection (`detect_language`) finds Hindi and returns the next of `detect_codes`, else 0.
     `decodes` and `detects` keep the code of every call, in order; `whisper_full_parallel` is
-    `whisper_full`, counted in `parallel`. `gpu`: the load log says Metal is in use, as on an
-    Apple Silicon Mac, where Sayso splits a long dictation into chunks."""
+    `whisper_full`, counted in `parallel`. `calls` keeps every call into the stand-in, with its
+    arguments as plain values (an audio as its size and checksum, an object as its type and
+    id). `gpu`: the load log says Metal is in use, as on an Apple Silicon Mac, where Sayso
+    splits a long dictation into chunks."""
 
     def __init__(self, monkeypatch, tmp_path, script=(), detect_codes=(), gpu=True):
         model_module = pytest.importorskip("pywhispercpp.model")
@@ -42,6 +44,7 @@ class CppStandIn:
         self.detects: list[int] = []
         self.texts: list[str] = []      # what each decode wrote before it returned
         self.parallel = 0               # decodes asked for with `n_processors`
+        self.calls: list[tuple] = []
         ctx, hindi = object(), pw.whisper_lang_id("hi")
         current: list[str] = []
 
@@ -74,7 +77,7 @@ class CppStandIn:
                 "whisper_full_n_tokens": lambda c, i: 1,
                 "whisper_full_get_token_p": lambda c, i, j: 0.9,
                 "whisper_full_lang_id": lambda c: hindi}.items():
-            monkeypatch.setattr(pw, name, fake)
+            monkeypatch.setattr(pw, name, self._recorded(name, fake, ctx))
 
         class StandIn(model_module.Model):
             def _init_model(self):      # no model file is read; the log whisper.cpp would write
@@ -95,3 +98,19 @@ class CppStandIn:
         self.engine = whispercpp.PyWhisperCppEngine(tmp_path / "ggml-stand-in.bin", beam_size=1,
                                                     use_gpu=gpu)
         assert self.engine.gpu is gpu
+
+    def _recorded(self, name, fake, ctx):
+        def seen(arg):
+            if arg is ctx:
+                return "ctx"
+            if isinstance(arg, np.ndarray):
+                data = np.ascontiguousarray(arg).tobytes()
+                return ("audio", arg.dtype.str, arg.size, zlib.crc32(data))
+            if isinstance(arg, (bool, int, float, str, bytes)) or arg is None:
+                return arg
+            return type(arg).__name__, id(arg)   # the same object in two calls: the same id
+
+        def call(*args):
+            self.calls.append((name, *map(seen, args)))
+            return fake(*args)
+        return call
