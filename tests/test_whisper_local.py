@@ -251,8 +251,8 @@ def test_whisper_cache_present_default_lookup_targets_the_real_home(monkeypatch)
 
     monkeypatch.setattr(Path, "is_dir", spy)
     whisper_cache_present("medium")
-    expected = (REAL_HOME / ".cache" / "huggingface" / "hub"
-               / "models--Systran--faster-whisper-medium" / "snapshots")
+    expected = ((REAL_HOME / ".cache" / "huggingface" / "hub").resolve()
+                / "models--Systran--faster-whisper-medium" / "snapshots")
     assert seen and seen[0] == expected
 
 
