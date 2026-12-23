@@ -51,9 +51,10 @@ is printed once per stuck call, not on every press.
 
 PortAudio lists devices once, when it initialises, so it keeps naming the old default input after
 AirPods connect or a USB mic is unplugged. Before each open, `start()` asks CoreAudio which device
-is the default now and re-initialises PortAudio when it changed, or when the session marked the
-last stream stale (a press that heard nothing). A refresh that cannot run yet (a close or an open
-still in flight) or that fails is tried again on the next press. No app restart."""
+is the default now and re-initialises PortAudio when it changed, or is the first one since
+PortAudio was loaded, or when the last press did not work: its stream did not open, or the session
+marked it stale because it heard nothing. A refresh that cannot run yet (a close or an open still
+in flight) or that fails is tried again on the next press. No app restart."""
 from __future__ import annotations
 
 import sys
@@ -245,11 +246,13 @@ class Recorder:
         self._stream = None
         self._started_at: float | None = None
         self._lock = threading.Lock()
-        # The default input device the last stream was opened on, and whether something said the
-        # last stream was no good. Either one changing makes the next open re-enumerate devices.
+        # The default input device the last stream was opened on, whether there was none when
+        # PortAudio was loaded, and whether something said the last stream was no good. Any of
+        # them can make the next open re-enumerate devices.
         self._device_probe = device_probe or _default_input_device
         self._refresh_devices = refresh_devices or _refresh_portaudio_devices
         self._last_device: object | None = None
+        self._none_listed = False
         self._stale = False
         # Names the stream that currently owns the callback. Every stream gets its own closure
         # carrying its token, so a block from a stream we have let go of (its stop() may outlive
@@ -296,6 +299,7 @@ class Recorder:
         except Exception as e:  # noqa: BLE001 - the press reports a missing PortAudio properly
             _note(f"could not load the audio library yet ({type(e).__name__})")
         device = self._probe_device()
+        self._none_listed = device is None
         if device is not None:
             self._last_device = device
 
@@ -391,8 +395,8 @@ class Recorder:
         need is cleared only once a refresh has actually run, so one that had to be put off, or
         that failed, is tried again on the next press."""
         device = self._probe_device()
-        changed = (device is not None and self._last_device is not None
-                   and device != self._last_device)
+        changed = (device is not None and device != self._last_device
+                   and (self._last_device is not None or self._none_listed))
         if not (self._stale or changed):
             if device is not None:
                 self._last_device = device
@@ -524,7 +528,6 @@ class Recorder:
                 return
             # Counted with the closes in flight: no device refresh may run under it.
             self._abandoned.append(thread)
-            self._stale = True
             if aborted:
                 raise MicOpenAborted("the wait for the microphone to open was cancelled")
             raise MicOpenTimeout(f"the microphone did not open within {self.open_timeout}s")
@@ -558,6 +561,9 @@ class Recorder:
             else:
                 self._open_with_timeout(t0, take, abort_if)
         except BaseException:
+            # The next press lists the devices again, also when the default input is the same: a
+            # microphone that was away when the list was made can come back with its old number.
+            self._stale = True
             with self._lock:
                 if self._take == take:
                     self._armed = False

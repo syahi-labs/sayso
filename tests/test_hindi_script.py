@@ -237,13 +237,13 @@ def test_a_dictionary_word_with_a_hyphen_or_a_dot_is_kept_as_listed(tmp_path):
     fin = finalize("ई-मेल से डॉ.मीरा को भेज दो", RefineCfg(backend="none", **ROMAN),
                    NoneRefiner(), names=names)
     assert fin.text == "ई-मेल se डॉ.मीरा ko bhej do"
-    # Basic writes that dot as a danda and a space, as it does with Devanagari on; the letters
-    # of the word stay exactly as listed.
+    # Basic puts a space after that dot, as it does with Devanagari on; the letters of the word
+    # stay exactly as listed.
     devanagari = finalize("ई-मेल से डॉ.मीरा को भेज दो", RefineCfg(backend="basic"),
                           BasicRefiner.from_cfg(cfg), names=names)
     fin = finalize("ई-मेल से डॉ.मीरा को भेज दो", cfg, BasicRefiner.from_cfg(cfg), names=names)
-    assert devanagari.text == "ई-मेल से डॉ। मीरा को भेज दो।"
-    assert fin.text == "ई-मेल se डॉ। मीरा ko bhej do."
+    assert devanagari.text == "ई-मेल से डॉ. मीरा को भेज दो।"
+    assert fin.text == "ई-मेल se डॉ. मीरा ko bhej do."
 
 
 def test_a_bug_reading_the_kept_words_pastes_the_devanagari_text(tmp_path, monkeypatch):

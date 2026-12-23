@@ -328,8 +328,9 @@ def _capitalize(pieces: list[list]) -> None:
             starts[offset] = piece
         offset += len(piece[1])
     out = "".join(p[1] for p in pieces)
+    heard = re.finditer(r"\S+", "".join(p[0] for p in pieces).translate(_SIGNS))
     at_start, previous_end = True, 0
-    for match in re.finditer(r"\S+", out):
+    for match, source in zip(re.finditer(r"\S+", out), heard):
         if "\n" in out[previous_end:match.start()]:
             at_start = True
         token = match.group(0)
@@ -338,7 +339,8 @@ def _capitalize(pieces: list[list]) -> None:
             piece = starts.get(match.start() + lead)
             if piece is not None and piece[1].islower():
                 piece[1] = piece[1][0].upper() + piece[1][1:]
-        at_start = ends_sentence(token)
+        # The word as it was heard decides too: "ru." could end a sentence, "रु." does not.
+        at_start = ends_sentence(token) and ends_sentence(source.group(0))
         previous_end = match.end()
 
 
