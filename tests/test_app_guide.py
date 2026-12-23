@@ -694,15 +694,19 @@ def test_a_failed_save_says_so_and_stays_on_the_step():
     assert statuses(guide)[g.SCRIPT] == "todo" and "script_chosen" not in store.data
 
 
-def test_a_settings_file_with_a_mistake_is_not_called_a_folder_problem():
+@pytest.mark.parametrize("problem, kind", [
+    (errors.UnsafeSettingsChange, errors.SETTINGS_NOT_SAVED),
+    (errors.SettingsDiskFull, errors.SETTINGS_DISK_FULL),
+    (errors.SettingsNotRead, errors.SETTINGS_NOT_READ)])
+def test_a_choice_that_is_not_saved_for_another_reason_is_not_called_a_folder_problem(problem, kind):
     def unsafe(_script):
-        raise errors.UnsafeSettingsChange("refine.hindi_script")
+        raise problem("refine.hindi_script")
 
     guide, _, _ = make(save_script=unsafe)
     guide.go_to(g.SCRIPT)
     guide.primary()
     assert guide.step == g.SCRIPT
-    assert guide.view().detail == errors.make_error(errors.SETTINGS_NOT_SAVED).help
+    assert guide.view().detail == errors.make_error(kind).help
 
 
 def test_the_guide_starts_from_the_script_already_in_the_settings():

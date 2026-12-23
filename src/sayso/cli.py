@@ -411,6 +411,7 @@ def say_ollama_removed(cfg: Config) -> None:
 def cmd_run(args) -> int:
     config_path = Path(args.config) if args.config else config_module.DEFAULT_CONFIG_PATH
     config_path_arg = bool(args.config)
+    config_module.keep_private(config_path, config_module.DEFAULT_CONFIG_PATH)
     cfg = _cfg_from_args(args)
     # Seed only on a true fresh install: no config file, no history file, and no data folder.
     # An explicit --config is never seeded; sayso init still seeds on request.

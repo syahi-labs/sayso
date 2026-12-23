@@ -630,6 +630,7 @@ class AppController:
 
     def _choose_tier(self, tier: str) -> None:
         if tier == TIER_SMART:
+            self._check_smart_can_be_saved()
             # The hook downloads the model if it is missing, checks that llama.cpp runs, and calls
             # back (from any thread) when Smart may be switched on.
             self.smart.select(lambda: self.shell.on_main(self._smart_ready),
@@ -637,6 +638,17 @@ class AppController:
                                   lambda: self.shell.alert("Smart Clean-up", text)))
             return
         self._apply_tier(tier)
+
+    def _check_smart_can_be_saved(self) -> None:
+        """What `_smart_ready` writes at the end, checked before the download starts: a settings
+        file that cannot take it says so now, not after 400 MB."""
+        path = config_module.DEFAULT_CONFIG_PATH
+        if settings.tier_of(self.cfg.refine.backend) != TIER_SMART:
+            settings.set_config_value(path, "refine", "backend", TIER_BACKENDS[TIER_SMART],
+                                      only_check=True)
+        if self.cfg.refine.strength == config_module.CLEANUP_OFF:
+            settings.set_config_value(path, "refine", "strength", config_module.CLEANUP_POLISHED,
+                                      only_check=True)
 
     def _apply_tier(self, tier: str) -> None:
         if tier not in settings.TIERS:

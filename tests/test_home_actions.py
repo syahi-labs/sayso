@@ -284,7 +284,7 @@ def test_a_choice_that_the_settings_folder_does_not_take_says_what_to_check(path
         assert home.act(m.A_HISTORY, "off") is True
         assert app.shell.events == [
             ("alert", "Sayso", "Sayso could not save your choice. Check that your settings folder "
-             "can be written to, then try again.")]
+             "and the file config.toml in it can be written to and are not locked, then try again.")]
     finally:
         folder.chmod(0o700)
     assert app.cfg == before
