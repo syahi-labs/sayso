@@ -192,17 +192,17 @@ def test_the_post_release_buffer_defaults_to_150_ms(tmp_path):
 def test_only_the_vocabulary_default_is_redirected_under_test(tmp_path):
     """The autouse fixture in conftest keeps tests off the real vocabulary.txt, which `run`
     writes a seed into. It must move that one default and nothing else: `isolate_home` moves HOME
-    itself, and `HF_HUB_DIR` is pointed at the real cache on purpose so the slow tests' model
-    lookup is not moved."""
+    itself, and huggingface_hub's cache folder is pointed at the real cache on purpose so the slow
+    tests' model lookup is not moved."""
     from pathlib import Path
 
-    from sayso.stt.whisper_local import HF_HUB_DIR
+    from sayso.stt.whisper_local import hub_cache_dir
     from conftest import REAL_HOME
 
     cfg = load_config(tmp_path / "missing.toml")
     assert cfg.stt.vocabulary_path != Path("~/.config/sayso/vocabulary.txt").expanduser()
     assert cfg.history.path == Path("~/.local/share/sayso/history.jsonl").expanduser()
-    assert HF_HUB_DIR == REAL_HOME / ".cache/huggingface/hub"
+    assert hub_cache_dir() == (REAL_HOME / ".cache/huggingface/hub").resolve()
 
 
 def test_the_vocabulary_default_follows_the_module_constant(monkeypatch, tmp_path):

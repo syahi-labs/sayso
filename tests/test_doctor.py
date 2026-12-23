@@ -11,6 +11,7 @@ ALL_CHECKS = {"ram", "stt_backend", "whisper_cache", "microphone", "mic_rms",
 
 def probes(**over):
     base = dict(free_ram_gb=lambda: 8.0, whisper_cached=lambda size: True,
+                hub_cache_writable=lambda: True,
                 input_devices=lambda: ["MacBook Pro Microphone"],
                 mic_rms=lambda: 0.02, accessibility_trusted=lambda: True,
                 paste_keycode=lambda: KeycodeResolution("ABC - India", 9, False),
@@ -194,6 +195,41 @@ def test_a_service_answering_not_ok_is_a_failure_too(tmp_path):
     c = by_name(run_checks(remote_cfg(tmp_path),
                            probes(remote_health=lambda url, t: {"ok": False})))["remote_stt"]
     assert not c.ok and c.fix == REMOTE_FIX
+
+
+@pytest.mark.parametrize("name, repo, fix", [
+    ("large", "Systran/faster-whisper-large-v3", "first run downloads it, about 3.1 GB"),
+    ("large-v3-turbo", "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+     "first run downloads it, about 1.6 GB"),
+    ("small", "Systran/faster-whisper-small", "first run downloads it, about 487 MB"),
+    ("Kavya-Labs/whisper-hinglish-ct2", "Kavya-Labs/whisper-hinglish-ct2",
+     "first run downloads it")])
+def test_the_model_check_names_the_repository_and_its_size(name, repo, fix):
+    """The repository faster-whisper fetches, and its size from the table the app uses, not
+    "faster-whisper-<name>" and the size of small for every model."""
+    cfg = load_config(None, {"stt.backend": "whisper", "stt.whisper_model": name})
+    c = by_name(run_checks(cfg, probes(whisper_cached=lambda size: False)))["whisper_cache"]
+    assert (c.ok, c.detail, c.fix) == (False, repo, fix)
+    c = by_name(run_checks(cfg, probes()))["whisper_cache"]
+    assert (c.ok, c.detail, c.fix) == (True, repo, "")
+
+
+def test_a_model_folder_sayso_may_not_open_is_named_in_the_report(locked_folder, monkeypatch):
+    """HF_HOME or HF_HUB_CACHE naming a folder Sayso may not open: the report still comes (it
+    ended in a PermissionError), and says why a first-run download cannot work there. The real
+    checks, not stand-ins."""
+    import huggingface_hub.constants
+    from sayso.stt import whisper_local
+
+    hub = locked_folder / "hub"
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(hub))
+    cfg = load_config(None, {"stt.backend": "whisper", "stt.whisper_model": "medium"})
+    real = probes(whisper_cached=whisper_local.whisper_cache_present,
+                  hub_cache_writable=whisper_local.hub_cache_writable)
+    c = by_name(run_checks(cfg, real))["whisper_cache"]
+    assert (c.ok, c.detail) == (False, "Systran/faster-whisper-medium")
+    assert c.fix == (f"Sayso cannot write to {hub}, the folder the model is kept in: check its "
+                     f"permissions, or where HF_HUB_CACHE or HF_HOME point")
 
 
 def test_the_local_whisper_cache_still_matters_on_the_remote_backend(tmp_path):

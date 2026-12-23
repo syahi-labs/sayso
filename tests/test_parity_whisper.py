@@ -253,6 +253,28 @@ def test_threads_reach_both_backends(monkeypatch):
     assert seen["local"]["model_factory"] is None
 
 
+@pytest.mark.parametrize("cached", [True, False])
+def test_the_threads_factory_loads_a_cached_model_without_a_request(monkeypatch, cached):
+    """With --threads the script builds its own faster-whisper factory: like Sayso's, it asks for
+    local files only when the model is on disk, so a cached model sends no request, and it sends
+    no saved Hugging Face token."""
+    import faster_whisper
+
+    import sayso.stt.whisper_local as wl
+
+    seen = {}
+
+    def whisper_model(size, **kw):
+        seen.update(kw, size=size)
+        return "model"
+
+    monkeypatch.setattr(faster_whisper, "WhisperModel", whisper_model)
+    monkeypatch.setattr(wl, "whisper_cache_present", lambda size: cached)
+    assert pw.faster_factory(6)("large-v3-turbo", "int8") == "model"
+    assert seen == {"size": "large-v3-turbo", "device": "cpu", "compute_type": "int8",
+                    "cpu_threads": 6, "local_files_only": cached, "use_auth_token": False}
+
+
 def test_the_threads_flag_exists_and_defaults_to_the_librarys_own():
     src = Path(pw.__file__).read_text(encoding="utf-8")
     assert '"--threads"' in src and "default=0" in src

@@ -8,9 +8,12 @@ license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "licenses/*"]
 dependencies = [
   "numpy>=1.26",
   "sounddevice>=0.5",
-  # >=1.1 for a WhisperModel.detect_language that WhisperLocalTranscriber._detect_hi_or_en
-  # relies on being present and returning the (language, prob, all_language_probs) shape.
-  "faster-whisper>=1.1,<2",
+  # >=1.2 for WhisperModel's use_auth_token, which the model factory passes so that no saved
+  # Hugging Face token goes out (in 1.1 WhisperModel hands an argument it does not name to
+  # ctranslate2, which refuses it, so no model would load), and for a detect_language that
+  # WhisperLocalTranscriber._detect_hi_or_en relies on (from 1.1, with the
+  # (language, prob, all_language_probs) shape).
+  "faster-whisper>=1.2,<2",
   "pynput>=1.7",
   "psutil>=5.9",
   # The menu bar app (src/sayso/app) and the per-app styles (src/sayso/styles.py). pynput

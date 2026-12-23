@@ -3,11 +3,26 @@ import hashlib
 import threading
 from pathlib import Path
 
+import pytest
 from app_fakes import FakeSource, run_now
 from sayso.app import download as dl
 from sayso.app.download import ModelDownload
 from sayso.stt import models
+from sayso.stt.whisper_local import FASTER_WHISPER_REPOS, FASTER_WHISPER_SIZES
 from test_ggml_models import GOOD_SHA, PAYLOAD, FakeNet
+
+
+@pytest.fixture(autouse=True)
+def no_hugging_face(monkeypatch):
+    """No test here reaches Hugging Face, even with the code under test broken: a real fetch is
+    refused at its first request (huggingface_hub asks for the repository's file list before it
+    downloads anything). The tests that look at requests patch this again themselves."""
+    import httpx
+
+    def refuse(self, request, *args, **kwargs):
+        raise httpx.ConnectError("no network in tests", request=request)
+
+    monkeypatch.setattr(httpx.Client, "send", refuse)
 
 
 def make(source, free=10 ** 12, changes=None):
@@ -228,8 +243,9 @@ def test_hub_source_present_follows_the_cache_layout(tmp_path):
 def test_hub_fetch_reports_bytes_and_can_be_cancelled(tmp_path, monkeypatch):
     import huggingface_hub
 
-    def fake_snapshot(repo, allow_patterns=None, tqdm_class=None, cache_dir=None):
+    def fake_snapshot(repo, allow_patterns=None, tqdm_class=None, cache_dir=None, token=None):
         assert repo == "Systran/faster-whisper-medium"
+        assert token is False
         bar = tqdm_class(total=1000, unit="B", disable=True)
         bar.update(300)
         bar.update(300)
@@ -247,6 +263,155 @@ def test_hub_fetch_reports_bytes_and_can_be_cancelled(tmp_path, monkeypatch):
     import pytest
     with pytest.raises(dl.DownloadCancelled):
         src.fetch(stop)
+
+
+@pytest.mark.parametrize("name", sorted(FASTER_WHISPER_REPOS))
+def test_the_app_downloads_the_model_faster_whisper_loads(name, tmp_path, monkeypatch):
+    """For every name faster-whisper accepts, the download asks for the repository faster-whisper
+    loads for it, and once that is on disk the app sees it and offers no download."""
+    import huggingface_hub
+    from faster_whisper.utils import _MODELS
+    from huggingface_hub.file_download import repo_folder_name
+
+    asked = []
+
+    def fake_snapshot(repo, allow_patterns=None, tqdm_class=None, cache_dir=None, token=None):
+        asked.append(repo)
+        assert token is False
+        folder = Path(cache_dir) / repo_folder_name(repo_id=repo, repo_type="model")
+        snap = folder / "snapshots" / "abc"
+        snap.mkdir(parents=True)
+        (snap / "model.bin").write_bytes(b"x")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot)
+    src = dl.HubSource(name, hub_dir=tmp_path)
+    assert not src.present()
+    src.fetch(lambda phase, done, total: None)
+    assert asked == [_MODELS[name]]
+    assert src.present()
+
+
+def test_a_download_into_a_moved_cache_ends_as_downloaded(tmp_path, monkeypatch):
+    """With HF_HOME or the like set (an app started from a terminal sees them), huggingface_hub
+    downloads into that folder. The app looks there too, so the download ends as "Downloaded.",
+    not as "The download stopped", and the free space is that of the same disk."""
+    import huggingface_hub
+    import huggingface_hub.constants
+    from huggingface_hub.file_download import repo_folder_name
+
+    moved = tmp_path / "other-disk" / "hub"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(moved))
+
+    def fake_snapshot(repo, allow_patterns=None, tqdm_class=None, cache_dir=None, token=None):
+        # As the real one: no cache_dir, so huggingface_hub's own folder.
+        assert cache_dir is None
+        folder = Path(huggingface_hub.constants.HF_HUB_CACHE)
+        snap = folder / repo_folder_name(repo_id=repo, repo_type="model") / "snapshots" / "abc"
+        snap.mkdir(parents=True)
+        (snap / "model.bin").write_bytes(b"x")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot)
+    measured = []
+    d = ModelDownload(dl.HubSource("medium"), run_async=run_now,
+                      free_bytes=lambda path: measured.append(path) or 10 ** 12)
+    assert d.state == dl.IDLE and d.source.folder() == moved
+    assert d.start() is True
+    assert d.state == dl.DONE and d.view().caption == "Downloaded."
+    assert measured == [moved]
+
+
+def test_one_table_has_a_size_for_every_model_faster_whisper_loads():
+    """Every row against a fixed figure, so a slip in one of them shows: the tests below compare
+    the app with the table, this one the table with the sizes."""
+    assert set(FASTER_WHISPER_SIZES) == set(FASTER_WHISPER_REPOS.values())
+    assert FASTER_WHISPER_SIZES == {
+        "Systran/faster-whisper-tiny.en": 76_000_000,
+        "Systran/faster-whisper-tiny": 76_000_000,
+        "Systran/faster-whisper-base.en": 146_000_000,
+        "Systran/faster-whisper-base": 146_000_000,
+        "Systran/faster-whisper-small.en": 487_000_000,
+        "Systran/faster-whisper-small": 487_000_000,
+        "Systran/faster-whisper-medium.en": 1_530_000_000,
+        "Systran/faster-whisper-medium": 1_530_000_000,
+        "Systran/faster-whisper-large-v1": 3_090_000_000,
+        "Systran/faster-whisper-large-v2": 3_090_000_000,
+        "Systran/faster-whisper-large-v3": 3_090_000_000,
+        "Systran/faster-distil-whisper-large-v2": 1_520_000_000,
+        "Systran/faster-distil-whisper-medium.en": 790_000_000,
+        "Systran/faster-distil-whisper-small.en": 340_000_000,
+        "Systran/faster-distil-whisper-large-v3": 1_520_000_000,
+        "distil-whisper/distil-large-v3.5-ct2": 1_520_000_000,
+        "mobiuslabsgmbh/faster-whisper-large-v3-turbo": 1_620_000_000,
+    }
+
+
+def test_a_download_into_a_folder_sayso_may_not_open_says_why_it_failed(locked_folder,
+                                                                        monkeypatch):
+    """The guide's download into such a folder ends with the sentence about its permissions, not
+    a Python error. The free-space check cannot look there either, so it lets the download try."""
+    import huggingface_hub
+
+    def makes_its_folder(repo_id, **kwargs):   # a stand-in: huggingface_hub makes this folder
+        (Path(kwargs["cache_dir"]) / "models--x").mkdir(parents=True)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", makes_its_folder)
+    d = ModelDownload(dl.HubSource("medium", hub_dir=locked_folder / "hub"), run_async=run_now)
+    assert d.state == dl.IDLE and d.start() is True
+    assert d.state == dl.FAILED
+    assert d.view().caption == ("Sayso cannot write to the folder where the model is kept. "
+                                "Check its permissions.")
+
+
+@pytest.mark.parametrize("name", sorted(FASTER_WHISPER_REPOS))
+def test_the_size_the_app_shows_is_the_one_of_the_repository_it_fetches(name, tmp_path):
+    """`large` fetches large-v3: the app showed 1.6 GB for it, half of its 3.1 GB, and let the
+    download start with 2 GB free. Every size comes from one table, keyed by repository."""
+    size = FASTER_WHISPER_SIZES[FASTER_WHISPER_REPOS[name]]
+    src = dl.HubSource(name, hub_dir=tmp_path)
+    assert src.size_bytes == size
+    assert make(src).view().caption == f"Not downloaded yet ({dl.format_bytes(size)})."
+
+
+def test_the_free_space_check_uses_the_size_of_the_repository(tmp_path):
+    started = []    # nothing is ever fetched here, whatever the check decides
+    d = ModelDownload(dl.HubSource("large", hub_dir=tmp_path), run_async=started.append,
+                      free_bytes=lambda _p: 2_000_000_000)
+    assert d.start() is False and started == []
+    assert "It needs about 3.4 GB and 2.0 GB is free" in d.view().caption
+    assert make(dl.HubSource("large", hub_dir=tmp_path), free=3_500_000_000).state == dl.IDLE
+
+
+def test_a_repository_id_with_no_size_in_the_table_gets_the_unknown_size(tmp_path):
+    assert dl.HUB_UNKNOWN_SIZE == 1_600_000_000      # a fixed figure too: about large-v3-turbo's
+    assert dl.HubSource("Kavya-Labs/whisper-hinglish-ct2", hub_dir=tmp_path).size_bytes \
+        == dl.HUB_UNKNOWN_SIZE
+
+
+def test_the_app_download_sends_no_saved_token(tmp_path, monkeypatch):
+    """The models are public: a Hugging Face token saved on this Mac must not go out with the
+    download a person starts in the app. huggingface_hub is the real one; its requests are kept
+    and refused."""
+    import httpx
+    import huggingface_hub.constants
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    monkeypatch.setenv("HF_TOKEN", "hf_madeUpTestToken0000")   # what `hf auth login` would give
+    # As when the person has set HF_HUB_DISABLE_IMPLICIT_TOKEN=0: importing sayso sets it to 1,
+    # and then no token would go out even without the argument this test is about.
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_DISABLE_IMPLICIT_TOKEN", False)
+    sent = []
+
+    def refuse(self, request, *args, **kwargs):
+        sent.append(request)
+        raise httpx.ConnectError("no network in tests", request=request)
+
+    monkeypatch.setattr(httpx.Client, "send", refuse)
+    with pytest.raises(LocalEntryNotFoundError):   # nothing on disk and no network
+        dl.HubSource("large-v3-turbo", hub_dir=tmp_path).fetch(lambda phase, done, total: None)
+    asked = "/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/"
+    assert any(asked in str(r.url) for r in sent)   # the download did start
+    assert [str(r.url) for r in sent if "authorization" in r.headers] == []
 
 
 def test_ggml_bundled_uses_the_shared_helper(tmp_path, monkeypatch):
