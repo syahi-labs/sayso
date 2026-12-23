@@ -503,7 +503,8 @@ def cmd_run(args) -> int:
             else:
                 until = ("refine.base_url has that address" if warmup_error == REDIRECTS
                          else "the refiner server is up")
-                print(f"refiner unreachable ({warmup_error}); pasting raw text until {until}",
+                pasted = "the Basic clean-up" if cfg.refine.fallback == "basic" else "raw text"
+                print(f"refiner unreachable ({warmup_error}); pasting {pasted} until {until}",
                       file=sys.stderr, flush=True)
         print(format_ready_line(cfg), flush=True)
         run_hotkey_loop(cfg.hotkey.chord, cfg.hotkey.mode, session)

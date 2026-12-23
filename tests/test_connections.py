@@ -69,6 +69,7 @@ PLACES = {
     "stt/whisper_local.py make_weights_model_factory.factory": OTHER_SPEECH_MODELS,
     "refine/smart_model.py _ensure_locked": SMART_MODEL,
     "connect.py _NoRedirect": SPEECH_SERVER,
+    "connect.py _HttpsRedirectOnly": SPEECH_SERVER,
     "connect.py _straight": SPEECH_SERVER,
     "connect.py open_url": SPEECH_SERVER,
     "stt/remote.py _default_get": SPEECH_SERVER,
