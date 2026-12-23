@@ -1,5 +1,6 @@
 """The controller: what each click does, when the engine starts, and that nothing prompts."""
 import dataclasses
+import os
 
 import pytest
 
@@ -17,6 +18,10 @@ class FakeEngine:
     def __init__(self, state):
         self.state, self.running, self.starts, self.stopped, self.applied = state, False, 0, 0, []
         self.session, self.session_state_value = None, "IDLE"
+        self.waits_for_words, self.looks = False, 0
+
+    def look_for_words(self):
+        self.looks += 1
 
     def start(self):
         self.starts += 1
@@ -167,6 +172,44 @@ def test_tick_copies_the_session_state_to_the_icon():
     assert state.snapshot().icon == "working"
 
 
+def test_missing_words_are_looked_for_once_a_second_on_a_worker():
+    """Only while the running session waits for them, and one look at a time: the file can be on a
+    disk that takes its time."""
+    now, jobs, busy = [0.0], [], []
+
+    def run_async(fn):
+        if busy:
+            raise RuntimeError("can't start new thread")
+        jobs.append(fn)
+
+    c, _, engine, state, _ = make(granted(), run_async=run_async, clock=lambda: now[0])
+    c.launch()
+    jobs.clear()
+
+    def looks_started(at):
+        now[0] = at
+        for _ in range(5):
+            c.tick()
+        started, jobs[:] = list(jobs), []
+        return started
+
+    assert looks_started(0.0) == []   # it has its words
+    engine.waits_for_words = True
+    first, = looks_started(0.0)
+    assert engine.looks == 0 and looks_started(60.0) == []   # the first look still lasts
+    first()
+    assert engine.looks == 1 and looks_started(60.9) == []
+    second, = looks_started(61.0)
+    second()
+    busy.append(1)
+    assert looks_started(62.0) == []
+    busy.clear()
+    third, = looks_started(63.0)   # one that could not start does not end the looking
+    third()
+    state.stopped()
+    assert looks_started(99.0) == []   # there is no session to give them to
+
+
 def test_a_broken_config_is_an_error_at_launch_not_a_crash():
     def bad():
         raise errors.ConfigError("hotkey.mode is 'x'")
@@ -181,13 +224,10 @@ def test_a_broken_config_is_an_error_at_launch_not_a_crash():
 
 
 def test_choosing_a_tier_writes_the_config_and_switches_live():
-    c, shell, engine, *_ = make(granted(), load_cfg=lambda: config.load_config(config.DEFAULT_CONFIG_PATH))
-    c.handle("tier:power")
-    assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.backend == "ollama"
-    assert engine.applied == ["ollama"]
-    assert shell.events[-1][0] == "alert" and "Ollama" in shell.events[-1][2]
+    c, shell, engine, *_ = make(granted(), cfg=openai_cfg())
     c.handle("tier:basic")
-    assert engine.applied == ["ollama", "basic"] and len(shell.events) == 1
+    assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.backend == "basic"
+    assert engine.applied == ["basic"] and shell.events == []
 
 
 def test_choosing_smart_goes_to_the_stub_and_changes_nothing():
@@ -463,28 +503,48 @@ def test_try_again_while_the_old_run_is_still_closing_says_so():
 
 
 def test_a_tier_switch_does_not_reread_a_file_that_has_a_typo_elsewhere():
-    c, shell, engine, state, _ = make(granted())
+    c, shell, engine, state, _ = make(granted(), cfg=openai_cfg())
     path = config.DEFAULT_CONFIG_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('[hotkey]\nmdoe = "hold"\n', encoding="utf-8")
-    c.handle("tier:power")
+    c.handle("tier:basic")
     assert state.snapshot().error is None
-    assert c.cfg.refine.backend == "ollama" and engine.applied == ["ollama"]
+    assert c.cfg.refine.backend == "basic" and engine.applied == ["basic"]
     assert path.read_text(encoding="utf-8") == \
-        '[hotkey]\nmdoe = "hold"\n\n[refine]\nbackend = "ollama"\n'
+        '[hotkey]\nmdoe = "hold"\n\n[refine]\nbackend = "basic"\n'
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_a_menu_choice_that_the_settings_folder_does_not_take_says_what_to_check():
+    c, shell, engine, *_ = make(granted(), cfg=openai_cfg())
+    folder = config.DEFAULT_CONFIG_PATH.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    before = c.cfg
+    folder.chmod(0o500)
+    try:
+        for action in ("tier:basic", mm.ACT_SOUNDS, mm.ACT_BAR + "off"):
+            c.handle(action)
+            assert shell.events[-1] == ("alert", "Sayso",
+                                        errors.make_error(errors.SETTINGS_NOT_WRITTEN).help)
+        c.set_bar_position("left")   # a drag still holds for this run
+    finally:
+        folder.chmod(0o700)
+    assert c.cfg.recording_bar.position == "left"
+    assert dataclasses.replace(c.cfg, recording_bar=before.recording_bar) == before
+    assert engine.applied == []
 
 
 def test_a_menu_choice_that_cannot_be_saved_says_so_and_changes_nothing():
-    c, shell, engine, *_ = make(granted())
+    c, shell, engine, *_ = make(granted(), cfg=openai_cfg())
     path = config.DEFAULT_CONFIG_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("[refine\n", encoding="utf-8")
     before = c.cfg
-    for action in ("tier:power", mm.ACT_SOUNDS, mm.ACT_BAR + "off"):
+    for action in ("tier:basic", mm.ACT_SOUNDS, mm.ACT_BAR + "off"):
         c.handle(action)
         assert shell.events[-1] == ("alert", "Sayso",
                                     errors.make_error(errors.SETTINGS_NOT_SAVED).help)
-    c.set_bar_position("left")   # a drag still holds for this run, as when the folder is read-only
+    c.set_bar_position("left")   # a drag still holds for this run
     assert c.cfg.recording_bar.position == "left"
     assert dataclasses.replace(c.cfg, recording_bar=before.recording_bar) == before
     assert engine.applied == [] and path.read_text(encoding="utf-8") == "[refine\n"
@@ -504,32 +564,119 @@ def openai_cfg():
         base.refine, backend="openai", model="my-model", base_url="http://localhost:1234/v1"))
 
 
-def test_choosing_custom_server_on_an_openai_server_changes_nothing_and_names_it():
-    c, shell, engine, *_ = make(granted(), cfg=openai_cfg())
+def test_the_menu_does_not_offer_a_server_and_a_choice_of_one_does_nothing():
+    c, shell, engine, *_ = make(granted())
     c.handle("tier:power")
-    assert not config.DEFAULT_CONFIG_PATH.exists()      # config.toml untouched, not even created
-    assert engine.applied == [] and c.cfg.refine.backend == "openai"
-    kind, title, text = shell.events[-1]
-    assert kind == "alert" and title == "Custom Server"
-    assert "your server (my-model)" in text and "Ollama" not in text
-    assert "key" not in text.lower() and "localhost" not in text
+    assert not config.DEFAULT_CONFIG_PATH.exists() and engine.applied == []
+    assert c.cfg.refine.backend == "basic" and shell.events == []
 
 
-def test_choosing_custom_server_on_an_existing_config_file_leaves_the_file_byte_for_byte():
+OWN_SERVER_FILE = """\
+# mine
+[refine]
+backend = "openai"  # my server
+base_url = "http://localhost:1234/v1"
+model = "my-model"
+"""
+
+
+def test_choosing_a_tier_in_place_of_a_server_keeps_its_address_for_later():
     path = config.DEFAULT_CONFIG_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('# mine\n[refine]\nbackend = "openai"  # my server\n', encoding="utf-8")
-    before = path.read_bytes()
-    c, *_ = make(granted(), cfg=openai_cfg())
-    c.handle("tier:power")
-    assert path.read_bytes() == before
-
-
-def test_choosing_basic_from_an_openai_server_still_works():
-    c, shell, engine, *_ = make(granted(), cfg=openai_cfg())
+    path.write_text(OWN_SERVER_FILE, encoding="utf-8")
+    c, _, engine, *_ = make(granted(), load_cfg=prepare_config)
+    c.launch()
+    assert any(i.title == "Clean-up runs on your server" for i in c.menu())
     c.handle("tier:basic")
     assert engine.applied == ["basic"]
+    assert not any(i.title == "Clean-up runs on your server" for i in c.menu())
+    assert path.read_text(encoding="utf-8") == OWN_SERVER_FILE.replace('"openai"', '"basic"')
+
+
+# ---- clean-up with Ollama, which Sayso no longer has ----------------------------------------
+
+OLD_FILE = '[refine]\nbackend = "ollama"\nhost = "http://192.0.2.7:11434"\n'
+
+
+def ticked(c):
+    return [i.action for i in c.menu() if i.checked and i.action.startswith("tier:")]
+
+
+def with_the_old_file(text=OLD_FILE, **kw):
+    config.DEFAULT_CONFIG_PATH.write_text(text, encoding="utf-8")
+    made = make(granted(), seen=True, load_cfg=prepare_config, **kw)
+    made[0].launch()
+    return made
+
+
+def said(c):
+    return "Ollama was removed. Sayso uses Basic now." in [i.title for i in c.menu()]
+
+
+def test_an_old_file_that_asks_for_ollama_starts_with_basic_and_says_so():
+    c, shell, engine, state, _ = with_the_old_file()
+    assert state.snapshot().error is None and engine.starts == 1 and shell.events == []
+    assert said(c) and ticked(c) == ["tier:basic"]
+    assert config.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8") == OLD_FILE
+
+
+def test_choosing_basic_then_writes_it_and_ends_the_line():
+    c, shell, engine, *_ = with_the_old_file()
+    c.handle("tier:basic")
+    assert not said(c) and ticked(c) == ["tier:basic"] and shell.events == []
+    assert config.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8") == OLD_FILE.replace(
+        '"ollama"', '"basic"')
+
+
+def test_choosing_smart_then_switches_to_it_and_ends_the_line():
+    class Smart(StubSmartHook):
+        def present(self):
+            return True
+
+        def select(self, ready, say):
+            ready()
+
+        def claim(self):
+            return True
+
+    c, _, engine, *_ = with_the_old_file(smart=Smart())
+    c.handle("tier:smart")
+    assert engine.applied == ["smart"] and engine.starts == 1
+    assert not said(c) and ticked(c) == ["tier:smart"]
+    assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.backend == "smart"
+
+
+def test_basic_chosen_while_smart_downloads_wins_with_an_old_file_too():
+    """Basic runs already then, so the choice is easy to take for no change."""
+    class Smart(StubSmartHook):
+        wanted, ready = False, None
+
+        def select(self, ready, say):
+            self.wanted, self.ready = True, ready
+
+        def unwant(self):
+            self.wanted = False
+
+        def claim(self):
+            return self.wanted
+
+    smart = Smart()
+    c, *_ = with_the_old_file(smart=smart)
+    c.handle("tier:smart")
+    assert said(c) and ticked(c) == ["tier:basic"]   # nothing changes before the model is there
+    c.handle("tier:basic")
+    smart.ready()
+    assert not said(c) and ticked(c) == ["tier:basic"]
     assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.backend == "basic"
+
+
+def test_clean_up_that_was_off_stays_off_until_a_tier_is_chosen():
+    c, _, engine, *_ = with_the_old_file(OLD_FILE + 'strength = "off"\n')
+    assert engine.starts == 1 and ticked(c) == [] and not said(c)
+    c.handle("tier:basic")
+    assert ticked(c) == ["tier:basic"] and not said(c)
+    saved = config.load_config(config.DEFAULT_CONFIG_PATH)
+    assert (saved.refine.backend, saved.refine.strength) == ("basic", "light")
+    assert not saved.ollama_removed
 
 
 # ---- sound effects ------------------------------------------------------------------------------

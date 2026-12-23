@@ -1,5 +1,6 @@
 """The Smart tier in the app: the hook (download, runtime check), the menu rows and the controller.
 No network, no llama library, no AppKit."""
+import dataclasses
 import hashlib
 import io
 
@@ -8,6 +9,7 @@ import pytest
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from sayso import config
 from sayso.app import controller as ctl, download as dl, menu_model as mm
+from sayso.app.engine import prepare_config
 from sayso.app.settings import TIER_BACKENDS, set_config_value
 from sayso.app.smart import SmartModelHook, SmartSource
 from sayso.app.state import AppState
@@ -278,11 +280,40 @@ def test_the_hook_follows_the_models_folder_setting_not_a_placeholder(published,
     assert c.smart.source.folder() == folder
 
 
+FOLDER_LINE = '[stt]\nwhispercpp_models_dir = "FOLDER"\n'
+
+
+@pytest.mark.parametrize("text, follows", [
+    ('[refine]\nmode = "wiggle"\n' + FOLDER_LINE, True),      # a wrong value
+    ('[refine]\nmdoe = "clean"\n' + FOLDER_LINE, True),       # an unknown name
+    ('[refine]\nmode = "wiggle"\n', False),                   # no folder named
+    ('[refine]\nmode = "wiggle"\n[stt]\nwhispercpp_models_dir = 7\n', False),
+    ('stt = "large"\n', False),                               # not a section
+    ('[refine\n' + FOLDER_LINE, False),                       # not TOML
+])
+def test_smart_finds_the_folder_when_another_setting_is_wrong(tmp_path, text, follows):
+    """The download went to the default folder, and Sayso then looked for it in this one."""
+    folder = tmp_path / "elsewhere"
+    path = config.DEFAULT_CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text.replace("FOLDER", str(folder)))
+    shell, state = FakeShell(), AppState()
+    perms = FakePermissions()
+    perms.grant_all()
+    c = ctl.AppController(shell, state=state, engine=FakeEngine(), permissions=perms,
+                          login=FakeLogin(), load_cfg=prepare_config, run_async=run_now,
+                          guide_seen=lambda: True, model_source=lambda cfg: FakeSource(present=True))
+    assert state.snapshot().error.kind == "bad_config"
+    assert c.smart.source.folder() == (folder if follows else models.default_models_dir())
+    # Nothing else of a file that cannot be used is taken over.
+    assert dataclasses.replace(c.cfg, stt=config.SttCfg()) == Config()
+
+
 def test_choosing_another_tier_mid_download_stops_it_switching_to_smart_at_the_end(published, tmp_path):
     queue = []
     h = SmartModelHook(lambda: tmp_path, run_async=queue.append, runtime_check=lambda: "",
                        opener=net(), free_bytes=lambda p: 10 ** 12)
-    set_config_value(config.DEFAULT_CONFIG_PATH, "refine", "backend", "ollama")   # on Power
+    set_config_value(config.DEFAULT_CONFIG_PATH, "refine", "backend", "none")
     c, shell = controller(h, tmp_path)
     c.handle("tier:smart")
     queue.pop(0)()                    # the select job: it starts the download, which is queued
@@ -387,7 +418,7 @@ class DeferredShell(FakeShell):
 
 def test_a_basic_pick_handled_before_the_queued_switch_means_no_smart(published, tmp_path):
     (tmp_path / sm.FILENAME).write_bytes(PAYLOAD)
-    set_config_value(config.DEFAULT_CONFIG_PATH, "refine", "backend", "ollama")   # on Power
+    set_config_value(config.DEFAULT_CONFIG_PATH, "refine", "backend", "none")
     shell, perms = DeferredShell(), FakePermissions()
     perms.grant_all()
     c = ctl.AppController(shell, state=AppState(), engine=FakeEngine(), permissions=perms,

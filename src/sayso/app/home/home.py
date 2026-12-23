@@ -15,6 +15,7 @@ row that wrote its Hindi words in Roman script reads the Dictionary file on the 
 from __future__ import annotations
 
 import dataclasses
+import os
 import re
 import time
 from datetime import datetime
@@ -65,6 +66,7 @@ ACTIONS: dict[str, Callable[[object], bool]] = {
     m.A_USE_ORIGINAL: _is_id,
     m.A_SEARCH: _text(history_view.MAX_QUERY), m.A_DELETE_ALL: _none,
     m.A_ADD: _text(MAX_ADD_CHARS), m.A_REMOVE: _text(MAX_ADD_CHARS), m.A_REMOVE_ALL: _none,
+    m.A_DICTIONARY_FOLDER: _none,
     m.A_SCRIPT: _text(32), m.A_STRENGTH: _one_of(CLEANUP_STRENGTHS),
     m.A_KEY: _one_of(tuple(m.KEY_CHORDS)), m.A_MODE: _one_of(m.MODES),
     m.A_ORIGINAL_KEY: _one_of(tuple(m.USE_ORIGINAL_CHORDS)),
@@ -101,6 +103,9 @@ class Home:
         self.notices: dict[str, str] = {tab: "" for tab in t.TABS}
         self._dictations: list[history_view.Dictation] | None = None if load else []
         self._words: list[dictionary.Word] | None = None if load else []
+        self._words_problem = ""   # why Sayso cannot read the file with the words, and what to do
+        self._words_note = ""      # why the words can be read and not changed
+        self._words_lost = False   # the page said that problem, and has shown no words since
         self._history_key: object = object()   # never equal to a real key: the first refresh reads
         self._vocab_key: object = object()
         self._reading: set[str] = set()
@@ -132,7 +137,9 @@ class Home:
         return error is not None and error.kind == errors.BAD_CONFIG
 
     def refresh(self) -> None:
-        """Cheap, on the main thread: re-read a file only when its size or time changed."""
+        """Cheap, on the main thread: re-read a file only when its size or time changed. A
+        Dictionary that Sayso could not read is tried each time: allowing it to open the file
+        changes neither."""
         if not self._load:
             return
         if self.cfg.history.enabled:
@@ -140,8 +147,16 @@ class Home:
             if key != self._history_key:
                 self._read("history", key, lambda: history_view.read_dictations(self.cfg.history.path))
         key = _stat_key(self.cfg.stt.vocabulary_path)
-        if key != self._vocab_key:
-            self._read("words", key, lambda: dictionary.read_words(self.cfg.stt.vocabulary_path))
+        if key != self._vocab_key or self._words_problem:
+            self._read("words", key, self._read_words)
+
+    def _read_words(self) -> tuple[list[dictionary.Word], str]:
+        """The engine looks at the file too, so that the running session has the words when the page
+        shows them, or waits for them when Sayso cannot read them."""
+        try:
+            return dictionary.read_page(self.cfg.stt.vocabulary_path)
+        finally:
+            self.app.engine.look_for_words()
 
     def forget(self) -> None:
         """The window closed: drop the dictations it read, so they are not held in memory until
@@ -157,17 +172,27 @@ class Home:
         self._reading.add(what)
 
         def work() -> None:
+            problem = ""
             try:
                 result = reader()
+            except dictionary.DictionaryUnreadable as exc:
+                result, problem = None, exc.help
             except Exception:  # noqa: BLE001 - an unreadable file shows as empty, never a crash
-                result = []
+                result = None
 
             def done() -> None:
                 self._reading.discard(what)
                 if what == "history":
-                    self._dictations, self._history_key = result, key
+                    self._dictations, self._history_key = result or [], key
                 else:
-                    self._words, self._vocab_key = result, key
+                    self._words_problem = problem
+                    self._words, self._words_note = result or ([], "")
+                    self._vocab_key = key
+                    if problem:
+                        self._words_lost = True
+                    elif self._words_lost and self._words:
+                        self._words_lost = False
+                        self._notice(t.TAB_DICTIONARY, t.DICTIONARY_BACK)
                 self.on_change()
 
             self.app.shell.on_main(done)
@@ -196,6 +221,15 @@ class Home:
 
     def words(self) -> list[dictionary.Word] | None:
         return self._words
+
+    def words_problem(self) -> str:
+        """What the Dictionary page says in place of the words when Sayso cannot read their file:
+        which file it is, what is wrong and what to do. "" when all is well."""
+        return self._words_problem
+
+    def words_note(self) -> str:
+        """What the page says above words that it shows and that cannot be changed there."""
+        return self._words_note
 
     def styles_page(self) -> m.StylesPage:
         return m.styles_page(self.cfg, smart_progress=self._smart_progress(),
@@ -443,6 +477,12 @@ class Home:
 
     # Dictionary.
 
+    def _dictionary_folder(self, _value):
+        folder = self.cfg.stt.vocabulary_path.parent
+        while not os.path.isdir(folder):   # on a disk that is not connected: where disks show up
+            folder = folder.parent
+        self.app.shell.open_folder(folder)
+
     def _change_words(self, change: Callable[[], str], *, adding: bool = False) -> None:
         """Run a Dictionary change on the worker and give the running session the new words in
         the same step, under the Dictionary lock: two quick changes on two workers can then never
@@ -467,7 +507,7 @@ class Home:
 
             def done() -> None:
                 if adding and ok:
-                    self.word_added = True
+                    self.word_added, self._words_lost = True, False
                 self._notice(t.TAB_DICTIONARY, message)
                 self._reread("words")
                 self.on_change()
@@ -527,8 +567,9 @@ class Home:
 
     def _styles_strength(self, strength: str):
         """Off runs no clean-up (refine.strength = "off"), with the tier kept for when it comes
-        back. Light is Basic. Polished is Smart (downloaded first if needed), or the Custom Server
-        already set. refine.strength is written only once the tier really runs."""
+        back. Light is Basic. Polished is Smart (downloaded first if needed), or the person's own
+        server when the settings name one. refine.strength is written only once the tier really
+        runs."""
         tier = settings.tier_of(self.cfg.refine.backend)
         if strength == CLEANUP_OFF:
             self.app.smart.unwant()   # a Smart download still running must not switch at its end
@@ -618,7 +659,8 @@ class Home:
 
     def _settings_smart(self, _value):
         """Download Smart clean-up and switch to it, also when the settings already say Smart and
-        the model file is missing. Not offered while a Custom Server does the clean-up."""
+        the model file is missing. Not offered while the person's own server does the
+        clean-up."""
         if settings.tier_of(self.cfg.refine.backend) == settings.TIER_POWER:
             return False
         self.app.handle(mm.ACT_TIER + settings.TIER_SMART)

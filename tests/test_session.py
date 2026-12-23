@@ -11,9 +11,8 @@ from fakes import (
     FakeSounds,
     FakeTranscriber,
     StalledRecorder,
-    YieldingRefiner,
     build,
-    with_ollama_refiner,
+    with_own_server,
 )
 
 from sayso.config import Config, load_config
@@ -205,21 +204,6 @@ def test_short_clean_transcript_skips_the_refiner():
     assert rec["used_fallback"] is False and rec["fallback_reason"] == ""  # key present, empty
     assert p["injector"].texts == ["vendor से कोई mail आया?"]
     assert rec["refined"] == "vendor से कोई mail आया?"
-
-
-def test_a_yielding_refiner_pastes_raw_text_and_records_the_skip():
-    """Mirrors the server's own SKIP_YIELD_GPU_BUSY path (pipeline.finalize() is shared): the
-    Mac's own local refine goes through the same check, and history/format_record must show it
-    the same way as any other skip."""
-    long_text = "supplier का कोई message आया इस बारे में मुझे पता नहीं चला अब तक"
-    s, p = build(transcriber=FakeTranscriber(text=long_text), refiner=YieldingRefiner())
-    s.toggle(); s.toggle()
-    assert p["refiner"].modes == []  # never actually asked to refine
-    rec = p["history"].records[0]
-    assert rec["refine_skipped"] == "yield:gpu_busy"
-    assert rec["latency_ms"]["refine"] == 0
-    assert rec["used_fallback"] is False
-    assert p["injector"].texts == [long_text]
 
 
 def test_a_long_transcript_still_calls_the_refiner():
@@ -601,7 +585,7 @@ def test_real_recorder_opens_on_the_press_and_closes_after_the_dictation():
     recorder = Recorder(16000, max_seconds=60.0, stream_factory=make_factory(streams, autofeed=160))
     parts = dict(recorder=recorder, transcriber=FakeTranscriber(), refiner=FakeRefiner(),
                  injector=FakeInjector(), history=FakeHistory(), sounds=FakeSounds())
-    s = Session(with_ollama_refiner(Config()), run_async=lambda fn: fn(), **parts)
+    s = Session(with_own_server(Config()), run_async=lambda fn: fn(), **parts)
     assert streams == []
     s.start_recording()
     assert recorder.is_open and parts["sounds"].events == ["start"]
@@ -767,6 +751,30 @@ def test_a_failed_dictation_keeps_its_audio():
     assert rec["status"] == "error" and rec["audio_path"] == "recordings/take-1.wav"
 
 
+def test_a_dictation_whisper_cpp_fails_on_is_an_error_and_keeps_its_audio(monkeypatch, tmp_path):
+    """whisper.cpp reports such a failure only in its return code: the words it decoded before
+    it failed must not be pasted as the dictation. The person sees an error, and the recording
+    is kept, so it can be used again, as after any other error."""
+    from cpp_fakes import CppStandIn
+
+    from sayso.app.errors import OTHER, record_error
+    from sayso.stt import whispercpp
+
+    monkeypatch.setattr(whispercpp, "speech_spans", lambda a: [{"start": 0, "end": len(a)}])
+    c = CppStandIn(monkeypatch, tmp_path, script=[(2, -7)])
+    t = whispercpp.WhisperCppTranscriber("medium-q5_0", "", 1, model_factory=lambda *a: c.engine)
+    seconds = np.arange(2 * 16000, dtype=np.float32) / 16000
+    audio = (0.3 * np.sin(2 * np.pi * 440 * seconds)).astype(np.float32)
+    s, p = build(transcriber=t, recorder=FakeRecorder(audio))
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert c.decodes == [-7] and len(c.texts[0].split()) == 2
+    assert rec["status"] == "error" and rec["audio_path"] == "recordings/take-1.wav"
+    assert rec["error"] == "WhisperCppFailed: whisper.cpp failed (code -7)"
+    assert p["injector"].texts == [] and p["injector"].copied == [] and "raw" not in rec
+    assert record_error(rec).kind == OTHER
+
+
 def test_a_cancelled_recording_is_not_saved():
     s, p = build()
     s.start_recording()
@@ -837,7 +845,7 @@ def test_a_fallen_back_dictation_records_the_backend_that_answered():
     assert rec["stt_backend"] == "whisper(fallback)"
     assert rec["stt_fallback_reason"] == "remote_unreachable:TimeoutError"
     # used_fallback is the refiner's flag. Overloading it would make a dead box read
-    # as a dead Ollama, and the terminal line would blame the wrong thing.
+    # as a dead clean-up server, and the terminal line would blame the wrong thing.
     assert rec["used_fallback"] is False and rec["fallback_reason"] == ""  # key present, empty
 
 

@@ -51,8 +51,7 @@ def sleep_counting_clock() -> float:
 
 # Every label that can reach the file. Anything else is written as "other", so a backend or
 # model name from a server can never land in it.
-_TIERS = {"basic": "basic", "smart": "smart", "ollama": "power", "openai": "power",
-          "none": "none"}
+_TIERS = {"basic": "basic", "smart": "smart", "openai": "power", "none": "none"}
 _BACKENDS = {"whispercpp": "whispercpp", "whisper": "whisper", "remote": "remote",
              "whisper(fallback)": "fallback"}
 TIER_LABELS = ("basic", "smart", "power", "server", "none", "other")

@@ -6,13 +6,13 @@ import dataclasses
 from datetime import date
 
 import pytest
-from fakes import FakeRefiner, FakeTranscriber, YieldingRefiner, build, with_ollama_refiner
+from fakes import FakeRefiner, FakeTranscriber, build, with_own_server
 
 from sayso import cli
 from sayso.app.home import dictionary as dic, text as t
 from sayso.config import HINDI_SCRIPT_DEVANAGARI, HINDI_SCRIPT_ROMAN, Config, RefineCfg
 from sayso.names import NameCorrector
-from sayso.pipeline import SKIP_SHORT_CLEAN, SKIP_YIELD_GPU_BUSY, finalize, wants_roman
+from sayso.pipeline import SKIP_SHORT_CLEAN, finalize, wants_roman
 from sayso.roman import convert
 from sayso.refine.basic import BasicRefiner
 from sayso.refine.none import NoneRefiner
@@ -36,7 +36,7 @@ def named(name):
 
 
 def roman_cfg(**kw):
-    cfg = with_ollama_refiner(Config())
+    cfg = with_own_server(Config())
     return dataclasses.replace(cfg, refine=dataclasses.replace(
         cfg.refine, hindi_script=HINDI_SCRIPT_ROMAN, **kw))
 
@@ -51,7 +51,7 @@ def test_devanagari_stays_the_default_and_changes_nothing():
     assert fin.romanized == 0 and fin.roman_reason == ""
 
 
-@pytest.mark.parametrize("backend", ["basic", "smart", "ollama", "openai"])
+@pytest.mark.parametrize("backend", ["basic", "smart", "openai"])
 def test_every_clean_up_tier_writes_hindi_words_in_roman_script(backend):
     cfg = RefineCfg(backend=backend, **ROMAN)
     refiner = BasicRefiner.from_cfg(cfg) if backend == "basic" else named(backend)
@@ -67,27 +67,21 @@ def test_with_clean_up_off_the_words_change_script_and_nothing_else():
 
 
 def test_a_rejected_reply_falls_back_to_basic_and_still_comes_out_in_roman_script():
-    fin = finalize(RAW, RefineCfg(backend="ollama", fallback="basic", **ROMAN),
+    fin = finalize(RAW, RefineCfg(backend="openai", fallback="basic", **ROMAN),
                    FakeRefiner(fallback=True))
     assert fin.used_fallback and fin.fallback_basic and fin.text == CLEANED
 
 
 def test_a_raw_fallback_changes_the_script_only():
-    fin = finalize(RAW, RefineCfg(backend="ollama", fallback="raw", **ROMAN),
+    fin = finalize(RAW, RefineCfg(backend="openai", fallback="raw", **ROMAN),
                    FakeRefiner(fallback=True))
     assert fin.used_fallback and not fin.fallback_basic and fin.text == BARE
-
-
-@pytest.mark.parametrize("fallback, text", [("basic", CLEANED), ("raw", BARE)])
-def test_a_refiner_that_yields_still_writes_roman_script(fallback, text):
-    fin = finalize(RAW, RefineCfg(backend="ollama", fallback=fallback, **ROMAN), YieldingRefiner())
-    assert fin.skipped == SKIP_YIELD_GPU_BUSY and fin.text == text
 
 
 def test_a_short_clean_line_skips_the_refiner_and_still_comes_out_in_roman_script():
     """The tier judged the line clean as it is, so it gets the capital the tier would give a
     Latin word at the start, as on Basic."""
-    cfg = RefineCfg(backend="ollama", hindi_script=HINDI_SCRIPT_ROMAN, skip_short_words=8)
+    cfg = RefineCfg(backend="openai", hindi_script=HINDI_SCRIPT_ROMAN, skip_short_words=8)
     fin = finalize("कल की मीटिंग कैंसिल हो गई", cfg, FakeRefiner(out="SHOULD NOT BE USED"))
     assert fin.skipped == SKIP_SHORT_CLEAN
     assert fin.text == "Kal ki meeting cancel ho gayi" and fin.romanized == 6
@@ -98,11 +92,9 @@ LINE = "कल मिलते हैं"
 
 @pytest.mark.parametrize("backend, fallback, refiner, text", [
     ("none", "raw", NoneRefiner, "kal milte hain"),                     # Off: the script only
-    ("ollama", "raw", lambda: FakeRefiner(fallback=True), "kal milte hain"),
-    ("ollama", "raw", YieldingRefiner, "kal milte hain"),
-    ("ollama", "basic", lambda: FakeRefiner(fallback=True), "Kal milte hain."),
-    ("ollama", "basic", YieldingRefiner, "Kal milte hain."),
-    ("ollama", "raw", lambda: FakeRefiner(out=LINE + "।"), "Kal milte hain."),
+    ("openai", "raw", lambda: FakeRefiner(fallback=True), "kal milte hain"),
+    ("openai", "basic", lambda: FakeRefiner(fallback=True), "Kal milte hain."),
+    ("openai", "raw", lambda: FakeRefiner(out=LINE + "।"), "Kal milte hain."),
 ])
 def test_a_hindi_word_at_the_start_gets_a_capital_only_where_a_clean_up_ran(
         backend, fallback, refiner, text):
@@ -110,7 +102,7 @@ def test_a_hindi_word_at_the_start_gets_a_capital_only_where_a_clean_up_ran(
     assert finalize(LINE, cfg, refiner()).text == text
 
 
-@pytest.mark.parametrize("backend", ["smart", "ollama", "openai"])
+@pytest.mark.parametrize("backend", ["smart", "openai"])
 def test_with_clean_up_off_a_short_line_gets_no_capital_whatever_tier_is_kept(backend):
     """Off runs the none refiner and keeps the tier for when clean-up comes back, so a short
     line still takes the short-clean skip, and like the rest of Off it changes no case."""
@@ -208,12 +200,12 @@ def test_the_refiner_is_asked_about_the_devanagari_text_and_its_guards_see_devan
             seen.append(text)
             return super().refine(text, mode)
 
-    fin = finalize(RAW, RefineCfg(backend="ollama", **ROMAN), Seeing(out=REPLY))
+    fin = finalize(RAW, RefineCfg(backend="openai", **ROMAN), Seeing(out=REPLY))
     assert seen == [RAW] and fin.text == CLEANED
 
 
 def test_the_hindi_mode_asks_for_devanagari_and_wins():
-    cfg = RefineCfg(backend="ollama", mode="hindi", **ROMAN)
+    cfg = RefineCfg(backend="openai", mode="hindi", **ROMAN)
     assert not wants_roman(cfg) and wants_roman(dataclasses.replace(cfg, mode="formal"))
     reply = "कल की मीटिंग कैंसिल हो गई, क्लाइंट को बता दो और नया टाइम भेज दो।"
     fin = finalize(RAW, cfg, FakeRefiner(out=reply))
@@ -411,7 +403,7 @@ def test_a_remote_servers_finished_text_is_written_in_roman_script_on_the_mac():
     ({}, "Kal ki meeting cancel ho gayi"),                                # the server cleaned it
     ({"refine_skipped": SKIP_SHORT_CLEAN}, "Kal ki meeting cancel ho gayi"),   # judged clean
     ({"used_fallback": True}, "kal ki meeting cancel ho gayi"),           # its fallback
-    ({"refine_skipped": SKIP_YIELD_GPU_BUSY}, "kal ki meeting cancel ho gayi"),  # it gave way
+    ({"refine_skipped": "yield:gpu_busy"}, "kal ki meeting cancel ho gayi"),  # it gave way
 ])
 def test_a_remote_text_gets_capitals_where_the_servers_clean_up_had_it(kw, text):
     s, p = build(cfg=roman_cfg(), transcriber=RemoteFinal("कल की मीटिंग कैंसिल हो गई", **kw))
@@ -545,7 +537,7 @@ def test_the_original_is_compared_with_the_paste_as_use_original_compares_them()
 def test_a_dictation_in_devanagari_keeps_the_record_it_had():
     """The default writes no new field: the bar compares a Devanagari dictation's original from
     its record (app/state.py)."""
-    s, p, state = app_session(with_ollama_refiner(Config()), FakeTranscriber(text=LINE + "।"),
+    s, p, state = app_session(with_own_server(Config()), FakeTranscriber(text=LINE + "।"),
                               NoneRefiner())
     rec = p["history"].records[0]
     assert p["injector"].texts == [LINE + "।"] and state.outcome().original is False

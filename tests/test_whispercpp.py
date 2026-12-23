@@ -1,15 +1,19 @@
 """What is specific to the whisper.cpp backend: the compensations for what pywhispercpp does not
 give us, the parameter set, the load facts. A fake engine stands in for pywhispercpp: no model is
 loaded, no GPU is touched, no network."""
+import inspect
 import json
 import math
 import random
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+
+from cpp_fakes import CppStandIn, phrase_for
 
 from sayso.stt import whispercpp
 from sayso.stt.guards import NO_SPEECH_PROB_SILENT
@@ -31,12 +35,14 @@ def tone(seconds=2.0):
 
 
 class Engine:
-    def __init__(self, *results, probs=None, gpu=True):
+    def __init__(self, *results, probs=None, gpu=True, top="hi"):
         self.results = list(results) or [[raw(" hello")]]
         self.probs = {"hi": 0.9, "en": 0.05} if probs is None else probs
         self.gpu = gpu
+        self.top = top
         self.calls = []          # (n_samples, params)
         self.lang_calls = []
+        self.top_calls = []      # (n_samples, abort)
 
     def transcribe(self, audio, **params):
         self.calls.append((len(audio), params))
@@ -45,6 +51,10 @@ class Engine:
     def language_probs(self, audio):
         self.lang_calls.append(len(audio))
         return dict(self.probs)
+
+    def top_language(self, audio, abort=None):
+        self.top_calls.append((len(audio), abort))
+        return self.top
 
 
 @pytest.fixture(autouse=True)
@@ -232,6 +242,9 @@ def test_every_decode_sends_the_full_set_so_nothing_leaks_between_calls():
     assert set(chunk_params) == set(whole_params)
     assert chunk_params["no_speech_thold"] == 0.5 and whole_params["no_speech_thold"] == 0.6
     assert whole_params["language"] == "en" and whole_params["initial_prompt"] == ""
+    # A decode, never only a language detection (`PyWhisperCppEngine.top_language` asks for
+    # that on one call): pywhispercpp would keep the flag for the next call otherwise.
+    assert chunk_params["detect_language"] is False and whole_params["detect_language"] is False
 
 
 def test_conditioning_on_the_previous_text_is_off_and_progress_is_silent():
@@ -265,7 +278,319 @@ def test_without_any_probabilities_auto_is_left_to_whisper_cpp():
     assert lang is None and e.calls[0][1]["language"] == ""
 
 
+# ---- the language of a piece decoded while the user is still talking ------------------------------
+
+@pytest.mark.parametrize("top,want", [("hi", "hi"), ("en", "en"), ("ur", "hi"), ("ne", "hi"),
+                                      (None, "hi")])
+def test_the_background_decodes_a_piece_in_the_top_language_when_it_is_hindi_or_english(top,
+                                                                                        want):
+    """Issue 39: found inside whisper.cpp's decode call, never with `auto_detect_language`,
+    which keeps Python's GIL through the mel step and an encoder pass. A third language ranked
+    first, or none, is decoded as Hindi, as before."""
+    e = Engine(top=top)
+    assert make(e).live_piece_language(tone(), "hi") == want
+    assert e.lang_calls == [] and len(e.top_calls) == 1 and e.calls == []
+
+
+def test_the_background_language_is_found_on_the_padded_piece_with_the_abort_question():
+    e = Engine(top="en")
+
+    def asked():
+        return False
+
+    assert make(e).live_piece_language(tone(0.5), "auto", abort=asked) == "en"
+    assert e.top_calls == [(int(MIN_DECODE_S * SR), asked)]   # as key-up's vote sees it
+
+
+def test_a_background_language_detection_that_fails_decodes_the_piece_as_hindi(capsys):
+    """A guess that fails costs at most that piece's reuse: key-up's own vote decides. Said once,
+    by the error's type alone."""
+    class Broken(Engine):
+        def top_language(self, audio, abort=None):
+            raise RuntimeError("what the model heard")
+
+    tr = make(Broken())
+    assert tr.live_piece_language(tone(), "hi") == "hi"
+    assert tr.live_piece_language(tone(), "hi") == "hi"
+    err = capsys.readouterr().err
+    assert err.count("(RuntimeError)") == 1 and "heard" not in err
+
+
+def test_configured_chunk_language_needs_no_background_detection():
+    e = Engine()
+    tr = make(e, chunk_language="configured")
+    assert tr.live_piece_language(tone(), "hi") == "hi" and e.top_calls == []
+    assert tr.live_piece_language(tone(), "auto") is None
+
+
+class FakeModel:
+    """Sayso's `CodeKeepingModel`, as far as `PyWhisperCppEngine.top_language` uses it:
+    `transcribe` sets every parameter it is given on `_params` and keeps it, as pywhispercpp
+    does, and keeps the code of its call (0) in `last_code`."""
+
+    def __init__(self, lang_id=0, fail=False):
+        self._params = SimpleNamespace(detect_language=False, language="hi")
+        self._ctx = object()
+        self.lang_id, self.fail = lang_id, fail
+        self.calls = []
+
+    def transcribe(self, media, **params):
+        self.calls.append(dict(params))
+        for name, value in params.items():
+            if name != "abort_callback":
+                setattr(self._params, name, value)
+        if self.fail:
+            raise RuntimeError("whisper.cpp failed")
+        self.last_code = 0
+        return []
+
+
+def _top_engine(monkeypatch, model):
+    names = {0: "en", 1: "hi", 6: "ur"}
+    monkeypatch.setitem(sys.modules, "_pywhispercpp", SimpleNamespace(
+        whisper_full_lang_id=lambda ctx: model.lang_id if ctx is model._ctx else -9,
+        whisper_lang_str=lambda i: names[i]))
+    engine = object.__new__(whispercpp.PyWhisperCppEngine)   # no model file, no load
+    engine.model = model
+    return engine
+
+
+@pytest.mark.parametrize("lang_id,want", [(0, "en"), (1, "hi"), (6, "ur"), (-1, None)])
+def test_top_language_asks_whisper_full_for_the_language_alone_and_sets_the_flag_back(
+        monkeypatch, lang_id, want):
+    model = FakeModel(lang_id)
+    engine = _top_engine(monkeypatch, model)
+
+    def asked():
+        return False
+
+    assert engine.top_language(tone(), asked) == want
+    assert model.calls == [{"detect_language": True, "abort_callback": asked}]
+    assert model._params.detect_language is False      # the next call decodes
+    assert engine.top_language(tone()) == want and model.calls[1] == {"detect_language": True}
+
+
+def test_top_language_sets_the_flag_back_when_whisper_cpp_fails(monkeypatch):
+    model = FakeModel(fail=True)
+    engine = _top_engine(monkeypatch, model)
+    with pytest.raises(RuntimeError):
+        engine.top_language(tone())
+    assert model._params.detect_language is False
+
+
+def test_top_language_gives_none_once_told_to_stop(monkeypatch):
+    """whisper.cpp may stop inside the call; the language it then reports is its last call's."""
+    engine = _top_engine(monkeypatch, FakeModel(0))
+    assert engine.top_language(tone(), lambda: True) is None
+
+
+def test_the_binding_has_what_top_language_reads():
+    """A renamed call must fail here and not in the first dictation. Needs the extra."""
+    pytest.importorskip("pywhispercpp")
+    import _pywhispercpp as pw
+    from pywhispercpp.model import Model
+
+    assert callable(pw.whisper_full_lang_id) and callable(pw.whisper_lang_str)
+    assert "detect_language" in Model.get_params_schema()
+    source = inspect.getsource(Model)
+    assert "self._ctx" in source and "self._params" in source
+
+
+# ---- a failure whisper.cpp reports only in its return code ------------------------------------
+
+@pytest.mark.parametrize("words", [2, 0])
+@pytest.mark.parametrize("abort", [None, lambda: False])
+def test_a_decode_whisper_cpp_fails_part_way_raises_and_gives_none_of_its_words(
+        monkeypatch, tmp_path, abort, words):
+    """pywhispercpp drops the code `whisper_full` returns: the words decoded before the failure
+    would come back as if the decode had ended, and a failure before the first word as a piece
+    with nothing said in it."""
+    c = CppStandIn(monkeypatch, tmp_path, script=[(words, -7)])
+    extra = {"abort_callback": abort} if abort is not None else {}
+    with pytest.raises(whispercpp.WhisperCppFailed) as failed:
+        c.engine.transcribe(tone(), language="hi", **extra)
+    assert failed.value.code == -7 and str(failed.value) == "whisper.cpp failed (code -7)"
+    assert c.decodes == [-7] and len(c.texts[0].split()) == words   # its words when it failed
+    # The code is each call's own: the next decode ends normally and gives all its words, with
+    # the probability whisper.cpp gave their tokens.
+    segs = c.engine.transcribe(tone(), language="hi")
+    assert [seg.text for seg in segs] == [phrase_for(tone())]
+    assert segs[0].probability == pytest.approx(0.9)
+    assert c.decodes == [-7, 0]
+
+
+def test_a_decode_told_to_stop_is_no_failure_and_ends_as_before(monkeypatch, tmp_path):
+    """whisper.cpp ends a call that its abort callback stopped with a code that is not 0 too. That
+    is no failure: the engine hands back what was decoded, and `_decode` ends with
+    `DecodeAborted`, as before."""
+    c = CppStandIn(monkeypatch, tmp_path, script=[(2, -6), (2, -6)])
+    segs = c.engine.transcribe(tone(), language="hi", abort_callback=lambda: True)
+    assert [seg.text for seg in segs] == [" ".join(phrase_for(tone()).split()[:2])]
+    with pytest.raises(DecodeAborted):
+        make(c.engine)._decode(tone(), language="hi", prompt=None, vad_filter=False,
+                               abort=lambda: True)
+    assert c.decodes == [-6, -6]
+
+
+@pytest.mark.parametrize("words", [2, 0])
+def test_a_dictation_whisper_cpp_fails_on_raises_instead_of_giving_a_text_with_a_hole(
+        monkeypatch, tmp_path, words):
+    c = CppStandIn(monkeypatch, tmp_path, script=[(words, -7)])
+    tr = make(c.engine)
+    with pytest.raises(whispercpp.WhisperCppFailed):
+        tr.transcribe(tone(), SR, "hi")
+    # The same dictation again, and whisper.cpp does not fail: all of it.
+    assert phrase_for(tone()).split()[-1] in tr.transcribe(tone(), SR, "hi").text
+    assert c.decodes == [-7, 0]
+
+
+def test_a_language_step_whisper_cpp_fails_raises_and_the_background_decodes_as_hindi(
+        monkeypatch, tmp_path, capsys):
+    c = CppStandIn(monkeypatch, tmp_path, detect_codes=[-3])
+    with pytest.raises(whispercpp.WhisperCppFailed):
+        c.engine.top_language(tone())
+    assert c.engine.top_language(tone()) == "hi" and c.detects == [-3, 0]
+    c.detect_codes = [-6]   # told to stop: no failure, and no language
+    assert c.engine.top_language(tone(), lambda: True) is None
+    tr = make(c.engine)
+    c.detect_codes = [-3, -3]
+    assert tr._live_detect(tone()) == "hi" and tr._live_detect(tone()) == "hi"
+    assert capsys.readouterr().err.count(
+        "background language detection failed (WhisperCppFailed)") == 1
+
+
+def test_the_copy_of_pywhispercpps_call_keeps_the_code_of_a_parallel_decode_too(
+        monkeypatch, tmp_path):
+    """Sayso never asks for `n_processors`; the copy still does what pywhispercpp's own does."""
+    c = CppStandIn(monkeypatch, tmp_path, script=[(None, -7)])
+    c.engine.model.transcribe(tone(), n_processors=2)
+    assert c.parallel == 1 and c.engine.last_code == -7
+
+
+def _segments_seen(segs):
+    return [(s.t0, s.t1, s.text, None if math.isnan(s.probability) else s.probability)
+            for s in segs]
+
+
+@pytest.mark.parametrize("extract_probability", [True, False])
+@pytest.mark.parametrize("n_processors", [None, 2])
+@pytest.mark.parametrize("words, code", [(None, 0), (2, -7), (0, -7)])
+def test_the_copy_does_what_pywhispercpps_own_call_does_and_only_keeps_the_code(
+        monkeypatch, tmp_path, extract_probability, n_processors, words, code):
+    """`CodeKeepingModel._transcribe` replaces pywhispercpp's `Model._transcribe`. Side by side
+    on the same audio, the two take the same arguments, make the same calls into whisper.cpp
+    with the same arguments, and give the same segments, probabilities included; the copy also
+    keeps the code. A pywhispercpp whose method changes in any of these makes them differ here."""
+    c = CppStandIn(monkeypatch, tmp_path, script=[(words, code), (words, code)])
+    model = c.engine.model
+    own, copy = type(model).__base__._transcribe, type(model)._transcribe
+    assert own is not copy
+
+    def taken(f):
+        return [(p.name, p.kind, p.default) for p in inspect.signature(f).parameters.values()]
+
+    assert taken(own) == taken(copy)
+    audio = tone()
+    c.calls.clear()
+    theirs = own(model, audio, n_processors=n_processors, extract_probability=extract_probability)
+    their_calls = list(c.calls)
+    c.calls.clear()
+    model.last_code = None
+    ours = copy(model, audio, n_processors=n_processors, extract_probability=extract_probability)
+    assert c.calls == their_calls and their_calls
+    assert _segments_seen(ours) == _segments_seen(theirs)
+    assert c.decodes == [code, code] and c.engine.last_code == code
+    if extract_probability and ours:
+        assert ours[0].probability == pytest.approx(0.9)
+
+
+def test_pywhispercpp_still_decodes_through_the_call_sayso_replaces():
+    """`PyWhisperCppEngine` keeps `whisper_full`'s code with its own copy of `Model._transcribe`.
+    A pywhispercpp that stops calling it, or a binding that stops returning the code, must fail
+    here and not hide a failed decode in a dictation. Needs the extra."""
+    pytest.importorskip("pywhispercpp")
+    import _pywhispercpp as pw
+    from pywhispercpp.model import Model
+
+    assert "self._transcribe(" in inspect.getsource(Model.transcribe)
+    for call in (pw.whisper_full, pw.whisper_full_parallel):
+        assert call.__doc__.splitlines()[0].endswith("-> int")
+    assert callable(Model._get_segments)
+
+
 # ---- probe, warm-up, load ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("words", [2, 0])
+def test_a_repetition_retry_whisper_cpp_fails_on_keeps_the_whole_first_decode_at_key_up(
+        monkeypatch, tmp_path, capsys, words):
+    """The first decode was whole; the retry it looked repetitive enough for fails. At key-up
+    the dictation keeps the first decode, as when a retry does not repeat less. In the
+    background the piece's decode raises, so key-up decodes it again and the text is the one
+    the setting off gives."""
+    c = CppStandIn(monkeypatch, tmp_path, script=[(None, 0), (words, -7)] * 2)
+    tr = make(c.engine)
+    monkeypatch.setattr(tr, "_window_ratio", lambda segs: 9.0)   # every decode looks repetitive
+    segs, _ = tr._decode(tone(), language="hi", prompt=None, vad_filter=False)
+    assert [s.text for s in segs] == [phrase_for(tone())] and c.decodes == [0, -7]
+    err = capsys.readouterr().err
+    assert err.count("repetition retry failed (whisper.cpp code -7); the first decode is kept") == 1
+    assert not any(word in err for word in phrase_for(tone()).split())   # never a word
+    with pytest.raises(whispercpp.WhisperCppFailed):
+        tr._decode(tone(), language="hi", prompt=None, vad_filter=False, abort=lambda: False)
+    assert c.decodes == [0, -7, 0, -7] and capsys.readouterr().err == ""
+
+
+def test_a_warm_up_probe_whisper_cpp_fails_on_raises_and_the_next_start_warms_up(
+        monkeypatch, tmp_path):
+    """The start ends with an error (the app: "Something went wrong", `test_app_engine.py`);
+    Try Again warms up again, and with whisper.cpp working, the start goes through."""
+    c = CppStandIn(monkeypatch, tmp_path, script=[(0, -7)])
+    with pytest.raises(whispercpp.WhisperCppFailed):
+        make(c.engine).warmup()
+    assert make(c.engine).warmup() >= 0 and c.decodes == [-7, 0]
+
+
+def test_a_pywhispercpp_that_skips_the_replaced_method_says_so_at_the_warm_up(
+        monkeypatch, tmp_path):
+    """A pywhispercpp whose `transcribe` no longer calls `_transcribe` would hand back the first
+    words of a failed decode with no word said. The engine sees that the code was never read."""
+    import _pywhispercpp as pw
+
+    c = CppStandIn(monkeypatch, tmp_path, script=[(2, -7)])
+    own = type(c.engine.model).__base__   # pywhispercpp's `Model` (here the stand-in for it)
+
+    def transcribe(self, media, **params):
+        pw.whisper_full(self._ctx, self._params, media, media.size)
+        return own._get_segments(self._ctx, 0, pw.whisper_full_n_segments(self._ctx), True)
+
+    monkeypatch.setattr(own, "transcribe", transcribe)
+    with pytest.raises(whispercpp.WhisperCppUnchecked):
+        c.engine.transcribe(tone(), language="hi")
+    with pytest.raises(whispercpp.WhisperCppUnchecked):
+        make(c.engine).warmup()
+    with pytest.raises(whispercpp.WhisperCppUnchecked):
+        c.engine.top_language(tone())
+    assert len(c.decodes) == 3 and c.decodes[0] == -7   # each call did reach whisper.cpp
+
+
+def test_a_model_is_freed_as_soon_as_its_engine_is(monkeypatch, tmp_path):
+    """No reference loop between the engine and its model: `scripts/speed_whispercpp.py` loads
+    one model after another and counts on the one before being gone."""
+    import gc
+    import weakref
+
+    c = CppStandIn(monkeypatch, tmp_path)
+    c.engine.transcribe(tone(), language="hi")
+    model = weakref.ref(c.engine.model)
+    was_on = gc.isenabled()
+    gc.disable()   # freed by its count of references alone, not by a later collection
+    try:
+        c.engine = None
+        assert model() is None
+    finally:
+        if was_on:
+            gc.enable()
+
 
 def test_the_probe_is_a_tiny_decode_with_no_ladder():
     e = Engine()
@@ -712,11 +1037,16 @@ class BarrierEngine:
         self._enter()
         return {"hi": 0.9}
 
+    def top_language(self, audio, abort=None):
+        self._enter()
+        return "hi"
 
-def _run_both(tr):
+
+def _run_both(tr, other=None):
+    other = other or (lambda: tr._language_probs(tone()))
     threads = [threading.Thread(target=lambda: tr._decode(tone(), language="en", prompt=None,
                                                           vad_filter=False)),
-               threading.Thread(target=lambda: tr._language_probs(tone()))]
+               threading.Thread(target=other)]
     for t in threads:
         t.start()
     for t in threads:
@@ -726,6 +1056,13 @@ def _run_both(tr):
 def test_a_decode_and_a_language_probe_never_run_at_the_same_time():
     engine = BarrierEngine()
     _run_both(make(engine))
+    assert engine.overlapped is False
+
+
+def test_a_decode_and_a_background_language_detection_never_run_at_the_same_time():
+    engine = BarrierEngine()
+    tr = make(engine)
+    _run_both(tr, lambda: tr.live_piece_language(tone(), "hi"))
     assert engine.overlapped is False
 
 

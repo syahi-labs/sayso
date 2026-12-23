@@ -11,23 +11,21 @@ import re
 import shutil
 import sys
 import tomllib
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator, Protocol
 
 from .. import config as config_module
-from .errors import UnsafeSettingsChange
+from .errors import SettingsNotWritten, UnsafeSettingsChange
 
 TIER_BASIC, TIER_SMART, TIER_POWER = "basic", "smart", "power"
-TIERS = (TIER_BASIC, TIER_SMART, TIER_POWER)
-# What a person sees. The "power" tier is shown as Custom Server: Ollama or another
-# OpenAI-compatible server the user runs. The internal name stays "power".
-TIER_LABELS = {TIER_BASIC: "Basic", TIER_SMART: "Smart", TIER_POWER: "Custom Server"}
-# tier -> the value of refine.backend the menu writes. Power stands for two backends (see
-# POWER_BACKENDS); the menu writes "ollama".
-TIER_BACKENDS = {TIER_BASIC: "basic", TIER_SMART: "smart", TIER_POWER: "ollama"}
-# Every refine.backend value that is the Power tier: Ollama, or any OpenAI-compatible server.
-POWER_BACKENDS = ("ollama", "openai")
+# The tiers a person chooses from. "power" is a server of their own (refine.backend = "openai"),
+# which only the settings file can turn on.
+TIERS = (TIER_BASIC, TIER_SMART)
+TIER_LABELS = {TIER_BASIC: "Basic", TIER_SMART: "Smart"}
+# tier -> the value of refine.backend.
+TIER_BACKENDS = {TIER_BASIC: "basic", TIER_SMART: "smart", TIER_POWER: "openai"}
 
 
 def smart_size() -> str:
@@ -39,12 +37,10 @@ def smart_size() -> str:
 
 
 def tier_title(tier: str, smart_present: bool) -> str:
-    """A tier's menu title. An ellipsis where choosing it asks or explains something first:
-    the Smart download, and the Custom Server note."""
+    """A tier's menu title. An ellipsis where choosing it asks something first: the Smart
+    download."""
     if tier == TIER_SMART and not smart_present:
         return f"Smart ({smart_size()} Download)…"
-    if tier == TIER_POWER:
-        return f"{TIER_LABELS[tier]}…"
     return TIER_LABELS[tier]
 
 
@@ -85,10 +81,8 @@ def mark_guide_seen() -> None:
 
 
 def tier_of(backend: str) -> str | None:
-    """The tier a `refine.backend` value stands for. Both Power backends (ollama and openai)
-    are Power. None only when clean-up is off (`none`) or the value is unknown."""
-    if backend in POWER_BACKENDS:
-        return TIER_POWER
+    """The tier a `refine.backend` value stands for. None only when clean-up is off (`none`) or the
+    value is unknown."""
     for tier, value in TIER_BACKENDS.items():
         if value == backend:
             return tier
@@ -114,9 +108,10 @@ def _name(name: str) -> str:
     return rf"""(?:{name}|"{name}"|'{name}')"""
 
 
-# A string in any of TOML's four quotes.
-_STRING = "|".join((r'"""(?:[^\\]|\\[\s\S])*?"""', r"'''[\s\S]*?'''", r'"(?:[^"\\]|\\.)*"',
-                    r"'[^']*'"))
+# A string in any of TOML's four quotes. A long one can end with one or two quotes of its own, so
+# only the last three close it.
+_STRING = "|".join((r'"""(?:[^\\]|\\[\s\S])*?"""(?!")', r"'''[\s\S]*?'''(?!')",
+                    r'"(?:[^"\\]|\\.)*"', r"'[^']*'"))
 # The value of a setting Sayso writes: a string, or a word (true, 90).
 _VALUE = _STRING + r"|[^\s,#}]+"
 
@@ -196,13 +191,24 @@ def _reads_as(text: str, wanted: dict) -> bool:
         return False
 
 
+def models_folder(path: Path) -> str:
+    """`stt.whispercpp_models_dir` alone, from a settings file that cannot be used because of
+    another setting. "" when it is not there or the file cannot be read at all."""
+    try:
+        folder = tomllib.loads(path.read_text(encoding="utf-8"))["stt"]["whispercpp_models_dir"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    return folder if isinstance(folder, str) else ""
+
+
 def set_config_value(path: Path, section: str, key: str, value: str | bool | int) -> None:
     """Set `key` of `[section]` in the TOML file at `path` to a string, a bool or a whole number,
     creating the file, the section or the key as needed. The setting keeps the form it was typed in
     (`section.key = value`, say), and everything else in the file stays as it is.
 
     The new text is read back before it replaces the file. If any other setting would change, or
-    the file cannot be read to begin with, the file is left alone: `UnsafeSettingsChange`."""
+    the file cannot be read to begin with, the file is left alone: `UnsafeSettingsChange`. So it is
+    when it or its folder cannot be written to: `SettingsNotWritten`."""
     name = f"{section}.{key}"
     path = path.resolve()   # a link (to a file kept with other dotfiles, say) stays one
     if isinstance(value, bool):
@@ -225,12 +231,18 @@ def set_config_value(path: Path, section: str, key: str, value: str | bool | int
     new = next((new for new in _edits(text, section, key, rendered) if _reads_as(new, wanted)), None)
     if new is None:
         raise UnsafeSettingsChange(name)
-    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(new.encode("utf-8"))
-    if path.exists():
-        shutil.copymode(path, tmp)   # a file that others cannot read stays that way
-    os.replace(tmp, path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.unlink(missing_ok=True)   # one left from an earlier try can be read-only
+        tmp.write_bytes(new.encode("utf-8"))
+        if path.exists():
+            shutil.copymode(path, tmp)   # a file that others cannot read stays that way
+        os.replace(tmp, path)
+    except OSError as exc:
+        with suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise SettingsNotWritten(name) from exc
 
 
 class SmartHook(Protocol):

@@ -16,9 +16,6 @@ from .textstats import (REPETITION_LOOP_REASON, has_whole_repeat_note, is_short_
                         trim_repetition_loops)
 
 SKIP_SHORT_CLEAN = "short_clean"
-# Not a guardrail fallback (used_fallback stays False, same as SKIP_SHORT_CLEAN): the refiner
-# was never even asked, so there is nothing to fall back from. See OllamaRefiner.should_yield.
-SKIP_YIELD_GPU_BUSY = "yield:gpu_busy"
 
 
 @dataclass(frozen=True)
@@ -40,10 +37,6 @@ class Finalized:
     # because its words/s was implausible for the clip (the collapse is conditional on it). Kept
     # on its own so the pre-collapse rate is still visible after the text is shortened.
     collapsed_implausible_rate: bool = False
-    # Only ever non-empty alongside skipped == SKIP_YIELD_GPU_BUSY: who should_yield() named as
-    # holding the GPU, for a caller (a health endpoint) that wants that name before the next
-    # keepalive tick refreshes it on its own.
-    yield_holding: tuple[str, ...] = ()
     # How many known names names.py turned back into their Latin spelling (a count only: the
     # names themselves never go on a record or into a log).
     names_corrected: int = 0
@@ -99,7 +92,7 @@ def finalize(raw: str, cfg: RefineCfg, refiner,
 
     def named(text: str) -> tuple[str, int]:
         # Applied to whatever text is about to be normalized, on every path that returns one
-        # (short-clean, yielding, refined, refiner fallback, "none" backend), and never to the
+        # (short-clean, refined, refiner fallback, "none" backend), and never to the
         # text the refiner is asked about: the model sees exactly what whisper wrote. Run it
         # before normalize, so the final danda or full stop is chosen after a name is fixed.
         return names.correct(text) if names else (text, 0)
@@ -141,37 +134,14 @@ def finalize(raw: str, cfg: RefineCfg, refiner,
     loop_reason = REPETITION_LOOP_REASON if raw_loop_trimmed else ""
     # The Basic tier is excluded: a short, clean line still wants its capital and its end mark.
     if cfg.backend not in ("none", "basic") and is_short_and_clean(trimmed_raw, cfg.skip_short_words):
-        # Already clean and short enough that the refiner could only hurt or waste time. Cheaper
-        # than the yield check below too (no /api/ps round trip), so it runs first. Capitals only
-        # when a clean-up tier runs: with clean-up off the refiner is the "none" one, whatever
+        # Already clean and short enough that the refiner could only hurt or waste time. Capitals
+        # only when a clean-up tier runs: with clean-up off the refiner is the "none" one, whatever
         # tier the settings keep for when it comes back, and Off changes no case.
         text, corrected, roman_fields = finish(trimmed_raw, capitalize=backend != "none")
         return Finalized(text, raw, SKIP_SHORT_CLEAN, False, loop_reason, 0,
                          backend, loop_trimmed=raw_loop_trimmed,
                          collapsed_implausible_rate=collapsed_rate, names_corrected=corrected,
                          **roman_fields)
-    # Optional: only OllamaRefiner (or a double standing in for it) defines this. A refiner
-    # that gives way to other GPU work rather than fight it for the refiner's slot is skipped
-    # here exactly like the short-clean case above -- not a guardrail fallback, since it was
-    # never asked at all -- and the raw text still gets its loop trim and normalize.
-    should_yield = getattr(refiner, "should_yield", None)
-    if cfg.backend != "none" and should_yield is not None:
-        try:
-            yielding, holding = should_yield()
-        except Exception:  # noqa: BLE001 - a broken yield check must never block a dictation
-            yielding, holding = False, []
-        if yielding:
-            # The model is not asked, but the Basic rules are cheap and need no GPU.
-            yield_text, yield_basic = trimmed_raw, False
-            if cfg.fallback == "basic":
-                basic = BasicRefiner.from_cfg(cfg).refine(trimmed_raw, cfg.mode)
-                yield_text, yield_basic = basic.text, not basic.used_fallback
-            text, corrected, roman_fields = finish(yield_text, capitalize=yield_basic)
-            return Finalized(text, raw, SKIP_YIELD_GPU_BUSY, False, loop_reason,
-                             0, backend, loop_trimmed=raw_loop_trimmed,
-                             collapsed_implausible_rate=collapsed_rate,
-                             yield_holding=tuple(holding), names_corrected=corrected,
-                             fallback_basic=yield_basic, **roman_fields)
     t0 = clock()
     result = refiner.refine(trimmed_raw, cfg.mode)
     refine_ms = int((clock() - t0) * 1000)

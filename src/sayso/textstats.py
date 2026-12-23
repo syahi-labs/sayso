@@ -192,7 +192,7 @@ _EMPHATIC_WORDS = frozenset({
 
 # The reason string a caller reports when trim_repetition_loops actually changed something.
 # Shared here, not owned by the refiner, because more than one caller can be the one that
-# trims a loop out of whisper's raw text (OllamaRefiner.refine, pipeline.finalize, and a
+# trims a loop out of whisper's raw text (OpenAIRefiner.refine, pipeline.finalize, and a
 # host application's raw-text route all call trim_repetition_loops) and all of them should agree on
 # what to call it.
 REPETITION_LOOP_REASON = "repetition_loop"
@@ -227,13 +227,14 @@ tiranbe/tiranve chauranbe/chauranve panchanbe/panchanve/pachanve chhiyanbe/chhiy
 sattanbe/sattanve atthanbe/atthanve ninyanbe/ninyanve
 """
 # English numbers as the speech model writes them inside Hindi (roman/english.py has more such
-# words). Then a half and the like, which people say twice for "each", and the usual Roman spelling
-# of ten.
+# words). Then a half and the like, which people say twice for "each", the usual Roman spelling of
+# ten, and a quarter.
 _SAID_IN_HINDI = """
 ज़ीरो/जीरो वन टू थ्री फ़ोर/फोर फ़ाइव/फाइव सिक्स सेवन एट नाइन टेन इलेवन ट्वेल्व थर्टीन
 फ़ोर्टीन/फोर्टीन फ़िफ़्टीन/फिफ्टीन सिक्सटीन सेवनटीन एटीन नाइनटीन ट्वेंटी थर्टी फ़ोर्टी/फोर्टी
 फ़िफ़्टी/फिफ्टी सिक्सटी सेवेंटी एटी नाइंटी हंड्रेड थाउज़ेंड/थाउजेंड मिलियन बिलियन डबल ट्रिपल
 आधा/आधे/आधी हाफ़/हाफ सवा डेढ़ ढाई aadha/aadhe/aadhi half sava dedh dhai dus
+पाव क्वार्टर paav/pav quarter
 """
 
 # Number words -- English, Hindi (Devanagari), and Hindi romanized -- spoken alongside bare
@@ -261,7 +262,7 @@ _NUMBER_WORDS = {
     # people use interchangeably, not a nukta-normalisation gap; "lac" is a common alternate
     # spelling of "lakh".
     "सौ", "हज़ार", "हजार", "लाख", "करोड़", "अरब",
-    "hundred", "thousand", "lakh", "lakhs", "lac", "crore", "crores", "million", "billion",
+    "hundred", "thousand", "lakh", "lakhs", "lac", "lacs", "crore", "crores", "million", "billion",
     "hazaar", "hazar", "karod", "sau",
     # Romanized Hindi 1-10, the spellings a Latin-script dictation or a keyboard transliterator
     # is likely to produce.
@@ -284,16 +285,16 @@ def _norm_token(token: str) -> str:
 
 
 def _is_number_token(key: str) -> bool:
-    """True for a bare digit run, a common number word (English, Hindi, or a romanized Hindi
-    spelling), or "double"/"triple", checked after stripping edge punctuation and by "contains
-    a digit" rather than "is only digits" -- so "1,200" (an internal thousands separator, no
-    edge punctuation to strip) and "1," / "१," (a trailing comma) are both recognised, and so is
-    "twenty-five". `key` is expected already NFC-normalised and casefolded (`_norm_token`'s job),
-    as the words above are."""
+    """True for a token with any numeric character in it (`str.isnumeric`: a digit in any script, a
+    fraction sign such as ½, also Ⅻ), a common number word (English, Hindi, or a romanized Hindi
+    spelling), or "double"/"triple", checked after stripping edge punctuation. One such character
+    is enough, so "1,200" (an internal thousands separator, no edge punctuation to strip) and "1," /
+    "१," (a trailing comma) are both recognised, and so is "twenty-five". `key` is expected
+    already NFC-normalised and casefolded (`_norm_token`'s job), as the words above are."""
     stripped = key.strip(_EDGE_PUNCT)
     if not stripped:
         return False
-    if any(ch.isdigit() for ch in stripped):
+    if any(ch.isnumeric() for ch in stripped):      # ½ too, which is no digit
         return True
     return all(part in _NUMBER_WORDS for part in stripped.split("-"))
 

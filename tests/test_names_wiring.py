@@ -8,12 +8,12 @@ import wave
 
 import numpy as np
 import pytest
-from fakes import FakeRefiner, FakeTranscriber, YieldingRefiner, build
+from fakes import FakeRefiner, FakeTranscriber, build
 
 from sayso import cli
 from sayso.config import RefineCfg, load_config
 from sayso.names import NameCorrector
-from sayso.pipeline import SKIP_SHORT_CLEAN, SKIP_YIELD_GPU_BUSY, finalize
+from sayso.pipeline import SKIP_SHORT_CLEAN, finalize
 from sayso.refine.none import NoneRefiner
 from sayso.stt.base import Transcript
 from sayso.stt.remote import RemoteTranscriber
@@ -34,7 +34,7 @@ def names(tmp_path):
 
 def test_the_sample_goes_through_the_short_clean_skip_corrected(names):
     ref = FakeRefiner(out="SHOULD NOT BE USED")
-    fin = finalize(SAMPLE_RAW, RefineCfg(backend="ollama", skip_short_words=8), ref, names=names)
+    fin = finalize(SAMPLE_RAW, RefineCfg(backend="openai", skip_short_words=8), ref, names=names)
     assert fin.skipped == SKIP_SHORT_CLEAN and ref.modes == []
     assert fin.text == SAMPLE_OUT          # and the danda followed the new last word: Latin gets "."
     assert fin.names_corrected == 1
@@ -43,7 +43,7 @@ def test_the_sample_goes_through_the_short_clean_skip_corrected(names):
 
 def test_the_refiners_reply_is_corrected(names):
     ref = FakeRefiner(out="हाँ, बताइये, रिंकी जी।")
-    fin = finalize("um हाँ बताइये रिंकी जी", RefineCfg(backend="ollama", skip_short_words=0), ref, names=names)
+    fin = finalize("um हाँ बताइये रिंकी जी", RefineCfg(backend="openai", skip_short_words=0), ref, names=names)
     assert fin.skipped == "" and fin.used_fallback is False
     assert fin.text == SAMPLE_OUT and fin.names_corrected == 1
 
@@ -51,15 +51,9 @@ def test_the_refiners_reply_is_corrected(names):
 def test_a_refiner_fallback_to_raw_text_is_corrected_too(names):
     ref = FakeRefiner(fallback=True)
     fin = finalize("माधवी ने कहा कि कल की meeting में client ने budget approve कर दिया",
-                   RefineCfg(backend="ollama", skip_short_words=0), ref, names=names)
+                   RefineCfg(backend="openai", skip_short_words=0), ref, names=names)
     assert fin.used_fallback is True
     assert fin.text.startswith("Madhvi ने कहा") and fin.names_corrected == 1
-
-
-def test_a_yielding_refiner_path_is_corrected(names):
-    fin = finalize("रिंकी जी आइये", RefineCfg(backend="ollama", fallback="raw", skip_short_words=0), YieldingRefiner(), names=names)
-    assert fin.skipped == SKIP_YIELD_GPU_BUSY
-    assert fin.text == "Rinki ji आइये" and fin.names_corrected == 1
 
 
 def test_backend_none_is_corrected(names):
@@ -79,18 +73,18 @@ class SeeingRefiner(FakeRefiner):
 
 def test_the_refiner_is_asked_about_the_uncorrected_text(names):
     ref = SeeingRefiner(out="कुछ और")
-    finalize("um रिंकी जी आइये आज की meeting के बारे में बात करनी है", RefineCfg(backend="ollama", skip_short_words=0),
+    finalize("um रिंकी जी आइये आज की meeting के बारे में बात करनी है", RefineCfg(backend="openai", skip_short_words=0),
              ref, names=names)
     assert ref.seen == ["um रिंकी जी आइये आज की meeting के बारे में बात करनी है"]
 
 
 def test_no_corrector_changes_nothing_and_counts_zero():
-    fin = finalize(SAMPLE_RAW, RefineCfg(backend="ollama", skip_short_words=8), FakeRefiner())
+    fin = finalize(SAMPLE_RAW, RefineCfg(backend="openai", skip_short_words=8), FakeRefiner())
     assert fin.text == "हाँ, बताइये, रिंकी जी।" and fin.names_corrected == 0
 
 
 def test_an_ordinary_word_in_a_sentence_survives_the_whole_pipeline(names):
-    fin = finalize("यह ज्ञान बहुत अच्छी है।", RefineCfg(backend="ollama", skip_short_words=8), FakeRefiner(), names=names)
+    fin = finalize("यह ज्ञान बहुत अच्छी है।", RefineCfg(backend="openai", skip_short_words=8), FakeRefiner(), names=names)
     assert fin.text == "यह ज्ञान बहुत अच्छी है।" and fin.names_corrected == 0
 
 
@@ -226,7 +220,7 @@ DOUBLED = "रिंकी जी आइये रिंकी जी आइय�
 
 
 def test_the_rate_conditional_collapse_runs_first_then_the_names_then_normalize(names):
-    fin = finalize(DOUBLED + "।", RefineCfg(backend="ollama", skip_short_words=8), FakeRefiner(), audio_s=1.0, names=names)
+    fin = finalize(DOUBLED + "।", RefineCfg(backend="openai", skip_short_words=8), FakeRefiner(), audio_s=1.0, names=names)
     assert fin.collapsed_implausible_rate is True
     assert fin.text == "Rinki ji आइये।"     # collapsed once, then one name corrected (not two)
     assert fin.names_corrected == 1
@@ -234,7 +228,7 @@ def test_the_rate_conditional_collapse_runs_first_then_the_names_then_normalize(
 
 
 def test_without_a_clip_length_nothing_collapses_but_the_names_are_still_corrected(names):
-    fin = finalize(DOUBLED + "।", RefineCfg(backend="ollama", skip_short_words=8), FakeRefiner(), names=names)
+    fin = finalize(DOUBLED + "।", RefineCfg(backend="openai", skip_short_words=8), FakeRefiner(), names=names)
     assert fin.collapsed_implausible_rate is False
     assert fin.text == "Rinki ji आइये Rinki ji आइये।" and fin.names_corrected == 2
 

@@ -71,7 +71,6 @@ Both are used unmodified. certifi: Mozilla Foundation (CA bundle), packaged by K
 
 | Package | Version | Group | Licence | Copyright |
 |---|---|---|---|---|
-| annotated-types | 0.8.0 | all | MIT | Copyright (c) 2022 the contributors |
 | anyio | 4.15.0 | all | MIT | Copyright (c) 2018 Alex Grönholm |
 | av | 18.1.0 | all | BSD-3-Clause (bundled libraries: see above) | Copyright retained by original committers |
 | certifi | 2026.10.23 | all | MPL-2.0 | Mozilla Foundation (CA bundle); packaged by Kenneth Reitz |
@@ -81,7 +80,7 @@ Both are used unmodified. certifi: Mozilla Foundation (CA bundle), packaged by K
 | ctranslate2 | 4.8.2 | all | MIT | OpenNMT |
 | diskcache (extra `smart`) | 5.6.4 | macOS | Apache-2.0 | Copyright 2016-2022 Grant Jenks |
 | faster-whisper | 1.2.1 | all | MIT | Copyright (c) 2023 SYSTRAN |
-| filelock | 4.2.7 | all | MIT | Copyright (c) 2025 Bernát Gábor and contributors |
+| filelock | 4.3.3 | all | MIT | Copyright (c) 2025 Bernát Gábor and contributors |
 | flatbuffers | 25.12.19 | all | Apache-2.0 | Derek Bailey and the FlatBuffers authors (Google) |
 | fsspec | 2026.7.0 | all | BSD-3-Clause | Copyright (c) 2018, Martin Durant |
 | h11 | 0.16.0 | all | MIT | Copyright (c) 2016 Nathaniel J. Smith and other contributors |
@@ -94,15 +93,12 @@ Both are used unmodified. certifi: Mozilla Foundation (CA bundle), packaged by K
 | llama-cpp-python (extra `smart`; bundles llama.cpp and ggml, see above) | 0.3.38 | macOS (Apple Silicon) | MIT | Copyright (c) 2023 Andrei Betlen |
 | markupsafe (extra `smart`) | 3.0.4 | macOS | BSD-3-Clause | Copyright 2010 Pallets |
 | numpy | 2.4.6 (Python 3.11) / 2.5.2 (Python 3.12) | all | BSD-3-Clause, with bundled parts under 0BSD, MIT, Zlib and CC0-1.0 | NumPy Developers |
-| ollama (Python client) | 0.6.2 | all | MIT | Copyright (c) Ollama |
 | onnxruntime | 1.29.0 | all | MIT (third-party code: see `onnxruntime/ThirdPartyNotices.txt`) | Microsoft Corporation |
 | packaging | 26.3 | all | Apache-2.0 or BSD-2-Clause | Donald Stufft and individual contributors |
 | platformdirs (extra `whispercpp`) | 4.16.0 | all | MIT | Copyright (c) 2010-202x The platformdirs developers |
 | protobuf | 7.36.1 | all | BSD-3-Clause | Copyright 2008 Google Inc. |
 | psutil | 7.2.2 | all | BSD-3-Clause | Copyright (c) 2009, Jay Loden, Dave Daeschler, Giampaolo Rodola |
 | pycparser | 3.0 | all | BSD-3-Clause | Copyright (c) 2008-2022, Eli Bendersky |
-| pydantic | 2.13.5 | all | MIT | Copyright (c) 2017 to present Pydantic Services Inc. and individual contributors |
-| pydantic-core | 2.46.5 | all | MIT | Copyright (c) 2022 Samuel Colvin |
 | pynput | 1.8.2 | all | LGPL-3.0-or-later (see above) | Copyright (C) 2015-2024 Moses Palmér |
 | pyobjc-core, pyobjc-framework-applicationservices, pyobjc-framework-avfoundation, pyobjc-framework-cocoa, pyobjc-framework-coreaudio, pyobjc-framework-coremedia, pyobjc-framework-coretext, pyobjc-framework-quartz, pyobjc-framework-servicemanagement | 12.2.2 | macOS | MIT | Copyright 2002, 2003 Bill Bumgarner, Ronald Oussoren, Steve Majewski, Lele Gaifax et al; 2003-2025 Ronald Oussoren |
 | pywhispercpp (extra `whispercpp`; bundles whisper.cpp and ggml, see above) | 1.5.1 | all | MIT | Copyright (c) 2023 Abdeladim Sadiki |
@@ -113,7 +109,6 @@ Both are used unmodified. certifi: Mozilla Foundation (CA bundle), packaged by K
 | tokenizers | 0.23.1 | all | Apache-2.0 | Hugging Face, Inc. |
 | tqdm | 4.70.0 | all | MPL-2.0 and MIT | MPL-2.0: 2015-2026 (c) Casper da Costa-Luis. MIT: 2016 (c) Google Inc. ; 2013 (c) Noam Yorav-Raphael, original author |
 | typing-extensions | 4.16.0 | all | PSF-2.0 | Python Software Foundation |
-| typing-inspection | 0.4.4 | all | MIT | Copyright (c) Pydantic Services Inc. 2025 to present |
 | urllib3 (extra `whispercpp`) | 2.8.1 | all | MIT | Copyright (c) 2008-2020 Andrey Petrov and contributors |
 | evdev | 2.0.0 | Linux | BSD-3-Clause | evdev contributors; see the installed package |
 | python-xlib | 0.33 | Linux | LGPL-2.1-or-later | python-xlib contributors; used unmodified as an installed library, with the same replaceability terms as pynput above |
@@ -129,7 +124,6 @@ Model weights are downloaded by the user or operator from their original hosts. 
 | Whisper large-v3-turbo, 5-bit quantised, as ggml-large-v3-turbo-q5_0.bin from ggerganov/whisper.cpp | Speech recognition with the whisper.cpp backend (the default on Apple Silicon; bundled in `Sayso-offline.dmg`) | MIT (the repository card says MIT); original openai/whisper-large-v3-turbo is MIT | OpenAI; ggml conversion by the whisper.cpp project |
 | Whisper large-v3-turbo (16-bit, `ggml-large-v3-turbo.bin`) and Whisper medium (5-bit, `ggml-medium-q5_0.bin`), from ggerganov/whisper.cpp | Optional whisper.cpp models, chosen in config | MIT (the repository card says MIT) | OpenAI; ggml conversion by the whisper.cpp project |
 | Silero VAD v6 (`silero_vad_v6.onnx`, shipped inside faster-whisper) | Voice activity detection | MIT | Silero Team; see the silero-vad repository |
-| Qwen2.5-7B-Instruct and Qwen2.5-Coder-7B-Instruct (via Ollama, optional) | Text cleanup | Apache-2.0 | Alibaba Cloud (Qwen Team) |
 | Sayso Smart (a fine-tune of Qwen3-0.6B, q4_k_m GGUF), see below | Text cleanup with the Smart tier | Apache-2.0 (base model); training text CC BY 4.0 and MIT, see below | Alibaba Cloud (Qwen Team) for the base model; training text by AI4Bharat |
 
 ### The Smart clean-up model

@@ -386,7 +386,7 @@ class Session:
                 # whisper to local). Say so on the record, with the reason, or an outage
                 # reads as an ordinary dictation that was merely slow. Its own field:
                 # used_fallback/fallback_reason belong to the refiner and overloading them
-                # would make a dead box look like a dead Ollama.
+                # would make a dead box look like a dead clean-up server.
                 rec["stt_backend"] = transcript.backend
                 stt_reason = getattr(self.transcriber, "last_reason", "")
                 if stt_reason:

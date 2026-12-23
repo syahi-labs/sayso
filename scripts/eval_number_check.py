@@ -15,7 +15,8 @@ one `--set stt.whispercpp_models_dir=FOLDER` names.
 
     uv run --extra smart python scripts/eval_number_check.py --set refine.backend=smart
     uv run python scripts/eval_number_check.py LINES.txt --show \\
-        --set refine.backend=ollama --set refine.model=NAME --set refine.mode=formal
+        --set refine.backend=openai --set refine.base_url=http://localhost:1234/v1 \\
+        --set refine.model=NAME --set refine.mode=formal
 """
 from __future__ import annotations
 
@@ -75,7 +76,7 @@ def main(argv: list[str]) -> int:
     with tempfile.TemporaryDirectory() as empty:
         cfg = load_config(Path(empty) / "none.toml", parse_overrides(args.overrides))
     if refine_backend(cfg) in ("basic", "none"):
-        parser.error("no model to ask: set refine.backend to smart, ollama or openai, and leave "
+        parser.error("no model to ask: set refine.backend to smart or openai, and leave "
                      "refine.strength on")
     lines = [line.strip() for line in args.lines.read_text(encoding="utf-8").splitlines() if line.strip()]
     counts, why, rejected = evaluate(make_refiner(cfg), lines, cfg.refine.mode)

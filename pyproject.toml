@@ -15,7 +15,6 @@ dependencies = [
   # (language, prob, all_language_probs) shape).
   "faster-whisper>=1.2,<2",
   "pynput>=1.7",
-  "ollama>=0.5",
   "psutil>=5.9",
   # The menu bar app (src/sayso/app) and the per-app styles (src/sayso/styles.py). pynput
   # already pulls in Cocoa, ApplicationServices and Quartz; they are named here because the

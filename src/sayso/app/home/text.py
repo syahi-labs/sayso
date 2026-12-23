@@ -1,6 +1,7 @@
 """Every word the Sayso window shows, in one place, so the wording rules (title case for buttons
 and pop-up values, sentence case for labels and descriptions, "…" on a button that asks before it
-acts, no model or file names) can be read and tested together."""
+acts, no model names, and a file name only where the person has to find that file) can be read and
+tested together."""
 from __future__ import annotations
 
 WINDOW_TITLE = "Sayso"
@@ -55,13 +56,12 @@ DELETE_ALL_BUSY = "Sayso could not delete your history right now. Try again in a
 
 # Dictionary.
 DICTIONARY_TITLE = "Dictionary"
-DICTIONARY_SUBTITLE = ("Names and words Sayso should spell your way. When you fix a word, Sayso "
-                       "asks before adding it. Your spelling always wins.")
+DICTIONARY_SUBTITLE = "Names and words Sayso should spell your way. Your spelling always wins."
 ADD_PLACEHOLDER = "Add a word or name, like Koramangala"
 ADD = "Add"
 REMOVE = "Remove"
-REMOVE_ALL = "Remove All Learned Words…"
-REMOVE_ALL_TITLE = "Remove All Learned Words?"
+REMOVE_ALL = "Remove All Words…"
+REMOVE_ALL_TITLE = "Remove All Words?"
 REMOVE_ALL_TEXT = ("This removes all {count} from your Dictionary. Sayso will stop spelling them "
                    "your way. It cannot be undone.")
 REMOVE_ALL_BUTTON = "Remove All"
@@ -81,6 +81,34 @@ WORD_NOT_FOUND = "{word} is not in your Dictionary any more."
 DICTIONARY_WRITE_FAILED = "Sayso could not change your Dictionary. Try again in a moment."
 DICTIONARY_RELOAD_FAILED = ("Your Dictionary is saved. Quit and reopen Sayso to use the "
                             "change.")
+# On the page in place of the words, when Sayso cannot read the file they are in. A Sayso that read
+# the file before it was damaged still has the words, so this does not say that they are not used.
+DICTIONARY_NOT_TEXT = (
+    "Sayso cannot read {file}, the file with your words. It is damaged or not saved as plain "
+    "text (UTF-8). Dictation still works, but Sayso cannot use the words in this file. Sayso does "
+    "not change it.\n\n"
+    "Open the folder and save the file as plain text (UTF-8) in a text editor, or move it out of "
+    "the folder to start a new Dictionary. Then come back to this page.")
+DICTIONARY_CANNOT_OPEN = (
+    "Sayso cannot open {file}, the file with your words. Dictation still works, but Sayso cannot "
+    "use the words in this file. Sayso does not change it.\n\n"
+    "If it is on a disk that is not connected, connect the disk. If you are not allowed to read "
+    "it, open the folder, select the file, choose File > Get Info and allow yourself to read it "
+    "under Sharing & Permissions. If it is a folder, or a link that leads nowhere, move it "
+    "somewhere else to start a new Dictionary. Then come back to this page.")
+OPEN_FOLDER = "Open Folder"
+DICTIONARY_NOT_CHANGED = "Nothing was changed, because Sayso cannot read your Dictionary."
+DICTIONARY_BACK = ("Sayso can read your Dictionary again. It uses your words from your next "
+                   "dictation.")
+# On the page above the words, when their file says that a newer Sayso wrote it.
+DICTIONARY_NEWER = (
+    "Your Dictionary is from a newer version of Sayso, so its words cannot be changed here. "
+    "Dictation uses the words that this version can read. To change them, install the latest "
+    "version of Sayso.\n\n"
+    "In {file}, the file with your words, the line that begins with \"# sayso: format\" names a "
+    "format that this version does not know.")
+DICTIONARY_NEWER_NOT_CHANGED = ("Nothing was changed, because your Dictionary is from a newer "
+                                "version of Sayso.")
 
 # Styles.
 STYLES_TITLE = "Styles"
@@ -99,13 +127,15 @@ STRENGTH_NOTES = {
     "polished": ("Also removes harder filler words and can add a missing question mark. Runs on "
                  "this Mac. Never changes your words."),
 }
-# Polished on a Custom Server: the text goes to that server, so not "on this Mac".
+# Polished on a server of the person's own: the text goes there, so not "on this Mac".
 STRENGTH_POLISHED_SERVER = ("Also removes harder filler words and can add a missing question mark. "
                             "Runs on your server. Never changes your words.")
+# Behind the note, until the person chooses. Light is Basic.
+STRENGTH_OLLAMA_REMOVED = "Ollama was removed. Sayso uses Light now."
 STRENGTH_DOWNLOADING = "Polished needs a one-time download. {progress}"
 BY_APP = "By app"
 BY_APP_NONE = "Sayso uses the same style in every app."
-BY_APP_ONLY_SERVER = "These styles change the text only with Custom Server clean-up."
+BY_APP_ONLY_SERVER = "These styles change the text only when your own server does the clean-up."
 APP_STYLE_TITLES = {"clean": "Default", "formal": "Formal", "hindi": "Hindi", "english": "English"}
 
 # Settings.
@@ -165,6 +195,7 @@ TALKING_RULED_OUT = {
 }
 SMART = "Smart clean-up"
 SMART_DESC = "Better punctuation and fewer filler words, on this Mac. One download of {size}."
+SMART_OLLAMA_REMOVED = "Ollama was removed. Sayso uses Basic now."
 SMART_DOWNLOAD = "Download…"
 SMART_DOWNLOADED = "Downloaded"
 SMART_CANCEL = "Cancel"

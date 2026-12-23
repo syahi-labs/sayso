@@ -18,15 +18,17 @@ DEFAULT_CONFIG_PATH = Path("~/.config/sayso/config.toml").expanduser()
 DEFAULT_VOCABULARY_PATH = Path("~/.config/sayso/vocabulary.txt").expanduser()
 
 RETENTION_KEYS = ("recordings_days", "history_days")
-# (section, key) pairs that must be a positive whole number
-POSITIVE_INT_KEYS = (("refine", "num_ctx"),)
+# What only the clean-up with Ollama read, up to the version that still had it. An old settings file
+# may name them, and they do nothing.
+OLLAMA_SETTINGS = ("host", "keep_alive", "num_ctx", "ollama_num_parallel",
+                   "refiner_vram_gb_default", "yield_min_free_margin_gb", "yield_to_gpu_work")
 # How the Hindi words of a dictation are written: Devanagari ("कल मिलते हैं", what Sayso does
 # today) or Roman script ("kal milte hain").
 HINDI_SCRIPT_DEVANAGARI, HINDI_SCRIPT_ROMAN = "devanagari", "roman"
 HINDI_SCRIPTS = (HINDI_SCRIPT_DEVANAGARI, HINDI_SCRIPT_ROMAN)
 # How much clean-up edits, as the Sayso window offers it. Off runs no clean-up at all, whatever
 # refine.backend says; light and polished run the tier refine.backend names (Basic is light, Smart
-# or a custom server is polished), and choosing a tier sets the matching one.
+# or a server of one's own is polished), and choosing a tier sets the matching one.
 CLEANUP_OFF, CLEANUP_LIGHT, CLEANUP_POLISHED = "off", "light", "polished"
 CLEANUP_STRENGTHS = (CLEANUP_OFF, CLEANUP_LIGHT, CLEANUP_POLISHED)
 # (section, key) -> the only values it accepts
@@ -221,11 +223,10 @@ class SttCfg:
 @dataclass(frozen=True)
 class RefineCfg:
     # basic (built in, rules only, the default) | smart (our own small model, run on this Mac)
-    # | ollama (Power tier) | openai (Power tier, any server that speaks
-    # POST {base_url}/chat/completions: LM Studio, llama.cpp, vLLM, a hosted API) | none
-    # (passthrough)
+    # | openai (a server of the person's own that speaks POST {base_url}/chat/completions:
+    # Ollama, LM Studio, llama.cpp, vLLM, a hosted API) | none (passthrough)
     backend: str = "basic"
-    # What to paste when the smart, ollama or openai refiner is asked and its answer is rejected
+    # What to paste when the smart or openai refiner is asked and its answer is rejected
     # or never comes (a guardrail, a timeout, an error): "basic" runs the Basic rules on the
     # transcript, "raw" pastes it as it arrived. Not used by the basic and none backends.
     # (smart uses `timeout_s` and `strict_word_guard` too, and only does `mode = clean`.)
@@ -241,7 +242,8 @@ class RefineCfg:
     basic_fillers_extra: tuple[str, ...] = ()
     # Basic tier only. Tokens that are never removed, built-in or extra: a way to keep "ah".
     basic_keep: tuple[str, ...] = ()
-    model: str = "qwen2.5-coder:7b"
+    # backend = "openai" only, and needed there: a model id the server lists.
+    model: str = ""
     mode: str = "clean"  # clean | hindi | english | formal
     # Per-app modes: (bundle id, mode) pairs, written as a `[refine.apps]` table of
     # "com.apple.mail" = "formal". The mode comes from the app in front when recording starts;
@@ -251,7 +253,6 @@ class RefineCfg:
     # `backend` above.
     strength: str = CLEANUP_LIGHT
     timeout_s: float = 10.0
-    host: str = "http://127.0.0.1:11434"
     # backend = "openai" only. The server's base URL, for example LM Studio's
     # http://localhost:1234/v1. Empty by default: there is no built-in address, and the backend
     # refuses to start without one. A server on this Mac may use http; any other host must use
@@ -263,38 +264,10 @@ class RefineCfg:
     # sends no Authorization header, which is right for a local server. A key is never read
     # from this file, never printed and never written to history.
     api_key_env: str = DEFAULT_KEY_ENV
-    keep_alive: str = "10m"  # 7B resident for half an hour is half an hour of swap on a 16 GB Mac
     # A transcript at or under this many words, with no filler token, skips the refiner
     # entirely: on an already-clean short transcript the model can only hurt or waste time.
     # 0 disables the skip and always refines.
     skip_short_words: int = 8
-    # Before asking Ollama to (re)load the refiner (a real refine, or the keepalive's warm-up),
-    # check whether another model already holds the GPU and whether loading would evict it; if
-    # so, skip instead of thrashing against it. Another job on a shared GPU must stay possible,
-    # so dictation yields, not the other way round. Default on: on a machine with no
-    # `nvidia-smi` (a Mac) the free-memory read simply fails and this becomes a no-op.
-    yield_to_gpu_work: bool = True
-    # Safety margin, on top of the refiner's own needed VRAM, that free GPU memory must clear
-    # before loading is considered safe rather than a likely eviction of whatever else is
-    # running. GiB (1024^3 bytes), like refiner_vram_gb_default below, despite the "_gb" name.
-    yield_min_free_margin_gb: float = 2.0
-    # Used when the refiner's own VRAM footprint has never actually been observed resident (a
-    # cold start): about what qwen3-coder:30b takes at this refiner's num_ctx. GiB, not GB.
-    refiner_vram_gb_default: float = 20.0
-    # Ollama's own OLLAMA_NUM_PARALLEL for the refiner model: the yield gate only recognizes a
-    # resident entry as ours when its context_length equals num_ctx times this exactly (a "whole multiple" match was tried and rejected, since a same-named model loaded
-    # at a genuinely different context for someone else's purpose would then be misidentified as
-    # resident). Default 1 matches Ollama's own live /api/ps (context_length == num_ctx); set
-    # this explicitly if Ollama is ever configured to serve the refiner at more than one
-    # parallel slot.
-    ollama_num_parallel: int = 1
-    # The context window the refiner asks Ollama for, on every refine and on the warm-up. Ollama
-    # keeps one runner per model and option set, so every other caller of the same model on the
-    # same Ollama has to ask for this same value (and a long keep_alive), or it loads a second
-    # copy and the yield gate stops seeing the refiner as resident (its match is an exact
-    # context_length == num_ctx * ollama_num_parallel). 4096 fits a 120 s Hinglish dictation; a
-    # larger value costs about 53 KB of KV cache per token, allocated up front.
-    num_ctx: int = 4096
     # In clean mode, the refiner's reply is pasted only when it keeps the transcript's words in
     # the same order and count, apart from dropped fillers and collapsed back-to-back repeats of
     # one to three words; anything else pastes the raw text (raw:word_drift). False goes back to
@@ -373,6 +346,9 @@ class Config:
     history: HistoryCfg = field(default_factory=HistoryCfg)
     safety: SafetyCfg = field(default_factory=SafetyCfg)
     recording_bar: RecordingBarCfg = field(default_factory=RecordingBarCfg)
+    # Not a setting. True when the file still says refine.backend = "ollama", which Sayso no longer
+    # has: Basic runs, on this Mac, until the person chooses.
+    ollama_removed: bool = False
 
 
 def _type_name(ftype: Any) -> str:
@@ -422,7 +398,7 @@ def _coerce(section: Any, where: str, key: str, value: Any) -> Any:
 
 
 def _apply(cfg: Config, section_name: str, key: str, value: Any) -> Config:
-    if section_name not in {f.name for f in fields(cfg)}:
+    if section_name not in {f.name for f in fields(cfg)} - {"ollama_removed"}:
         raise ValueError(f"unknown config section: {section_name}")
     section = getattr(cfg, section_name)
     where = f"{section_name}.{key}"
@@ -430,8 +406,6 @@ def _apply(cfg: Config, section_name: str, key: str, value: Any) -> Config:
         raise ValueError(f"unknown config key: {where}")
     if section_name == "history" and key in RETENTION_KEYS and isinstance(value, float) and not value.is_integer():
         raise ValueError(f"{where} must be a whole number of days, got {value!r}")
-    if (section_name, key) in POSITIVE_INT_KEYS and isinstance(value, float) and not value.is_integer():
-        raise ValueError(f"{where} must be a positive whole number, got {value!r}")
     if (section_name, key) == ("refine", "apps"):
         return dataclasses.replace(cfg, refine=dataclasses.replace(
             section, apps=validate_app_styles(value, where)))
@@ -439,8 +413,6 @@ def _apply(cfg: Config, section_name: str, key: str, value: Any) -> Config:
     if (section_name, key) in CHOICE_KEYS and coerced not in CHOICE_KEYS[(section_name, key)]:
         raise ValueError(f"{where} must be one of {', '.join(CHOICE_KEYS[(section_name, key)])}, "
                          f"got {coerced!r}")
-    if (section_name, key) in POSITIVE_INT_KEYS and coerced < 1:
-        raise ValueError(f"{where} must be a positive whole number, got {coerced}")
     # Negative retention is rejected once, at config load, for every command.
     if section_name == "history" and key in RETENTION_KEYS and coerced is not None and coerced < 0:
         raise ValueError(f"{where} must be 0 or more, got {coerced}")
@@ -460,18 +432,22 @@ def load_config(path: Path | None = None, overrides: dict[str, Any] | None = Non
             if not isinstance(section, dict):
                 raise ValueError(f"top-level key must be a table: {section_name}")
             for key, value in section.items():
+                if section_name == "refine" and key in OLLAMA_SETTINGS:
+                    continue
                 cfg = _apply(cfg, section_name, key, value)
     for dotted, value in (overrides or {}).items():
         section_name, _, key = dotted.partition(".")
         cfg = _apply(cfg, section_name, key, value)
+    if cfg.refine.backend == "ollama":
+        return dataclasses.replace(cfg, ollama_removed=True,
+                                   refine=dataclasses.replace(cfg.refine, backend="basic"))
     if cfg.refine.backend == "openai":
         validate_base_url(cfg.refine.base_url)  # empty, wrong scheme, http off this Mac
-        if cfg.refine.model == RefineCfg.model:
-            # The default is an Ollama tag. A server that does not list it answers every
-            # request with an error, and every dictation falls back with nothing to say why.
-            raise ValueError("refine.model is still the Ollama default "
-                             f"({RefineCfg.model!r}); set refine.model to a model id your "
-                             "OpenAI-compatible server lists")
+        if not cfg.refine.model.strip():
+            # A server answers a request with no model with an error, and every dictation falls
+            # back with nothing to say why.
+            raise ValueError("refine.model is empty; set it to a model id your OpenAI-compatible "
+                             "server lists")
     return cfg
 
 

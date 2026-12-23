@@ -12,11 +12,12 @@ from pathlib import Path
 from typing import Callable, Protocol
 
 from .. import config as config_module
-from ..config import Config
+from ..config import Config, SttCfg
 from . import bar_model, errors, menu_model as mm, report, settings
 from .download import ModelDownload, source_for
 from .engine import Engine, prepare_config
 from .guide import FileStore, Guide, GuideStore
+from .home.text import TAB_DICTIONARY
 from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissions, Permissions
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_NOT_PASTED,
@@ -50,6 +51,8 @@ ORIGINAL_BUSY = "A dictation is in progress, so Sayso did not use the original."
 # looks. Still held after that: it copies instead, so no Command-V meets a held key.
 KEYS_UP_WAIT_S = 1.0
 KEYS_UP_POLL_S = 0.01
+# How often to look for the words of a Dictionary that Sayso could not read.
+WORDS_LOOK_S = 1.0
 
 
 class Shell(Protocol):
@@ -72,8 +75,8 @@ class Shell(Protocol):
         action was chosen; without it, a plain OK and False."""
         ...
     def open_folder(self, path: Path) -> None: ...
-    def show_home(self) -> None:
-        """Show the Sayso window (History, Dictionary, Styles, Settings)."""
+    def show_home(self, tab: str = "") -> None:
+        """Show the Sayso window (History, Dictionary, Styles, Settings), at `tab` when given."""
         ...
     def copy_text(self, text: str) -> None:
         """Put `text` on the clipboard."""
@@ -135,6 +138,7 @@ class AppController:
         self._held_keys = held_keys
         self._sleep, self._clock = sleep, clock
         self.use_original_status = ""
+        self._next_look = 0.0   # when to look for missing words (_look_for_words)
         self.cfg = self._read_cfg()
         # After the settings are read: the Smart hook finds its folder from them.
         self.smart = smart or self._default_smart()
@@ -152,7 +156,9 @@ class AppController:
             cfg = self._load_cfg()
         except errors.ConfigError as exc:
             self.state.fail(errors.friendly_error(exc), engine_stopped=True)
-            return Config()
+            # Smart can be chosen now too. Its file belongs in the folder the settings name.
+            return Config(stt=SttCfg(whispercpp_models_dir=settings.models_folder(
+                config_module.DEFAULT_CONFIG_PATH)))
         from ..hotkey import describe_chord
 
         self.state.set_hotkey_words(describe_chord(cfg.hotkey.chord))
@@ -208,14 +214,37 @@ class AppController:
     # ---- the main-thread timer ---------------------------------------------------------------
 
     def tick(self) -> None:
-        """About every 200 ms: copy the session state to the icon, and start the engine when the
-        guide has just finished."""
+        """About every 200 ms: copy the session state to the icon, start the engine when the guide
+        has just finished, and look for the words of a Dictionary that Sayso could not read."""
         self.state.observe_session(self.engine.session_state())
         snap = self.state.snapshot()
         if snap.phase == NEEDS_SETUP and snap.error is None:
             self.guide.refresh()
             if self.guide.setup_complete():
                 self.engine.start()
+        elif snap.phase == READY and self.engine.waits_for_words:
+            self._look_for_words()
+
+    def _look_for_words(self) -> None:
+        """On a worker, one look at a time, WORDS_LOOK_S apart. Nothing tells Sayso that the file
+        is right again, and the Dictionary page may never be opened."""
+        if self._clock() < self._next_look:
+            return
+        self._next_look = float("inf")   # until this look is over
+
+        def over() -> None:
+            self._next_look = self._clock() + WORDS_LOOK_S
+
+        def work() -> None:
+            try:
+                self.engine.look_for_words()
+            finally:
+                over()
+
+        try:
+            self._run_async(work)
+        except Exception:  # noqa: BLE001 - no worker now; a later tick tries again
+            over()
 
     # ---- the menu ----------------------------------------------------------------------------
 
@@ -512,6 +541,8 @@ class AppController:
             self.check_setup()
         elif action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_SETTINGS_FOLDER:
             self._handle(mm.ACT_OPEN_SETTINGS)
+        elif action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_DICTIONARY:
+            self.shell.show_home(TAB_DICTIONARY)
         elif action == mm.ACT_QUIT:
             self.quit()
 
@@ -562,38 +593,29 @@ class AppController:
         self._apply_tier(tier)
 
     def _apply_tier(self, tier: str) -> None:
-        backend = TIER_BACKENDS.get(tier)
-        if backend is None:
+        if tier not in settings.TIERS:
             return
+        backend = TIER_BACKENDS[tier]
         if tier != TIER_SMART:
             self.smart.unwant()   # a Smart download still running must not flip back at its end
-        # Already on a backend of this tier (Custom Server on an OpenAI-compatible server):
-        # nothing to write, and the person's server stays as it is.
-        if settings.tier_of(self.cfg.refine.backend) != tier:
+        # The file may still say Ollama while Basic runs: then choosing Basic is written too.
+        if self.cfg.ollama_removed or settings.tier_of(self.cfg.refine.backend) != tier:
             settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "backend",
                                       backend)
             # Not re-read from disk: a misspelled setting elsewhere in the file must not turn a
             # tier switch into an error while dictation is running.
-            self.cfg = dataclasses.replace(self.cfg, refine=dataclasses.replace(
+            self.cfg = dataclasses.replace(self.cfg, ollama_removed=False, refine=dataclasses.replace(
                 self.cfg.refine, backend=backend))
             self.cleanup_on(tier, apply=False)
             self.engine.apply_refine_backend(self.cfg)
         else:
             self.cleanup_on(tier)
-        if tier == "power":
-            if self.cfg.refine.backend == "openai":
-                what = (f"Sayso uses your server ({self.cfg.refine.model}) for clean-up. If "
-                        "Sayso cannot reach it, it uses Basic instead.")
-            else:
-                what = ("Sayso uses Ollama on this Mac for clean-up. If Ollama is not running, "
-                        "Sayso uses Basic instead.")
-            self.shell.alert("Custom Server", what)
 
     def cleanup_on(self, tier: str, *, apply: bool = True) -> None:
         """Choosing a tier turns clean-up back on when the Sayso window turned it off
         (refine.strength = "off"), writing the strength that tier gives: Basic is light, Smart
-        and Custom Server are polished. Clean-up that is on is left as it is, and the file is
-        not touched. With `apply`, a change reaches the running session."""
+        and a server of the person's own are polished. Clean-up that is on is left as it is, and
+        the file is not touched. With `apply`, a change reaches the running session."""
         if self.cfg.refine.strength != config_module.CLEANUP_OFF:
             return
         wanted = (config_module.CLEANUP_LIGHT if tier == settings.TIER_BASIC
@@ -606,8 +628,7 @@ class AppController:
 
     def _smart_ready(self) -> None:
         """The Smart model is on disk and llama.cpp runs: switch to it, on the main thread, if
-        the user still wants it (`claim()`; a Basic or Custom Server pick handled before this
-        wins)."""
+        the user still wants it (`claim()`; a Basic pick handled before this wins)."""
         if not self.smart.claim():
             return
         try:

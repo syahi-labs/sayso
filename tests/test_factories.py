@@ -4,6 +4,9 @@ import sys
 
 from sayso.config import Config, load_config
 
+OWN_SERVER = {"refine.backend": "openai", "refine.base_url": "http://localhost:1234/v1",
+              "refine.model": "model-a"}
+
 
 def test_factories_import_without_cli_or_hotkey(monkeypatch):
     # Through monkeypatch, so both modules are back in sys.modules after the test. A plain del
@@ -52,10 +55,10 @@ def test_remote_transcriber_gets_the_macs_refine_mode_and_flag(tmp_path):
     assert t.mode == "hindi" and t.refine is False
 
 
-def test_remote_transcriber_refine_flag_is_true_for_an_ollama_backend(tmp_path):
+def test_remote_transcriber_refine_flag_is_true_for_a_server_of_ones_own(tmp_path):
     from sayso.factories import make_transcriber
     cfg = load_config(None, {"stt.backend": "remote", "stt.remote_url": "https://api.example.com",
-                             "refine.backend": "ollama",
+                             **OWN_SERVER,
                              "stt.vocabulary_path": str(tmp_path / "v.txt")})
     assert make_transcriber(cfg).refine is True
 
@@ -77,40 +80,6 @@ def test_none_refiner():
     assert make_refiner(load_config(None, {"refine.backend": "none"})).name == "none"
 
 
-def test_ollama_refiner_carries_the_configured_yield_settings():
-    """A yield gate the factory forgot to configure would either never yield (fighting a
-    daytime job every time) or always compare against the wrong VRAM budget."""
-    from sayso.factories import make_refiner
-    cfg = load_config(None, {"refine.backend": "ollama", "refine.yield_to_gpu_work": False,
-                             "refine.yield_min_free_margin_gb": 5.0,
-                             "refine.refiner_vram_gb_default": 12.0})
-    r = make_refiner(cfg)
-    assert r.yield_to_gpu_work is False
-    assert r._yield_gate.min_free_margin_gb == 5.0
-    assert r._yield_gate.default_vram_gb == 12.0
-
-
-def test_ollama_refiner_carries_the_configured_num_parallel():
-    """A yield gate that forgot num_parallel would default to 1 always, which is only right for
-    the server's actual live setup; a box configured for real parallel serving needs this threaded
-    through or the resident match would reject its own genuinely resident refiner."""
-    from sayso.factories import make_refiner
-    r = make_refiner(load_config(None, {"refine.backend": "ollama", "refine.ollama_num_parallel": 4}))
-    assert r._yield_gate.num_parallel == 4
-
-
-def test_ollama_refiner_carries_the_configured_num_ctx():
-    """Both the requests and the yield gate's resident match read it, so a factory that
-    dropped it would send 24576 and look for a runner at 4096, or the other way round."""
-    from sayso.factories import make_refiner
-    r = make_refiner(load_config(None, {"refine.backend": "ollama", "refine.num_ctx": 24576}))
-    assert r.num_ctx == 24576
-    assert r._yield_gate.num_ctx == 24576
-    d = make_refiner(load_config(None, {"refine.backend": "ollama"}))
-    assert d.num_ctx == 4096
-    assert d._yield_gate.num_ctx == 4096
-
-
 def test_cli_reexports_the_factories():
     from sayso import cli, factories
     assert cli.make_transcriber is factories.make_transcriber
@@ -118,10 +87,11 @@ def test_cli_reexports_the_factories():
     assert cli.make_local_transcriber is factories.make_local_transcriber
 
 
-def test_ollama_refiner_carries_the_configured_strict_word_guard():
+def test_the_refiner_carries_the_configured_strict_word_guard():
     from sayso.factories import make_refiner
-    assert make_refiner(load_config(None, {"refine.backend": "ollama"})).strict_word_guard is True
-    assert make_refiner(load_config(None, {"refine.backend": "ollama", "refine.strict_word_guard": False})).strict_word_guard is False
+    assert make_refiner(load_config(None, OWN_SERVER)).strict_word_guard is True
+    off = load_config(None, {**OWN_SERVER, "refine.strict_word_guard": False})
+    assert make_refiner(off).strict_word_guard is False
 
 
 def test_whispercpp_backend_builds_the_whispercpp_transcriber_without_loading_anything(tmp_path, monkeypatch):

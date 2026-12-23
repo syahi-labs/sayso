@@ -2,6 +2,7 @@
 it changes in the running engine, and the confirmations before anything is deleted."""
 import dataclasses
 import json
+import os
 import tomllib
 from datetime import datetime, timedelta
 
@@ -38,7 +39,7 @@ class FakeTranscriber:
     def decode_piece(self, *args, **kwargs):
         raise AssertionError("the window decodes nothing")
 
-    def live_language(self, language):
+    def live_piece_language(self, piece, language, abort=None):
         return "hi"
 
     def live_ready(self, language):
@@ -101,6 +102,9 @@ class FakeEngine:
 
     def session_state(self):
         return "IDLE"
+
+    def look_for_words(self):
+        pass   # the tests about that start the real one (test_dictionary_file.py)
 
     def apply_refine_backend(self, cfg, *, rebuild=False):
         """As the real one: only the clean-up settings reach the running session."""
@@ -266,6 +270,24 @@ def test_a_choice_that_cannot_be_saved_says_so_and_changes_nothing(paths, action
     assert paths["config"].read_text(encoding="utf-8") == "[history\nenabled = true\n"
     assert app.cfg == before and engine.applied == []   # the page goes back to what applies
     assert vars(engine.session.history) == history
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_a_choice_that_the_settings_folder_does_not_take_says_what_to_check(paths):
+    home, app, shell, _ = make(paths)
+    settings_file(paths, "[history]\nenabled = true\n")
+    before = app.cfg
+    folder = paths["config"].parent
+    folder.chmod(0o500)
+    try:
+        assert home.act(m.A_HISTORY, "off") is True
+        assert app.shell.events == [
+            ("alert", "Sayso", "Sayso could not save your choice. Check that your settings folder "
+             "can be written to, then try again.")]
+    finally:
+        folder.chmod(0o700)
+    assert app.cfg == before
+    assert paths["config"].read_text(encoding="utf-8") == "[history]\nenabled = true\n"
 
 
 # ---- History -------------------------------------------------------------------------------------
@@ -783,12 +805,12 @@ def test_polished_from_off_writes_the_strength_once_smart_runs(paths):
     assert home.styles_page().strength == "polished"
 
 
-def test_polished_on_a_custom_server_keeps_the_server_and_says_so(paths):
+def test_polished_on_a_server_of_ones_own_keeps_the_server_and_says_so(paths):
     smart = FakeSmart()
-    home, app, shell, _ = make(paths, cfg=with_refine(backend="ollama", strength="off"),
+    home, app, shell, _ = make(paths, cfg=with_refine(backend="openai", strength="off"),
                                smart=smart)
     home.act(m.A_STRENGTH, "polished")
-    assert smart.selected == 0 and app.cfg.refine.backend == "ollama" and shell.events == []
+    assert smart.selected == 0 and app.cfg.refine.backend == "openai" and shell.events == []
     assert saved()["refine"] == {"strength": "polished"}
     page = home.styles_page()
     assert page.strength == "polished" and page.strength_note == t.STRENGTH_POLISHED_SERVER
@@ -1126,6 +1148,22 @@ def test_a_broken_settings_file_refuses_every_setting_but_the_folder(paths):
     assert home.act(m.A_FOLDER) and shell.events[-1][0] == "folder"
 
 
+@pytest.mark.parametrize("choice", ["light", "off"])
+def test_a_choice_on_styles_ends_the_line_about_ollama(paths, choice):
+    paths["config"].write_text('[refine]\nbackend = "ollama"\n', encoding="utf-8")
+    home, app, *_ = make(paths, cfg=config.load_config())
+    said = t.STRENGTH_OLLAMA_REMOVED
+    assert said in home.styles_page().strength_note and home.styles_page().strength == "light"
+    assert t.SMART_OLLAMA_REMOVED in {r.id: r for r in home.settings_rows()}["smart"].desc
+    home.act(m.A_SOUNDS, False)   # another setting is saved, and is not that choice
+    assert said in home.styles_page().strength_note and saved()["refine"]["backend"] == "ollama"
+    home.act(m.A_STRENGTH, choice)
+    assert said not in home.styles_page().strength_note
+    assert t.SMART_OLLAMA_REMOVED not in {r.id: r for r in home.settings_rows()}["smart"].desc
+    home.act(m.A_STRENGTH, "light")
+    assert said not in home.styles_page().strength_note and saved()["refine"]["backend"] == "basic"
+
+
 def test_a_notice_lasts_until_the_next_action(paths):
     home, *_ = make(paths)
     home.act(m.A_ADD, "@bad")
@@ -1153,7 +1191,7 @@ def test_closing_the_window_lets_go_of_the_dictations(paths):
     assert [d.text for d in home._dictations] == ["Meera Iyer ko call karo."]
 
 
-def test_smart_row_is_not_offered_while_a_custom_server_cleans_up(paths):
+def test_smart_row_is_not_offered_while_the_persons_own_server_cleans_up(paths):
     smart = FakeSmart()
     home, *_ = make(paths, cfg=with_refine(backend="openai"), smart=smart)
     row = {r.id: r for r in home.settings_rows()}["smart"]

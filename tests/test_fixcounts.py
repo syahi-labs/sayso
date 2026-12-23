@@ -9,7 +9,7 @@ from datetime import date
 import pytest
 
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
-from fakes import FakeRefiner, FakeTranscriber, build, with_ollama_refiner
+from fakes import FakeRefiner, FakeTranscriber, build, with_own_server
 from sayso import cli, fixcounts
 from sayso.app import controller as ctl
 from sayso.app.state import AppState
@@ -255,7 +255,7 @@ def test_no_text_app_name_or_audio_path_reaches_the_file(tmp_path):
     secret_raw = "Meera Iyer ka order 4521 Kavya Labs ko bhejo"
     secret_out = "Meera Iyer ka order 4521 Kavya Labs ko bhejo."
     bundle = "com.kavyalabs.secretchat"
-    cfg = with_ollama_refiner(cfg_at(tmp_path))
+    cfg = with_own_server(cfg_at(tmp_path))
     clock = Clock()
     counts = fixcounts.FixCounts(fixcounts.path_for(cfg), clock=clock, today=lambda: DAY)
     seen = []

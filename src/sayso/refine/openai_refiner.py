@@ -1,6 +1,6 @@
-"""Clean-up through any server that speaks POST {base_url}/chat/completions (LM Studio,
-llama.cpp server, vLLM, a hosted API). Same prompt and same guards as the Ollama refiner; any
-failure returns the raw text and the paste never blocks.
+"""Clean-up through any server that speaks POST {base_url}/chat/completions (Ollama, LM Studio,
+llama.cpp server, vLLM, a hosted API). Its answers go through the guards in guards.py; any failure
+returns the raw text and the paste never blocks.
 
 stdlib http.client only. The dictated text goes to refine.base_url and nowhere else: proxy
 settings are ignored, redirects are not followed, and no failure reason ever carries a URL, a

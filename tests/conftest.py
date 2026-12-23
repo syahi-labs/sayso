@@ -1,11 +1,27 @@
 import os
 import stat
+import tempfile
+import uuid
 from pathlib import Path
 
 import numpy as np
 import pytest
+from no_network import sitecustomize as network_guard
 
 from sayso import cli
+
+# No test reaches the network: a connection to another computer, or a name lookup for one, ends the
+# test with a message that says what it tried. This starts here, so that it also holds while pytest
+# reads the test files. The two variables hand it on to the Python processes that tests start.
+network_guard.install()
+os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [
+    str(Path(network_guard.__file__).parent), os.environ.get("PYTHONPATH")]))
+os.environ[network_guard.RECORD] = str(Path(tempfile.gettempdir()) / f"sayso-tests-network-{uuid.uuid4()}.txt")
+# A proxy on this Mac would take a request out, and the guard would only see 127.0.0.1. With "*"
+# nobody reads the proxy in System Settings either. A test about proxies deletes no_proxy first.
+for _name in [name for name in os.environ if name.lower().endswith("_proxy")]:
+    del os.environ[_name]
+os.environ["no_proxy"] = "*"
 
 # The real home, captured at import: before any fixture moves HOME. Only ever READ, to prove at the
 # end of the session that nothing in the suite touched the data a real user keeps there. Tests get
@@ -53,6 +69,19 @@ def pytest_sessionfinish(session, exitstatus):
         print("\n\nTHE TEST SUITE TOUCHED THE REAL DATA DIRECTORY (HOME is meant to be a temp dir "
               "for every test):\n  " + "\n  ".join(damage[:20]), flush=True)
         session.exitstatus = 1
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    """A test that tried to reach the network fails, also when its code caught the error, or when it
+    happened in a thread or in a child process."""
+    report = yield
+    tried = network_guard.tried()
+    if tried and not report.failed:
+        report.outcome, report.longrepr = "failed", tried
+    elif tried and not (call.excinfo and call.excinfo.errisinstance(network_guard.NetworkBlocked)):
+        report.sections.append(("Network", tried))   # it failed for another reason: say this too
+    return report
 
 
 @pytest.fixture(autouse=True)

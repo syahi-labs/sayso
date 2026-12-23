@@ -12,7 +12,6 @@ def checks_for(**overrides):
     cfg = Config()
     probes = {
         "free_ram_gb": lambda: 8.0,
-        "ollama_models": lambda host: (_ for _ in ()).throw(ConnectionError("down")),
         "whisper_cached": lambda size: True,
         "input_devices": lambda: ["Built-in Microphone"],
         "accessibility_trusted": lambda: True,
@@ -75,16 +74,6 @@ def test_a_healthy_setup_reads_ok_and_does_not_need_attention():
     assert by["Speech"].text == "Runs on this Mac" and by["Speech model"].text == "Ready"
     assert by["Privacy"].text.startswith("Everything stays on this Mac. Recordings: ")
     assert not report.needs_attention(lines)
-
-
-def test_ollama_is_only_mentioned_for_the_custom_server_tier():
-    cfg, probes = checks_for()
-    checks = doctor.run_checks(cfg, {**probes, "mic_rms": report._skip_mic})
-    assert not any("Ollama" in l.label for l in report.format_report(checks, cfg))
-    power = dataclasses.replace(cfg, refine=dataclasses.replace(cfg.refine, backend="ollama"))
-    checks = doctor.run_checks(power, {**probes, "mic_rms": report._skip_mic})
-    labels = [l.label for l in report.format_report(checks, power)]
-    assert "Custom server (Ollama)" in labels
 
 
 def test_a_missing_speech_model_points_at_the_guide():
@@ -187,7 +176,7 @@ def test_an_openai_clean_up_server_is_described_without_its_address():
 
 def test_privacy_names_a_server_when_dictation_leaves_this_mac():
     cfg = dataclasses.replace(Config(), refine=dataclasses.replace(
-        Config().refine, backend="ollama", host="http://studio.example.com:11434"))
+        Config().refine, backend="openai", base_url="https://studio.example.com/v1"))
     assert report.privacy_text(cfg).startswith("Dictations are sent to studio.example.com.")
     assert report.privacy_text(Config()).startswith("Everything stays on this Mac.")
 
@@ -211,13 +200,12 @@ def test_clean_up_off_shows_no_clean_up_line_and_nothing_needs_attention():
     off = dataclasses.replace(cfg, refine=dataclasses.replace(
         cfg.refine, backend="openai", strength="off", base_url="https://llm.kavyalabs.example/v1"))
     lines = report.format_report(doctor.run_checks(off, {**probes, "mic_rms": report._skip_mic}), off)
-    assert not any("Clean-up" in l.label or "Custom server" in l.label for l in lines)
+    assert not any("Clean-up" in l.label for l in lines)
     assert all(l.status != report.ATTENTION for l in lines)
     # Clean-up checks made while it was on (a report built from older checks) are left out too.
     stale = [doctor.Check("refiner_server", False, "unreachable: x", "start the server"),
              doctor.Check("refiner_model", False, "skipped", ""),
-             doctor.Check("ollama", False, "unreachable: x", "start it with: ollama serve"),
              doctor.Check("smart_model", False, "missing", "download it")]
-    for backend in ("openai", "ollama", "smart"):
+    for backend in ("openai", "smart"):
         kept = dataclasses.replace(off, refine=dataclasses.replace(off.refine, backend=backend))
         assert report.format_report(stale, kept) == []

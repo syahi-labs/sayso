@@ -7,7 +7,7 @@ import wave
 import numpy as np
 import pytest
 
-from fakes import with_ollama_refiner
+from fakes import with_own_server
 
 from sayso import cli, hotkey
 from sayso.cli import force_exit_after as real_force_exit_after  # bound before conftest
@@ -256,7 +256,51 @@ def test_run_rejects_a_bad_enum_value_before_building_anything(monkeypatch, tmp_
     assert expected in err and "expected one of" in err
 
 
-def test_run_warns_once_when_the_refiner_never_reached_ollama(monkeypatch, tmp_path, capsys):
+OLD_FILE = '[refine]\nbackend = "ollama"\n'
+
+
+@pytest.fixture
+def old_file(monkeypatch, tmp_path):
+    """A settings file that asks for Ollama, and everything a command starts replaced."""
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    monkeypatch.setattr("sayso.doctor.run_checks", lambda cfg: [])
+    path = tmp_path / "config.toml"
+
+    def write(more=""):
+        path.write_text(OLD_FILE + more + f'[history]\npath = "{tmp_path / "history.jsonl"}"\n',
+                        encoding="utf-8")
+        return path
+
+    return write
+
+
+@pytest.mark.parametrize("command", ["run", "doctor"])
+def test_an_old_file_that_asks_for_ollama_runs_with_one_line(old_file, capsys, command):
+    path = old_file()
+    before = path.read_text(encoding="utf-8")
+    assert cli.main([command, "--config", str(path)]) == 0
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1 and err.startswith("clean-up: Ollama was removed")
+    assert '"basic"' in err and '"smart"' in err and '"openai"' in err
+    assert path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("command", ["run", "doctor"])
+def test_clean_up_off_in_an_old_file_stays_off_with_no_line(old_file, capsys, command):
+    assert cli.main([command, "--config", str(old_file('strength = "off"\n'))]) == 0
+    assert "Ollama" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", [["last"], ["stats"], ["wipe", "--yes"], ["vocab"], ["styles"]])
+def test_the_other_commands_say_nothing_about_an_old_file(old_file, capsys, command):
+    assert cli.main([*command, "--config", str(old_file())]) in (0, 1)   # 1: nothing saved yet
+    out = capsys.readouterr()
+    assert "ollama" not in (out.out + out.err).lower() and "config error" not in out.err
+
+
+def test_run_warns_once_when_the_refiner_never_reached_its_server(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
     monkeypatch.setattr(cli, "build_session",
                         lambda cfg, **kw: StubSession(refiner=FakeR(warmup_error="ConnectionError")))
@@ -264,7 +308,7 @@ def test_run_warns_once_when_the_refiner_never_reached_ollama(monkeypatch, tmp_p
     code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
     assert code == 0
     assert capsys.readouterr().err.strip() == (
-        "refiner unreachable (ConnectionError); pasting raw text until Ollama is up")
+        "refiner unreachable (ConnectionError); pasting raw text until the refiner server is up")
 
 
 def test_run_warns_when_the_models_ate_the_ram_it_checked_for(monkeypatch, tmp_path, capsys):
@@ -274,12 +318,11 @@ def test_run_warns_when_the_models_ate_the_ram_it_checked_for(monkeypatch, tmp_p
     monkeypatch.setattr(cli, "free_ram_gb", lambda: next(frees))
     monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
     monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
-    code = cli.main(["run", "--config", str(tmp_path / "none.toml"),
-                    "--set", "refine.backend=ollama"])
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
     assert code == 0  # a warning, not a refusal
     err = capsys.readouterr().err
     assert "0.6 GB free after warm-up" in err and "1.0 GB floor" in err
-    assert "ollama stop qwen2.5-coder:7b" in err and "refine.backend=none" in err
+    assert "closing apps" in err and "refine.backend=none" in err
 
 
 def test_run_says_nothing_when_the_refiner_is_healthy(monkeypatch, tmp_path, capsys):
@@ -766,7 +809,7 @@ def test_a_dictation_still_processing_when_the_hotkey_loop_returns_is_still_writ
 
     hist_path = tmp_path / "h.jsonl"
     injector = RecordingInjector()
-    session = Session(with_ollama_refiner(cli.Config()), RecorderWithRealAudio(), SlowFakeT(), FakeR(),
+    session = Session(with_own_server(cli.Config()), RecorderWithRealAudio(), SlowFakeT(), FakeR(),
                       injector, History(hist_path, enabled=True), NullSounds())
     monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
     monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
@@ -843,7 +886,7 @@ def test_format_record_lines():
 
 
 def test_format_record_shows_when_cleanup_fell_back_to_raw():
-    """Without this a dead Ollama reads exactly like a healthy dictation that kept its fillers."""
+    """Without this a dead clean-up server reads exactly like a healthy dictation that kept its fillers."""
     assert cli.format_record({"status": "ok", "refined": "um hello", "used_fallback": True,
                               "fallback_reason": "timeout", "latency_ms": {"total": 2100}}) \
         == "[ok 2.1s raw:timeout] um hello"
@@ -939,8 +982,8 @@ def test_format_record_shows_a_refused_service_by_its_status():
 
 
 def test_format_record_shows_both_fallbacks_when_both_happened():
-    """the server being down and Ollama rewriting badly are unrelated failures on different
-    boxes. A line that showed only one of them would send the reader to the wrong one."""
+    """the server being down and the clean-up model rewriting badly are unrelated failures on
+    different boxes. A line that showed only one of them would send the reader to the wrong one."""
     assert cli.format_record({"status": "ok", "refined": "um hello",
                               "stt_fallback_reason": "remote_unreachable:URLError",
                               "used_fallback": True, "fallback_reason": "word_drift",
