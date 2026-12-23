@@ -457,6 +457,13 @@ def _word_key(word: str) -> str:
 _FILLER_KEYS = {_word_key(f) for f in DROPPABLE_FILLERS}
 
 
+def is_number(word: str) -> bool:
+    """Whether a word as it stands in the text is a number: digits or number words. It has to see
+    the hyphen of "twenty-five", which `_word_key` drops."""
+    key = "-".join(filter(None, map(_word_key, word.split("-"))))
+    return _is_number_token(key)
+
+
 def _word_spans(text: str) -> list[tuple[str, int, int]]:
     """(key, start, end) for every whitespace word that has anything left after punctuation is
     stripped; a bare "-" or "..." between copies is not a word."""
@@ -515,7 +522,8 @@ def collapse_whole_repeat(text: str) -> tuple[str, list[str]]:
     p = _smallest_period(keys)
     if p is None or p < WHOLE_REPEAT_MIN_WORDS:
         return text, []
-    if all(_is_number_token(k) for k in keys[:p]):
+    words = [word for _, start, end in spans[:p] if any(map(str.isalnum, word := text[start:end]))]
+    if words and all(map(is_number, words)):   # a sign alone, as in "two + two", is no word
         return text, []
     copies = len(keys) // p
     first = text[spans[0][1]:spans[p - 1][2]]

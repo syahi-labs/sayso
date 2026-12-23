@@ -778,3 +778,9 @@ def test_a_stand_in_is_not_read_in_a_part_that_is_copied_as_it_is():
     assert roman("मुझे दु:ख है", kept=["दु:ख"]) == "mujhe दु:ख hai"
     unknown = "डॉ० ॻप"            # it fails closed: the text exactly as it came
     assert to_roman(unknown) == convert.Romanized(unknown, 0, 0, REASON_UNKNOWN)
+
+
+def test_a_long_row_of_zeros_typed_for_the_abbreviation_sign_takes_no_time():
+    began = time.perf_counter()
+    convert.to_roman("क०" * 20000 + "5")
+    assert time.perf_counter() - began < 2

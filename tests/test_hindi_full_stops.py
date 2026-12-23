@@ -182,3 +182,16 @@ def test_smart_leaves_the_danda_of_a_number_between_hindi_sentences():
     rec = session.process_audio(np.zeros(16000, dtype=np.float32), save_audio=False)
     assert parts["injector"].texts == [line]
     assert (rec["refine_reason"], rec.get("refine_skipped")) == ("", None)    # the model's answer
+
+
+@pytest.mark.parametrize("line, want", [
+    ("Room 5।डॉ. मीरा आएँगी।", "Room 5. डॉ. मीरा आएँगी।"),
+    ('Room 5।"डॉ. मीरा" आएँगी।', 'Room 5. "डॉ. मीरा" आएँगी।'),
+    ("it is done।प्रा.लि. का नाम लिखो।", "it is done. प्रा.लि. का नाम लिखो।"),
+    ("is it ok?।डॉ. मीरा आएँगी।", "is it ok? डॉ. मीरा आएँगी।"),
+    ('is it "ok?"।।डॉ. मीरा आएँगी।', 'is it "ok?" डॉ. मीरा आएँगी।'),
+    ("काम हुआ।डॉ. मीरा आएँगी।", "काम हुआ।डॉ. मीरा आएँगी।"),   # a danda that stays needs no space
+])
+def test_an_abbreviation_right_after_a_danda_keeps_its_full_stop_in_a_second_pass(line, want):
+    assert normalize(line) == want
+    assert normalize(want) == want

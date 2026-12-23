@@ -63,6 +63,13 @@ _OPTIONAL_NUKTA = frozenset("कखगजफय")
 # भ म. Not at the start of a word, not before य र ल व ह, where the two letters are a real cluster
 # (न्यू, तुम्हें, उन्हें), and not म before a sibilant: टीम्स (teams) is not टीन्स (teens).
 _HALF_NASAL = re.compile("(?<=.)(?:[ङञणन]्(?=[क-भमशषस])|म्(?=[पफबभम]))")
+# For `spelling_key` only. After the vowel a, an anusvara is a consonant of its own and makes another
+# word than a chandrabindu: हंस हँस, अंगना अँगना, बंटी बँटी. After any other vowel nobody tells them
+# apart. न and म before a म are two words in सन्मति (good sense) and सम्मति (consent).
+_OTHER_WORD = re.compile("(?<=[अक-ह\u093c])ँ|न्म")
+# On the list for their everyday meaning, food and self. With the other dot they are another word: a
+# box in a form or a house (ख़ाना), and dug (खुद).
+_NUKTA_COUNTS = frozenset({"खाना", "खुद"})
 # A converted word longer than this many letters per input character is not a word: refuse it.
 _MAX_GROWTH = 4
 # ॉ or ऑ with a nasal mark where no English word has that sound: at the end of a word, before च
@@ -74,7 +81,7 @@ _AA = {"ॉ": "ा", "ऑ": "आ"}
 # Neither is a word, so it is no label before a colon. And a run of letters that each end in a
 # Devanagari zero, for the abbreviation sign: डॉ०, कि०मी०.
 _LETTER = "\u0900-\u0963\u0971-\u097f"
-_STAND_INS = re.compile(rf"(?<![{_LETTER}])(?:(?:दु|नि)(:)(?=[{_LETTER}])"
+_STAND_INS = re.compile(rf"(?<![०{_LETTER}])(?:(?:दु|नि)(:)(?=[{_LETTER}])"
                         rf"|((?:[{_LETTER}]+०)+)(?![०-९0-9{_LETTER}]))")
 # A token (the text between two spaces or dandas) with one of these in it is an address or a handle
 # and is copied as it is, even with Devanagari in it: a URL, a web or email address (a dot and then
@@ -121,14 +128,19 @@ def fold(word: str, *, keep_nukta: bool = False) -> str:
 
 def spelling_key(word: str) -> str:
     """The key of `word` for the check that a model's answer keeps every word (refine/guards.py):
-    two spellings with one key are one word. As `fold`, but a nukta counts unless the word is on one
-    of the two lists, which hold no word whose nukta changes its meaning: ज़रा is जरा, but राज़ (a
-    secret) is not राज (rule). And हँस (laugh) is not हंस (swan)."""
+    two spellings with one key are one word. As `fold`, but where a mark can make another word the
+    two stay apart, even if they are mostly one word:
+
+    - a nukta, unless the word is on one of the two lists and not in `_NUKTA_COUNTS`: ज़रा is जरा,
+      but राज़ (a secret) is not राज (rule);
+    - a chandrabindu on the vowel a, and न before म (`_OTHER_WORD`): हँसी (laughter) is not हंसी (a
+      swan), but चाँद is चांद and मुँह is मुंह."""
     hindi, english, _ = _tables()
+    if _OTHER_WORD.search(composed := rules.compose(word)):
+        return composed
     key = fold(word)
-    if key == "हंस":
-        return rules.compose(word)
-    return key if key in hindi or key in english else fold(word, keep_nukta=True)
+    listed = (key in hindi or key in english) and key not in _NUKTA_COUNTS
+    return key if listed else fold(word, keep_nukta=True)
 
 
 @functools.lru_cache(maxsize=1)

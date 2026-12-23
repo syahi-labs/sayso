@@ -17,12 +17,15 @@ _NUMBER_OR_NAME = re.compile(rf"/|[-+₹$€£]?(?:\d|{_OWN_POINT})")
 # A comma right before a digit keeps its space too: "5 ,600" is not 5,600. So does a colon (:30),
 # but not after a digit: "5 :30" is one time.
 _SPACE_BEFORE_PUNCT = re.compile(rf"[ \t]+(?!{_OWN_POINT}|,\d|(?<!\d[ \t]):\d)([।,.!?;:])")
-_EM_DASH_WITH_SPACES = re.compile(rf"[ \t]*{_EM_DASH}[ \t]*")
+_EM_DASH_WITH_SPACES = re.compile(rf"(?<![ \t])[ \t]*{_EM_DASH}[ \t]*")
 # What stands on each side of a long dash between two numbers: a digit, and a unit written on it
 # (5pm, 50%, 5kg), on the right with the sign or the point that starts the number.
 _UNIT = r"([A-Za-z\u0900-\u0963\u0971-\u097f%]{0,6})"
 _NUMBER_BEFORE = re.compile(rf"\d{_UNIT}\Z")
 _NUMBER_AFTER = re.compile(rf"[₹$€£]?\.?\d[\d.,:/]*{_UNIT}")
+# What makes a dash right after it the start of something: nothing, a space, or an opening bracket or
+# quote. A straight quote opens there only, else it closes ("no", the boys').
+_OPEN = re.compile("(?:\\A|[\\s(\\[{“‘])[\"']*\\Z")
 _HSPACE = re.compile(r"[ \t]+")
 
 # Characters a "?"/"!" may be followed by before a stray danda: more "?"/"!", closing quotes
@@ -46,6 +49,8 @@ _HINDI_ABBREVIATIONS = {
     "रु.", "रू.", "नं.", "क्र.", "सं.", "पृ.", "प्रा.", "लि.", "प्रा.लि.", "उ.प्र.", "म.प्र.",
     "कि.मी.", "से.मी.", "सें.मी.", "मि.मी.", "कि.ग्रा.", "मि.ग्रा.", "मि.ली.", "वि.सं.", "ई.पू.",
 }
+# The start of a word up to its last full stop.
+_UP_TO_LAST_STOP = re.compile(r"[^\s।]*\.")
 # What may be the number of a list item: "2. ", at the start or after a space or a danda. The second
 # group is such a number right after it. Two digits at most, since int() raises on a very long one.
 _LIST_NUMBER = re.compile(r"(?<![^\s।])(\d{1,2})\.(?=\s+(?:(\d{1,2})\.\s)?)")
@@ -64,15 +69,17 @@ def _number_dash(match: re.Match) -> str:
     # "at 5pm" and then "6 people" are not a range: a unit on the first number needs one on both.
     if before and space_before == space_after and (after[1] or not before[1]):
         return " - " if space_before else "-"
-    if not space_after and (space_before or start == 0 or text[start - 1] in "\n" + OPENERS):
+    # "10", a space, and the dash right on "12": whether it is a range or a minus, nobody can tell.
+    starts = space_before or _OPEN.search(text, max(0, start - 8), start)
+    if starts and not before and not space_after:
         return " -" if space_before else "-"
     return dash
 
 
 def number_dashes(text: str) -> str:
     """`text` with a long dash that belongs to a number written as a hyphen: between two numbers it
-    is a range or a code (5-6), and right before a number, after a space, a minus sign (-5). Any
-    other long dash stays: `normalize` makes it a comma."""
+    is a range or a code (5-6), and right before a number, after a word and a space, a minus sign
+    (-5). Any other long dash stays: `normalize` makes it a comma."""
     return _EM_DASH_WITH_SPACES.sub(_number_dash, text)
 
 
@@ -102,6 +109,12 @@ def _is_abbreviation_dot(text: str, index: int) -> bool:
         start -= 1
     word = unicodedata.normalize("NFC", text[start:index + 1].lstrip(OPENERS)).lower()
     return word in _ABBREVIATIONS or word in _HINDI_TITLES or is_hindi_abbreviation(word)
+
+
+def _abbreviation_starts(text: str, start: int) -> bool:
+    """Whether the word at `start` is an abbreviation with its full stop."""
+    word = _UP_TO_LAST_STOP.match(text, start)
+    return bool(word) and _is_abbreviation_dot(text, word.end() - 1)
 
 
 def _counts_up(numbers: list[int]) -> bool:
@@ -170,9 +183,10 @@ def _word_scripts(sentence_text: str) -> tuple[bool, bool] | None:
 def _needs_space(text: str, index: int) -> bool:
     """Whether a full stop right before `index` would run into what is there: a word, a number, a
     name such as .env, a path, or an opening bracket or quote. Not a closing one, and not a straight
-    quote, which may be closing."""
+    quote, which may be closing, unless an abbreviation comes after it: a second pass would not know
+    'this."डॉ.' again."""
     return (text[index:index + 1].isalnum() or text[index:index + 1] in tuple("([{“‘@#")
-            or _NUMBER_OR_NAME.match(text, index) is not None)
+            or _NUMBER_OR_NAME.match(text, index) is not None or _abbreviation_starts(text, index))
 
 
 def fix_sentence_enders(text: str, roman: bool = False) -> str:
@@ -231,9 +245,12 @@ def fix_sentence_enders(text: str, roman: bool = False) -> str:
                     j = i + 1
                     while j < n and text[j] in _DANDA_LOOKAHEAD_SKIP:
                         j += 1
+                    dropped = j
                     while j < n and text[j] == "।":
                         chars[j] = ""
                         j += 1
+                    if j > dropped and _abbreviation_starts(text, j):   # as in `_needs_space`
+                        chars[dropped] = " "
         # A dot that is part of a ".." run is an ellipsis, never a full stop to swap: the swap
         # would leave "मैं..।". It still closes the sentence for the next one's start.
         elif has_devanagari and not has_latin and text[i - 1] != ".":

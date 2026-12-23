@@ -4,6 +4,7 @@ The whole path, from the transcript to the text the injector gets, in the two ti
 model, Off and Basic, with the Hindi words in Devanagari and in Roman script. All lines are made
 up."""
 import dataclasses
+import time
 
 import numpy as np
 import pytest
@@ -11,6 +12,7 @@ from fakes import FakeTranscriber, build
 
 from sayso.config import Config
 from sayso.factories import make_refiner
+from sayso.textnorm import number_dashes
 
 NUMBERS = [".5", "0.5", "-5", "-.5", "50%", ".5%", "₹.50", "₹500", "1,000", "1,00,000", "5:30", "5-6",
            "5", "५", ".५", "५.५", "-५", "५०%", "₹.५०", "१,०००", "५:३०", "५-६",
@@ -92,6 +94,9 @@ DASHES = [
     ("\u20145 is cold", "-5 is cold"),
     ("today (\u20145) is cold", "today (-5) is cold"),
     ("from \u20145 to \u20143 today", "from -5 to -3 today"),
+    ('it said "\u20145" today', 'it said "-5" today'),
+    ("it said '\u20145' today", "it said '-5' today"),
+    ("room (4) \u20145 today", "room (4) -5 today"),
     # Anywhere else it is a comma.
     ("yes \u2014 of course", "yes, of course"),
     ("oh yes\u2014of course", "oh yes, of course"),
@@ -99,6 +104,11 @@ DASHES = [
     ("yes \u2014 5 people came", "yes, 5 people came"),
     ("there were 5 \u2014 not many", "there were 5, not many"),
     ("we left at 5pm\u20146 people stayed", "we left at 5pm, 6 people stayed"),
+    ("we saw 10 \u201412 people", "we saw 10, 12 people"),            # a range or a minus? nobody knows
+    ("it was 5kg \u20146 of them", "it was 5kg, 6 of them"),
+    ('he said "no"\u20145 times', 'he said "no", 5 times'),          # a quote that closes
+    ("the boys'\u20145 of them", "the boys', 5 of them"),
+    ("she said \u201cno\u201d\u20145 times", "she said \u201cno\u201d, 5 times"),
 ]
 DASHES_IN_HINDI = [   # the line, in Devanagari, and in Roman script
     ("दवाई 5\u20146 गोली रोज़", "दवाई 5-6 गोली रोज़", "dawai 5-6 goli roz"),
@@ -108,6 +118,7 @@ DASHES_IN_HINDI = [   # the line, in Devanagari, and in Roman script
     ("कल 5बजे\u20146बजे आना", "कल 5बजे-6बजे आना", "kal 5baje-6baje aana"),
     ("हाँ \u2014 ठीक है", "हाँ, ठीक है", "haan, theek hai"),
     ("हाँ\u20145 लोग थे", "हाँ, 5 लोग थे", "haan, 5 log the"),
+    ("कल 10 \u201412 लोग थे", "कल 10, 12 लोग थे", "kal 10, 12 log the"),
 ]
 
 
@@ -124,7 +135,15 @@ def test_a_long_dash_beside_a_number_is_a_hyphen_or_a_minus_sign(strength, hindi
         heard.text = line
         rec = session.process_audio(np.zeros(16000, dtype=np.float32), save_audio=False)
         if strength == "light":
-            latin = want.isascii() or hindi_script == "roman" or "₹" in want
+            latin = not any("\u0900" <= ch <= "\u097f" for ch in want)
             want = want[0].upper() + want[1:] + ("." if latin else "।")
         assert parts["injector"].texts[-1] == want
         assert not rec["used_fallback"]
+
+
+@pytest.mark.parametrize("line", [" " * 50000 + "x", "yes" + " " * 50000 + "no", "'" * 50000 + "\u20145"])
+def test_a_long_run_of_one_character_takes_no_time(line):
+    """The search for a dash must not start again at every space of a run."""
+    began = time.perf_counter()
+    number_dashes(line)
+    assert time.perf_counter() - began < 1
