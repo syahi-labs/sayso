@@ -98,6 +98,7 @@ LAMP_ATTENTION = "#EF4444"
 GROW_S = 0.12              # resting or hidden to full size
 SHRINK_S = 0.2             # full size back to rest
 PASTED_HOLD_S = 0.6        # how long Pasted stays before the bar shrinks back
+PASTED_NAMED_HOLD_S = 1.2  # the same with the name of the app: long enough to read it
 PASTED_ORIGINAL_HOLD_S = 3.0   # the same with Use Original on it: long enough to reach it
 NO_SPEECH_HOLD_S = 1.5
 COPIED_HOLD_S = 4.0        # long enough to read what to press
@@ -184,6 +185,7 @@ class BarModel:
         self._words = 0
         self._original = False              # the Pasted state offers Use Original
         self._app = ""                      # the app Pasted names, only while it shows
+        self._asked = 0                     # the number of the app whose name was asked for last
         self._nothing = LABEL_NOTHING_PASTED   # what the Nothing pasted capsule says
         self._input = BarInput()
 
@@ -243,6 +245,10 @@ class BarModel:
             self._seen_error = self._error = inp.error
             self._enter(ATTENTION, now)
 
+        if (self.state == PASTED and inp.outcome.seq == self._seen_seq
+                and inp.outcome.app != self._asked):
+            # Which app it was is found out beside the paste, so it can come a moment later.
+            self._app, self._asked = self._name_that_fits(inp.outcome.app), inp.outcome.app
         self._expire(inp, now)
         return self.view(now)
 
@@ -277,7 +283,7 @@ class BarModel:
             self._result(COPIED, now)
         elif out.status == "ok" and out.injected:
             self._words, self._original = out.words, out.original
-            self._app = self._name_that_fits(out.app)
+            self._app, self._asked = self._name_that_fits(out.app), out.app
             self._result(PASTED, now)
         elif out.status == "ok" and out.code in LABELS_NOTHING_TO_USE:
             # A Use Original with nothing to use: said briefly, never a silent press.
@@ -301,7 +307,8 @@ class BarModel:
         return name if fits else ""
 
     def _expire(self, inp: BarInput, now: float) -> None:
-        holds = {PASTED: PASTED_ORIGINAL_HOLD_S if self._original else PASTED_HOLD_S,
+        holds = {PASTED: (PASTED_ORIGINAL_HOLD_S if self._original else
+                          PASTED_NAMED_HOLD_S if self._app else PASTED_HOLD_S),
                  NO_SPEECH: NO_SPEECH_HOLD_S,
                  NOTHING_PASTED: NO_SPEECH_HOLD_S, COPIED: COPIED_HOLD_S,
                  ATTENTION: ATTENTION_HOLD_S}

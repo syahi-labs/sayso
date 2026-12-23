@@ -919,7 +919,7 @@ def test_on_paste_hears_the_fields_process_once_command_v_went_out(restore):
 @pytest.mark.parametrize("focus", [None, lambda: None, lambda: True, lambda: Focus(None),
                                    lambda: 1 / 0])
 def test_on_paste_hears_none_when_the_process_is_not_known(focus):
-    """The app still gets its paste, and the listener may find out another way."""
+    """The app still gets its paste, and the bar then names no app."""
     inj, _ = injector(FakeClipboard(), focus=focus)
     heard = told(inj)
     assert inj.inject("Meera ko call karna.") == status.PASTED

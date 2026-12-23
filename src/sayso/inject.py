@@ -211,7 +211,7 @@ def focused_text_field() -> Focus | None:
             return None
         value_settable = err == kAXErrorSuccess and bool(settable)
         return Focus(judge_focus(str(role), has_selection, value_settable), start,
-                     _process(element))
+                     process_of(element))
     except Exception:  # noqa: BLE001 - a question that cannot be answered is "unknown"
         return None
 
@@ -232,7 +232,7 @@ def _range_start(selection) -> int | None:
         return None
 
 
-def _process(element) -> int | None:
+def process_of(element) -> int | None:
     """The process an element belongs to, or None. macOS keeps the number in the element: this
     asks the app nothing and cannot wait."""
     try:
@@ -240,7 +240,7 @@ def _process(element) -> int | None:
 
         err, pid = AXUIElementGetPid(element, None)
         return int(pid) if err == kAXErrorSuccess and pid > 0 else None
-    except Exception:  # noqa: BLE001 - not known: the bar finds the app another way, or names none
+    except Exception:  # noqa: BLE001 - not known: the bar then names no app
         return None
 
 
@@ -457,8 +457,9 @@ class Injector:
     question was asked (`Focus.start`), set once Cmd+V went out and nothing after it raised,
     and None otherwise, for the caller to take: a paste ends that far plus its own length, which
     is all Use Original needs to know. `on_paste`, when the app sets it, is told once Command-V
-    went out into a new place: it gets the process the text field belongs to, None when that is
-    not known."""
+    went out into a new place: it gets the process the text field belonged to when the focus
+    question was asked, None when that is not known. It is called on the way of the paste, so it
+    must not wait for anything."""
 
     def __init__(self, clipboard, paster, restore_clipboard: bool, paste_delay_ms: int,
                  focus: Callable[[], Focus | bool | None] | None = None,

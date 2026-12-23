@@ -136,6 +136,41 @@ def test_pasted_says_which_app_the_text_went_to():
     assert (v.label, v.meta, v.action) == ("Pasted in टिप्पणियाँ", "6 words", "")
 
 
+def test_a_name_stays_long_enough_to_read_and_a_new_dictation_still_takes_its_place_at_once():
+    assert bm.PASTED_HOLD_S == 0.6 < bm.PASTED_NAMED_HOLD_S == 1.2 < bm.PASTED_ORIGINAL_HOLD_S
+    m, _ = naming({11: "Mail"})
+    done = out(words=9, app=11)
+    dictate(m, start=1.0, outcome=done)
+    assert m.update(inp(outcome=done), 4.0 + 1.2 - 0.01).label == "Pasted in Mail"
+    assert m.update(inp(outcome=done), 4.0 + 1.2 + 0.001).state == bm.RESTING
+    done = out(words=9, original=True, app=11)
+    dictate(m, start=11.0, outcome=done)
+    assert m.update(inp(outcome=done), 14.0 + 3.0 - 0.01).label == "Pasted in Mail"
+    dictate(m, start=21.0, outcome=out(words=9, app=11))
+    assert m.update(inp(R, outcome=m._input.outcome), 24.1).state == bm.LISTENING
+
+
+def test_a_name_that_comes_a_moment_after_the_result_joins_the_line_that_shows():
+    from dataclasses import replace
+
+    m, asked = naming({11: "Mail"})
+    done = out(words=9)
+    assert dictate(m, start=1.0, outcome=done).label == "Pasted" and asked == []
+    named = replace(done, app=11)
+    before = m.view(4.0)
+    v = m.update(inp(outcome=named), 4.1)
+    assert (v.state, v.label, v.meta) == (bm.PASTED, "Pasted in Mail", "9 words")
+    assert bm.announcement(before, v) == "Pasted in Mail, 9 words"
+    assert m.update(inp(outcome=named), 4.0 + 1.2 - 0.01) == v and asked == [11]
+    # The time counts from the result, and a name never brings the bar back.
+    assert m.update(inp(outcome=named), 4.0 + 1.2 + 0.001).state == bm.RESTING
+    done = out(words=9)
+    dictate(m, start=11.0, outcome=done)
+    m.update(inp(outcome=done), 14.7)
+    assert m.update(inp(outcome=replace(done, app=11)), 14.8).state == bm.RESTING
+    assert asked == [11]
+
+
 def test_without_a_name_it_says_pasted_as_before():
     m, asked = naming({})
     v = dictate(m, start=1.0, outcome=out(words=9))
@@ -186,7 +221,7 @@ def test_the_name_is_gone_with_the_line_it_was_for():
         return m, done
 
     m, done = fresh()
-    assert m.update(inp(outcome=done), 4.0 + bm.PASTED_HOLD_S + 0.001).state == bm.RESTING
+    assert m.update(inp(outcome=done), 4.0 + bm.PASTED_NAMED_HOLD_S + 0.001).state == bm.RESTING
     assert "Kavya" not in repr(vars(m))
     m, done = fresh()
     m.update(inp(R, outcome=done), 4.1)

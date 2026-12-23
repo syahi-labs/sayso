@@ -70,6 +70,7 @@ def test_the_docs_say_that_the_bar_names_the_app_and_that_the_name_is_not_kept()
     _, _, section = privacy.partition("\n### Recording bar\n")
     section = section.partition("\n### ")[0]
     assert "Pasted in Mail" in section and "not in `history.jsonl`" in section
+    assert "only when Sayso is sure" in section and "inject.detect_text_field = false" in section
     assert "not in the counts and not in any log, and it is not sent anywhere" in section
 
 

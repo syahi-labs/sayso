@@ -401,14 +401,15 @@ def test_a_use_original_already_given_is_kept():
 
 # ---- where a paste went ------------------------------------------------------------------------
 
-def test_the_app_hears_where_a_paste_went_as_a_number(monkeypatch):
-    """The session tells the app's state which running app got the text, for the recording bar. A
-    Session on its own, as `sayso run` builds, tells nobody and so asks nothing."""
+def test_the_app_hears_where_a_paste_went_beside_the_paste(monkeypatch):
+    """The session tells the app which process the field belongs to. Which app that is means asking
+    the app once more, so neither the paste nor its record waits for it. A Session on its own, as
+    `sayso run` builds, tells nobody and so asks nothing."""
     from types import SimpleNamespace
 
     from sayso import pasted_in
 
-    asked = []
+    asked, waiting = [], []
     monkeypatch.setattr(pasted_in, "app_of", lambda pid: asked.append(pid) or 77)
 
     injector = SimpleNamespace(on_paste=None)
@@ -420,9 +421,18 @@ def test_the_app_hears_where_a_paste_went_as_a_number(monkeypatch):
 
     engine, state, _ = make(build=build)
     engine.start()
+    engine._run_async = waiting.append
+    pasted = {"status": "ok", "refined": "Meera ko call karo.", "injected": True}
     injector.on_paste(4321)
-    state.observe_record({"status": "ok", "refined": "Meera ko call karo.", "injected": True})
-    assert asked == [4321] and state.outcome().app == 77
+    assert asked == [] and len(waiting) == 1
+    state.observe_record(pasted)
+    before = state.outcome()
+    assert before.app == 0
+    waiting.pop()()
+    assert asked == [4321] and state.outcome() == dataclasses.replace(before, app=77)
+    injector.on_paste(None)               # the field did not say: nothing to ask
+    state.observe_record(pasted)
+    assert waiting == [] and state.outcome().app == 0
 
 
 def test_the_app_a_paste_went_to_is_on_the_bar_and_nowhere_else(monkeypatch, tmp_path, capfd):

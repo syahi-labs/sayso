@@ -45,6 +45,8 @@ def test_words_only_taken_out_are_named_once_in_order_as_they_were_heard(text, h
     ("Ok. Then we go.", "ok.Then we go"),
     ("It was cold. -5 at night.", "it was cold।-5 at night"),
     ("5:30 baje aana.", "5 :30 baje aana"),
+    ("1,000 log.", "1000 log"), ("₹100000 bhejo.", "₹1,00,000 bhejo"),   # commas that group
+    ("-12,34,567.5 hai.", "-1234567.5 hai"), ("१,००० लोग।", "1000 लोग"),
     ("Website kholo.", "web site kholo"),
     ("Every day.", "everyday"),
     ("Kal milte hain.", "कल मिलते हैं"),                                    # Roman script
@@ -67,6 +69,9 @@ def test_marks_capitals_spaces_and_script_are_no_change(text, heard):
     ("Kal hain.", "um kal milte hai"),                                   # one left out, one changed
     ("530 log.", "5 30 log"),                                            # numbers never run together
     ("35 log.", "3.5 log"), ("3.5 log.", "35 log"),
+    ("15 kilo.", "1,5 kilo"), ("530 log.", "5,30 log"),                  # not every comma groups
+    ("120000 log.", "12,0000 log"), ("1000200 log.", "1,000,20 log"), ("0.1000", "0.1,000"),
+    ("1000 log.", "1,001 log"), ("2000 log.", "1,000 log"),
     ("5 mg.", ".5 mg"), ("५ mg लेना।", ".५ mg लेना"),
     ("Taapman 5 hai.", "taapman -5 hai"), ("Taapman 5 hai.", "taapman \u22125 hai"),
     ("50 discount.", "50% discount"), ("₹500 bhejo.", "500 bhejo"),

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 
 from ..original import (COPIED as ORIGINAL_COPIED, FAILED as ORIGINAL_FAILED, NO_ORIGINAL,
@@ -128,6 +128,9 @@ class AppState:
         # The app the last paste went to, as the number macOS gives a running app. Never its name:
         # the bar asks macOS for that, shows it and forgets it (pasted_in.py).
         self._paste_app = 0
+        # Pastes are counted, because the app of one can become known after the next went out.
+        self._pastes = 0
+        self._outcome_paste = 0   # the paste `_outcome` is about, 0 for none
         self._notice = ""
         self._clock = clock
         self._transient = ""
@@ -248,11 +251,23 @@ class AppState:
 
     # ---- the last dictation's outcome, for the recording bar -----------------------------------
 
-    def observe_paste(self, app: int) -> None:
-        """A paste went out, into the app with this number (0: not known). The record of the same
-        dictation comes a moment later."""
+    def observe_paste(self) -> int:
+        """A paste went out, into an app that is not known yet. The number of this paste is for
+        `observe_paste_app`. The record of the same dictation comes a moment later."""
         with self._lock:
+            self._pastes += 1
+            self._paste_app = 0
+            return self._pastes
+
+    def observe_paste_app(self, paste: int, app: int) -> None:
+        """The app that paste number `paste` went to (0: not certain), before or after its record.
+        Too late for a paste that is no longer the last one."""
+        with self._lock:
+            if paste != self._pastes:
+                return
             self._paste_app = app
+            if self._outcome_paste == paste:
+                self._outcome = replace(self._outcome, app=app)
 
     def _note_outcome(self, rec: dict) -> None:
         """Every record but a dropped busy press is the result of one dictation: keep what came
@@ -278,6 +293,7 @@ class AppState:
             self._outcome = Outcome(seq, str(status or ""), injected,
                                     code if isinstance(code, str) else "", words, original,
                                     self._paste_app if pasted else 0)
+            self._outcome_paste = self._pastes if pasted else 0
 
     def observe_use_original(self, outcome: str, words: int = 0, notice: str = "") -> None:
         """What came of a Use Original (original.py), from a worker. `notice` is the status
@@ -302,6 +318,7 @@ class AppState:
                 code = COPIED_NO_FIELD if outcome == ORIGINAL_COPIED else ""
                 self._outcome = Outcome(self._outcome.seq + 1, "ok", True, code, words,
                                         app=0 if code else self._paste_app)
+                self._outcome_paste = 0 if code else self._pastes
                 return
             if notice:
                 self._transient = notice
@@ -309,6 +326,7 @@ class AppState:
                 self._transient_busy = outcome == PASTE_BUSY
             if outcome in (NO_ORIGINAL, ORIGINAL_SAME, ORIGINAL_FAILED):
                 self._outcome = Outcome(self._outcome.seq + 1, "ok", False, outcome)
+                self._outcome_paste = 0
 
     def outcome(self) -> Outcome:
         """What came of the last dictation, with a number that goes up once per dictation."""

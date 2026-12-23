@@ -8,7 +8,6 @@ from sayso import cli, styles
 from sayso.config import Config, load_config
 from sayso.stt.remote import RemoteTranscriber
 from sayso.styles import StyleResolver, resolve_mode, validate_app_styles
-from sayso.styles import frontmost_pid as real_frontmost_pid   # conftest stands in for it later
 
 MAIL, SLACK = "com.apple.mail", "com.tinyspeck.slackmacgap"
 TABLE = ((MAIL, "formal"), (SLACK, "clean"))
@@ -160,35 +159,6 @@ def test_a_window_without_a_pid_is_no_app():
     assert styles.bundle_from_windows([{"kCGWindowLayer": 0}], lambda pid: "x.y") is None
 
 
-def test_the_front_windows_process_comes_from_the_same_list():
-    assert styles.pid_from_windows([win(25, 20), win(0, 10), win(0, 30)]) == 10
-    assert styles.pid_from_windows([win(24, 1)]) is None
-    assert styles.pid_from_windows([{"kCGWindowLayer": 0}, win(0, 10)]) is None   # not the next one
-    assert styles.pid_from_windows(None) is None
-
-
-def test_the_front_app_and_its_process_are_read_from_the_window_server(monkeypatch):
-    import sys
-    import types
-
-    asked = []
-    quartz = types.SimpleNamespace(
-        kCGNullWindowID=0, kCGWindowListExcludeDesktopElements=16,
-        kCGWindowListOptionOnScreenOnly=1,
-        CGWindowListCopyWindowInfo=lambda options, window: asked.append((options, window))
-        or [win(25, 20), win(0, 10)])
-    apps = {10: types.SimpleNamespace(bundleIdentifier=lambda: "com.apple.mail")}
-    appkit = types.SimpleNamespace(NSRunningApplication=types.SimpleNamespace(
-        runningApplicationWithProcessIdentifier_=apps.get))
-    monkeypatch.setitem(sys.modules, "Quartz", quartz)
-    monkeypatch.setitem(sys.modules, "AppKit", appkit)
-    assert real_frontmost_pid() == 10
-    assert styles.frontmost_bundle_id() == "com.apple.mail"
-    assert asked == [(17, 0)] * 2
-    apps.clear()                                     # it quit in that moment
-    assert styles.frontmost_bundle_id() is None
-
-
 def test_missing_frameworks_raise_a_named_error(monkeypatch):
     import builtins
     real = builtins.__import__
@@ -199,9 +169,8 @@ def test_missing_frameworks_raise_a_named_error(monkeypatch):
         return real(name, *a, **k)
 
     monkeypatch.setattr(builtins, "__import__", no_frameworks)
-    for read in (styles.frontmost_bundle_id, real_frontmost_pid):
-        with pytest.raises(styles.FrontAppUnavailable):
-            read()
+    with pytest.raises(styles.FrontAppUnavailable):
+        styles.frontmost_bundle_id()
     r = StyleResolver(TABLE, "english")
     assert r.mode_now() == "english"
     assert r.describe() == (None, "english", True)

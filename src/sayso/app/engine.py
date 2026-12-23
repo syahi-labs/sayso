@@ -121,6 +121,15 @@ class Engine:
     # start reads the file again once its session is there and takes every step itself
     # (_take_saved_choices).
 
+    def _observe_paste(self, pid: int | None) -> None:
+        """Command-V just went out, into a field of this process (None: not known). Which app that
+        is, is for "Pasted in Mail" on the recording bar. It means asking the app once more, so it
+        happens on a thread of its own: neither the paste nor its record waits for the answer."""
+        paste = self.state.observe_paste()
+        if pid is not None:
+            self._run_async(
+                lambda: self.state.observe_paste_app(paste, pasted_in.app_of(pid)))
+
     def _take_saved_choices(self, session, cfg: Config) -> None:
         """Hand a new session what was chosen while it was being built from `cfg`: whatever a click
         can change without a restart. The session is in place first and the files are read second,
@@ -316,8 +325,7 @@ class Engine:
             session.originals = UseOriginal(AXField(), front_app=front_app_bundle_id)
         injector = getattr(session, "injector", None)
         if injector is not None:
-            # For "Pasted in Mail" on the recording bar: which app got the text, as a number.
-            injector.on_paste = lambda pid: self.state.observe_paste(pasted_in.app_of(pid))
+            injector.on_paste = self._observe_paste
         self.session = session
         self._take_saved_choices(session, cfg)
         session.transcriber.warmup()

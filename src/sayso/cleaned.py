@@ -13,8 +13,9 @@ Set aside, because none of it is a change of words:
   writes it). Two words that are both in Devanagari must be spelled the same: कि and की are one word
   in Roman script only.
 
-A number is compared as it is written, with its point, minus, percent and currency sign. It never
-runs together with the number after it."""
+A number is compared as it is written, with its point, minus, percent and currency sign, but without
+the commas that only group its digits (1,000 and 1,00,000). It never runs together with the number
+after it."""
 from __future__ import annotations
 
 import re
@@ -40,6 +41,8 @@ _NUMBER = (rf"(?:(?<![^\W_])(?<![{_DEVA}])[-+\u2013\u2212]?[#₹$€£]?\.?)?"
 _WORD = re.compile(rf"(?P<number>{_NUMBER})|[{_DEVA}]+(?:{_INSIDE}[{_DEVA}]+)*"
                    rf"|{_OTHER}+(?:{_INSIDE}{_OTHER}+)*")
 _UNHEARD = re.compile(rf"{_INSIDE}|[\u200c\u200d]")
+# A whole number in groups, the last one of three digits. Not the comma in 1,5 or 5,30.
+_GROUPED = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{2,3})*,\d{3}(?!\d)")
 _DIGITS = {0x0966 + digit: str(digit) for digit in range(10)}
 
 
@@ -53,7 +56,8 @@ class _Word:
         self.devanagari, self._roman = False, None
         if match.group("number"):
             # Between two characters no word has, so that no other word can be a part of it.
-            self.key = "\0" + "".join(self.text.split()).translate(_DIGITS) + "\0"
+            number = "".join(self.text.split()).translate(_DIGITS)
+            self.key = "\0" + _GROUPED.sub(lambda m: m[0].replace(",", ""), number) + "\0"
         else:
             self.key = _UNHEARD.sub("", self.text).casefold()
             self.devanagari = "\u0900" <= self.key[:1] <= "\u097f"

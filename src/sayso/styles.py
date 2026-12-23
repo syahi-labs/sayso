@@ -55,8 +55,8 @@ class FrontAppUnavailable(Exception):
     """The frameworks that read the front app could not be imported."""
 
 
-def pid_from_windows(windows) -> int | None:
-    """The process that owns the front-most normal window, from a CGWindowList answer.
+def bundle_from_windows(windows, lookup: Callable[[int], str | None]) -> str | None:
+    """The bundle id that owns the front-most normal window, from a CGWindowList answer.
 
     The list is ordered front to back. Layer 0 is the ordinary application layer; the menu bar,
     the Dock and floating panels sit on other layers. Only the layer and the owner pid are read,
@@ -68,41 +68,23 @@ def pid_from_windows(windows) -> int | None:
             pid = window.get("kCGWindowOwnerPID", window.get("pid"))
         except AttributeError:
             continue
-        return pid if isinstance(pid, int) else None
+        if not isinstance(pid, int):
+            return None
+        return lookup(pid)
     return None
 
 
-def bundle_from_windows(windows, lookup: Callable[[int], str | None]) -> str | None:
-    """The bundle id of that process, as `lookup` knows it."""
-    pid = pid_from_windows(windows)
-    return None if pid is None else lookup(pid)
-
-
-def _windows():
-    """The windows on screen, front to back, read from the window server on every call. Not
-    NSWorkspace.frontmostApplication: that value is KVO-backed and only refreshes while the main
-    run loop runs, and `sayso run` keeps the main thread in the keyboard listener, so it can be
-    stale. Raises FrontAppUnavailable when the framework is missing."""
-    try:
-        from Quartz import (CGWindowListCopyWindowInfo, kCGNullWindowID,
-                            kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly)
-    except ImportError as e:
-        raise FrontAppUnavailable(str(e)) from e
-    return CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID)
-
-
-def frontmost_pid() -> int | None:
-    """The process that owns the front-most window, or None when there is none. Raises
-    FrontAppUnavailable when the framework is missing."""
-    return pid_from_windows(_windows())
-
-
 def frontmost_bundle_id() -> str | None:
-    """The bundle id of the app owning the front-most window, or None when there is none. Raises
+    """The bundle id of the app owning the front-most window, or None when there is none.
+
+    Not NSWorkspace.frontmostApplication: that value is KVO-backed and only refreshes while the
+    main run loop runs, and `sayso run` keeps the main thread in the keyboard listener, so it can
+    be stale. The window list is read from the window server on every call. Raises
     FrontAppUnavailable when the frameworks are missing."""
     try:
         from AppKit import NSRunningApplication
+        from Quartz import (CGWindowListCopyWindowInfo, kCGNullWindowID,
+                            kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly)
     except ImportError as e:
         raise FrontAppUnavailable(str(e)) from e
 
@@ -111,7 +93,9 @@ def frontmost_bundle_id() -> str | None:
         bundle = app.bundleIdentifier() if app is not None else None
         return str(bundle) if bundle else None
 
-    return bundle_from_windows(_windows(), lookup)
+    windows = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID)
+    return bundle_from_windows(windows, lookup)
 
 
 def resolve_mode(table: Iterable[tuple[str, str]], bundle_id: str | None, default: str) -> str:
