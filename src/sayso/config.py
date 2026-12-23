@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import dataclasses
+import os
+import stat
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -477,12 +479,35 @@ def parse_overrides(items: list[str]) -> dict:
     return out
 
 
+def open_private(path: Path | str, flags: int) -> int:
+    """An `opener` for open(): a file made with it can be read by its owner only (mode 0600)."""
+    return os.open(path, flags, 0o600)
+
+
+def keep_private(path: Path, sayso_path: Path) -> None:
+    """Sayso used to make its settings file and its Dictionary (`sayso_path`) with mode 0644, and
+    macOS lets the other accounts on a Mac into the home folder, so they could read them. Such a
+    file gets mode 0600. Any other mode was chosen by somebody and stays. So does the mode of a file
+    in a folder of their own: one that the settings or --config name, or one that a link in the
+    place of the file, of `sayso` or of `.config` leads to. A link further up is about the whole
+    home folder, not about this file."""
+    if (path != sayso_path
+            or any(os.path.islink(p) for p in (path, path.parent, path.parent.parent))):
+        return
+    try:
+        if stat.S_IMODE(path.stat().st_mode) == 0o644:
+            path.chmod(0o600)
+    except OSError:
+        pass
+
+
 def seed_config(path: Path | None = None) -> bool:
-    """Write the starter config if it does not exist. Return True if it was written."""
+    """Write the starter config if it does not exist, for its owner only (mode 0600). Return True
+    if it was written."""
     target = DEFAULT_CONFIG_PATH if path is None else Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with open(target, "x", encoding="utf-8") as f:
+        with open(target, "x", encoding="utf-8", opener=open_private) as f:
             f.write(SEED_CONFIG)
         return True
     except FileExistsError:

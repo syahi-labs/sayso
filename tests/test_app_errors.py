@@ -20,6 +20,8 @@ from sayso.stt.models import ModelDownloadError
     (errors.ConfigError("hotkey.mode is 'x'"), errors.BAD_CONFIG),
     (errors.UnsafeSettingsChange("history.enabled"), errors.SETTINGS_NOT_SAVED),
     (errors.SettingsNotWritten("history.enabled"), errors.SETTINGS_NOT_WRITTEN),
+    (errors.SettingsDiskFull("history.enabled"), errors.SETTINGS_DISK_FULL),
+    (errors.SettingsNotRead("history.enabled"), errors.SETTINGS_NOT_READ),
     (ValueError("something nobody planned for"), errors.OTHER),
 ])
 def test_each_problem_gets_its_kind(problem, kind):
@@ -29,6 +31,7 @@ def test_each_problem_gets_its_kind(problem, kind):
 @pytest.mark.parametrize("kind", [errors.MIC_MISSING, errors.MIC_PERMISSION, errors.HOTKEY_PERMISSION,
                                   errors.MODEL_MISSING, errors.OUT_OF_MEMORY, errors.BAD_CONFIG,
                                   errors.SETTINGS_NOT_SAVED, errors.SETTINGS_NOT_WRITTEN,
+                                  errors.SETTINGS_DISK_FULL, errors.SETTINGS_NOT_READ,
                                   errors.DICTIONARY_UNREADABLE, errors.OTHER])
 def test_the_words_are_short_plain_and_free_of_dashes_and_tracebacks(kind):
     err = errors.make_error(kind, "Traceback")
@@ -44,6 +47,20 @@ def test_the_detail_is_only_the_exception_class_never_the_message():
     assert err.detail == "MicStalled"
     assert errors.friendly_error("a transcript fragment").detail == ""
     assert "MicStalled" not in err.title + err.help
+
+
+def test_a_choice_that_was_not_saved_says_where_to_look():
+    def said(kind):
+        return errors.make_error(kind).help
+
+    locked = said(errors.SETTINGS_NOT_WRITTEN)
+    assert "settings folder" in locked and "config.toml" in locked and "locked" in locked
+    assert "disk is full" in said(errors.SETTINGS_DISK_FULL)
+    assert "folder" not in said(errors.SETTINGS_DISK_FULL)
+    assert "cannot read your settings file" in said(errors.SETTINGS_NOT_READ)
+    for kind in (errors.SETTINGS_NOT_WRITTEN, errors.SETTINGS_DISK_FULL, errors.SETTINGS_NOT_READ):
+        assert said(kind).startswith("Sayso could not save your choice")
+        assert "Check Setup" not in said(kind)
 
 
 def test_hotkey_help_says_to_relaunch_if_input_monitoring_stays_off():

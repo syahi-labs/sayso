@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import os
 import re
-import stat
 import unicodedata
 from dataclasses import dataclass
 from datetime import date
@@ -426,38 +425,21 @@ def seed_vocabulary(path: Path) -> bool:
     so a user's own edits survive every future `sayso run`) or when none could be made: the seed
     words are only hints, so Sayso goes on without them.
     """
+    from . import config
+
     path = Path(path)
     if os.path.lexists(path):
-        _keep_private(path)
+        config.keep_private(path, config.DEFAULT_VOCABULARY_PATH)
         return False
     body = SEED_HEADER + "\n".join(SEED_ENTRIES) + "\n"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         # "x": only a new file, and never one at the far end of a link.
-        with open(path, "x", encoding="utf-8",
-                  opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
+        with open(path, "x", encoding="utf-8", opener=config.open_private) as f:
             f.write(body)
     except OSError:
         return False
     return True
-
-
-def _keep_private(path: Path) -> None:
-    """Sayso used to make this file with mode 0644, and macOS lets the other accounts on a Mac into
-    the home folder, so they could read it. That one gets mode 0600. Any other mode was chosen by
-    somebody and stays. So does the mode of a file in a folder of their own: one that the settings
-    name, or one that a link in the place of the file, of `sayso` or of `.config` leads to. A link
-    further up is about the whole home folder, not about this file."""
-    from . import config
-
-    if (path != config.DEFAULT_VOCABULARY_PATH
-            or any(os.path.islink(p) for p in (path, path.parent, path.parent.parent))):
-        return
-    try:
-        if stat.S_IMODE(path.stat().st_mode) == 0o644:
-            path.chmod(0o600)
-    except OSError:
-        pass
 
 
 def effective_prompt(cfg: "Config") -> tuple[str, int, int]:

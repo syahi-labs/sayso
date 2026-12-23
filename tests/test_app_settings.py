@@ -1,6 +1,7 @@
 """Where the app keeps things, changing one setting in config.toml, the clean-up tier switch, and
 the Smart stub."""
 import ast
+import errno
 import os
 import stat
 import tomllib
@@ -8,8 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from sayso import config
+from sayso import cli, config
 from sayso.app import errors, settings
+from sayso.app.engine import prepare_config
 from sayso.app.settings import (TIER_BASIC, TIER_POWER, TIER_SMART, StubSmartHook, set_config_value,
                                 tier_choices, tier_of)
 
@@ -325,6 +327,188 @@ def test_a_file_that_is_locked_in_finder_can_be_changed_once_it_is_unlocked(tmp_
         os.chflags(path, 0)
     set_config_value(path, "history", "enabled", False)
     assert not read(path)["history"]["enabled"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_a_new_text_left_in_a_folder_that_is_read_only_now_is_no_other_reason(tmp_path):
+    left = tmp_path / "config.toml.tmp"
+    left.write_text("[history]\nena", encoding="utf-8")
+    tmp_path.chmod(0o500)
+    try:
+        with pytest.raises(errors.SettingsNotWritten):
+            set_config_value(tmp_path / "config.toml", "history", "enabled", False)
+    finally:
+        tmp_path.chmod(0o700)
+
+
+@pytest.mark.parametrize("code, kind", [
+    (errno.EROFS, errors.SETTINGS_NOT_WRITTEN), (errno.EIO, errors.SETTINGS_NOT_WRITTEN),
+    (errno.ENOSPC, errors.SETTINGS_DISK_FULL)], ids=["read-only disk", "broken disk", "full disk"])
+def test_a_disk_that_does_not_take_the_new_text_is_the_reason_given(tmp_path, monkeypatch, code, kind):
+    path = tmp_path / "config.toml"
+    path.write_text("[history]\nenabled = true\n", encoding="utf-8")
+    real = settings._write_new
+
+    def write(target, data):
+        real(target, data[:5])   # a full disk can take the start of a file
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(settings, "_write_new", write)
+    with pytest.raises(errors.SettingsNotWritten) as failed:
+        set_config_value(path, "history", "enabled", False)
+    assert errors.friendly_error(failed.value).kind == kind
+    assert read(path)["history"]["enabled"] and os.listdir(tmp_path) == ["config.toml"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+@pytest.mark.parametrize("what", ["the file", "its folder"])
+def test_a_file_that_sayso_may_not_read_is_the_reason_given(tmp_path, what):
+    path = tmp_path / "sayso" / "config.toml"
+    path.parent.mkdir()
+    path.write_text("[history]\nenabled = true\n", encoding="utf-8")
+    locked = path if what == "the file" else path.parent
+    locked.chmod(0)
+    try:
+        with pytest.raises(errors.SettingsNotRead) as failed:
+            set_config_value(path, "history", "enabled", False)
+    finally:
+        locked.chmod(0o700)
+    assert errors.friendly_error(failed.value).kind == errors.SETTINGS_NOT_READ
+    assert read(path)["history"]["enabled"] and os.listdir(path.parent) == ["config.toml"]
+
+
+# ---- checking a change without making it -----------------------------------------------------------
+
+def folder_state(folder):
+    return {p.name: (p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_ino) for p in folder.iterdir()}
+
+
+@pytest.mark.parametrize("text", [None, "", "# mine\n[refine]\nbackend = \"basic\"\n"])
+def test_a_check_changes_nothing(tmp_path, text):
+    path = tmp_path / "config.toml"
+    if text is not None:
+        path.write_text(text, encoding="utf-8")
+    before = folder_state(tmp_path)
+    set_config_value(path, "refine", "backend", "smart", only_check=True)
+    assert folder_state(tmp_path) == before
+
+
+def test_a_check_finds_a_mistake_in_the_file(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("[refine\n", encoding="utf-8")
+    with pytest.raises(errors.UnsafeSettingsChange):
+        set_config_value(path, "refine", "backend", "smart", only_check=True)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_a_check_finds_a_folder_that_cannot_be_written_to(tmp_path):
+    tmp_path.chmod(0o500)
+    try:
+        with pytest.raises(errors.SettingsNotWritten):
+            set_config_value(tmp_path / "config.toml", "refine", "backend", "smart", only_check=True)
+    finally:
+        tmp_path.chmod(0o700)
+
+
+@pytest.mark.skipif(not hasattr(os, "chflags"), reason="only macOS can lock a file")
+def test_a_check_finds_a_file_that_is_locked_in_finder(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("[refine]\nbackend = \"basic\"\n", encoding="utf-8")
+    os.chflags(path, stat.UF_IMMUTABLE)
+    try:
+        with pytest.raises(errors.SettingsNotWritten):
+            set_config_value(path, "refine", "backend", "smart", only_check=True)
+        assert os.listdir(tmp_path) == ["config.toml"]
+    finally:
+        os.chflags(path, 0)
+
+
+# ---- who can read the file -------------------------------------------------------------------------
+
+@pytest.fixture
+def usual_umask():
+    """What macOS gives every account: a new file can be read by everyone."""
+    before = os.umask(0o022)
+    yield
+    os.umask(before)
+
+
+def mode(path):
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def start_the_app(*_):
+    prepare_config()
+
+
+def start_in_the_terminal(monkeypatch):
+    """`sayso run`, up to the point where it has read its settings."""
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 0.0)
+    assert cli.main(["run"]) == 2
+
+
+STARTS = pytest.mark.parametrize("start", [start_the_app, start_in_the_terminal],
+                                 ids=["the app", "sayso run"])
+
+
+@pytest.mark.parametrize("make_one", [
+    config.seed_config, lambda path: set_config_value(path, "history", "enabled", False)],
+    ids=["the starter file", "a choice"])
+def test_a_new_settings_file_can_be_read_by_its_owner_only(tmp_path, usual_umask, make_one):
+    path = tmp_path / "new" / "config.toml"
+    make_one(path)
+    assert mode(path) == 0o600
+
+
+@STARTS
+def test_the_settings_file_of_a_first_start_can_be_read_by_its_owner_only(
+        monkeypatch, usual_umask, start):
+    start(monkeypatch)
+    assert mode(config.DEFAULT_CONFIG_PATH) == 0o600
+
+
+@STARTS
+@pytest.mark.parametrize("chosen, after", [
+    (0o644, 0o600), (0o640, 0o640), (0o664, 0o664), (0o604, 0o604), (0o400, 0o400)])
+def test_a_start_makes_the_file_of_an_earlier_version_private_and_no_other(
+        monkeypatch, usual_umask, start, chosen, after):
+    path = config.DEFAULT_CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[history]\nenabled = true\n", encoding="utf-8")
+    path.chmod(chosen)
+    before = path.stat().st_mtime_ns
+    start(monkeypatch)
+    assert mode(path) == after and path.stat().st_mtime_ns == before
+    set_config_value(path, "history", "enabled", False)
+    assert mode(path) == after
+
+
+def test_a_file_with_a_mistake_becomes_private_too(usual_umask):
+    path = config.DEFAULT_CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[history\n", encoding="utf-8")
+    with pytest.raises(errors.ConfigError):
+        prepare_config()
+    assert mode(path) == 0o600
+
+
+@STARTS
+def test_a_settings_file_behind_a_link_keeps_its_mode(tmp_path, monkeypatch, usual_umask, start):
+    own, path = tmp_path / "dotfiles" / "sayso.toml", config.DEFAULT_CONFIG_PATH
+    own.parent.mkdir()
+    own.write_text("[history]\nenabled = true\n", encoding="utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(own)
+    start(monkeypatch)
+    set_config_value(path, "history", "enabled", False)
+    assert mode(own) == 0o644 and path.is_symlink() and not read(own)["history"]["enabled"]
+
+
+def test_a_settings_file_named_with_config_keeps_its_mode(tmp_path, usual_umask):
+    own = tmp_path / "mine.toml"
+    own.write_text("[history]\nenabled = true\n", encoding="utf-8")
+    prepare_config(own)
+    assert mode(own) == 0o644
 
 
 @pytest.mark.parametrize("there", [True, False], ids=["with its file", "without its file"])

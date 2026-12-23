@@ -5,10 +5,12 @@ Writing config.toml changes one value in its text, not by loading and dumping th
 comments and the order a person wrote stay exactly as they were."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tomllib
 from contextlib import suppress
@@ -17,7 +19,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Protocol
 
 from .. import config as config_module
-from .errors import SettingsNotWritten, UnsafeSettingsChange
+from .errors import SettingsDiskFull, SettingsNotRead, SettingsNotWritten, UnsafeSettingsChange
 
 TIER_BASIC, TIER_SMART, TIER_POWER = "basic", "smart", "power"
 # The tiers a person chooses from. "power" is a server of their own (refine.backend = "openai"),
@@ -201,14 +203,30 @@ def models_folder(path: Path) -> str:
     return folder if isinstance(folder, str) else ""
 
 
-def set_config_value(path: Path, section: str, key: str, value: str | bool | int) -> None:
+def _write_new(path: Path, data: bytes) -> None:
+    """A new file at `path`, for its owner only (mode 0600)."""
+    with open(path, "xb", opener=config_module.open_private) as f:
+        f.write(data)
+
+
+def _locked(path: Path) -> bool:
+    """Whether the file is locked in Finder (Get Info, Locked): macOS then refuses to replace it."""
+    flags = getattr(path.stat(), "st_flags", 0) if path.exists() else 0
+    return bool(flags & (stat.UF_IMMUTABLE | stat.SF_IMMUTABLE))
+
+
+def set_config_value(path: Path, section: str, key: str, value: str | bool | int, *,
+                     only_check: bool = False) -> None:
     """Set `key` of `[section]` in the TOML file at `path` to a string, a bool or a whole number,
     creating the file, the section or the key as needed. The setting keeps the form it was typed in
     (`section.key = value`, say), and everything else in the file stays as it is.
 
     The new text is read back before it replaces the file. If any other setting would change, or
-    the file cannot be read to begin with, the file is left alone: `UnsafeSettingsChange`. So it is
-    when it or its folder cannot be written to: `SettingsNotWritten`."""
+    the file has a mistake to begin with, the file is left alone: `UnsafeSettingsChange`. So it is
+    when Sayso may not read it (`SettingsNotRead`), when it or its folder cannot be written to
+    (`SettingsNotWritten`) and when the disk is full (`SettingsDiskFull`).
+
+    With `only_check` nothing changes, and what would stop the change is raised all the same."""
     name = f"{section}.{key}"
     path = path.resolve()   # a link (to a file kept with other dotfiles, say) stays one
     if isinstance(value, bool):
@@ -223,6 +241,8 @@ def set_config_value(path: Path, section: str, key: str, value: str | bool | int
         data = tomllib.loads(text)
     except ValueError as exc:   # not UTF-8, or not TOML
         raise UnsafeSettingsChange(name) from exc
+    except OSError as exc:
+        raise SettingsNotRead(name) from exc
     if not isinstance(data.get(section, {}), dict):
         raise UnsafeSettingsChange(name)
     wanted = {**data, section: {**data.get(section, {}), key: value}}
@@ -235,14 +255,20 @@ def set_config_value(path: Path, section: str, key: str, value: str | bool | int
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp.unlink(missing_ok=True)   # one left from an earlier try can be read-only
-        tmp.write_bytes(new.encode("utf-8"))
+        _write_new(tmp, new.encode("utf-8"))
+        if only_check:
+            if _locked(path):
+                raise PermissionError(errno.EPERM, "locked")
+            tmp.unlink()
+            return
         if path.exists():
-            shutil.copymode(path, tmp)   # a file that others cannot read stays that way
+            shutil.copymode(path, tmp)   # who may read the file stays as it was
         os.replace(tmp, path)
     except OSError as exc:
         with suppress(OSError):
             tmp.unlink(missing_ok=True)
-        raise SettingsNotWritten(name) from exc
+        full = exc.errno == errno.ENOSPC
+        raise (SettingsDiskFull if full else SettingsNotWritten)(name) from exc
 
 
 class SmartHook(Protocol):

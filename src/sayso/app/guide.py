@@ -102,8 +102,9 @@ SCRIPT_EXAMPLES = {HINDI_SCRIPT_DEVANAGARI: "कल मिलते हैं",
                    HINDI_SCRIPT_ROMAN: "kal milte hain"}
 SCRIPT_MESSAGE = ("Choose how Sayso writes the Hindi words you say. English words stay in English "
                   "letters. Your choice applies to new dictations.")
-SCRIPT_NOT_SAVED = ("Sayso could not save your choice. Check that your settings folder can be "
-                    "written to, then click Continue again.")
+SCRIPT_NOT_SAVED = ("Sayso could not save your choice. Check that your settings folder and the "
+                    "file config.toml in it can be written to and are not locked, then click "
+                    "Continue again.")
 
 # What macOS does with the Globe key, for each AppleFnUsageType, in the guide's words.
 GLOBE_EFFECTS = {1: "changes the input source", 2: "opens emoji", 3: "starts macOS Dictation"}
@@ -442,7 +443,8 @@ class Guide:
         elif step == SCRIPT:
             try:
                 self._save_script(self.script_choice)
-            except errors.UnsafeSettingsChange as exc:   # the file's own text, not the folder
+            except (errors.UnsafeSettingsChange, errors.SettingsDiskFull,
+                    errors.SettingsNotRead) as exc:   # not about who may write there
                 self._problem = errors.friendly_error(exc).help
                 return False
             except Exception:  # noqa: BLE001 - say so on the step, never crash the window

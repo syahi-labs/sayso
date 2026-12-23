@@ -35,6 +35,7 @@ def prepare_config(config_path: Path | None = None) -> Config:
     from ..cli import config_problem
 
     path = Path(config_path) if config_path else config_module.DEFAULT_CONFIG_PATH
+    config_module.keep_private(path, config_module.DEFAULT_CONFIG_PATH)
     try:
         cfg = load_config(path)
         if (config_path is None and not os.path.lexists(path) and not os.path.lexists(cfg.history.path)

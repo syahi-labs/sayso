@@ -13,7 +13,7 @@ Clean-up and the script of Hindi words have a page of their own: [Clean-up and H
 
 ## The settings file
 
-Settings live in `~/.config/sayso/config.toml`. Every key and its default is in `src/sayso/config.py`.
+Settings live in `~/.config/sayso/config.toml`. Sayso makes it so that only your account on the Mac can open it ([the exceptions](../PRIVACY.md#settings-file)). Every key and its default is in `src/sayso/config.py`.
 
 Type a setting under its section (`enabled = false` under `[history]`, which the starter file has). If the file does not have that section, you can also type it on one line above the first section, the way it is named here: `hotkey.mode = "hold"`.
 

@@ -282,9 +282,9 @@ def starting(monkeypatch):
                 # engine, which has to go on.
                 clicks[0].join(5 if when in (BEFORE, LOCK_BACK, AFTER) else 0.1)
 
-        def save(*args, _real=settings.set_config_value):
-            assert when != WRITTEN_LATE or looked_again.wait(5)
-            _real(*args)
+        def save(*args, only_check=False, _real=settings.set_config_value):
+            assert only_check or when != WRITTEN_LATE or looked_again.wait(5)
+            _real(*args, only_check=only_check)
 
         def read_settings():
             cfg = eng.prepare_config()

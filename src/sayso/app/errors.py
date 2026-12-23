@@ -20,6 +20,8 @@ OUT_OF_MEMORY = "out_of_memory"
 BAD_CONFIG = "bad_config"
 SETTINGS_NOT_SAVED = "settings_not_saved"  # a choice that could have damaged the settings file
 SETTINGS_NOT_WRITTEN = "settings_not_written"  # the settings folder or the file in it is locked
+SETTINGS_DISK_FULL = "settings_disk_full"
+SETTINGS_NOT_READ = "settings_not_read"    # Sayso may not open the settings file
 DICTIONARY_UNREADABLE = "dictionary_unreadable"  # Sayso runs, without the words in that file
 OTHER = "other"
 
@@ -51,6 +53,15 @@ class UnsafeSettingsChange(ValueError):
 
 class SettingsNotWritten(OSError):
     """The settings file or its folder could not be written to. The message names the setting."""
+
+
+class SettingsDiskFull(SettingsNotWritten):
+    """The disk has no room for the new settings file. The message names the setting."""
+
+
+class SettingsNotRead(OSError):
+    """The settings file could not be read, so it was left as it was. The message names the
+    setting."""
 
 
 @dataclass(frozen=True)
@@ -101,9 +112,20 @@ _MESSAGES = {
                          ACTION_OPEN_SETTINGS_FOLDER, "Open Settings Folder"),
     # For an alert. The guide has words of its own for this (guide.SCRIPT_NOT_SAVED).
     SETTINGS_NOT_WRITTEN: ("Your choice was not saved",
-                           "Sayso could not save your choice. Check that your settings folder can "
-                           "be written to, then try again.",
+                           "Sayso could not save your choice. Check that your settings folder and "
+                           "the file config.toml in it can be written to and are not locked, then "
+                           "try again.",
                            ACTION_OPEN_SETTINGS_FOLDER, "Open Settings Folder"),
+    # These two are for an alert and the guide.
+    SETTINGS_DISK_FULL: ("Your choice was not saved",
+                         "Sayso could not save your choice, because the disk is full. Free some "
+                         "space, then try again.",
+                         ACTION_OPEN_SETTINGS_FOLDER, "Open Settings Folder"),
+    SETTINGS_NOT_READ: ("Your choice was not saved",
+                        "Sayso could not save your choice, because it cannot read your settings "
+                        "file. Open the settings folder, check that you can open config.toml, then "
+                        "try again.",
+                        ACTION_OPEN_SETTINGS_FOLDER, "Open Settings Folder"),
     # The page names the file and says what is wrong with it (home/text.py).
     DICTIONARY_UNREADABLE: ("Sayso cannot read your Dictionary",
                             "Dictation still works, but without your words. Open the Dictionary "
@@ -137,6 +159,10 @@ def _kind_of(name: str, text: str) -> str:
         return SETTINGS_NOT_SAVED
     if name == "SettingsNotWritten":
         return SETTINGS_NOT_WRITTEN
+    if name == "SettingsDiskFull":
+        return SETTINGS_DISK_FULL
+    if name == "SettingsNotRead":
+        return SETTINGS_NOT_READ
     if "no input device" in low or "querying device" in low or "no default input" in low or "invalid number of channels" in low \
             or ("portaudio" in low and "device" in low) or "no microphone" in low:
         return MIC_MISSING

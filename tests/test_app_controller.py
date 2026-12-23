@@ -573,6 +573,68 @@ def test_a_menu_choice_that_cannot_be_saved_says_so_and_changes_nothing():
     assert engine.applied == [] and path.read_text(encoding="utf-8") == "[refine\n"
 
 
+class DownloadingSmart(StubSmartHook):
+    """The Smart model is not on this Mac: choosing Smart starts the download."""
+
+    def __init__(self):
+        self.downloads = 0
+
+    def select(self, on_ready, on_message):
+        self.downloads += 1
+
+
+def chosen_smart(text, *, strength="light", backend="basic"):
+    """Smart chosen in the menu, with `text` in the settings file."""
+    path = config.DEFAULT_CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    cfg = Config()
+    cfg = dataclasses.replace(cfg, refine=dataclasses.replace(
+        cfg.refine, strength=strength, backend=backend))
+    smart = DownloadingSmart()
+    c, shell, *_ = make(granted(), cfg=cfg, smart=smart)
+    c.handle("tier:smart")
+    assert path.read_text(encoding="utf-8") == text   # nothing is written before the model is there
+    return smart, shell
+
+
+def test_smart_is_not_downloaded_when_the_choice_could_not_be_saved():
+    smart, shell = chosen_smart("[refine\n")
+    assert smart.downloads == 0
+    assert shell.events == [("alert", "Sayso", errors.make_error(errors.SETTINGS_NOT_SAVED).help)]
+
+
+def test_nor_when_clean_up_is_off_and_could_not_be_turned_on():
+    """The tier is Smart already: only the strength has to be written."""
+    smart, shell = chosen_smart("[refine\n", strength="off", backend="smart")
+    assert smart.downloads == 0 and len(shell.events) == 1
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_nor_when_the_settings_folder_is_read_only():
+    folder = config.DEFAULT_CONFIG_PATH.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    smart = DownloadingSmart()
+    c, shell, *_ = make(granted(), smart=smart)
+    folder.chmod(0o500)
+    try:
+        c.handle("tier:smart")
+    finally:
+        folder.chmod(0o700)
+    assert smart.downloads == 0
+    assert shell.events == [("alert", "Sayso", errors.make_error(errors.SETTINGS_NOT_WRITTEN).help)]
+
+
+@pytest.mark.parametrize("text, kw", [
+    ("", {}), ("[refine]\nbackend = \"basic\"\n", {}), ("# mine\n[history]\nhistory_days = 5\n", {}),
+    ("[refine]\nstrength = \"off\"\n", {"strength": "off"}),
+    ("[refine\n", {"backend": "smart"})],   # nothing to write: the model was removed, say
+    ids=["empty", "basic", "no tier", "off", "smart already"])
+def test_smart_is_downloaded_when_there_is_nothing_in_the_way(text, kw):
+    smart, shell = chosen_smart(text, **kw)
+    assert smart.downloads == 1 and shell.events == []
+
+
 def test_test_microphone_while_listening_does_not_open_a_second_stream():
     mic = []
     c, shell, engine, state, _ = make(granted(), mic_tester=lambda: mic.append(1) or "x")
