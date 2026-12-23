@@ -15,6 +15,7 @@ import numpy as np
 
 from . import __version__, config as config_module, fixcounts
 from .config import Config, load_config, parse_overrides, seed_config
+from .connect import REDIRECTS
 from .factories import make_local_transcriber, make_refiner, make_transcriber  # noqa: F401  (re-exported: tests and doctor patch them here)
 from .history import History, WipeLockError, start_prune_loop, retention_warning
 from .hotkey import (HOTKEY_MODES, HotkeyPermissionError, chord_problem, describe_chord,
@@ -500,8 +501,11 @@ def cmd_run(args) -> int:
                 print(f"smart clean-up unavailable ({warmup_error}); using the fallback until it "
                       f"is", file=sys.stderr, flush=True)
             else:
-                print(f"refiner unreachable ({warmup_error}); pasting raw text until the refiner "
-                      f"server is up", file=sys.stderr, flush=True)
+                until = ("refine.base_url has that address" if warmup_error == REDIRECTS
+                         else "the refiner server is up")
+                pasted = "the Basic clean-up" if cfg.refine.fallback == "basic" else "raw text"
+                print(f"refiner unreachable ({warmup_error}); pasting {pasted} until {until}",
+                      file=sys.stderr, flush=True)
         print(format_ready_line(cfg), flush=True)
         run_hotkey_loop(cfg.hotkey.chord, cfg.hotkey.mode, session)
     except HotkeyPermissionError as e:

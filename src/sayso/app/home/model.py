@@ -137,15 +137,19 @@ def privacy_line(saved: Config, running: Config | None = None) -> str:
     """Every machine dictation can go to, now or after a restart: the running session's and the
     saved settings'. Choosing On This Mac does not stop audio going to a server until the session
     that sends it has stopped, so the line never gets ahead of what runs."""
-    from ...doctor import remote_hosts
+    from ...doctor import THE_CLOUD, remote_hosts, uses_a_server
 
     hosts = list(remote_hosts(saved))
     for host in remote_hosts(running) if running is not None else ():
         if host not in hosts:
             hosts.append(host)
     if not hosts:
-        return t.PRIVACY_LOCAL
-    template = t.PRIVACY_SERVER if len(hosts) == 1 else t.PRIVACY_SERVERS
+        here = uses_a_server(saved) or running is not None and uses_a_server(running)
+        return t.PRIVACY_SERVER_HERE if here else t.PRIVACY_LOCAL
+    if any(host.startswith(THE_CLOUD) for host in hosts):   # not a server the person chose
+        template = t.PRIVACY_CLOUD
+    else:
+        template = t.PRIVACY_SERVER if len(hosts) == 1 else t.PRIVACY_SERVERS
     return template.format(hosts=" and ".join(hosts))
 
 

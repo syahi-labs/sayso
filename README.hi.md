@@ -68,7 +68,7 @@ Internet धीमा या महँगा है? `Sayso-offline.dmg` (कर
 
 ## आपकी privacy
 
-आपकी आवाज़ आपके Mac पर ही text बनती है, और दोनों वहीं रहते हैं, जब तक आप खुद किसी दूसरे computer का server न चुनें। Microphone सिर्फ़ तब चालू होता है जब आप बोल रहे होते हैं। न कोई account है, न ads, न tracking। Sayso आपका text 90 दिन और recordings 3 दिन रखता है, आपके Mac की files में। आप इन्हें मिटा सकते हैं या यह सुविधा बंद कर सकते हैं। [पूरा privacy page, English में](PRIVACY.md)
+आपकी आवाज़ आपके Mac पर ही text बनती है, और दोनों वहीं रहते हैं, जब तक आप खुद कोई server set up न करें। Microphone सिर्फ़ तब चालू होता है जब आप बोल रहे होते हैं। न कोई account है, न ads, न tracking। Sayso आपका text 90 दिन और recordings 3 दिन रखता है, आपके Mac की files में। आप इन्हें मिटा सकते हैं या यह सुविधा बंद कर सकते हैं। [पूरा privacy page, English में](PRIVACY.md)
 
 ## क्या चाहिए
 

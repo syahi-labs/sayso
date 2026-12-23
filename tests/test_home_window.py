@@ -144,12 +144,14 @@ def test_the_sidebar_is_whole_for_a_server_address_of_any_length(paths):
     home, app, _, _ = make(paths)
     window = build(home, app)
     cut = {}
-    for length in range(1, 40):
-        host = f"{'k' * length}.kavyalabs.example"
-        window.privacy.setStringValue_(t.PRIVACY_SERVER.format(hosts=host))
+    lines = [line for length in range(1, 40) for line in (
+        t.PRIVACY_SERVER.format(hosts=f"{'k' * length}.kavyalabs.example"),
+        t.PRIVACY_CLOUD.format(hosts=f"the cloud that runs {'k' * length}:120b-cloud"))]
+    for line in lines:
+        window.privacy.setStringValue_(line)
         settle(window)
         if bad := cut_labels(window):
-            cut[host] = bad
+            cut[line] = bad
     assert cut == {}
 
 

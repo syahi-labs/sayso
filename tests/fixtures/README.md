@@ -26,6 +26,12 @@ WAV files are gitignored. Never commit a recording of a real dictation.
 
 `question_lines.tsv` holds 43 made-up dictations in English, Hindi and Hinglish: 25 statements with a word that questions often have too, such as "when", "have", "right", क्या or ना, 13 questions, and 5 questions that neither model marked. Each has two texts: the line as it comes from the speech model, and a made-up answer of the clean-up model. The real model can answer differently: this is not a measure of how good it is. None comes from a real dictation. `tests/test_smart_refiner.py` takes each one from the speech model's text to the paste, with a stand-in for the clean-up model, and holds it to one thing: the marks of the answer are the marks that get pasted.
 
+## What has to survive a clean-up
+
+`meaning_lines.tsv` holds 240 made-up dictations: 80 in English, 80 in Hinglish and 80 in Hindi, the last two in both scripts, written the way the speech model writes them. Most of the first 156 are clean already. The last 84 give the model more to do: filler words, stutters, amounts in words, no punctuation, and doubled words that mean something (4 4 8 2, "do do", two each). A row is the language, a tab and the line, with a mark around each thing that has to survive: `{name Meera}`, `{number ₹1,250}` (amounts too), `{time 4 baje}` (dates too) and `{no nahi}`. Each kind is on more than 130 lines. No line comes from a real dictation. The people and companies are made up, and a phone number starts with 1, so that it cannot be somebody's mobile number in India.
+
+`uv run --extra smart python scripts/eval_meaning.py` has the Smart model clean each line and counts what is lost, changed or added: see [the check before a release](../../docs/maintainers.md#does-clean-up-keep-the-meaning). `tests/test_meaning_check.py` holds the Basic clean-up to the same bar, on every line, in each test run. A new line needs a mark on every number and every "no" in it. Do not change a line because a model gets it wrong.
+
 ## Hindi words in Roman script
 
 `hindi_script/` holds made-up Hinglish lines for the Roman script step (`src/sayso/roman/`), written the way the speech engine outputs them: Hindi in Devanagari, English mostly in Latin letters, some English words in Devanagari. None comes from a real dictation or a real person.

@@ -33,6 +33,13 @@ def is_loopback_host(host: str) -> bool:
         return False
 
 
+def is_cloud_model(model: str) -> bool:
+    """True for a name that Ollama gives to a model in its cloud, such as gpt-oss:120b-cloud: an
+    Ollama on this Mac sends the text on (#82). A cloud model with another name is not seen."""
+    _, colon, tag = model.strip().lower().rpartition(":")
+    return bool(colon) and (tag == "cloud" or tag.endswith("-cloud"))
+
+
 def host_of(url: str) -> str:
     """The host part of a URL, lower case, or "" when there is none or it cannot be parsed."""
     try:

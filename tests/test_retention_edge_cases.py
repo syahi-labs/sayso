@@ -600,7 +600,7 @@ def own_server(base_url: str) -> dict:
                                  "https://localhost:8443/v1"])
 def test_doctor_counts_every_form_of_this_machine_as_local_for_the_refiner(tmp_path, url):
     assert privacy(cfg_with(tmp_path, **own_server(url))).startswith(
-        "remote host: none: local only;")
+        "remote host: none: Sayso sends only to a server on this Mac;")
 
 
 def speech_server_at(tmp_path, url):
@@ -613,7 +613,8 @@ def speech_server_at(tmp_path, url):
 @pytest.mark.parametrize("url", ["http://127.0.0.1:8765", "localhost:8765", "http://0.0.0.0:8765",
                                  "https://[::1]:8443/x"])
 def test_doctor_counts_a_server_on_this_machine_as_local_too(tmp_path, url):
-    assert privacy(speech_server_at(tmp_path, url)).startswith("remote host: none: local only;")
+    assert privacy(speech_server_at(tmp_path, url)).startswith(
+        "remote host: none: Sayso sends only to a server on this Mac;")
 
 
 @pytest.mark.parametrize("url,shown", [("192.0.2.7:8765", "192.0.2.7"),

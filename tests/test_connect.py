@@ -19,8 +19,10 @@ from pathlib import Path
 import pytest
 
 from sayso import connect, doctor
+from sayso.app import report
 from sayso.config import load_config
-from sayso.stt.remote import _default_get, _default_post
+from sayso.refine.openai_refiner import OpenAIRefiner
+from sayso.stt.remote import RemoteTranscriber, _default_get, _default_post
 
 PROXY = ("proxy.example.com", 3128)
 PROXY_URL = "http://proxy.example.com:3128"
@@ -250,9 +252,52 @@ def test_the_recording_is_never_sent_on_to_a_second_address(code, sends_on, no_t
     assert sends_on.bodies[0] == b"RIFF" and set(sends_on.bodies[1:]) <= {b""}
 
 
-# ---- doctor says "local only" for exactly the addresses that no proxy sees ------------------
+# ---- a server that redirects is running, so nobody is told to start it ----------------------
 
-LOCAL_ONLY = "remote host: none: local only;"
+redirects = pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+
+
+@redirects
+@pytest.mark.parametrize("settings,name,fix,in_check_setup", [
+    ({"refine.backend": "openai", "refine.base_url": "http://127.0.0.1:PORT/v1",
+      "refine.model": "m"}, "refiner_server", "put that address into refine.base_url",
+     "Your server sends Sayso on to another address. Put that address in your settings."),
+    ({"stt.backend": "remote", "stt.remote_url": "http://127.0.0.1:PORT"}, "remote_stt",
+     "let the server answer at /health itself, or put its new address into stt.remote_url",
+     "Your speech server sends Sayso on to another address, so Sayso cannot tell whether it is "
+     "ready. If the server has moved, enter its new address in Settings."),
+])
+def test_doctor_and_check_setup_name_a_redirect(settings, name, fix, in_check_setup, code, sends_on):
+    sends_on.code, sends_on.to = code, "http://server.example.com/there"
+    cfg = load_config(None, {key: value.replace("PORT", str(sends_on.port))
+                             for key, value in settings.items()})
+    real = {probe: doctor.DEFAULT_PROBES[probe]
+            for probe in ("openai_models", "remote_health", "paste_keycode")}
+    probes = {**dict.fromkeys(doctor.DEFAULT_PROBES, lambda *args: None), **real,
+              "free_ram_gb": lambda: 8.0, "input_devices": lambda: ["Made-up Microphone"],
+              "backend_choice": lambda cfg: (cfg.stt.backend, "")}
+    check = next(c for c in doctor.run_checks(cfg, probes) if c.name == name)
+    assert not check.ok and check.detail.endswith(": redirects to another address")
+    assert check.fix == fix
+    [line] = report.format_report([check], cfg)
+    assert (line.status, line.text) == (report.ATTENTION, in_check_setup)
+
+
+@redirects
+@pytest.mark.parametrize("client", [
+    lambda server: OpenAIRefiner("m", f"{server}/v1", LIMIT_S),
+    lambda server: RemoteTranscriber(server, LIMIT_S, "", 1),
+])
+def test_the_warm_up_names_a_redirect(client, code, sends_on):
+    sends_on.code, sends_on.to = code, "http://server.example.com/there"
+    client = client(f"http://127.0.0.1:{sends_on.port}")
+    client.warmup()
+    assert client.last_warmup_error == "redirects to another address"
+
+
+# ---- doctor says "only to this Mac" for exactly the addresses that no proxy sees ------------
+
+ONLY_HERE = "remote host: none: Sayso sends only to a server on this Mac;"
 
 
 def privacy_with_a_speech_server(url):
@@ -290,8 +335,8 @@ def test_the_host_is_read_from_its_place_in_the_address(address, host):
     ("http://0.0.0.0:8765", ("0.0.0.0", 8765)),
     ("https://[::1]:8443/x", ("::1", 8443)),
 ])
-def test_a_speech_server_where_doctor_says_local_only(url, first, proxy, wanted):
-    assert privacy_with_a_speech_server(url).startswith(LOCAL_ONLY)
+def test_a_speech_server_where_doctor_says_only_to_this_mac(url, first, proxy, wanted):
+    assert privacy_with_a_speech_server(url).startswith(ONLY_HERE)
     send_the_audio(url)
     ask_the_speech_server_if_it_is_ready(url)
     assert wanted == [first, first]
@@ -301,7 +346,7 @@ def test_a_speech_server_where_doctor_says_local_only(url, first, proxy, wanted)
                                  "http://localhost.example.com:8765", "http://notlocalhost",
                                  "http://[2001:db8::7]:8765"])
 def test_a_speech_server_where_doctor_names_another_machine(url, proxy, wanted):
-    assert not privacy_with_a_speech_server(url).startswith(LOCAL_ONLY)
+    assert not privacy_with_a_speech_server(url).startswith(ONLY_HERE)
     send_the_audio(url)
     ask_the_speech_server_if_it_is_ready(url)
     assert wanted == [PROXY, PROXY]

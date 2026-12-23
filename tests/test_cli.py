@@ -300,15 +300,36 @@ def test_the_other_commands_say_nothing_about_an_old_file(old_file, capsys, comm
     assert "ollama" not in (out.out + out.err).lower() and "config error" not in out.err
 
 
-def test_run_warns_once_when_the_refiner_never_reached_its_server(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("settings,pasted", [
+    ([], "the Basic clean-up"),   # the default
+    (["--set", "refine.fallback=basic"], "the Basic clean-up"),
+    (["--set", "refine.fallback=raw"], "raw text"),
+])
+def test_run_warns_once_when_the_refiner_never_reached_its_server(settings, pasted, monkeypatch,
+                                                                  tmp_path, capsys):
+    """And it says what is pasted until then, which `refine.fallback` decides."""
     monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
     monkeypatch.setattr(cli, "build_session",
                         lambda cfg, **kw: StubSession(refiner=FakeR(warmup_error="ConnectionError")))
     monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
-    code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
+    code = cli.main(["run", "--config", str(tmp_path / "none.toml"), *settings])
     assert code == 0
     assert capsys.readouterr().err.strip() == (
-        "refiner unreachable (ConnectionError); pasting raw text until the refiner server is up")
+        f"refiner unreachable (ConnectionError); pasting {pasted} until the refiner server is up")
+
+
+def test_run_does_not_wait_for_a_server_that_redirects(monkeypatch, tmp_path, capsys):
+    """It is running already. What has to change is the address in the settings."""
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    refiner = FakeR(warmup_error="redirects to another address")
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession(refiner=refiner))
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml"),
+                     "--set", "refine.backend=openai", "--set", "refine.model=m",
+                     "--set", "refine.base_url=http://127.0.0.1:1234/v1"]) == 0
+    assert capsys.readouterr().err.strip() == (
+        "refiner unreachable (redirects to another address); pasting the Basic clean-up until "
+        "refine.base_url has that address")
 
 
 def test_run_warns_when_the_models_ate_the_ram_it_checked_for(monkeypatch, tmp_path, capsys):

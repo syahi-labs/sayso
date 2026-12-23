@@ -7,7 +7,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..config import Config
-from ..doctor import GLOBE_KEY_ACTIONS, MIC_PROBE_TIMEOUT, Check, remote_hosts, run_checks
+from ..connect import REDIRECTS
+from ..doctor import GLOBE_KEY_ACTIONS, MIC_PROBE_TIMEOUT, Check, remote_hosts, run_checks, uses_a_server
 from ..history import describe_retention
 
 OK, ATTENTION, NOTE = "ok", "attention", "note"
@@ -146,6 +147,12 @@ def _bad_text(c: Check, cfg: Config) -> str:
         return NOT_CHECKED
     if c.name == "whisper_cache" and cfg.stt.whisper_weights:
         return "Your custom speech model was not found, so Sayso uses the standard one."
+    if c.detail.endswith(REDIRECTS):
+        if c.name == "remote_stt":
+            return ("Your speech server sends Sayso on to another address, so Sayso cannot tell "
+                    "whether it is ready. If the server has moved, enter its new address in "
+                    "Settings.")
+        return "Your server sends Sayso on to another address. Put that address in your settings."
     if c.name == "refiner_server" and not c.detail.startswith("unreachable"):
         return "The server address in your settings is not valid."
     if c.name == "stt_fallback":
@@ -193,6 +200,7 @@ def privacy_text(cfg: Config) -> str:
     """Where dictation goes and what is kept, in sentences."""
     hosts = remote_hosts(cfg)
     where = (f"Dictations are sent to {', '.join(hosts)}." if hosts
+             else "Dictations are sent only to a server on this Mac." if uses_a_server(cfg)
              else "Everything stays on this Mac.")
     recordings, history = describe_retention(cfg.history.enabled, cfg.history.keep_audio_days,
                                              cfg.history.recordings_days, cfg.history.history_days)

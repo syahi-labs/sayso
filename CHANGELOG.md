@@ -26,3 +26,4 @@ The first version for everyone.
 - Clean-up with `refine.backend = "ollama"`, which test versions had, is gone. [Your own server](docs/clean-up.md#clean-up-on-your-own-server) does the same job.
 - A speech server on another computer needs an address that starts with `https://`. Plain `http://` is for a server on this Mac.
 - The Mac app's default speech model is downloaded from `models.syahi.sh`. It is the official whisper.cpp file, checked before it is used.
+- [PRIVACY.md](PRIVACY.md#every-connection-sayso-can-make) has one table of every connection Sayso can make, and how to keep each one off.

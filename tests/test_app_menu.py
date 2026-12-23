@@ -189,8 +189,8 @@ def test_the_about_credits_have_the_licence_and_the_privacy_line():
     assert mm.about_version() == __version__ and __version__ not in body
     assert "Apache License 2.0" in body
     assert "Speak English, Hindi or both, and Sayso types it in any app." in body
-    assert ("Runs on this Mac. Your audio and text stay on this Mac unless you choose a server on "
-            "another computer.") in body
+    assert ("Runs on this Mac. Your audio and text stay on this Mac unless you set up a "
+            "server.") in body
     assert "API key" not in body
 
 
@@ -213,7 +213,7 @@ def test_the_default_auto_backend_names_what_will_really_run(monkeypatch):
     assert mm.speech_line(cfg) == "Speech runs on your server"
 
 
-ON_YOUR_SERVER = "Clean-up runs on your server"
+ON_YOUR_SERVER = "Clean-up goes through your server"
 
 
 def test_a_server_of_ones_own_ticks_no_tier_and_has_a_line():

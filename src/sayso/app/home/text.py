@@ -13,13 +13,17 @@ TAB_TITLES = {TAB_HISTORY: "History", TAB_DICTIONARY: "Dictionary", TAB_STYLES: 
               TAB_SETTINGS: "Settings"}
 
 # The privacy line. The first is the canonical one (the About panel and the setup guide carry its
-# second half); the second replaces it while a server on another computer is chosen.
+# second half); the others replace it while a server is chosen, on this Mac or another computer.
 PRIVACY_LOCAL = ("Runs on this Mac. No account needed. Your audio and text stay on this Mac "
-                 "unless you choose a server on another computer.")
+                 "unless you set up a server.")
+PRIVACY_SERVER_HERE = ("No account needed. Sayso sends your audio or text only to the server you "
+                       "chose on this Mac.")
 PRIVACY_SERVER = ("No account needed. Your audio or text goes to {hosts}, the server you chose. "
                   "Everything else stays on this Mac.")
 PRIVACY_SERVERS = ("No account needed. Your audio or text goes to {hosts}, the servers you "
                    "chose. Everything else stays on this Mac.")
+PRIVACY_CLOUD = ("No account needed. Your audio or text goes to {hosts}. Everything else stays on "
+                 "this Mac.")
 
 # History.
 HISTORY_TITLE = "History"
@@ -134,7 +138,7 @@ STRENGTH_NOTES = {
 }
 # Polished on a server of the person's own: the text goes there, so not "on this Mac".
 STRENGTH_POLISHED_SERVER = ("Also removes harder filler words and can add a missing question mark. "
-                            "Runs on your server. Never changes your words.")
+                            "Clean-up goes through your server. Never changes your words.")
 # Behind the note, until the person chooses. Light is Basic.
 STRENGTH_OLLAMA_REMOVED = "Ollama was removed. Sayso uses Light now."
 STRENGTH_DOWNLOADING = "Polished needs a one-time download. {progress}"
