@@ -169,7 +169,7 @@ This is a first check. It does not see a changed meaning that keeps all these wo
 | numbers added | | 0 | 0 | 0 |
 | lines with any of these | 240 | 8 | 0 | 9 |
 
-**That run missed the bar, and Sayso meets it now.** Eight numbers that were said twice on purpose were pasted once: `4 4 8 2` as `4 8 2`, and "do do" (two each) as "do". This is [#43](https://github.com/syahi-labs/sayso/issues/43). The fix is the check on numbers from [#55](https://github.com/syahi-labs/sayso/pull/55). The model's 240 answers were kept and put through Sayso's checks again with that fix, without a new run of the model: Sayso turns down all nine wrong ones and pastes the Basic clean-up. The ninth had lost a "मत" (don't) as well, which the check on words had caught already.
+**That run missed the bar, and Sayso meets it now.** Eight numbers that were said twice on purpose were pasted once: `4 4 8 2` as `4 8 2`, and "do do" (two each) as "do". The run was before the check on numbers from [#55](https://github.com/syahi-labs/sayso/pull/55), which stops this. The model's 240 answers were kept and put through Sayso's checks again with it, without a new run of the model: Sayso turns down all nine wrong ones and pastes the Basic clean-up. The ninth had lost a "मत" (don't) as well, which the check on words had caught already.
 
 The lines grew that day. The very first run had the first 156 of them, and 3 of 131 numbers were pasted wrong. But 118 of its 156 answers were the line as it was heard: the model had little to do. So 84 harder lines were added. None of the first ones was changed.
 
