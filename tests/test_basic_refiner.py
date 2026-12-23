@@ -70,6 +70,14 @@ def test_a_filler_that_carried_the_full_stop_hands_it_back():
     ("(um , .5 mg)", "(.5 mg)."),
     ("हम उम्म , .5 गोली लेते हैं", "हम .5 गोली लेते हैं।"),
     ("खोलो um .env फ़ाइल", "खोलो .env फ़ाइल।"),
+    ("Take this. .Um , :30 mg now.", "Take this. :30 mg now."),   # nor gives one: 30 is not .30
+    ("यह लो। .उम्म , :३० गोली", "यह लो। :३० गोली।"),
+    ("um , :30 we go", ":30 we go."),
+    ("हम चले\nउम्म , :३० पर मिले", "हम चले\n:३० पर मिले।"),
+    ("ok (um , :30 mg)", "Ok (:30 mg)."),
+    ('say "um , :30" now', 'Say ":30" now.'),
+    ("um , ,500 rupees", "500 rupees."),                         # no number starts with a comma
+    ("um , : hello", "Hello."),
 ])
 def test_a_removed_filler_never_takes_the_full_stop_of_a_number_or_a_name(raw, want):
     assert clean(raw) == want
@@ -299,6 +307,10 @@ def test_a_mark_that_is_part_of_a_number_or_a_name_keeps_the_space_before_it(raw
     ("um take this ।.5 mg now", "Take this। .5 mg now."),
     ("is it small?.5 mg is", "Is it small? .5 mg is."),
     ("yes!.5 mg is fine", "Yes! .5 mg is fine."),
+    ("दवाई छोटी है।।.5 mg लेना", "दवाई छोटी है। .5 mg लेना।"),   # a doubled mark is a slip here too
+    ("really?!.5 mg is fine", "Really?! .5 mg is fine."),
+    ("really??.5 mg is fine", "Really? .5 mg is fine."),
+    ("stop!!.5 mg is fine", "Stop! .5 mg is fine."),
     ("take this,.5 mg", "Take this,.5 mg."),
     ("take this..5 mg", "Take this..5 mg."),
     ("take this.,5 mg", "Take this.,5 mg."),   # nor does it give a number one: 5 is not .5
@@ -628,6 +640,27 @@ def test_s3_dotted_abbreviations_do_not_end_a_sentence():
     assert clean("the u.s. team won") == "The u.s. team won."
     assert clean("visit example.com. then go") == "Visit example.com. Then go."
     assert clean("it costs 3.5. then we go") == "It costs 3.5. Then we go."
+    assert clean("कुल 500 रु. and then go") == "कुल 500 रु. and then go."
+    assert clean("कुल (रु. and tax) दो") == "कुल (रु. and tax) दो।"
+    assert clean("डॉ. mehta से मिलना है") == "डॉ. Mehta से मिलना है।"      # a name follows a title
+    assert clean("कुल 500 रु., फिर 200") == "कुल 500 रु. फिर 200।"
+    assert clean("कुल 500 रु.। फिर चलो") == "कुल 500 रु। फिर चलो।"  # the danda heard there stays
+    assert clean("कुल (रु.। फिर) चलो") == "कुल (रु। फिर) चलो।"
+    assert clean("डॉ.। मीरा आई") == "डॉ. मीरा आई।"                  # after a title it is a slip
+    assert clean("कुल 500रु. and then go") == "कुल 500रु. and then go."
+    assert clean("कुल 500रु.। फिर चलो") == "कुल 500रु। फिर चलो।"
+
+
+def test_a_hindi_abbreviation_without_its_last_full_stop_is_not_split():
+    assert clean("घर 5 कि.मी दूर है") == "घर 5 कि.मी दूर है।"
+    assert clean("घर 5 कि.मी, दुकान 2 कि.मी") == "घर 5 कि.मी, दुकान 2 कि.मी।"
+    assert clean("घर 5कि.मी दूर है") == "घर 5कि.मी दूर है।"
+    assert clean("डॉ.मीरा आई") == "डॉ. मीरा आई।"
+    assert clean("ठीक है.चलो") == "ठीक है. चलो।"                       # two sentences
+    assert clean("ठीक है.कुल500रु हुए") == "ठीक है. कुल500रु हुए।"
+    assert clean("घर 5कि.मी,500रु लगेंगे") == "घर 5कि.मी,500रु लगेंगे।"
+    assert clean("घर 5कि.मी,500 रुपये लगेंगे") == "घर 5कि.मी,500 रुपये लगेंगे।"
+    assert clean("कमरा नं.A में है") == "कमरा नं. A में है।"       # its last full stop is there
 
 
 def test_s4_the_end_mark_follows_the_last_word_like_normalize():

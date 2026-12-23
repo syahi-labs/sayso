@@ -95,8 +95,10 @@ class _HomeWrapLabel(NSTextField):
 
     def layout(self):
         objc.super(_HomeWrapLabel, self).layout()
-        width = self.frame().size.width
-        if width > 0 and abs(self.preferredMaxLayoutWidth() - width) > 0.5:
+        # AppKit measures the text by the alignment rect, which is 4 points narrower than the
+        # frame. Given the frame's width, a text that just needed one more line lost it.
+        width = self.alignmentRectForFrame_(self.frame()).size.width
+        if width > 0 and self.preferredMaxLayoutWidth() != width:
             self.setPreferredMaxLayoutWidth_(width)
             self.invalidateIntrinsicContentSize()
 
@@ -462,7 +464,7 @@ class HomeWindow:
             self.notice.setStringValue_(notice)
             _fill(self.body, self.notice)
         if self._broken():
-            self._broken_page()
+            self._file_problem(t.CONFIG_BROKEN, t.OPEN_SETTINGS_FOLDER, m.A_FOLDER)
             return
         {t.TAB_DICTIONARY: self._dictionary, t.TAB_STYLES: self._styles,
          t.TAB_SETTINGS: self._settings}[self.tab](page)
@@ -504,7 +506,8 @@ class HomeWindow:
             return (self.tab, notice, "broken")
         if self.tab == t.TAB_DICTIONARY:
             words = self.home.words()
-            return (self.tab, notice, tuple(words) if words is not None else None)
+            return (self.tab, notice, tuple(words) if words is not None else None,
+                    self.home.words_problem(), self.home.words_note())
         if self.tab == t.TAB_STYLES:
             return (self.tab, notice, self.home.styles_page())
         return (self.tab, notice, self.home.settings_rows())
@@ -515,10 +518,10 @@ class HomeWindow:
             _fill(words, _label(subtitle, 14, secondary=True, wrap=True))
         _fill(self.page, words)
 
-    def _broken_page(self) -> None:
-        _fill(self.body, _label(t.CONFIG_BROKEN, 14, wrap=True))
-        self.body.addArrangedSubview_(
-            self._button(t.OPEN_SETTINGS_FOLDER, lambda: self._act(m.A_FOLDER)))
+    def _file_problem(self, text: str, button: str, action: str) -> None:
+        """What is wrong with a file, in place of what the page shows, and the way to its folder."""
+        _fill(self.body, _label(text, 14, wrap=True))
+        self.body.addArrangedSubview_(self._button(button, lambda: self._act(action)))
 
     # ---- History ----------------------------------------------------------------------------------
 
@@ -558,29 +561,34 @@ class HomeWindow:
         self._act(m.A_ADD, str(self.add_field.stringValue())[:200])
 
     def _dictionary(self, data) -> None:
-        words = data[2]
+        words, problem, note = data[2:]
+        for control in (self.add_field, self.add_button):
+            control.setEnabled_(not (problem or note))
+        if problem:
+            self._file_problem(problem, t.OPEN_FOLDER, m.A_DICTIONARY_FOLDER)
+            return
         if words is None:
             _fill(self.body, _label(t.HISTORY_LOADING, 13, secondary=True))
             return
-        if not words:
-            _fill(self.body, _label(t.DICTIONARY_EMPTY, 14, secondary=True, wrap=True))
-        else:
+        if note or not words:
+            _fill(self.body, _label(note or t.DICTIONARY_EMPTY, 14, secondary=not note, wrap=True))
+        if words:
             column = _stack(spacing=0)
             for index, word in enumerate(words):
                 if index:
                     rule = NSBox.alloc().initWithFrame_(NSMakeRect(0, 0, 10, 1))
                     rule.setBoxType_(2)   # separator
                     _fill(column, rule)
-                _fill(column, self._word_row(word))
+                _fill(column, self._word_row(word, fixed=bool(note)))
             _fill(self.body, _card(column, fill=NSColor.textBackgroundColor(),
                                    border=NSColor.separatorColor(), pad=(0, 0)))
         remove_all = self._button(t.REMOVE_ALL, lambda: self._act(m.A_REMOVE_ALL), red=True)
-        remove_all.setEnabled_(bool(words))
+        remove_all.setEnabled_(bool(words) and not note)
         self.body.addArrangedSubview_(remove_all)
 
-    def _word_row(self, word) -> NSView:
+    def _word_row(self, word, *, fixed: bool) -> NSView:
         """The word (cut with "…" when long, whole in its tooltip) with how it was heard under it,
-        where it came from in a column of its own, and Remove."""
+        where it came from in a column of its own, and Remove (dimmed for a `fixed` word)."""
         name = _label(word.word, 15, WEIGHT_SEMIBOLD, selectable=True, truncate=True)
         left = _stack([name], spacing=2)
         if word.heard:
@@ -591,6 +599,7 @@ class HomeWindow:
         _width(origin, ORIGIN_WIDTH)
         remove = self._button(t.REMOVE, lambda: self._act(m.A_REMOVE, word.word),
                               label=f"{t.REMOVE} {word.word}")
+        remove.setEnabled_(not fixed)
         remove.setContentCompressionResistancePriority_forOrientation_(750, 0)
         remove.setContentHuggingPriority_forOrientation_(750, 0)   # Remove keeps its own width
         row = _stack([left, origin, remove], vertical=False, spacing=16)
@@ -690,11 +699,14 @@ class HomeWindow:
         if row.switch is not None:
             controls.append(self._switch(row.switch, labelled=bool(row.popups)))
         right = _stack(controls, vertical=False, spacing=10)
-        right.setHuggingPriority_forOrientation_(750, 0)     # a stack's own hugging, not content's
         words.setHuggingPriority_forOrientation_(1, 0)       # the words take what is left
         for view in [right, *controls]:
             view.setContentHuggingPriority_forOrientation_(750, 0)
             view.setContentCompressionResistancePriority_forOrientation_(760, 0)
+            if isinstance(view, NSStackView):
+                # A stack ignores its content hugging and has a hugging of its own. Without it, a
+                # switch with a title (a stack too) took the row's spare room and left the edge.
+                view.setHuggingPriority_forOrientation_(750, 0)
         box = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, 400, 60))
         box.setTranslatesAutoresizingMaskIntoConstraints_(False)
         box.addSubview_(words)

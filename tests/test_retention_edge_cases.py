@@ -435,6 +435,35 @@ def test_append_waits_for_another_process_holding_the_lock(tmp_path):
     assert len(h.path.read_text(encoding="utf-8").splitlines()) == 2
 
 
+@pytest.mark.parametrize("gets_the_lock", [True, False])
+def test_history_turned_off_while_a_line_waits_for_the_lock_keeps_it_out(
+        tmp_path, monkeypatch, gets_the_lock):
+    h = History(tmp_path / "history.jsonl")
+    h.append({"n": 0})
+
+    def wait(fd, deadline):
+        h.enabled = False   # the click
+        if not gets_the_lock:
+            raise BlockingIOError
+
+    monkeypatch.setattr(h, "_flock", wait)
+    h.append({"n": 1})
+    assert len(h.path.read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_forever_chosen_in_the_middle_of_a_prune_deletes_nothing(tmp_path):
+    """The days were read twice: to see whether lines are kept forever (0), and to work out what is
+    too old. With a click between the two, every line was."""
+    class Clicked(History):
+        answers = [30, 0]
+        history_days = property(lambda self: self.answers.pop(0), lambda self, days: None)
+
+    h = Clicked(tmp_path / "history.jsonl")
+    h.append({"n": 0, "ts": "2026-01-01T09:00:00+00:00"})
+    assert h.purge_history(datetime.fromisoformat("2026-01-02T09:00:00+00:00").timestamp()) == 0
+    assert len(h.path.read_text(encoding="utf-8").splitlines()) == 1
+
+
 def test_a_history_prune_waits_for_another_process_holding_the_lock(tmp_path):
     now = time.time()
     h = History(tmp_path / "history.jsonl", history_days=90)

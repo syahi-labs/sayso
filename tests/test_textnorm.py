@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from sayso.textnorm import normalize
@@ -48,6 +50,7 @@ def test_no_space_before_danda_or_period():
     "run ./build.sh in ../src",
     "room 5 .6, room 5 ,600",   # closed up, two numbers would read as one
     "the timer is at :30 now",
+    "यह :३० पर है",
 ])
 def test_a_mark_that_is_part_of_a_number_or_a_name_keeps_the_space_before_it(line):
     assert normalize(line) == line
@@ -81,6 +84,7 @@ def test_a_mark_that_ends_a_sentence_still_loses_the_space_before_it(raw, want):
     ("pay now।£.50 only", "pay now. £.50 only"),
     ("open this।.env is there", "open this. .env is there"),
     ("look here।/usr/bin is a folder", "look here. /usr/bin is a folder"),   # not ./usr/bin
+    ("see page 1।/2 is next", "see page 1. /2 is next"),
 ])
 def test_a_full_stop_in_place_of_a_danda_never_joins_the_number_or_name_after_it(raw, want):
     assert normalize(raw) == want
@@ -157,9 +161,68 @@ def test_abbreviation_period_is_not_a_sentence_split():
     assert normalize("e.g. this one।") == "e.g. this one."
 
 
+def test_a_hindi_abbreviation_and_a_numbered_list_keep_their_full_stops():
+    """The whole path is in tests/test_hindi_full_stops.py."""
+    assert normalize("यह ठीक है।डॉ. मीरा आएँगी.") == "यह ठीक है।डॉ. मीरा आएँगी।"   # no space between
+    assert normalize("ये लाना है।1. दूध 2. ब्रेड.") == "ये लाना है।1. दूध 2. ब्रेड।"
+    assert normalize("'डॉ. मीरा' आई.") == "'डॉ. मीरा' आई।"
+    assert normalize("यह (No. 5।)") == "यह (No. 5.)"
+    assert normalize("ड\u093e\u0945. मीरा आई.") == "ड\u093e\u0945. मीरा आई।"   # डॉ. in two signs
+    assert normalize("मैंने बी.ए. किया है.") == "मैंने बी.ए। किया है।"   # initials
+    # What that costs: a sentence that ends in one gets no danda, and two sentences that end in 1
+    # and in 2 are taken for a list.
+    assert normalize("कुल 500 रु. ठीक है.") == "कुल 500 रु. ठीक है।"
+    assert normalize("कमरा 1. कमरा 2. ठीक है.") == "कमरा 1. कमरा 2. ठीक है।"
+    too_long = "1. " + "9" * 5000                                           # for int()
+    assert normalize(f"{too_long}. ठीक है.") == f"{too_long}. ठीक है।"
+
+
+def test_a_number_said_over_and_over_is_tidied_at_once():
+    """A speech model that gets stuck can write such a row. Without the limit in `_NUMBER_ROW` this
+    took 37 s."""
+    row = "1. " * 20_000
+    start = time.perf_counter()
+    assert normalize(row) == row.strip()
+    assert time.perf_counter() - start < 5
+
+
 def test_mixed_sentence_follows_last_word_script():
     raw = "Look, normally वह यहाँ नहीं आता है, but मुझे नहीं पता आज वह क्यों आ गया."
     assert normalize(raw) == "Look, normally वह यहाँ नहीं आता है, but मुझे नहीं पता आज वह क्यों आ गया।"
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("This is done। 500।", "This is done. 500."),
+    ("Is it done? 500। 600। Then go.", "Is it done? 500. 600. Then go."),
+    ("It is done. 500. 600।", "It is done. 500. 600."),       # past a number with a full stop
+    ("Is it done?। 500।", "Is it done? 500."),                # and past a mark on its own
+    ("It is done. 500?।", "It is done. 500?"),
+    ("It is done. 500।5 more", "It is done. 500. 5 more"),    # not 500.5
+    ("500। It is done।", "500. It is done."),                 # nothing before it: the words after
+    ("500। Okay. ठीक है।", "500. Okay. ठीक है।"),             # of the next sentence, no further
+    ("500। Dr. मीरा is here।", "500. Dr. मीरा is here."),     # which "Dr." does not end
+    ("500। 600? Okay", "500. 600? Okay"),                     # nor need it have an end mark
+    ("1 ½। It is done।", "1 ½. It is done."),                 # ½ is a number, no letter
+    ("½। It is done।", "½. It is done."),
+    # The words next to it are Hindi, so the danda stays, and so does a full stop.
+    ("Okay? ठीक है। 500।", "Okay? ठीक है। 500।"),
+    ("Okay? ठीक है. 500।", "Okay? ठीक है। 500।"),
+    ("Okay? मैं... 500।", "Okay? मैं... 500।"),
+    ("500। ठीक है। Okay.", "500। ठीक है। Okay."),
+    ("500। ठीक है. Okay.", "500। ठीक है। Okay."),
+    ("500। ठीक है? Okay।", "500। ठीक है? Okay."),
+    ("500। मैं... Okay।", "500। मैं... Okay."),
+    ("500। Meeting है। Okay.", "500। Meeting है। Okay."),
+    ("ठीक है. 500. चलो.", "ठीक है। 500. चलो।"),
+    ("मैं... 500.", "मैं... 500."),
+    # Not only a number, or no words to go by.
+    ("Okay? ५००।", "Okay? ५००।"),                             # digits in Devanagari are Hindi
+    ("Okay? আমি আসছি। 500।", "Okay? আমি আসছি। 500।"),   # Bengali ends in a danda too
+    ("500। 600।", "500। 600।"),
+])
+def test_the_danda_after_only_a_number_goes_by_the_words_next_to_it(raw, want):
+    assert normalize(raw) == want
+    assert normalize(want) == want
 
 
 def test_sentence_ender_fix_is_idempotent():

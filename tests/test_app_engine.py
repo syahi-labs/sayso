@@ -4,7 +4,7 @@ import dataclasses
 import pytest
 
 from app_fakes import run_now
-from fakes import FakeRecorder, FakeRefiner, FakeTranscriber
+from fakes import FakeRecorder, FakeRefiner, FakeTranscriber, build as real_session
 from sayso import cli
 from sayso.app import engine as eng, errors
 from sayso.app.state import AppState
@@ -44,6 +44,9 @@ class FakeSession:
 
     def close(self):
         self.closed += 1
+
+    def set_transcribe_while_talking(self, on):
+        self.talking = on
 
     def wait_idle(self, timeout=None):
         return True
@@ -133,6 +136,34 @@ def test_a_bad_config_is_named_not_traceback():
     engine = eng.Engine(state, load_cfg=bad, run_async=run_now)
     engine.start()
     assert state.snapshot().error.kind == errors.BAD_CONFIG
+
+
+def test_a_mistake_saved_while_sayso_starts_ends_that_start_with_the_message():
+    """The settings file is read again once the session is there."""
+    listened, answers = [], [Config(), errors.ConfigError("hotkey.mode is 'x'"), Config(), Config()]
+    engine, state, sessions = make(hotkey=lambda chord, mode, session: listened.append(chord))
+
+    def load():
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    engine._load_cfg = load
+    engine.start()
+    snap = state.snapshot()
+    assert snap.error.kind == errors.BAD_CONFIG and snap.phase == "stopped"
+    assert listened == [] and sessions[0].closed == 1 and engine.session is None
+    engine.start()   # and once it is corrected, the next start works
+    assert len(listened) == 1 and state.snapshot().error is None
+
+
+def test_a_run_that_ends_by_itself_is_stopped_also_while_a_message_is_up():
+    """The menu said Ready and had no Try Again, and nothing listened for the shortcut."""
+    engine, state, _ = make(hotkey=lambda chord, mode, session: state.fail("no microphone"))
+    engine.start()
+    snap = state.snapshot()
+    assert snap.phase == "stopped" and snap.error is not None and not engine.running
 
 
 def test_a_model_that_cannot_load_is_the_model_message():
@@ -307,6 +338,23 @@ def test_a_refine_setting_the_refiner_is_not_built_from_keeps_the_running_refine
                                                                       basic_keep=("matlab",)))
     engine.apply_refine_backend(model)   # something the refiner is built from
     assert engine.session.refiner is not running
+
+
+def test_only_transcribe_while_talking_reaches_the_running_session_from_the_speech_settings():
+    engine = eng.Engine(AppState(), load_cfg=Config, run_async=lambda fn: None)
+    saved = dataclasses.replace(Config(), stt=dataclasses.replace(
+        Config().stt, transcribe_while_talking=True, backend="remote",
+        remote_url="https://speech.kavyalabs.example", language="en"))
+    engine.apply_transcribe_while_talking(saved)     # nothing runs: the next start reads the file
+    assert engine.cfg is None
+    engine.cfg = Config()
+    engine.session, _ = real_session(cfg=Config())
+    engine.apply_transcribe_while_talking(saved)
+    want = dataclasses.replace(Config(), stt=dataclasses.replace(
+        Config().stt, transcribe_while_talking=True))
+    assert engine.cfg == want and engine.session.cfg == want
+    engine.apply_transcribe_while_talking(Config())
+    assert engine.cfg == engine.session.cfg == Config()
 
 
 def test_the_app_gives_its_session_use_original_with_the_text_field():

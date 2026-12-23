@@ -1,9 +1,11 @@
 """What is specific to the whisper.cpp backend: the compensations for what pywhispercpp does not
 give us, the parameter set, the load facts. A fake engine stands in for pywhispercpp: no model is
 loaded, no GPU is touched, no network."""
+import inspect
 import json
 import math
 import random
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,12 +33,14 @@ def tone(seconds=2.0):
 
 
 class Engine:
-    def __init__(self, *results, probs=None, gpu=True):
+    def __init__(self, *results, probs=None, gpu=True, top="hi"):
         self.results = list(results) or [[raw(" hello")]]
         self.probs = {"hi": 0.9, "en": 0.05} if probs is None else probs
         self.gpu = gpu
+        self.top = top
         self.calls = []          # (n_samples, params)
         self.lang_calls = []
+        self.top_calls = []      # (n_samples, abort)
 
     def transcribe(self, audio, **params):
         self.calls.append((len(audio), params))
@@ -45,6 +49,10 @@ class Engine:
     def language_probs(self, audio):
         self.lang_calls.append(len(audio))
         return dict(self.probs)
+
+    def top_language(self, audio, abort=None):
+        self.top_calls.append((len(audio), abort))
+        return self.top
 
 
 @pytest.fixture(autouse=True)
@@ -232,6 +240,9 @@ def test_every_decode_sends_the_full_set_so_nothing_leaks_between_calls():
     assert set(chunk_params) == set(whole_params)
     assert chunk_params["no_speech_thold"] == 0.5 and whole_params["no_speech_thold"] == 0.6
     assert whole_params["language"] == "en" and whole_params["initial_prompt"] == ""
+    # A decode, never only a language detection (`PyWhisperCppEngine.top_language` asks for
+    # that on one call): pywhispercpp would keep the flag for the next call otherwise.
+    assert chunk_params["detect_language"] is False and whole_params["detect_language"] is False
 
 
 def test_conditioning_on_the_previous_text_is_off_and_progress_is_silent():
@@ -263,6 +274,122 @@ def test_without_any_probabilities_auto_is_left_to_whisper_cpp():
     e = Engine([raw(" hello")], probs={})
     _, lang = make(e)._decode(tone(), language=None, prompt=None, vad_filter=False)
     assert lang is None and e.calls[0][1]["language"] == ""
+
+
+# ---- the language of a piece decoded while the user is still talking ------------------------------
+
+@pytest.mark.parametrize("top,want", [("hi", "hi"), ("en", "en"), ("ur", "hi"), ("ne", "hi"),
+                                      (None, "hi")])
+def test_the_background_decodes_a_piece_in_the_top_language_when_it_is_hindi_or_english(top,
+                                                                                        want):
+    """Issue 39: found inside whisper.cpp's decode call, never with `auto_detect_language`,
+    which keeps Python's GIL through the mel step and an encoder pass. A third language ranked
+    first, or none, is decoded as Hindi, as before."""
+    e = Engine(top=top)
+    assert make(e).live_piece_language(tone(), "hi") == want
+    assert e.lang_calls == [] and len(e.top_calls) == 1 and e.calls == []
+
+
+def test_the_background_language_is_found_on_the_padded_piece_with_the_abort_question():
+    e = Engine(top="en")
+
+    def asked():
+        return False
+
+    assert make(e).live_piece_language(tone(0.5), "auto", abort=asked) == "en"
+    assert e.top_calls == [(int(MIN_DECODE_S * SR), asked)]   # as key-up's vote sees it
+
+
+def test_a_background_language_detection_that_fails_decodes_the_piece_as_hindi(capsys):
+    """A guess that fails costs at most that piece's reuse: key-up's own vote decides. Said once,
+    by the error's type alone."""
+    class Broken(Engine):
+        def top_language(self, audio, abort=None):
+            raise RuntimeError("what the model heard")
+
+    tr = make(Broken())
+    assert tr.live_piece_language(tone(), "hi") == "hi"
+    assert tr.live_piece_language(tone(), "hi") == "hi"
+    err = capsys.readouterr().err
+    assert err.count("(RuntimeError)") == 1 and "heard" not in err
+
+
+def test_configured_chunk_language_needs_no_background_detection():
+    e = Engine()
+    tr = make(e, chunk_language="configured")
+    assert tr.live_piece_language(tone(), "hi") == "hi" and e.top_calls == []
+    assert tr.live_piece_language(tone(), "auto") is None
+
+
+class FakeModel:
+    """pywhispercpp's `Model`, as far as `PyWhisperCppEngine.top_language` uses it: `transcribe`
+    sets every parameter it is given on `_params` and keeps it, as pywhispercpp does."""
+
+    def __init__(self, lang_id=0, fail=False):
+        self._params = SimpleNamespace(detect_language=False, language="hi")
+        self._ctx = object()
+        self.lang_id, self.fail = lang_id, fail
+        self.calls = []
+
+    def transcribe(self, media, **params):
+        self.calls.append(dict(params))
+        for name, value in params.items():
+            if name != "abort_callback":
+                setattr(self._params, name, value)
+        if self.fail:
+            raise RuntimeError("whisper.cpp failed")
+        return []
+
+
+def _top_engine(monkeypatch, model):
+    names = {0: "en", 1: "hi", 6: "ur"}
+    monkeypatch.setitem(sys.modules, "_pywhispercpp", SimpleNamespace(
+        whisper_full_lang_id=lambda ctx: model.lang_id if ctx is model._ctx else -9,
+        whisper_lang_str=lambda i: names[i]))
+    engine = object.__new__(whispercpp.PyWhisperCppEngine)   # no model file, no load
+    engine.model = model
+    return engine
+
+
+@pytest.mark.parametrize("lang_id,want", [(0, "en"), (1, "hi"), (6, "ur"), (-1, None)])
+def test_top_language_asks_whisper_full_for_the_language_alone_and_sets_the_flag_back(
+        monkeypatch, lang_id, want):
+    model = FakeModel(lang_id)
+    engine = _top_engine(monkeypatch, model)
+
+    def asked():
+        return False
+
+    assert engine.top_language(tone(), asked) == want
+    assert model.calls == [{"detect_language": True, "abort_callback": asked}]
+    assert model._params.detect_language is False      # the next call decodes
+    assert engine.top_language(tone()) == want and model.calls[1] == {"detect_language": True}
+
+
+def test_top_language_sets_the_flag_back_when_whisper_cpp_fails(monkeypatch):
+    model = FakeModel(fail=True)
+    engine = _top_engine(monkeypatch, model)
+    with pytest.raises(RuntimeError):
+        engine.top_language(tone())
+    assert model._params.detect_language is False
+
+
+def test_top_language_gives_none_once_told_to_stop(monkeypatch):
+    """whisper.cpp may stop inside the call; the language it then reports is its last call's."""
+    engine = _top_engine(monkeypatch, FakeModel(0))
+    assert engine.top_language(tone(), lambda: True) is None
+
+
+def test_the_binding_has_what_top_language_reads():
+    """A renamed call must fail here and not in the first dictation. Needs the extra."""
+    pytest.importorskip("pywhispercpp")
+    import _pywhispercpp as pw
+    from pywhispercpp.model import Model
+
+    assert callable(pw.whisper_full_lang_id) and callable(pw.whisper_lang_str)
+    assert "detect_language" in Model.get_params_schema()
+    source = inspect.getsource(Model)
+    assert "self._ctx" in source and "self._params" in source
 
 
 # ---- probe, warm-up, load ---------------------------------------------------------------------
@@ -712,11 +839,16 @@ class BarrierEngine:
         self._enter()
         return {"hi": 0.9}
 
+    def top_language(self, audio, abort=None):
+        self._enter()
+        return "hi"
 
-def _run_both(tr):
+
+def _run_both(tr, other=None):
+    other = other or (lambda: tr._language_probs(tone()))
     threads = [threading.Thread(target=lambda: tr._decode(tone(), language="en", prompt=None,
                                                           vad_filter=False)),
-               threading.Thread(target=lambda: tr._language_probs(tone()))]
+               threading.Thread(target=other)]
     for t in threads:
         t.start()
     for t in threads:
@@ -726,6 +858,13 @@ def _run_both(tr):
 def test_a_decode_and_a_language_probe_never_run_at_the_same_time():
     engine = BarrierEngine()
     _run_both(make(engine))
+    assert engine.overlapped is False
+
+
+def test_a_decode_and_a_background_language_detection_never_run_at_the_same_time():
+    engine = BarrierEngine()
+    tr = make(engine)
+    _run_both(tr, lambda: tr.live_piece_language(tone(), "hi"))
     assert engine.overlapped is False
 
 

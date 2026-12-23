@@ -15,6 +15,7 @@ row that wrote its Hindi words in Roman script reads the Dictionary file on the 
 from __future__ import annotations
 
 import dataclasses
+import os
 import re
 import time
 from datetime import datetime
@@ -23,6 +24,7 @@ from typing import Callable
 from ... import config as config_module, original as original_module, session as session_module
 from ...config import CLEANUP_OFF, CLEANUP_POLISHED, CLEANUP_STRENGTHS
 from ...history import History, WipeLockError
+from ...live import ruled_out_by
 from ...pipeline import roman_original
 from ...vocabulary import parse_vocabulary
 from .. import errors, menu_model as mm, settings
@@ -64,10 +66,12 @@ ACTIONS: dict[str, Callable[[object], bool]] = {
     m.A_USE_ORIGINAL: _is_id,
     m.A_SEARCH: _text(history_view.MAX_QUERY), m.A_DELETE_ALL: _none,
     m.A_ADD: _text(MAX_ADD_CHARS), m.A_REMOVE: _text(MAX_ADD_CHARS), m.A_REMOVE_ALL: _none,
+    m.A_DICTIONARY_FOLDER: _none,
     m.A_SCRIPT: _text(32), m.A_STRENGTH: _one_of(CLEANUP_STRENGTHS),
     m.A_KEY: _one_of(tuple(m.KEY_CHORDS)), m.A_MODE: _one_of(m.MODES),
     m.A_ORIGINAL_KEY: _one_of(tuple(m.USE_ORIGINAL_CHORDS)),
     m.A_SPEECH: _one_of((m.SPEECH_LOCAL,)), m.A_SERVER: _text(MAX_URL_CHARS),
+    m.A_TALKING: _is_bool,
     m.A_SMART: _none, m.A_SMART_CANCEL: _none, m.A_BAR: _one_of(SHOW_CHOICES),
     m.A_SOUNDS: _is_bool, m.A_LOGIN: _is_bool, m.A_HISTORY: _one_of(tuple(m.RETENTION)),
     m.A_FOLDER: _none,
@@ -75,7 +79,8 @@ ACTIONS: dict[str, Callable[[object], bool]] = {
 # With a settings file that does not load, the app runs on defaults that are not the person's:
 # these would change a file with a mistake in it, so they wait until it is fixed.
 NEEDS_GOOD_CONFIG = {m.A_SCRIPT, m.A_STRENGTH, m.A_KEY, m.A_MODE, m.A_SPEECH, m.A_SERVER,
-                     m.A_SMART, m.A_BAR, m.A_SOUNDS, m.A_LOGIN, m.A_HISTORY, m.A_ORIGINAL_KEY}
+                     m.A_SMART, m.A_BAR, m.A_SOUNDS, m.A_LOGIN, m.A_HISTORY, m.A_ORIGINAL_KEY,
+                     m.A_TALKING}
 
 
 def _stat_key(path) -> tuple[int, int] | None:
@@ -98,6 +103,9 @@ class Home:
         self.notices: dict[str, str] = {tab: "" for tab in t.TABS}
         self._dictations: list[history_view.Dictation] | None = None if load else []
         self._words: list[dictionary.Word] | None = None if load else []
+        self._words_problem = ""   # why Sayso cannot read the file with the words, and what to do
+        self._words_note = ""      # why the words can be read and not changed
+        self._words_lost = False   # the page said that problem, and has shown no words since
         self._history_key: object = object()   # never equal to a real key: the first refresh reads
         self._vocab_key: object = object()
         self._reading: set[str] = set()
@@ -129,7 +137,9 @@ class Home:
         return error is not None and error.kind == errors.BAD_CONFIG
 
     def refresh(self) -> None:
-        """Cheap, on the main thread: re-read a file only when its size or time changed."""
+        """Cheap, on the main thread: re-read a file only when its size or time changed. A
+        Dictionary that Sayso could not read is tried each time: allowing it to open the file
+        changes neither."""
         if not self._load:
             return
         if self.cfg.history.enabled:
@@ -137,8 +147,16 @@ class Home:
             if key != self._history_key:
                 self._read("history", key, lambda: history_view.read_dictations(self.cfg.history.path))
         key = _stat_key(self.cfg.stt.vocabulary_path)
-        if key != self._vocab_key:
-            self._read("words", key, lambda: dictionary.read_words(self.cfg.stt.vocabulary_path))
+        if key != self._vocab_key or self._words_problem:
+            self._read("words", key, self._read_words)
+
+    def _read_words(self) -> tuple[list[dictionary.Word], str]:
+        """The engine looks at the file too, so that the running session has the words when the page
+        shows them, or waits for them when Sayso cannot read them."""
+        try:
+            return dictionary.read_page(self.cfg.stt.vocabulary_path)
+        finally:
+            self.app.engine.look_for_words()
 
     def forget(self) -> None:
         """The window closed: drop the dictations it read, so they are not held in memory until
@@ -154,17 +172,27 @@ class Home:
         self._reading.add(what)
 
         def work() -> None:
+            problem = ""
             try:
                 result = reader()
+            except dictionary.DictionaryUnreadable as exc:
+                result, problem = None, exc.help
             except Exception:  # noqa: BLE001 - an unreadable file shows as empty, never a crash
-                result = []
+                result = None
 
             def done() -> None:
                 self._reading.discard(what)
                 if what == "history":
-                    self._dictations, self._history_key = result, key
+                    self._dictations, self._history_key = result or [], key
                 else:
-                    self._words, self._vocab_key = result, key
+                    self._words_problem = problem
+                    self._words, self._words_note = result or ([], "")
+                    self._vocab_key = key
+                    if problem:
+                        self._words_lost = True
+                    elif self._words_lost and self._words:
+                        self._words_lost = False
+                        self._notice(t.TAB_DICTIONARY, t.DICTIONARY_BACK)
                 self.on_change()
 
             self.app.shell.on_main(done)
@@ -194,6 +222,15 @@ class Home:
     def words(self) -> list[dictionary.Word] | None:
         return self._words
 
+    def words_problem(self) -> str:
+        """What the Dictionary page says in place of the words when Sayso cannot read their file:
+        which file it is, what is wrong and what to do. "" when all is well."""
+        return self._words_problem
+
+    def words_note(self) -> str:
+        """What the page says above words that it shows and that cannot be changed there."""
+        return self._words_note
+
     def styles_page(self) -> m.StylesPage:
         return m.styles_page(self.cfg, smart_progress=self._smart_progress(),
                              app_name=self.app_name)
@@ -203,7 +240,18 @@ class Home:
                                login_status=self.app.login.status(),
                                smart_present=self.app.smart.present(),
                                smart_view=self.app.smart.view(), smart_size=settings.smart_size(),
-                               use_original_status=getattr(self.app, "use_original_status", ""))
+                               use_original_status=getattr(self.app, "use_original_status", ""),
+                               talking_ruled_out=self._talking_ruled_out())
+
+    def _talking_ruled_out(self) -> str:
+        """Why transcribe while talking can do nothing here, or "". The speech that runs is asked
+        only once its model is loaded, and only while the settings still name it: after a change
+        of where speech runs, what counts is what runs from the next start."""
+        running, transcriber = self.running_cfg(), None
+        if (running is not None and running.stt.backend == self.cfg.stt.backend
+                and self.app.state.snapshot().phase == "ready"):
+            transcriber = getattr(self._session(), "transcriber", None)
+        return ruled_out_by(self.cfg, transcriber)
 
     def sidebar(self) -> m.Sidebar:
         words = len(self._words) if self._words is not None else None
@@ -429,6 +477,12 @@ class Home:
 
     # Dictionary.
 
+    def _dictionary_folder(self, _value):
+        folder = self.cfg.stt.vocabulary_path.parent
+        while not os.path.isdir(folder):   # on a disk that is not connected: where disks show up
+            folder = folder.parent
+        self.app.shell.open_folder(folder)
+
     def _change_words(self, change: Callable[[], str], *, adding: bool = False) -> None:
         """Run a Dictionary change on the worker and give the running session the new words in
         the same step, under the Dictionary lock: two quick changes on two workers can then never
@@ -453,7 +507,7 @@ class Home:
 
             def done() -> None:
                 if adding and ok:
-                    self.word_added = True
+                    self.word_added, self._words_lost = True, False
                 self._notice(t.TAB_DICTIONARY, message)
                 self._reread("words")
                 self.on_change()
@@ -593,6 +647,15 @@ class Home:
         if self.cfg.stt.backend != "remote":
             self._write("stt", "backend", "remote")
 
+    def _settings_talking(self, on: bool):
+        """Transcribe while talking: written at once, and used from the next dictation. Refused
+        where it can do nothing, as its dimmed switch says."""
+        if self._talking_ruled_out():
+            return False
+        if on != self.cfg.stt.transcribe_while_talking:
+            self._write("stt", "transcribe_while_talking", on)
+            self.app.engine.apply_transcribe_while_talking(self.cfg)
+
     def _settings_smart(self, _value):
         """Download Smart clean-up and switch to it, also when the settings already say Smart and
         the model file is missing. Not offered while a Custom Server does the clean-up."""
@@ -618,24 +681,20 @@ class Home:
         """Off stops saving (and the said-again counts) at once; a number of days turns it back on
         at once and keeps that long. Both are written and both reach the running session."""
         days = m.RETENTION[choice]
-        history = getattr(self._session(), "history", None)
-        if days is None:
-            if self.cfg.history.enabled:
-                self._write("history", "enabled", False)
-            if history is not None:
-                history.enabled = False
-            return
-        if not self.cfg.history.enabled:
-            self._write("history", "enabled", True)
-        if days != self.cfg.history.history_days:
+        # The days first: a start between the two writes deletes every line older than the days it
+        # finds, and with the old ones that could be a line the person has just chosen to keep.
+        if days is not None and days != self.cfg.history.history_days:
             self._write("history", "history_days", days)
-        if history is not None:
-            history.enabled = True
-            history.history_days = days
-            prune = history.prune
-        else:
+        if self.cfg.history.enabled != (days is not None):
+            self._write("history", "enabled", days is not None)
+        self.app.engine.apply_history(self.cfg)
+        if days is None:
+            return
+        history = getattr(self._session(), "history", None)
+        if history is None:
             h = self.cfg.history
-            prune = History(h.path, True, h.keep_audio_days, h.recordings_days, days).prune
+            history = History(h.path, True, h.keep_audio_days, h.recordings_days, days)
+        prune = history.prune
 
         def work() -> None:   # a shorter time applies at once, not at the next hourly prune
             prune()

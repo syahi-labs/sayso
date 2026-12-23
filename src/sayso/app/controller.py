@@ -17,12 +17,13 @@ from . import bar_model, errors, menu_model as mm, report, settings
 from .download import ModelDownload, source_for
 from .engine import Engine, prepare_config
 from .guide import FileStore, Guide, GuideStore
+from .home.text import TAB_DICTIONARY
 from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissions, Permissions
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_NOT_PASTED,
                        PASTED)
 from .. import original as original_module, status
-from .state import NEEDS_SETUP, AppState
+from .state import NEEDS_SETUP, READY, STARTING, AppState
 
 LOGIN_APPROVAL = ("To finish, turn on Sayso in System Settings > General > Login Items & "
                   "Extensions.")
@@ -50,6 +51,8 @@ ORIGINAL_BUSY = "A dictation is in progress, so Sayso did not use the original."
 # looks. Still held after that: it copies instead, so no Command-V meets a held key.
 KEYS_UP_WAIT_S = 1.0
 KEYS_UP_POLL_S = 0.01
+# How often to look for the words of a Dictionary that Sayso could not read.
+WORDS_LOOK_S = 1.0
 
 
 class Shell(Protocol):
@@ -72,8 +75,8 @@ class Shell(Protocol):
         action was chosen; without it, a plain OK and False."""
         ...
     def open_folder(self, path: Path) -> None: ...
-    def show_home(self) -> None:
-        """Show the Sayso window (History, Dictionary, Styles, Settings)."""
+    def show_home(self, tab: str = "") -> None:
+        """Show the Sayso window (History, Dictionary, Styles, Settings), at `tab` when given."""
         ...
     def copy_text(self, text: str) -> None:
         """Put `text` on the clipboard."""
@@ -135,6 +138,7 @@ class AppController:
         self._held_keys = held_keys
         self._sleep, self._clock = sleep, clock
         self.use_original_status = ""
+        self._next_look = 0.0   # when to look for missing words (_look_for_words)
         self.cfg = self._read_cfg()
         # After the settings are read: the Smart hook finds its folder from them.
         self.smart = smart or self._default_smart()
@@ -208,14 +212,37 @@ class AppController:
     # ---- the main-thread timer ---------------------------------------------------------------
 
     def tick(self) -> None:
-        """About every 200 ms: copy the session state to the icon, and start the engine when the
-        guide has just finished."""
+        """About every 200 ms: copy the session state to the icon, start the engine when the guide
+        has just finished, and look for the words of a Dictionary that Sayso could not read."""
         self.state.observe_session(self.engine.session_state())
         snap = self.state.snapshot()
         if snap.phase == NEEDS_SETUP and snap.error is None:
             self.guide.refresh()
             if self.guide.setup_complete():
                 self.engine.start()
+        elif snap.phase == READY and self.engine.waits_for_words:
+            self._look_for_words()
+
+    def _look_for_words(self) -> None:
+        """On a worker, one look at a time, WORDS_LOOK_S apart. Nothing tells Sayso that the file
+        is right again, and the Dictionary page may never be opened."""
+        if self._clock() < self._next_look:
+            return
+        self._next_look = float("inf")   # until this look is over
+
+        def over() -> None:
+            self._next_look = self._clock() + WORDS_LOOK_S
+
+        def work() -> None:
+            try:
+                self.engine.look_for_words()
+            finally:
+                over()
+
+        try:
+            self._run_async(work)
+        except Exception:  # noqa: BLE001 - no worker now; a later tick tries again
+            over()
 
     # ---- the menu ----------------------------------------------------------------------------
 
@@ -444,10 +471,7 @@ class AppController:
         # Not re-read from disk, for the same reason as a tier switch.
         self.cfg = dataclasses.replace(self.cfg, audio=dataclasses.replace(
             self.cfg.audio, sound_effects=on))
-        set_enabled = getattr(getattr(getattr(self.engine, "session", None), "sounds", None),
-                              "set_enabled", None)
-        if set_enabled is not None:
-            set_enabled(on)   # the running session follows at once; the next start reads cfg
+        self.engine.apply_sounds(self.cfg)   # the running session follows at once
 
     # ---- the recording bar --------------------------------------------------------------------
     #
@@ -515,16 +539,27 @@ class AppController:
             self.check_setup()
         elif action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_SETTINGS_FOLDER:
             self._handle(mm.ACT_OPEN_SETTINGS)
+        elif action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_DICTIONARY:
+            self.shell.show_home(TAB_DICTIONARY)
         elif action == mm.ACT_QUIT:
             self.quit()
 
     def retry(self) -> None:
+        """Try Again. While Sayso runs, only a dictation failed: there is nothing to start, and the
+        next press tries again. The guide opens when that would fail too, because a permission was
+        taken away or the speech model is gone. The settings file is not read: the running session
+        would not follow it, and the window would show settings that do not run."""
+        if self.engine.running and self.state.snapshot().phase in (STARTING, READY):
+            self.state.clear_error()
+            self.guide = self._make_guide()
+            if not self.guide.setup_complete():
+                self.shell.show_guide()
+            return
+        self.state.clear_error()   # the next line puts it back while the file has a mistake
         self.cfg = self._read_cfg()
         self.guide = self._make_guide()
-        if self.state.snapshot().error is not None and \
-                self.state.snapshot().error.kind == errors.BAD_CONFIG:
+        if self.state.snapshot().error is not None:
             return   # still broken; the menu keeps saying so
-        self.state.clear_error()
         if self.guide.setup_complete():
             if not self.engine.start():
                 self.shell.alert("Sayso", STILL_STOPPING)

@@ -197,8 +197,47 @@ _EMPHATIC_WORDS = frozenset({
 # what to call it.
 REPETITION_LOOP_REASON = "repetition_loop"
 
-# A handful of number words -- English, Hindi (Devanagari), and Hindi romanized -- spoken
-# alongside bare digits. A PIN, phone number or amount read out digit by digit ("1 0 0 0 0
+# Hindi 11 to 99, a row for each ten, with the usual spellings of one number joined by "/".
+_HINDI_NUMBERS = (
+    "ग्यारह बारह तेरह चौदह पंद्रह/पन्द्रह सोलह सत्रह अठारह/अट्ठारह उन्नीस",
+    "बीस इक्कीस बाईस/बाइस तेईस/तेइस चौबीस पच्चीस/पचीस छब्बीस सत्ताईस/सत्ताइस अट्ठाईस/अट्ठाइस/अठाईस उनतीस/उन्तीस",
+    "तीस इकतीस/इकत्तीस बत्तीस तैंतीस/तैतीस चौंतीस/चौतीस पैंतीस/पैतीस छत्तीस सैंतीस/सैतीस अड़तीस उनतालीस/उन्तालीस/उनचालीस",
+    "चालीस इकतालीस बयालीस/ब्यालीस तैंतालीस/तैतालीस चौवालीस/चवालीस पैंतालीस/पैतालीस छियालीस सैंतालीस/सैतालीस अड़तालीस उनचास",
+    "पचास इक्यावन बावन तिरेपन/तिरपन चौवन पचपन छप्पन सत्तावन अट्ठावन/अठावन उनसठ",
+    "साठ इकसठ बासठ तिरेसठ/तिरसठ चौंसठ/चौसठ पैंसठ/पैसठ छियासठ सड़सठ/सरसठ अड़सठ उनहत्तर",
+    "सत्तर इकहत्तर बहत्तर तिहत्तर चौहत्तर पचहत्तर/पिचहत्तर छिहत्तर सतहत्तर अठहत्तर उनासी/उन्यासी",
+    "अस्सी इक्यासी बयासी तिरासी चौरासी पचासी/पिचासी छियासी सत्तासी/सतासी अट्ठासी/अठासी नवासी",
+    "नब्बे इक्यानबे/इक्यानवे बानबे/बानवे तिरानबे/तिरानवे चौरानबे/चौरानवे पंचानबे/पंचानवे/पचानवे छियानबे/छियानवे "
+    "सत्तानबे/सत्तानवे अट्ठानबे/अट्ठानवे/अठानवे निन्यानबे/निन्यानवे/निन्नानवे",
+)
+# The same in Roman letters: as Sayso writes the first spelling, and shorter ones people type. Not 60:
+# "saath" is nearly always "with".
+_ROMAN_NUMBERS = """
+gyarah barah terah chaudah pandrah solah satrah atharah unnees/unnis bees/bis ikkees/ikkis
+bais/baees teis chaubees/chaubis pacchees/pachees/pacchis/pachis chhabbees/chhabbis sattais
+atthais untees/untis tees/tis iktees/iktis battees/battis taintees/taintis chauntees/chauntis
+paintees/paintis chhattees/chhattis saintees/saintis adtees/adtis untalees/untalis chalees/chalis
+iktalees/iktalis bayalees/bayalis taintalees/taintalis chauwalees/chauwalis paintalees/paintalis
+chhiyalees/chhiyalis saintalees/saintalis adtalees/adtalis unchas pachas/pachaas ikyavan
+bavan/bawan tirepan/tirpan chauvan/chauwan pachpan chhappan sattavan atthavan unsath iksath basath
+tiresath/tirsath chaunsath painsath chhiyasath sadsath adsath unhattar sattar ikhattar bahattar
+tihattar chauhattar pachhattar chhihattar sathattar athhattar unasi assi ikyasi bayasi tirasi
+chaurasi pachasi chhiyasi sattasi atthasi nawasi/navasi nabbe ikyanbe/ikyanve baanbe/banve
+tiranbe/tiranve chauranbe/chauranve panchanbe/panchanve/pachanve chhiyanbe/chhiyanve
+sattanbe/sattanve atthanbe/atthanve ninyanbe/ninyanve
+"""
+# English numbers as the speech model writes them inside Hindi (roman/english.py has more such
+# words). Then a half and the like, which people say twice for "each", and the usual Roman spelling
+# of ten.
+_SAID_IN_HINDI = """
+ज़ीरो/जीरो वन टू थ्री फ़ोर/फोर फ़ाइव/फाइव सिक्स सेवन एट नाइन टेन इलेवन ट्वेल्व थर्टीन
+फ़ोर्टीन/फोर्टीन फ़िफ़्टीन/फिफ्टीन सिक्सटीन सेवनटीन एटीन नाइनटीन ट्वेंटी थर्टी फ़ोर्टी/फोर्टी
+फ़िफ़्टी/फिफ्टी सिक्सटी सेवेंटी एटी नाइंटी हंड्रेड थाउज़ेंड/थाउजेंड मिलियन बिलियन डबल ट्रिपल
+आधा/आधे/आधी हाफ़/हाफ सवा डेढ़ ढाई aadha/aadhe/aadhi half sava dedh dhai dus
+"""
+
+# Number words -- English, Hindi (Devanagari), and Hindi romanized -- spoken alongside bare
+# digits. A PIN, phone number or amount read out digit by digit ("1 0 0 0 0
 # rupees", "PIN 1 1 1 1", "98 00 00 00 00") is real, intentional repetition, never a
 # hallucination loop, and unlike an ordinary repeated word it can legitimately run past even
 # the generous thresholds above (an 8-digit PIN read as individual digits, for instance) -- so
@@ -207,6 +246,8 @@ REPETITION_LOOP_REASON = "repetition_loop"
 # digit ("double zero" for "00"), so a phrase built around them is exempt the same way.
 _NUMBER_WORDS = {
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
+    "nineteen", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
     "double", "triple",
     # "oh" for zero (a phone or PIN digit, "nine oh oh oh"): only ever matters through the
     # all-tokens-must-be-numbers phrase check below, the same as every other word in this set,
@@ -214,19 +255,22 @@ _NUMBER_WORDS = {
     # treated the same as a bare "one one one" would be.
     "oh",
     "शून्य", "एक", "दो", "तीन", "चार", "पांच", "पाँच", "छह", "छः", "सात", "आठ", "नौ", "दस",
-    "ग्यारह", "बारह", "तेरह", "चौदह", "पंद्रह", "पन्द्रह", "सोलह", "सत्रह", "अठारह", "उन्नीस", "बीस",
     # Scale words, Hindi and their common English/romanized spellings: "5 लाख rupees" or "2
     # करोड़" repeats a scale word the same structural way a bare digit run does. Both common
     # spellings of "thousand" (with and without the nukta on ज़) are real, distinct words
     # people use interchangeably, not a nukta-normalisation gap; "lac" is a common alternate
     # spelling of "lakh".
     "सौ", "हज़ार", "हजार", "लाख", "करोड़", "अरब",
-    "hundred", "thousand", "lakh", "lac", "crore", "hazaar", "sau",
+    "hundred", "thousand", "lakh", "lakhs", "lac", "crore", "crores", "million", "billion",
+    "hazaar", "hazar", "karod", "sau",
     # Romanized Hindi 1-10, the spellings a Latin-script dictation or a keyboard transliterator
     # is likely to produce.
     "ek", "do", "teen", "char", "chaar", "paanch", "panch", "chhe", "chhah", "che",
     "saat", "aath", "aat", "nau", "das",
+    *" ".join((*_HINDI_NUMBERS, _ROMAN_NUMBERS, _SAID_IN_HINDI)).replace("/", " ").split(),
 }
+# Many people leave the nukta out: करोड for करोड़, डेढ for डेढ़.
+_NUMBER_WORDS |= {word.replace("\u093c", "") for word in _NUMBER_WORDS}
 
 # Stripped from a token's edges before the number check, so "1," "1." "१," and "एक," are still
 # recognised: a number is often followed by a comma or a danda in real speech-to-text output.
@@ -243,27 +287,28 @@ def _is_number_token(key: str) -> bool:
     """True for a bare digit run, a common number word (English, Hindi, or a romanized Hindi
     spelling), or "double"/"triple", checked after stripping edge punctuation and by "contains
     a digit" rather than "is only digits" -- so "1,200" (an internal thousands separator, no
-    edge punctuation to strip) and "1," / "१," (a trailing comma) are both recognised. `key` is
-    expected already NFC-normalised and casefolded (`_norm_token`'s job), which the Hindi words
-    above are written to match."""
+    edge punctuation to strip) and "1," / "१," (a trailing comma) are both recognised, and so is
+    "twenty-five". `key` is expected already NFC-normalised and casefolded (`_norm_token`'s job),
+    as the words above are."""
     stripped = key.strip(_EDGE_PUNCT)
     if not stripped:
         return False
     if any(ch.isdigit() for ch in stripped):
         return True
-    return stripped in _NUMBER_WORDS
+    return all(part in _NUMBER_WORDS for part in stripped.split("-"))
 
 
 def _list_run_end(keys: list[str], i: int) -> int:
     """End index (exclusive) of a comma list of one content word starting at keys[i]
     ("email, email, email, email"): each copy but the last ends in a comma, and the word is
-    long enough and not a common emphatic one. Returns i when there is no such list."""
+    long enough and neither a common emphatic one nor a number ("four, four, four, four" is a PIN).
+    Returns i when there is no such list."""
     if not keys[i].endswith(","):
         return i
     word = keys[i][:-1]
     # Letters and marks: a Devanagari vowel sign or nukta is a mark, and counts.
     letters = sum(1 for ch in word if unicodedata.category(ch)[0] in "LM")
-    if letters < LIST_RUN_MIN_LETTERS or word in _EMPHATIC_WORDS:
+    if letters < LIST_RUN_MIN_LETTERS or word in _EMPHATIC_WORDS or _is_number_token(word):
         return i
     j = i + 1
     while j < len(keys) and keys[j - 1].endswith(",") and keys[j].rstrip(".,!?\u0964") == word:

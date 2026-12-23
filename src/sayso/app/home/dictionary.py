@@ -23,8 +23,9 @@ from datetime import date
 from pathlib import Path
 
 from ...names import NameCorrector
-from ...vocabulary import (MARK_WORDS, MARKER, SOURCE_FIX, SOURCE_YOU, build_prompt,
-                           has_devanagari, line_canonical, marker, markers, parse_vocabulary,
+from ...vocabulary import (MARK_WORDS, MARKER, NOT_TEXT, SOURCE_FIX, SOURCE_YOU,
+                           UnreadableVocabulary, build_prompt, from_newer_sayso, has_devanagari,
+                           line_canonical, marker, markers, parse_vocabulary, read_lines,
                            seed_vocabulary)
 from . import text as t
 
@@ -46,6 +47,16 @@ def locked():
 
 class DictionaryError(Exception):
     """A change was refused or failed. The message is one sentence for the person."""
+
+
+class DictionaryUnreadable(DictionaryError):
+    """There is a file and Sayso cannot read it, so nothing was changed. `help` is what the
+    Dictionary page says then: which file it is, what is wrong and what to do."""
+
+    def __init__(self, path: Path, reason: str) -> None:
+        super().__init__(t.DICTIONARY_NOT_CHANGED)
+        text = t.DICTIONARY_NOT_TEXT if reason == NOT_TEXT else t.DICTIONARY_CANNOT_OPEN
+        self.help = text.format(file=Path(path).name)
 
 
 @dataclass(frozen=True)
@@ -76,9 +87,9 @@ def _key(text: str) -> str:
 
 def _read_lines(path: Path) -> list[str]:
     try:
-        return Path(path).read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
-        return []
+        return read_lines(path)
+    except UnreadableVocabulary as exc:
+        raise DictionaryUnreadable(path, exc.reason) from None
 
 
 def read_words(path: Path) -> list[Word]:
@@ -93,6 +104,12 @@ def read_words(path: Path) -> list[Word]:
         source, added = mark if mark else (SOURCE_YOU, None)
         words.append(Word(entry.canonical, entry.aliases, source, added))
     return words
+
+
+def read_page(path: Path) -> tuple[list[Word], str]:
+    """The words, and what the page says above them when they cannot be changed there."""
+    note = t.DICTIONARY_NEWER if from_newer_sayso(_read_lines(path)) else ""
+    return read_words(path), note.format(file=Path(path).name)
 
 
 def clean_word(raw: str) -> str:
@@ -110,13 +127,16 @@ def clean_word(raw: str) -> str:
 
 def _write(path: Path, lines: list[str]) -> None:
     """Replace the file atomically, keeping its permissions. A vocabulary.txt that is a symbolic
-    link (kept in a dotfiles folder, say) stays one: the file it points to is replaced."""
+    link (kept in a dotfiles folder, say) stays one: the file it points to is replaced. Every
+    change is written here, so here a file from a newer Sayso is refused."""
+    if from_newer_sayso(_read_lines(path)):
+        raise DictionaryError(t.DICTIONARY_NEWER_NOT_CHANGED)
     path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         mode = path.stat().st_mode & 0o777
     except FileNotFoundError:
-        mode = 0o644
+        mode = 0o600
     tmp = path.with_name(path.name + ".sayso-tmp")
     data = ("\n".join(lines) + "\n").encode("utf-8")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -215,6 +235,8 @@ def apply_to_session(session, cfg) -> int:
     changed unless the whole file was read and compiled. Returns how many hints did not fit the
     prompt. A dictation already under way keeps what it started with."""
     vocabulary = parse_vocabulary(cfg.stt.vocabulary_path)
+    if vocabulary.unreadable:
+        raise DictionaryUnreadable(cfg.stt.vocabulary_path, vocabulary.unreadable)
     names = NameCorrector.from_vocabulary(vocabulary)
     prompt, dropped = build_prompt(cfg.stt.initial_prompt, vocabulary.prompt_terms())
     transcriber = getattr(session, "transcriber", None)

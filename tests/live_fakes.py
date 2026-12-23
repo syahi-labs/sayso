@@ -19,6 +19,11 @@ SR = 16000
 PROMPT = "हाँ, तो आज का plan यह है: पहले meeting. Okay, done."
 SPEECH_AMP = 0.2
 QUIET_AMP = 0.001
+# Louder speech, which `PieceTranscriber` takes for English (`english_first`): a piece at least
+# ENGLISH_RMS loud is English, whatever its `hindi_share`. Speech at SPEECH_AMP never is.
+ENGLISH_AMP = 0.35
+ENGLISH_RMS = 0.27
+GATE_S = 10.0    # no test holds a decode this long on purpose
 
 LATIN = ("please", "send", "the", "report", "today", "meeting", "client", "numbers", "kal",
          "tak", "bhej", "dena", "Meera", "Kavya", "Labs", "review")
@@ -40,6 +45,32 @@ def dictation(seed: int, seconds: float = 45.0) -> np.ndarray:
         parts.append(rng.normal(0, QUIET_AMP, pause).astype(np.float32))
         total += speech + pause
     return np.concatenate(parts)[:target]
+
+
+def english_first(seed: int, english_s: float = 20.0, hindi_s: float = 8.0,
+                  switch_s: float = 2.5) -> np.ndarray:
+    """A made-up clip that starts in English, as `scripts/live_parity.py --english-first` makes
+    them: `english_s` seconds of louder speech (English to `PieceTranscriber`), a `switch_s`
+    pause, then `hindi_s` seconds at the usual loudness. The pauses within a part stay under the
+    1.5 s merge gap, so each part is one chunk. The Hindi part's 8 s by default outlast the
+    margin of a fast playback in the tests (0.2 s at 30 times real time: 6 s of audio), so the
+    English chunk counts as reusable there."""
+    rng = np.random.default_rng(seed)
+
+    def part(seconds: float, amp: float) -> list[np.ndarray]:
+        out, n, target = [], 0, int(seconds * SR)
+        while n < target:
+            speech = min(int(rng.uniform(2.0, 6.0) * SR), target - n)
+            out.append(rng.normal(0, amp, speech).astype(np.float32))
+            n += speech
+            if n < target:
+                pause = min(int(rng.uniform(0.2, 0.6) * SR), target - n)
+                out.append(rng.normal(0, QUIET_AMP, pause).astype(np.float32))
+                n += pause
+        return out
+
+    switch = rng.normal(0, QUIET_AMP, int(switch_s * SR)).astype(np.float32)
+    return np.concatenate([*part(english_s, ENGLISH_AMP), switch, *part(hindi_s, SPEECH_AMP)])
 
 
 class EnergySession:
@@ -152,8 +183,11 @@ class PieceTranscriber(WhisperLocalTranscriber):
         self._model_lock_ = threading.Lock()   # one decode at a time, like whisper.cpp's
 
     def _wait(self, abort, gate) -> None:
-        """The gate and the delay, asking `abort` every millisecond or so when there is one."""
-        end = time.perf_counter() + self.delay
+        """The gate and the delay, asking `abort` every millisecond or so when there is one. A gate
+        that stays shut for GATE_S ends the decode with an error, so a call that waits for it by
+        mistake ends in a failed test, not in a suite that hangs."""
+        began = time.perf_counter()
+        end = began + self.delay
         while True:
             if abort is not None and abort():
                 self.aborted += 1
@@ -161,8 +195,10 @@ class PieceTranscriber(WhisperLocalTranscriber):
             gate_open = gate is None or gate.is_set()
             if gate_open and time.perf_counter() >= end:
                 return
+            if not gate_open and time.perf_counter() - began >= GATE_S:
+                raise TimeoutError(f"the gate of this decode stayed shut for {GATE_S:g} s")
             if abort is None and not gate_open:
-                gate.wait()
+                gate.wait(GATE_S)
             else:
                 time.sleep(0.001)
 
@@ -185,8 +221,11 @@ class PieceTranscriber(WhisperLocalTranscriber):
             return fake_segments(audio16, language, prompt, self.odd), language or "hi"
 
     def _language_probs(self, audio16, vad_filter=False):
-        # Mostly Hindi, as Hinglish pieces mostly are, with an English piece now and then.
+        # Mostly Hindi, as Hinglish pieces mostly are, with an English piece now and then; the
+        # louder speech of `english_first` is English whatever the share.
         self.detections += 1
+        if len(audio16) and np.sqrt(np.mean(np.square(audio16, dtype=np.float64))) >= ENGLISH_RMS:
+            return {"hi": 0.1, "en": 0.9}
         p = (_seed(audio16) % 1000) / 1000.0
         return {"hi": 0.9, "en": 0.1} if p < self.hindi_share else {"hi": 0.1, "en": 0.9}
 

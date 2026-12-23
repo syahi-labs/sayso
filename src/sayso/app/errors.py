@@ -19,6 +19,7 @@ OUT_OF_MEMORY = "out_of_memory"
 BAD_CONFIG = "bad_config"
 SETTINGS_NOT_SAVED = "settings_not_saved"  # a choice that could have damaged the settings file
 SETTINGS_NOT_WRITTEN = "settings_not_written"  # the settings folder or the file in it is locked
+DICTIONARY_UNREADABLE = "dictionary_unreadable"  # Sayso runs, without the words in that file
 OTHER = "other"
 
 # What the "fix" button of each kind does. The shell maps these to real actions.
@@ -26,6 +27,7 @@ ACTION_OPEN_GUIDE = "guide"
 ACTION_OPEN_SETTINGS_FOLDER = "settings_folder"
 ACTION_CHECK_SETUP = "check_setup"
 ACTION_RETRY = "retry"
+ACTION_OPEN_DICTIONARY = "dictionary"
 
 
 class ConfigError(RuntimeError):
@@ -92,6 +94,11 @@ _MESSAGES = {
                            "Sayso could not save your choice. Check that your settings folder can "
                            "be written to, then try again.",
                            ACTION_OPEN_SETTINGS_FOLDER, "Open Settings Folder"),
+    # The page names the file and says what is wrong with it (home/text.py).
+    DICTIONARY_UNREADABLE: ("Sayso cannot read your Dictionary",
+                            "Dictation still works, but without your words. Open the Dictionary "
+                            "page to see what is wrong and what to do.",
+                            ACTION_OPEN_DICTIONARY, "Open Dictionary"),
     OTHER: ("Something went wrong",
             "Choose Check Setup to see what Sayso found, then choose Try Again.",
             ACTION_CHECK_SETUP, "Check Setup…"),

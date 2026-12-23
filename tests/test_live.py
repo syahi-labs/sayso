@@ -10,6 +10,7 @@ import statistics
 import threading
 import time
 import weakref
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -37,6 +38,7 @@ from sayso import original
 from sayso.config import Config, load_config
 from sayso.live import (
     BOUNDARY_MOVED,
+    EMPTY,
     GUARD,
     NOT_CHUNKED,
     OTHER_LANGUAGE,
@@ -48,6 +50,7 @@ from sayso.live import (
     decodes_pieces,
     lower_thread_priority,
     make_live,
+    ruled_out_by,
 )
 from sayso.original import FieldView, UseOriginal
 from sayso.recorder import Recorder
@@ -65,9 +68,14 @@ from sayso.stt.chunking import (
     speech_spans,
 )
 from sayso.stt.whisper_local import Piece
-from sayso.stt.whispercpp import Seg
+from sayso.stt.whispercpp import Seg, WhisperCppTranscriber
 
 BLOCK = SR // 10    # 100 ms, fed by the tests as a device would
+# The limit for a call that must return at once. Where a decode is running, it stays stuck until
+# the test lets it go, so a call that waited for it would come back only when the decode gives up,
+# after GATE_S (10 s, `live_fakes`), and fail its test. The limit only has to leave room for a
+# machine that stops for a moment: GitHub's test machines do, for 0.15 s.
+AT_ONCE_S = 0.5
 
 
 def _decoder(t, **kw):
@@ -80,8 +88,7 @@ def _manual_take(t, language="hi", **kw):
     """A take whose background work the test runs by hand (`LiveDecoder._step`), no thread."""
     dec = _decoder(t, **kw)
     rec = GrowingRecording()
-    take = LiveTake(dec, rec.blocks_since, language, t.initial_prompt, rec.take, [],
-                    t.live_language(language))
+    take = LiveTake(dec, rec.blocks_since, language, t.initial_prompt, rec.take, [])
     return dec, rec, take
 
 
@@ -473,6 +480,28 @@ def test_a_flagged_background_piece_is_decoded_again_on_its_own(monkeypatch, fla
     assert stats.reused == len(chunks) - 2 and stats.decoded == len(t.decodes) == 2
 
 
+@pytest.mark.parametrize("text", ["", " "])
+def test_a_background_piece_without_text_is_decoded_again_at_key_up(monkeypatch, text):
+    """A decode that fails inside whisper.cpp is not reported by pywhispercpp: the piece comes
+    back empty. Used as it is, its words would be missing from the text; key-up has the chunk's
+    audio, so it decodes that chunk itself and says why."""
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    audio = dictation(6, 60)
+    take, chunks = _prefilled(t, audio)
+    assert len(chunks) >= 3
+    key = (chunks[0].start, chunks[0].end)
+    digest, lang, piece = take.cache.background[key]
+    assert piece.text.strip()
+    take.cache.background[key] = (digest, lang, dataclasses.replace(piece, segs=(), text=text))
+    want = PieceTranscriber(odd=False, hindi_share=1.0).transcribe(audio, SR, "hi")
+    _reset(t)
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert got == want and stats.fallback == EMPTY
+    # Only the empty chunk and the last one (never decoded early) are decoded at key-up.
+    assert stats.reused == len(chunks) - 2 and stats.decoded == len(t.decodes) == 2
+
+
 @pytest.mark.parametrize("mess", ["doubled", "foreign"])
 def test_a_guard_on_a_piece_decoded_at_key_up_is_handled_as_today(monkeypatch, mess):
     """Whisper's leftovers on the last chunk, which is always decoded at key-up (a doubled block,
@@ -532,7 +561,8 @@ def test_a_guard_on_the_joined_text_costs_no_more_than_the_setting_off(monkeypat
 
 def test_a_guard_that_blanks_only_key_up_text_decodes_nothing_again(monkeypatch):
     """The prompt handed back by the last chunk alone (decoded at key-up), the background pieces
-    saying nothing: the guard blanks the text as today, and no background chunk is redone."""
+    saying nothing: those are not used (`empty`), so key-up decodes their chunks, the guard
+    blanks the text as today, and nothing is decoded a second time: the setting off's work."""
     install_vad(monkeypatch)
     audio = dictation(8, 60)
     chunks = get_chunks(audio, SR)
@@ -546,7 +576,7 @@ def test_a_guard_that_blanks_only_key_up_text_decodes_nothing_again(monkeypatch)
     _reset(t)
     got, stats = take.finish(audio, SR, t, "hi")
     assert got == want and t.last_reason == "prompt_echo"
-    assert stats.fallback == "" and stats.reused == len(chunks) - 1 and len(t.decodes) == 1
+    assert stats.fallback == EMPTY and stats.reused == 0 and len(t.decodes) == len(chunks)
 
 
 # ---- languages (review S3) -------------------------------------------------------------------
@@ -577,12 +607,41 @@ def test_a_language_change_next_to_a_background_piece_keeps_it(monkeypatch):
     assert got == want and stats.fallback == "" and stats.reused == len(chunks) - 1
 
 
-def test_a_piece_decoded_as_hindi_is_used_only_when_key_up_detects_hindi(monkeypatch):
+def test_the_background_decodes_an_english_piece_in_english_and_key_up_uses_it(monkeypatch):
+    """Issue 39: the background finds each piece's language as key-up does, so an English piece
+    is decoded in English and used at key-up, not set aside and decoded again."""
     install_vad(monkeypatch)
     t = PieceTranscriber(odd=False, hindi_share=0.5)
     audio = dictation(22, 60)
     dec, rec, take = _manual_take(t)
-    assert take.piece_language == "hi"
+    _feed_all(dec, rec, take, audio)
+    chunks = get_chunks(audio, SR)
+    detected = {(c.start, c.end): t.piece_language(audio[c.start:c.end], "hi") for c in chunks}
+    early = {key: lang for key, (_, lang, _) in take.cache.background.items()}
+    assert set(early.values()) == {"hi", "en"}
+    assert all(detected[key] == lang for key, lang in early.items())
+    used = []
+    take.cache.on_reuse = lambda chunk, language, piece: used.append(
+        ((chunk.start, chunk.end), language))
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert got == PieceTranscriber(odd=False, hindi_share=0.5).transcribe(audio, SR, "hi")
+    assert sorted(used) == sorted(early.items()) and stats.fallback == ""
+    assert stats.reused == len(early) == len(chunks) - 1
+
+
+def test_a_piece_decoded_in_another_language_than_key_up_picks_is_set_aside(monkeypatch):
+    """Where the background's language and key-up's differ (on whisper.cpp, a third language
+    ranked first, which the background decodes as Hindi), the piece is not used: its chunk is
+    decoded at key-up in key-up's language, and the text is today's."""
+    install_vad(monkeypatch)
+
+    class HindiGuess(PieceTranscriber):
+        def _live_detect(self, piece, abort=None):
+            return "hi"
+
+    t = HindiGuess(odd=False, hindi_share=0.5)
+    audio = dictation(22, 60)
+    dec, rec, take = _manual_take(t)
     _feed_all(dec, rec, take, audio)
     chunks = get_chunks(audio, SR)
     detected = {(c.start, c.end): t.piece_language(audio[c.start:c.end], "hi") for c in chunks}
@@ -595,27 +654,121 @@ def test_a_piece_decoded_as_hindi_is_used_only_when_key_up_detects_hindi(monkeyp
     assert stats.fallback == OTHER_LANGUAGE and stats.reused == len(used)
 
 
-def test_the_background_never_runs_language_detection(monkeypatch):
-    """Detection is what whisper.cpp's binding runs with the GIL held, so it is left to key-up."""
+def test_a_pieces_language_in_the_background_is_key_ups_own_vote_on_faster_whisper():
+    """faster-whisper's `detect_language` lets go of Python's GIL (measured), so the background
+    takes the exact vote key-up takes. With one language set, nothing is detected."""
+    t = PieceTranscriber(odd=False, hindi_share=0.5)
+    pieces = [dictation(seed, 8) for seed in range(20)]
+    background = [t.live_piece_language(p, "hi") for p in pieces]
+    assert set(background) == {"hi", "en"}
+    assert background == [t.piece_language(p, "hi") for p in pieces]
+    configured = PieceTranscriber(chunk_language="configured", hindi_share=0.0)
+    assert configured.live_piece_language(pieces[0], "hi") == "hi"
+    assert configured.live_piece_language(pieces[0], "auto") is None
+    assert configured.detections == 0
+
+
+def test_the_background_finds_a_pieces_language_then_decodes_it_in_that_language(monkeypatch):
+    """Its own call (`live_piece_language`), on the background thread, before the decode; never
+    key-up's (`piece_language`)."""
     install_vad(monkeypatch)
-    background = []
+    calls = []
 
     class Spy(PieceTranscriber):
-        def _language_probs(self, audio16, vad_filter=False):
-            background.append(threading.current_thread().name)
-            return super()._language_probs(audio16, vad_filter)
+        def live_piece_language(self, piece, language, abort=None):
+            found = super().live_piece_language(piece, language, abort)
+            calls.append(("live", threading.current_thread().name, len(piece), found,
+                          abort is not None))
+            return found
 
-    t = Spy(odd=False)
+        def piece_language(self, piece, language):
+            calls.append(("key-up", threading.current_thread().name))
+            return super().piece_language(piece, language)
+
+        def decode_piece(self, piece, chunk_language, prompt, abort=None):
+            if abort is not None:
+                calls.append(("decode", threading.current_thread().name, len(piece),
+                              chunk_language))
+            return super().decode_piece(piece, chunk_language, prompt, abort)
+
+    t = Spy(odd=False, hindi_share=0.5)
     rec = GrowingRecording()
     dec = _decoder(t, plan_every_s=0.005, start_after_s=0.0)
     take = dec.begin(rec.blocks_since, "hi")
     audio = dictation(23, 60)
     for i in range(0, len(audio), SR):
         rec.add(audio[i:i + SR])
-    _wait(lambda: take.background >= 1)
-    assert "sayso-live" not in background
+    _wait(lambda: take.background >= 2)
     take.cancel()
     dec.close()
+    background = [c for c in calls if c[1] == "sayso-live"]
+    assert background and all(c[0] != "key-up" for c in background)
+    pairs = [(a, b) for a, b in zip(background, background[1:]) if b[0] == "decode"]
+    assert len(pairs) >= 2
+    assert all(a[0] == "live" and a[4] and a[2] == b[2] and a[3] == b[3] for a, b in pairs)
+
+
+def test_a_piece_whose_take_ended_while_its_language_was_found_is_not_decoded(monkeypatch):
+    install_vad(monkeypatch)
+
+    class EscDuringDetection(PieceTranscriber):
+        def live_piece_language(self, piece, language, abort=None):
+            found = super().live_piece_language(piece, language, abort)
+            take.cancel()   # Esc, or key-up with no use for it, while the language was found
+            return found
+
+    t = EscDuringDetection(odd=False, hindi_share=1.0)
+    dec, rec, take = _manual_take(t)
+    rec.add(dictation(30, 60))
+    assert dec._step(take) is False
+    assert t.decodes == [] and take.background == 0 and not take.failed
+    # Not even started: a decode started and then stopped at its first question would leave the
+    # model busy for one more encoder pass (a whole decode on faster-whisper).
+    assert not t.entered.is_set() and t.aborted == 0
+
+
+class CppEngine:
+    """whisper.cpp's engine, faked: who called what, from which thread."""
+    gpu = True
+
+    def __init__(self):
+        self.calls = []
+
+    def transcribe(self, audio, **params):
+        self.calls.append(("transcribe", threading.current_thread().name))
+        return [SimpleNamespace(t0=0, t1=100, text=" कृपया आज रिपोर्ट भेज दीजिए",
+                                probability=0.8)]
+
+    def language_probs(self, audio):
+        self.calls.append(("language_probs", threading.current_thread().name))
+        return {"hi": 0.9, "en": 0.1}
+
+    def top_language(self, audio, abort=None):
+        self.calls.append(("top_language", threading.current_thread().name))
+        return "hi"
+
+
+def test_whisper_cpp_finds_a_background_pieces_language_inside_its_decode_call(monkeypatch):
+    """`auto_detect_language` (the engine's `language_probs`) keeps Python's GIL through the mel
+    step and an encoder pass, which would hold up the audio callback: the background thread
+    never calls it. It asks the decode call for the top language (`top_language`) instead."""
+    install_vad(monkeypatch)
+    engine = CppEngine()
+    t = WhisperCppTranscriber("medium-q5_0", PROMPT, 1, model_factory=lambda *a: engine)
+    t._get_model()   # loaded, as after warm-up
+    rec = GrowingRecording()
+    dec = _decoder(t, plan_every_s=0.005, start_after_s=0.0)
+    take = dec.begin(rec.blocks_since, "hi")
+    assert take is not None
+    audio = dictation(23, 60)
+    for i in range(0, len(audio), SR):
+        rec.add(audio[i:i + SR])
+    _wait(lambda: take.background >= 2)
+    take.cancel()
+    dec.close()
+    background = [name for name, thread in engine.calls if thread == "sayso-live"]
+    assert "top_language" in background and "transcribe" in background
+    assert "language_probs" not in background
 
 
 def test_transcribe_uses_the_chunks_and_languages_reuse_already_knows(monkeypatch):
@@ -896,13 +1049,15 @@ def test_the_audio_callback_keeps_its_timing_while_a_background_decode_is_blocke
         streams[0].feed(more[i:i + BLOCK])
         times.append(time.perf_counter() - t0)
     assert len(times) == 300
-    assert max(times) < 0.02 and statistics.median(times) < 0.002
+    # Such a stop may hit a few of the calls. All the others are quick.
+    assert max(times) < AT_ONCE_S and sorted(times)[-6] < 0.02
+    assert statistics.median(times) < 0.002
     assert dec.busy
     # Esc while the decode is stuck: returns at once, and the decode is cut short (whisper.cpp's
     # abort callback) without the gate ever opening.
     t0 = time.perf_counter()
     take.cancel()
-    assert time.perf_counter() - t0 < 0.05
+    assert time.perf_counter() - t0 < AT_ONCE_S
     _wait(lambda: not dec.busy)
     _wait(lambda: take.done)
     assert t.aborted == 1 and not take.failed
@@ -937,7 +1092,7 @@ def test_the_audio_callback_keeps_its_timing_while_a_decode_holds_the_gil_in_tur
             time.sleep(delay)
         lateness.append(time.perf_counter() - next_at)
         streams[0].feed(more[i:i + BLOCK])
-    assert max(lateness) < 0.1
+    assert max(lateness) < 0.25     # one decode takes 0.4 s
     recorder.stop()
     dec.close()
 
@@ -958,7 +1113,7 @@ def test_begin_never_waits_for_a_decode_still_running_from_the_last_take(monkeyp
     recorder.start()
     t0 = time.perf_counter()
     new = dec.begin(recorder.blocks_since, "hi")
-    assert time.perf_counter() - t0 < 0.05 and new is not None and dec.busy
+    assert time.perf_counter() - t0 < AT_ONCE_S and new is not None and dec.busy
     gate.set()
     recorder.stop()
     new.cancel()
@@ -979,11 +1134,35 @@ def test_finish_waits_for_the_piece_being_decoded_and_uses_it(monkeypatch):
     for i in range(fed, len(audio), BLOCK):
         streams[0].feed(audio[i:i + BLOCK])
     full = recorder.stop()
-    threading.Timer(0.15, gate.set).start()
+    threading.Timer(0.6, gate.set).start()     # long enough to still be shut when finish gets there
     got, stats = take.finish(full, SR, t, "hi")
     assert stats.wait_ms >= 100 and stats.reused >= 1 and stats.fallback == ""
     assert not stats.wait_unused
     assert got == PieceTranscriber(odd=False, hindi_share=1.0).transcribe(full, SR, "hi")
+    dec.close()
+
+
+def test_finish_waits_for_an_english_piece_being_decoded_and_uses_it(monkeypatch):
+    """Issue 39: key-up waits for the piece being decoded, an English one too, and uses it: the
+    background decoded it in English, the language key-up detects in it."""
+    install_vad(monkeypatch)
+    gate = threading.Event()
+    t = PieceTranscriber(odd=False, hindi_share=0.0, gate=gate)
+    streams = []
+    recorder = _recorder(streams)
+    recorder.start()
+    dec = _decoder(t, plan_every_s=0.01, start_after_s=0.0)
+    take = dec.begin(recorder.blocks_since, "hi")
+    audio = dictation(16, 45)
+    fed = _feed_until(streams[0], audio, t.entered)
+    for i in range(fed, len(audio), BLOCK):
+        streams[0].feed(audio[i:i + BLOCK])
+    full = recorder.stop()
+    threading.Timer(0.15, gate.set).start()
+    got, stats = take.finish(full, SR, t, "hi")
+    assert stats.wait_ms >= 100 and stats.reused >= 1 and stats.fallback == ""
+    assert not stats.wait_unused
+    assert got == PieceTranscriber(odd=False, hindi_share=0.0).transcribe(full, SR, "hi")
     dec.close()
 
 
@@ -1178,7 +1357,7 @@ def test_a_dictation_with_the_setting_on_pastes_the_same_text_and_records_number
     s, parts = _session(t, recorder, dec)
     t0 = time.perf_counter()
     s.start_recording()
-    assert time.perf_counter() - t0 < 0.2 and s.state == "RECORDING"
+    assert time.perf_counter() - t0 < AT_ONCE_S and s.state == "RECORDING"
     audio = dictation(17, 50)
     fed = _feed_until(streams[0], audio, t.entered)
     for i in range(fed, len(audio), BLOCK):
@@ -1186,7 +1365,7 @@ def test_a_dictation_with_the_setting_on_pastes_the_same_text_and_records_number
     # The key comes up while a background decode is stuck: the key handling does not wait.
     t0 = time.perf_counter()
     s.stop_recording()
-    assert time.perf_counter() - t0 < 0.1
+    assert time.perf_counter() - t0 < AT_ONCE_S
     gate.set()
     assert s.wait_idle(10.0)
     rec = parts["history"].records[-1]
@@ -1301,7 +1480,7 @@ def test_esc_throws_the_background_work_away_without_waiting(monkeypatch):
     take = s._live_take
     t0 = time.perf_counter()
     s.cancel()
-    assert time.perf_counter() - t0 < 0.1
+    assert time.perf_counter() - t0 < AT_ONCE_S
     assert s.state == "IDLE" and s._live_take is None and take.cancelled
     assert parts["history"].records[-1]["status"] == "cancelled"
     _wait(lambda: not dec.busy)   # the stuck decode was cut short, the gate still shut
@@ -1309,7 +1488,7 @@ def test_esc_throws_the_background_work_away_without_waiting(monkeypatch):
     # The next press starts at once.
     t0 = time.perf_counter()
     s.start_recording()
-    assert time.perf_counter() - t0 < 0.2 and s.state == "RECORDING"
+    assert time.perf_counter() - t0 < AT_ONCE_S and s.state == "RECORDING"
     gate.set()
     s.cancel()
     s.close()
@@ -1322,11 +1501,11 @@ class LiveRecorder(FakeRecorder):
         return 1, []
 
 
-def _plain_session(t, recorder, dec):
+def _plain_session(t, recorder, dec, on=True):
     """A session that runs key-up on the calling thread."""
     parts = dict(refiner=FakeRefiner(), injector=FakeInjector(), history=FakeHistory(),
                  sounds=FakeSounds())
-    return Session(_live_cfg(), recorder, t, live=dec, run_async=lambda fn: fn(), **parts), parts
+    return Session(_live_cfg(on), recorder, t, live=dec, run_async=lambda fn: fn(), **parts), parts
 
 
 def _keeping_takes(dec):
@@ -1488,6 +1667,181 @@ def test_with_the_setting_on_no_audio_goes_to_disk_beyond_today(monkeypatch, tmp
     s.close()
 
 
+# ---- the switch: on and off while Sayso runs -------------------------------------------------
+
+def test_turned_on_while_sayso_runs_it_starts_with_the_next_recording(monkeypatch):
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    s, _ = _plain_session(t, LiveRecorder(np.zeros(SR, dtype=np.float32)), None, on=False)
+    s.start_recording()
+    s.set_transcribe_while_talking(True)
+    assert s.state == "RECORDING" and s._live_take is None   # the one under way is left alone
+    s.cancel()
+    s.start_recording()
+    assert s._live_take is not None and s.cfg.stt.transcribe_while_talking is True
+    s.close()
+
+
+def test_turned_off_during_a_recording_it_ends_with_that_recording(monkeypatch):
+    """The recording under way keeps the early work it started with, down to the decode that was
+    running at that moment. Once it is over the background thread ends, and the next recording
+    starts none."""
+    install_vad(monkeypatch)
+    gate = threading.Event()
+    t = PieceTranscriber(odd=False, hindi_share=1.0, gate=gate)
+    streams = []
+    recorder = _recorder(streams)
+    dec = _decoder(t, plan_every_s=0.01, start_after_s=0.0)
+    s, parts = _session(t, recorder, dec)
+    s.start_recording()
+    take, thread = s._live_take, dec._thread
+    audio = dictation(17, 50)
+    fed = _feed_until(streams[0], audio, t.entered)   # a background decode is running
+    s.set_transcribe_while_talking(False)
+    gate.set()
+    for i in range(fed, len(audio), BLOCK):
+        streams[0].feed(audio[i:i + BLOCK])
+    _wait(lambda: take.background >= 1)
+    assert s._live_take is take and not take.cancelled and t.aborted == 0
+    s.stop_recording()
+    assert s.wait_idle(10.0)
+    rec = parts["history"].records[-1]
+    full = np.concatenate([np.zeros(160, dtype=np.float32), audio])
+    want = PieceTranscriber(odd=False, hindi_share=1.0).transcribe(full, SR, "hi").text
+    assert rec["status"] == "ok" and rec["raw"] == want and rec["live"]["reused"] >= 1
+    thread.join(5.0)
+    assert not thread.is_alive() and not dec.busy
+    s.start_recording()
+    assert s.live is None and s._live_take is None
+    s.close()
+
+
+def test_turned_off_right_after_a_press_that_recording_still_gets_its_early_work(monkeypatch):
+    """The background thread had not looked at the new recording yet. It ended at once, and the
+    recording had to do without the early work it began with."""
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    streams = []
+    dec = _decoder(t, plan_every_s=0.01, start_after_s=0.0)
+    s, _ = _session(t, _recorder(streams), dec)
+    with dec._cv:   # the background thread cannot look before this is let go
+        s.start_recording()
+        s.set_transcribe_while_talking(False)
+    _feed_until(streams[0], dictation(17, 50), t.entered)   # a part is decoded early
+    s.cancel()
+    dec._thread.join(5.0)
+    assert not dec._thread.is_alive()
+    s.close()
+
+
+def test_turned_off_while_a_stopped_decode_still_ends_the_new_recording_keeps_its_early_work(
+        monkeypatch):
+    """Esc during a decode that cannot be cut short, then a new press: the background thread is
+    still at the old recording when the setting goes off."""
+    install_vad(monkeypatch)
+    gate = threading.Event()
+    t = PieceTranscriber(odd=False, hindi_share=1.0, gate=gate, abortable=False)
+    streams = []
+    dec = _decoder(t, plan_every_s=0.01, start_after_s=0.0)
+    s, _ = _session(t, _recorder(streams), dec)
+    s.start_recording()
+    _feed_until(streams[0], dictation(17, 50), t.entered)
+    s.cancel()
+    s.start_recording()
+    s.set_transcribe_while_talking(False)
+    assert dec.busy   # with the old recording
+    t.entered.clear()
+    gate.set()
+    _feed_until(streams[1], dictation(18, 50), t.entered)
+    s.cancel()
+    dec._thread.join(5.0)
+    assert not dec._thread.is_alive()
+    s.close()
+
+
+def test_turned_off_after_an_early_decode_failed_the_background_thread_ends_at_once(monkeypatch):
+    """There is nothing more to do for the recording under way, however long it still goes on."""
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    monkeypatch.setattr(t, "decode_piece", lambda *a, **kw: 1 / 0)
+    dec = _decoder(t, plan_every_s=0.01, start_after_s=0.0)
+    rec = GrowingRecording()
+    rec.add(dictation(17, 50))
+    take = dec.begin(rec.blocks_since, "hi")
+    _wait(lambda: take.done)
+    dec.retire()
+    dec._thread.join(5.0)
+    assert not dec._thread.is_alive() and not take.stopping
+    take.cancel()
+
+
+@pytest.mark.parametrize("quits", ["before the work starts", "before the session knows of it"])
+def test_a_press_still_under_way_as_sayso_quits_leaves_nothing_running(live_session, quits):
+    """`Session.close` looks for the background work to end and finds none: this press is still
+    starting it, on a decoder that is closed already, or that was just turned off."""
+    s, _, takes = live_session()
+    dec, begin = s.live, s.live.begin
+
+    def slow(*args):
+        take = begin(*args)
+        s.set_transcribe_while_talking(False)
+        s.close()
+        return take
+
+    if quits == "before the work starts":
+        dec._ready = lambda: s.close() is None   # `begin` has seen it open
+    else:
+        dec.begin = slow
+    s.start_recording()
+    assert s._live_take is None and takes[0].cancelled
+    dec._thread.join(5.0)
+    assert not dec._thread.is_alive()
+
+
+def test_turned_off_between_recordings_the_background_thread_ends_at_once(live_session):
+    s, _, takes = live_session()
+    s.start_recording()
+    s.cancel()
+    old, thread = s.live, s.live._thread
+    _wait(lambda: old._cv._waiters)   # the thread is asleep until the next recording
+    s.set_transcribe_while_talking(False)
+    thread.join(5.0)
+    assert not thread.is_alive() and s.live is None
+    # A press that had just picked the old decoder up gets no background work from it either.
+    assert old.begin(GrowingRecording().blocks_since, "hi") is None
+    s.start_recording()
+    assert s._live_take is None and len(takes) == 2   # no decoder was asked
+    s.close()
+
+
+def test_off_and_on_again_during_a_recording_leaves_that_recording_alone(live_session):
+    s, _, takes = live_session()
+    first = s.live
+    s.set_transcribe_while_talking(True)
+    assert s.live is first   # already on: nothing changes
+    s.start_recording()
+    take, thread = s._live_take, first._thread
+    s.set_transcribe_while_talking(False)
+    s.set_transcribe_while_talking(True)
+    assert s._live_take is take is takes[0] and not take.cancelled
+    s.cancel()
+    thread.join(5.0)
+    assert not thread.is_alive()
+    s.start_recording()
+    assert s.live is not first and s._live_take is not None
+    s.close()
+    assert s.live._closed
+
+
+def test_turned_on_for_speech_that_cannot_use_it_nothing_is_built():
+    recorder = LiveRecorder(np.zeros(SR, dtype=np.float32))
+    s, _ = _plain_session(FakeTranscriber(), recorder, None, on=False)
+    s.set_transcribe_while_talking(True)
+    s.start_recording()
+    assert s.live is None and s._live_take is None
+    s.close()
+
+
 # ---- small pieces ----------------------------------------------------------------------------
 
 def test_recorder_blocks_since_hands_out_this_takes_blocks():
@@ -1542,6 +1896,44 @@ def test_begin_refuses_what_cannot_pay_off():
     assert _decoder(configured).begin(rec.blocks_since, "auto") is None   # nothing to guess
     t._model = None
     assert _decoder(t).begin(rec.blocks_since, "hi") is None   # nothing loads in the background
+
+
+@pytest.mark.parametrize("overrides, transcriber, reason", [
+    ({}, "gpu", ""),
+    ({"stt.language": "auto"}, "gpu", ""),
+    ({"stt.chunk_language": "configured"}, "gpu", ""),
+    ({"stt.backend": "remote"}, "remote", live_mod.SERVER),
+    ({"stt.language": "en"}, "gpu", live_mod.LANGUAGE),
+    ({"stt.language": "auto", "stt.chunk_language": "configured"}, "gpu", live_mod.LANGUAGE),
+    ({"audio.sample_rate": 44100}, "gpu", live_mod.AUDIO),
+    ({"audio.max_seconds": 20}, "gpu", live_mod.LENGTH),   # over before it is long enough
+    ({"audio.max_seconds": 21}, "gpu", ""),
+    ({}, "cpu", live_mod.GRAPHICS),
+    ({}, "whole clips only", live_mod.GRAPHICS),
+])
+def test_ruled_out_by_names_what_a_recording_would_refuse(monkeypatch, overrides, transcriber,
+                                                          reason):
+    """The reason the Settings page shows, held to what `make_live` and `begin` do with the same
+    settings and the same transcriber. The switch itself makes no difference to it."""
+    install_vad(monkeypatch)
+    cfg = _live_cfg(**overrides)
+    if transcriber in ("gpu", "cpu"):
+        t = PieceTranscriber(chunk_language=cfg.stt.chunk_language)
+        t.device = {"gpu": "cuda", "cpu": "cpu"}[transcriber]
+    else:
+        t = FakeTranscriber()
+    assert ruled_out_by(cfg, t) == ruled_out_by(_live_cfg(on=False, **overrides), t) == reason
+    dec = make_live(cfg, t)
+    take = dec.begin(GrowingRecording().blocks_since, cfg.stt.language) if dec else None
+    assert (take is None) == bool(reason)
+    if dec:
+        dec.close()
+
+
+def test_ruled_out_by_judges_only_the_settings_before_speech_is_loaded():
+    assert ruled_out_by(_live_cfg()) == ""
+    assert ruled_out_by(_live_cfg(**{"stt.backend": "remote"})) == live_mod.SERVER
+    assert ruled_out_by(_live_cfg(**{"stt.language": "en"})) == live_mod.LANGUAGE
 
 
 def test_decode_piece_is_the_chunked_paths_own_per_chunk_work(monkeypatch):

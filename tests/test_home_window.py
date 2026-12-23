@@ -1,9 +1,11 @@
-"""The Sayso window drawn offscreen, never shown: at its smallest size no text is cut or pushed
+"""The Sayso window drawn offscreen, never shown: at any width no text is cut or pushed
 out of the window, and a History of hundreds of dictations updates fast. Needs AppKit and a
 window server (a logged-in Mac); skipped without them."""
+import dataclasses
 import json
 import time
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,18 +13,24 @@ AppKit = pytest.importorskip("AppKit")
 if AppKit.NSScreen.mainScreen() is None:
     pytest.skip("no window server", allow_module_level=True)
 
-from test_home_actions import NOW, make, paths, write_history  # noqa: E402,F401  (fixture)
+from test_home_actions import (NOW, FakeSmart, make, paths,  # noqa: E402,F401  (fixture)
+                               write_history)
 
 from sayso.app.home import model as m, text as t  # noqa: E402
 from sayso.app.home import window as w  # noqa: E402
 
 LIMIT_S = 0.4
+WIDEST = 1600
+STEP = 4   # a text measured 4 points too wide is cut at 4 widths in a row, and a step finds one
 LONG = ("Kavya Labs ka quarterly review Friday ko hai, Meera Iyer slides bhejegi aur hum budget, "
         "hiring plan, Koramangala office ka lease aur naya onboarding flow sab ek saath dekhenge.")
 
 
-def build(home, app, width=w.MIN_WIDTH):
+def build(home, app, width=w.MIN_WIDTH, scroll_bars=None):
+    """`scroll_bars`: 0 always shown, 1 only while scrolling, or else what this Mac is set to."""
     window = w.HomeWindow(app, home, autosave=False)
+    if scroll_bars is not None:
+        window.scroll.setScrollerStyle_(scroll_bars)
     window.window.setContentSize_((width, w.MIN_HEIGHT))
     return window
 
@@ -68,12 +76,12 @@ def cut_labels(window):
 def long_everything(paths):
     from sayso import config
     from sayso.config import Config
-    import dataclasses
 
     write_history(paths["history"], LONG, "Chhota sa note.", raw=LONG.lower() + " umm")
     paths["vocab"].write_text(
         "# sayso: added by you 2026-12-20\n"
-        "@Kavya Labs Koramangala Indiranagar Whitefield Research Studio = kavya labs, kavya lab\n"
+        "@Kavya Labs Koramangala Indiranagar Whitefield Research Studio = kavya labs, kavya lab, "
+        "kavia labs, kaavya labs, kavya laps, kabya labs, kavya labz, kavyaa lab, cavya labs\n"
         "Meera Iyer\n", encoding="utf-8")
     cfg = Config()
     return dataclasses.replace(cfg, refine=dataclasses.replace(
@@ -82,17 +90,82 @@ def long_everything(paths):
                                 remote_url="https://speech.kavyalabs.example")), config
 
 
-@pytest.mark.parametrize("tab", t.TABS)
-def test_nothing_is_cut_at_the_smallest_size(paths, tab):
-    cfg, _ = long_everything(paths)
-    home, app, _, _ = make(paths, cfg=cfg)
+@pytest.mark.parametrize("state, tab", [
+    *((state, tab) for state in ("long", "bare") for tab in t.TABS),
+    ("history off", t.TAB_HISTORY), ("broken", t.TAB_STYLES), ("broken", t.TAB_SETTINGS),
+    ("not text", t.TAB_DICTIONARY), ("cannot open", t.TAB_DICTIONARY),
+    ("newer", t.TAB_DICTIONARY)])
+def test_nothing_is_cut_at_any_width(paths, state, tab):
+    """Every page in one open window, from its smallest size to a wide one: with long words and a
+    notice, with nothing saved yet, with history off, with a mistake in the settings file and with
+    a Dictionary that Sayso cannot read or that is from a newer Sayso."""
+    from sayso.app import errors
+
+    cfg = long_everything(paths)[0] if state in ("long", "newer") else None
+    if state == "newer":
+        with open(paths["vocab"], "a", encoding="utf-8") as f:
+            f.write("# sayso: format 2\n")
+    elif state == "not text":
+        paths["vocab"].write_bytes("Kavya Labs\n".encode("utf-16"))
+    elif state == "cannot open":
+        paths["vocab"].mkdir()
+    home, app, _, _ = make(paths, cfg=cfg, enabled=state != "history off")
     home.refresh()
-    home.open_ids.add(home._dictations[0].id)
+    if state == "broken":
+        app.state.fail(errors.ConfigError("hotkey.mode is 'x'"))
     window = build(home, app)
     window.show_tab(tab)
-    settle(window)
-    assert window.window.contentView().bounds().size.width == w.MIN_WIDTH   # it did not grow
-    assert cut_labels(window) == []
+    if state == "long":
+        home.open_ids.add(home._dictations[0].id)
+        home.notices[tab] = LONG
+        app.use_original_status = "taken"   # a note under a setting
+        window.reload()
+    cut = {}
+    for width in range(w.MIN_WIDTH, WIDEST + 1, STEP):
+        window.window.setContentSize_((width, w.MIN_HEIGHT))
+        settle(window)
+        assert window.window.contentView().bounds().size.width == width   # it did not grow
+        if bad := cut_labels(window):
+            cut[width] = bad
+    assert cut == {}
+
+
+def test_the_sidebar_is_whole_for_a_server_address_of_any_length(paths):
+    """The sidebar keeps its width, so there the words decide, whatever the window's width: with
+    some addresses the line that says where the audio goes lost its end."""
+    home, app, _, _ = make(paths)
+    window = build(home, app)
+    cut = {}
+    for length in range(1, 40):
+        host = f"{'k' * length}.kavyalabs.example"
+        window.privacy.setStringValue_(t.PRIVACY_SERVER.format(hosts=host))
+        settle(window)
+        if bad := cut_labels(window):
+            cut[host] = bad
+    assert cut == {}
+
+
+def test_a_wrapping_label_is_exactly_as_tall_as_its_text():
+    """No line lost and no empty line under it, made wider and narrower in half points: two cards
+    that share a row are half a point wider for each point of the window."""
+    box = AppKit.NSView.alloc().initWithFrame_(AppKit.NSMakeRect(0, 0, 400, 400))
+    label = w._label(LONG, wrap=True)
+    label.setTranslatesAutoresizingMaskIntoConstraints_(False)
+    box.addSubview_(label)
+    label.topAnchor().constraintEqualToAnchor_(box.topAnchor()).setActive_(True)
+    label.leadingAnchor().constraintEqualToAnchor_(box.leadingAnchor()).setActive_(True)
+    width = label.widthAnchor().constraintEqualToConstant_(200)
+    width.setActive_(True)
+    wrong = {}
+    for half_points in [*range(400, 600), *range(600, 399, -1)]:
+        width.setConstant_(half_points / 2)
+        for _ in range(4):
+            box.layoutSubtreeIfNeeded()
+        size = label.frame().size
+        text = label.cell().cellSizeForBounds_(AppKit.NSMakeRect(0, 0, size.width, 1.0e7)).height
+        if abs(size.height - text) > 1:
+            wrong[half_points / 2] = (size.height, text)
+    assert wrong == {}
 
 
 def test_a_long_word_ends_in_an_ellipsis_with_the_whole_word_in_its_tooltip(paths):
@@ -120,8 +193,12 @@ def controls(view, kind):
 
 
 def login_switch(window):
+    return a_switch(window, t.LOGIN)
+
+
+def a_switch(window, label):
     (switch,) = [x for x in controls(window.window.contentView(), AppKit.NSSwitch)
-                 if x.accessibilityLabel() == t.LOGIN]
+                 if x.accessibilityLabel() == label]
     return switch
 
 
@@ -144,6 +221,22 @@ def test_a_switch_that_failed_goes_back_to_what_applies(paths):
         window._set(m.A_LOGIN, True)
         assert login_switch(window).state() == 0
     assert app.login.calls == [True, True]
+
+
+def test_the_talking_switch_is_dimmed_with_its_choice_kept_while_a_server_does_the_speech(paths):
+    cfg, _ = long_everything(paths)
+    cfg = dataclasses.replace(cfg, stt=dataclasses.replace(cfg.stt, transcribe_while_talking=True))
+    home, app, _, _ = make(paths, cfg=cfg)
+    window = build(home, app)
+    window.show_tab(t.TAB_SETTINGS)
+    settle(window)
+    switch = a_switch(window, t.TALKING)
+    assert switch.state() == 1 and not switch.isEnabled()
+    shown = [str(x.stringValue()) for x in labels(window.window.contentView())]
+    assert t.TALKING_RULED_OUT["server"] in shown and t.TALKING_DESC in shown
+    home.act(m.A_SPEECH, m.SPEECH_LOCAL)
+    switch = a_switch(window, t.TALKING)
+    assert switch.state() == 1 and switch.isEnabled()
 
 
 def test_a_refused_server_address_puts_the_pop_up_back_on_this_mac(paths):
@@ -189,8 +282,9 @@ def test_the_history_background_follows_light_and_dark_after_the_window_is_built
 
 
 def right_edge(view, root):
-    frame = view.convertRect_toView_(view.bounds(), root)
-    return round(frame.origin.x + frame.size.width)
+    """Where the layout puts the end of a view (its alignment rect, without room for a shadow)."""
+    frame = view.superview().convertRect_toView_(view.alignmentRectForFrame_(view.frame()), root)
+    return round(frame.origin.x + frame.size.width, 1)
 
 
 @pytest.mark.parametrize("width", [w.MIN_WIDTH, 1400])
@@ -215,6 +309,142 @@ def test_right_edges_line_up_at_any_width(paths, width):
     assert right_edge(window.search, root) == right_edge(window.stats_row, root)
     assert window.history_subtitle.frame().size.width >= (
         window.stats_row.frame().size.width - window.search.frame().size.width - 17)
+
+
+def leaves(stack):
+    out = []
+    for view in stack.arrangedSubviews():
+        out.extend(leaves(view) if isinstance(view, AppKit.NSStackView) else [view])
+    return out
+
+
+def control_ends(window, home):
+    """How far each control of each setting ends from the right edge of the page, which is where a
+    scroll bar that is always shown begins. Two pop-ups in one setting sit under its words, from the
+    left, and are left out."""
+    root = window.window.contentView()
+    page = right_edge(window.doc, root)
+    out = {}
+    for row, card in zip(home.settings_rows(), window.body.arrangedSubviews()):
+        if len(row.popups) < 2:
+            _words, right = card.contentView().subviews()[0].subviews()
+            out[row.title] = [round(page - right_edge(x, root), 1) for x in leaves(right)]
+    return out
+
+
+@pytest.mark.parametrize("scroll_bars", [0, 1], ids=["always shown", "shown while scrolling"])
+@pytest.mark.parametrize("downloaded", [False, True])   # a button, or words, at the right
+def test_every_setting_ends_at_the_right_edge_at_any_width(paths, downloaded, scroll_bars):
+    """In a window opened at each width, and in one open window made wider and narrower again."""
+    home, app, _, _ = make(paths, smart=FakeSmart(present=downloaded))
+    widths = (w.MIN_WIDTH, w.WIDTH, 1300, WIDEST)
+    one = build(home, app, scroll_bars=scroll_bars)
+    one.show_tab(t.TAB_SETTINGS)
+    settle(one)
+    first = control_ends(one, home)
+    assert {ends[-1] for ends in first.values()} == {w.PAGE_INSET + 20}   # the card's own margin
+    for width in (*widths, *reversed(widths)):
+        one.window.setContentSize_((width, w.MIN_HEIGHT))
+        new = build(home, app, width=width, scroll_bars=scroll_bars)
+        new.show_tab(t.TAB_SETTINGS)
+        for how, window in (("resized", one), ("opened", new)):
+            settle(window)
+            assert control_ends(window, home) == first, (how, width)
+
+
+def row_heights(window):
+    """How tall each row of the History table is, and how tall it has to be."""
+    rows = window.history_list
+    return ([rows.table.rectOfRow_(i).size.height for i in range(len(rows.items))],
+            [rows.height_of(i) for i in range(len(rows.items))])
+
+
+def test_history_rows_are_as_tall_as_their_text_after_a_resize(paths):
+    """A row kept the height of an earlier width, and the last lines of a dictation were hidden."""
+    write_history(paths["history"], LONG, f"{LONG} {LONG}", "Chhota sa note.")
+    home, app, _, _ = make(paths)
+    home.refresh()
+    window = build(home, app)
+    window.show_tab(t.TAB_HISTORY)
+    for width in (WIDEST, w.WIDTH, w.MIN_WIDTH, w.WIDTH, WIDEST):   # each in one step
+        window.window.setContentSize_((width, w.MIN_HEIGHT))
+        settle(window)
+        has, needs = row_heights(window)
+        assert has == needs, width
+
+
+class WatchedTable:
+    """The History table, which counts how often it is asked for new heights, and how often while it
+    is still at it: macOS prints a warning then, and says that a later version will end the app.
+    `meanwhile` runs in the middle of each update, as something that changes the width there would."""
+
+    def __init__(self, table):
+        self.table, self.meanwhile = table, lambda: None
+        self.asked, self.nested, self.at_it = 0, 0, False
+
+    def __getattr__(self, name):
+        return getattr(self.table, name)
+
+    def reloadData(self):
+        self.table.reloadData()
+        self.meanwhile()
+
+    def noteHeightOfRowsWithIndexesChanged_(self, rows):
+        self.asked += 1
+        self.nested += self.at_it
+        outer, self.at_it = self.at_it, True
+        self.table.noteHeightOfRowsWithIndexesChanged_(rows)
+        self.meanwhile()
+        self.at_it = outer
+
+
+def watched_history(paths):
+    ids = write_history(paths["history"], LONG, f"{LONG} {LONG}", "Chhota sa note.",
+                        raw=f"umm {LONG.lower()}")
+    home, app, _, _ = make(paths)
+    home.refresh()
+    window = build(home, app)
+    window.show_tab(t.TAB_HISTORY)
+    settle(window)
+    table = window.history_list.table = WatchedTable(window.history_list.table)
+
+    def resize(width):
+        window.window.setContentSize_((width, w.MIN_HEIGHT))
+        settle(window)
+
+    return home, window, table, resize, ids
+
+
+@pytest.mark.parametrize("meanwhile", [None, w.MIN_WIDTH, WIDEST],
+                         ids=["same width", "narrower meanwhile", "wider meanwhile"])
+def test_the_history_table_is_not_asked_for_heights_while_it_is_at_it(paths, meanwhile):
+    home, window, table, resize, ids = watched_history(paths)
+    steps = {"open an original": lambda: home.act(m.A_ORIGINAL, ids[0]),
+             "close it": lambda: home.act(m.A_ORIGINAL, ids[0]),
+             "another list": lambda: home.act(m.A_SEARCH, "note"),
+             "an empty list": lambda: home.act(m.A_SEARCH, "Koramangala metro"),
+             "the whole list": lambda: home.act(m.A_SEARCH, ""),
+             "close the window": window.closed}
+    for name, step in steps.items():
+        for width in (w.WIDTH, 940):   # the list used to miss the second change
+            resize(width)
+        if meanwhile:
+            table.meanwhile = lambda: resize(meanwhile)
+        step()
+        settle(window)
+        table.meanwhile = lambda: None
+        has, needs = row_heights(window)
+        assert (table.nested, has) == (0, needs), name
+
+
+def test_a_width_that_changes_with_the_heights_does_not_keep_the_table_busy(paths):
+    """A scroll bar can do that: it is needed for the rows as they are without it, and not for the
+    rows as they are beside it."""
+    home, _window, table, resize, ids = watched_history(paths)
+    widths = [w.WIDTH, 1300] * 10
+    table.meanwhile = lambda: resize(widths.pop()) if widths else None
+    home.act(m.A_ORIGINAL, ids[0])
+    assert (table.asked, table.nested) == (2, 0)
 
 
 def history_lines(path, count):
@@ -288,6 +518,98 @@ def test_a_broken_settings_file_shows_the_notice_and_the_folder_button_only(path
     settle(window)
     shown = [str(x.stringValue()) for x in labels(window.window.contentView())]
     assert t.CONFIG_BROKEN in shown and t.SHORTCUT not in shown
+
+
+def test_a_dictionary_that_sayso_cannot_read_shows_why_and_the_folder_button_only(paths):
+    paths["vocab"].write_bytes("Kavya Labs\n".encode("utf-16"))
+    home, app, shell, _ = make(paths)
+    home.refresh()
+    window = build(home, app)
+    window.show_tab(t.TAB_DICTIONARY)
+    settle(window)
+
+    def shown():
+        root = window.window.contentView()
+        return ([str(x.stringValue()) for x in labels(root)],
+                {str(b.title()): b for b in controls(root, AppKit.NSButton)})
+
+    words, buttons = shown()
+    assert t.DICTIONARY_NOT_TEXT.format(file="vocabulary.txt") in words
+    assert t.DICTIONARY_EMPTY not in words and t.REMOVE_ALL not in buttons
+    assert not buttons[t.ADD].isEnabled()   # there is nothing it could add to
+    buttons[t.OPEN_FOLDER].performClick_(None)
+    assert shell.events == [("folder", paths["vocab"].parent)]
+    paths["vocab"].write_text("Kavya Labs\n", encoding="utf-8")
+    home.refresh()   # as the app's timer does while the window is open
+    words, buttons = shown()
+    assert "Kavya Labs" in words and t.DICTIONARY_BACK in words
+    assert t.REMOVE_ALL in buttons and t.OPEN_FOLDER not in buttons
+    assert buttons[t.ADD].isEnabled()
+
+
+def test_a_dictionary_from_a_newer_sayso_is_shown_and_cannot_be_changed(paths):
+    paths["vocab"].write_text("# sayso: format 2\nKavya Labs\n", encoding="utf-8")
+    home, app, _, _ = make(paths)
+    home.refresh()
+    window = build(home, app)
+    window.show_tab(t.TAB_DICTIONARY)
+
+    def shown():
+        settle(window)
+        root = window.window.contentView()
+        changes = [b for b in controls(root, AppKit.NSButton)
+                   if str(b.title()) in (t.ADD, t.REMOVE, t.REMOVE_ALL)]
+        assert len(changes) == 3
+        return ([str(x.stringValue()) for x in labels(root)],
+                {bool(control.isEnabled()) for control in (window.add_field, *changes)})
+
+    words, enabled = shown()
+    assert words.index(t.DICTIONARY_NEWER.format(file="vocabulary.txt")) < words.index("Kavya Labs")
+    assert enabled == {False}
+    paths["vocab"].write_text("# sayso: format 1\nKavya Labs\n", encoding="utf-8")
+    home.refresh()
+    words, enabled = shown()
+    assert "Kavya Labs" in words and not any("newer" in text for text in words)
+    assert enabled == {True}
+
+
+def test_a_dictionary_from_a_newer_sayso_with_no_word_it_can_read_is_not_called_empty(paths):
+    paths["vocab"].write_text("# sayso: format 2\n", encoding="utf-8")
+    home, app, _, _ = make(paths)
+    home.refresh()
+    window = build(home, app)
+    window.show_tab(t.TAB_DICTIONARY)
+    settle(window)
+    words = [str(x.stringValue()) for x in labels(window.window.contentView())]
+    assert t.DICTIONARY_NEWER.format(file="vocabulary.txt") in words
+    assert t.DICTIONARY_EMPTY not in words
+
+
+def test_a_word_that_is_being_typed_stays_while_the_list_changes(paths):
+    paths["vocab"].write_text("Kavya Labs\n", encoding="utf-8")
+    home, app, _, _ = make(paths)
+    home.refresh()
+    window = build(home, app)
+    window.show_tab(t.TAB_DICTIONARY)
+    settle(window)
+    window.window.makeFirstResponder_(window.add_field)
+    editor = window.add_field.currentEditor()
+    editor.insertText_("Meera")
+    home.act(m.A_REMOVE, "Kavya Labs")
+    settle(window)
+    assert home.words() == [] and window.add_field.currentEditor() is not None
+    assert str(window.add_field.currentEditor().string()) == "Meera"
+
+
+def test_the_window_opens_at_the_page_that_is_asked_for():
+    from sayso.app.ui import AppKitShell
+
+    seen = []
+    shell = SimpleNamespace(_home=SimpleNamespace(show_tab=seen.append,
+                                                  show=lambda: seen.append("shown")))
+    AppKitShell.show_home(shell, t.TAB_DICTIONARY)
+    AppKitShell.show_home(shell)   # Sayso opened again: at the page it was at
+    assert seen == [t.TAB_DICTIONARY, "shown", "shown"]
 
 
 def test_an_open_original_has_its_own_use_original_button_inside_its_box(paths):

@@ -7,7 +7,8 @@ vocabulary file (`@Rinki = रिंकी, रिन्की`, see vocabulary.
 
 What gets corrected, in decreasing certainty:
 
-1. An exact alias (NFC, whole token, or a whole run of tokens separated by plain spaces).
+1. An exact alias (NFC, whole token, or a whole run of tokens separated by plain spaces). A sign
+   that is typed as two (ा and े) counts as the one they stand for (ो).
 2. A spelling variant of an alias: same word once nukta, anusvara versus half-nasal and vowel
    length are ignored (`skeleton`). Only for aliases with at least MIN_UNITS base letters.
 3. With `!fuzzy` on a name entry: a one-edit near miss of the skeleton. Never for an ordinary
@@ -31,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
+from .roman.rules import compose
 from .vocabulary import Vocabulary, VocabEntry, has_devanagari, parse_vocabulary
 
 # An alias shorter than this (in base letters, see `units`) is matched exactly and nothing looser:
@@ -65,8 +67,8 @@ _HALF_NASAL = re.compile("[ङञणनम]्(?=[क-ह])")
 class _Token(NamedTuple):
     start: int
     end: int
-    text: str   # NFC, original case
-    key: str    # NFC + casefold: what an alias is compared with
+    text: str   # NFC, each sign that is typed as two as one (`compose`), original case
+    key: str    # the same + casefold: what an alias is compared with
     gap: str = ""  # the text between the previous token and this one, punctuation included
 
 
@@ -81,7 +83,7 @@ def _nfc(text: str) -> str:
 
 
 def _key(text: str) -> str:
-    return _nfc(_nfc(text).casefold().translate(_STRIP_ZW))
+    return _nfc(compose(text).casefold())
 
 
 def skeleton(word: str) -> str:
@@ -140,7 +142,7 @@ def _tokenize(text: str) -> list[_Token]:
         j = i
         while j < n and _is_word_char(text[j]):
             j += 1
-        nfc = _nfc(text[i:j]).translate(_STRIP_ZW)
+        nfc = compose(text[i:j])
         if nfc:   # a lone joiner is not a word: it stays in the gap, and a gap with it is not plain space
             tokens.append(_Token(i, j, nfc, _key(nfc), text[previous_end:i]))
             previous_end = j
@@ -218,7 +220,8 @@ class NameCorrector:
                 skels = tuple(skeleton(t.text) for t in tokens)
                 alias = _Alias(index, entry.canonical, entry.name, keys, skels,
                                sum(units(s) for s in skels if has_devanagari(s)),
-                               frozenset(entry.before), frozenset(entry.after))
+                               frozenset(map(_key, entry.before)),
+                               frozenset(map(_key, entry.after)))
                 if keys in self._exact:
                     first = self._exact[keys]
                     if first.entry != index:

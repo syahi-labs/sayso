@@ -132,8 +132,17 @@ def test_on_basic_an_abbreviation_and_a_double_danda_read_as_written():
     ("दवाई है।५ गोली लेना", "dawai hai. 5 goli lena", "Dawai hai. 5 goli lena."),
     # Not 4.5. Basic's own check takes 4।5 for one number and gives up: no capital, no end mark.
     ("कल 4।5 बजे आना", "kal 4. 5 baje aana", "kal 4. 5 baje aana"),
+    # A sentence that is only a number: no danda is left in it, heard or added by Basic.
+    ("कुल रु. 500", "kul ru. 500", "Kul ru. 500."),
+    ("कमरा नं. 5", "kamra nan. 5", "Kamra nan. 5."),
+    ("ठीक है. 500", "theek hai. 500", "Theek hai. 500."),
+    ("ठीक है। 500।", "theek hai. 500.", "Theek hai. 500."),
+    ("ठीक है। 500। चलो।", "theek hai. 500. chalo.", "Theek hai. 500. Chalo."),
+    ("ठीक है. 500. चलो", "theek hai. 500. chalo", "Theek hai. 500. Chalo."),
+    ("५००। ठीक है।", "500. theek hai.", "500. Theek hai."),
+    ("1 ½। चलो।", "1 ½. chalo.", "1 ½. Chalo."),
 ])
-def test_a_number_right_after_a_danda_does_not_become_a_decimal(line, off, basic):
+def test_a_danda_next_to_a_number_becomes_a_full_stop_but_no_decimal_point(line, off, basic):
     """The danda becomes a full stop after a Latin word, and "hai.5" would read as .5. The original
     for Use Original takes the same step, so it could not put such a number right."""
     from sayso.pipeline import roman_original
@@ -142,6 +151,44 @@ def test_a_number_right_after_a_danda_does_not_become_a_decimal(line, off, basic
     cfg = RefineCfg(backend="basic", **ROMAN)
     assert finalize(line, cfg, BasicRefiner.from_cfg(cfg)).text == basic
     assert roman_original(line) == off
+
+
+@pytest.mark.parametrize("line, basic", [
+    ("ड\u093e\u0945क्टर से मिलना है", "Doctor se milna hai."),
+    ("ड\u093e\u0945. मीरा से मिलना है", "Dr. meera se milna hai."),
+    ("मुझे क\u093e\u0945फी चाहिए", "Mujhe coffee chahiye."),
+    ("कल \u0906\u0945फिस जाना है और शाम को meeting है",
+     "Kal office jana hai aur shaam ko meeting hai."),
+    ("\u0905\u093eज बारिश है", "Aaj barish hai."),
+    ("चाय \u0905\u094cर क\u0947\u093eई फल", "Chai aur koi phal."),
+    ("भा\u0930\u094d\u0907 \u090f\u0947सा नह\u0902\u0940 है", "Bhai aisa nahi hai."),
+    ("बड\u093e\u093c घर", "Bada ghar."),
+    # The nasal mark as two signs. After ा they make no ॉ: these are हाँ and पाँच, not हॉं and पॉंच.
+    ("ह\u093e\u0945\u0902, मैं प\u093e\u0945\u0902च बजे आऊँगा", "Haan, main paanch baje aaunga."),
+    ("यह\u093e\u0945\u0902 आ जाओ", "Yahan aa jao."),
+    ("कल ल\u093e\u0945\u0902च है", "Kal launch hai."),
+    ("ह\u0945\u0902सी आ गई", "Hansi aa gayi."),
+])
+def test_a_sign_typed_as_two_does_not_keep_a_dictation_in_devanagari(line, basic):
+    """With Hindi words in Devanagari the two signs stay, as the speech model wrote them."""
+    cfg = RefineCfg(backend="basic", **ROMAN)
+    fin = finalize(line, cfg, BasicRefiner.from_cfg(cfg))
+    assert fin.text == basic and fin.roman_reason == ""
+    cfg = dataclasses.replace(cfg, hindi_script=HINDI_SCRIPT_DEVANAGARI)
+    assert finalize(line, cfg, BasicRefiner.from_cfg(cfg)).text == line + "।"
+
+
+@pytest.mark.parametrize("word, spelled", [
+    ("हाँ", "haan"), ("हाँजी", "haanji"), ("यहाँ", "yahan"), ("वहाँ", "wahan"), ("कहाँ", "kahan"),
+    ("जहाँ", "jahan"), ("माँ", "maa"), ("गाँव", "gaon"), ("पाँच", "paanch"), ("चाँद", "chaand"),
+    ("खाँसी", "khaansi"), ("आँखें", "aankhein"), ("छुट्टियाँ", "chhuttiyan"),
+])
+def test_a_word_with_a_nasal_after_an_a_reads_the_same_when_the_mark_is_two_signs(word, spelled):
+    """Every word with ाँ or आँ in the Hindi list and in the test sets."""
+    cfg = RefineCfg(backend="basic", **ROMAN)
+    for heard in (word, word.replace("\u0901", "\u0945\u0902")):
+        fin = finalize(f"फिर {heard} लिखो", cfg, BasicRefiner.from_cfg(cfg))
+        assert fin.text == f"Phir {spelled} likho."
 
 
 def test_on_basic_a_name_right_after_a_danda_leaves_no_word_in_devanagari():
@@ -237,13 +284,13 @@ def test_a_dictionary_word_with_a_hyphen_or_a_dot_is_kept_as_listed(tmp_path):
     fin = finalize("ई-मेल से डॉ.मीरा को भेज दो", RefineCfg(backend="none", **ROMAN),
                    NoneRefiner(), names=names)
     assert fin.text == "ई-मेल se डॉ.मीरा ko bhej do"
-    # Basic writes that dot as a danda and a space, as it does with Devanagari on; the letters
-    # of the word stay exactly as listed.
+    # Basic puts a space after that dot, as it does with Devanagari on; the letters of the word
+    # stay exactly as listed.
     devanagari = finalize("ई-मेल से डॉ.मीरा को भेज दो", RefineCfg(backend="basic"),
                           BasicRefiner.from_cfg(cfg), names=names)
     fin = finalize("ई-मेल से डॉ.मीरा को भेज दो", cfg, BasicRefiner.from_cfg(cfg), names=names)
-    assert devanagari.text == "ई-मेल से डॉ। मीरा को भेज दो।"
-    assert fin.text == "ई-मेल se डॉ। मीरा ko bhej do."
+    assert devanagari.text == "ई-मेल से डॉ. मीरा को भेज दो।"
+    assert fin.text == "ई-मेल se डॉ. मीरा ko bhej do."
 
 
 def test_a_bug_reading_the_kept_words_pastes_the_devanagari_text(tmp_path, monkeypatch):

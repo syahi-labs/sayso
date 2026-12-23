@@ -539,6 +539,50 @@ def device_recorder(streams, device, refreshes):
                     device_probe=lambda: device.id, refresh_devices=lambda: refreshes.append(1))
 
 
+def listing_recorder(streams, device):
+    """PortAudio lists the devices when it is loaded, and again only when it is asked to. Without a
+    microphone in its list, no stream opens."""
+    listed, real = [device.id], make_factory(streams, autofeed=0)
+
+    def factory(rate, callback):
+        if listed[0] is None:
+            raise RuntimeError("Error querying device -1")
+        return real(rate, callback)
+
+    return Recorder(16000, 10, stream_factory=factory, audio_init=lambda: None,
+                    device_probe=lambda: device.id,
+                    refresh_devices=lambda: listed.__setitem__(0, device.id))
+
+
+@pytest.mark.parametrize("presses", [0, 2], ids=["no press before", "after two presses"])
+def test_a_microphone_connected_after_the_start_works_on_the_next_press(presses):
+    """Sayso was opened with no microphone. Every later press failed, until it was opened again."""
+    streams, dev = [], Device(None)
+    r = listing_recorder(streams, dev)
+    r.prepare()
+    for _ in range(presses):   # there is still none
+        with pytest.raises(RuntimeError):
+            r.start()
+    dev.id = 57
+    r.start()
+    assert r.is_open and len(streams) == 1
+
+
+def test_the_same_microphone_connected_again_works_on_the_next_press():
+    """The devices were listed again while it was away. It can come back with the number it had, so
+    the number does not say that the list is old: the press that failed does."""
+    streams, dev = [], Device(41)
+    r = listing_recorder(streams, dev)
+    r.prepare()
+    dev.id = None
+    r.mark_stale()             # a press that heard nothing
+    with pytest.raises(RuntimeError):
+        r.start()
+    dev.id = 41
+    r.start()
+    assert r.is_open and len(streams) == 1
+
+
 def test_an_unchanged_device_opens_without_re_enumerating():
     streams, refreshes, dev = [], [], Device(41)
     r = device_recorder(streams, dev, refreshes)
@@ -572,10 +616,13 @@ def test_a_device_change_since_start_up_is_seen_on_the_first_press():
     assert refreshes == [1]
 
 
-def test_a_device_that_cannot_be_probed_never_forces_a_refresh():
-    streams, refreshes = [], []
+@pytest.mark.parametrize("answers", [0, 1], ids=["never", "only at the start"])
+def test_a_device_that_cannot_be_probed_never_forces_a_refresh(answers):
+    streams, refreshes, known = [], [], [41] * answers
 
     def broken():
+        if known:
+            return known.pop()
         raise OSError("no CoreAudio")
 
     r = Recorder(16000, 10, stream_factory=make_factory(streams), device_probe=broken,
@@ -670,13 +717,13 @@ def test_a_wedged_close_costs_later_presses_nothing_when_no_refresh_is_needed():
     for _ in range(3):
         t0 = time.monotonic()
         r.start()
-        assert time.monotonic() - t0 < 0.1
+        assert time.monotonic() - t0 < 0.3
         r.stop()
     gate.set()
 
 
 def test_a_wedged_close_is_waited_on_once_and_never_again(monkeypatch):
-    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.2)
+    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.6)
     gate, streams, refreshes, dev = threading.Event(), [], [], Device(41)
     r = Recorder(16000, 10, stream_factory=wedged_first_close(streams, gate),
                  device_probe=lambda: dev.id, refresh_devices=lambda: refreshes.append(1))
@@ -686,11 +733,11 @@ def test_a_wedged_close_is_waited_on_once_and_never_again(monkeypatch):
     r.mark_stale()                      # a refresh is needed, so this press may wait once
     t0 = time.monotonic()
     r.start()
-    assert 0.15 < time.monotonic() - t0 < 1.0
+    assert 0.5 < time.monotonic() - t0 < 2.0
     r.stop()
     t0 = time.monotonic()
     r.start()                           # still stale, still stuck: no second wait
-    assert time.monotonic() - t0 < 0.1
+    assert time.monotonic() - t0 < 0.4
     assert refreshes == []
     r.stop()
     gate.set()
@@ -767,6 +814,7 @@ def test_a_hung_open_gives_up_after_the_timeout_and_frees_later_presses():
         r.start()
     assert time.monotonic() - t0 < 1.0
     assert not r.is_recording and not r.is_open
+    r.open_timeout = 5.0                # only the stuck open has to run into it
     r.start()                           # the next press opens normally
     assert r.is_open and refreshes == []   # no refresh under the open still in flight
     second = streams[-1]
@@ -812,6 +860,7 @@ def test_a_start_that_hangs_past_the_timeout_never_leaves_the_microphone_running
     assert not hung.started and hung.stop_calls == 1  # stopped and closed, not left running
     assert not r.is_open
     assert wait_until(lambda: not any(t.is_alive() for t in r._abandoned))
+    r.open_timeout = 5.0                # only the stuck open has to run into it
     r.start()                                        # the next press: a normal one
     assert refreshes == [1]                          # the stale mark's refresh runs now
     assert r.is_open and r._stream is streams[1] and streams[1].started
@@ -830,6 +879,7 @@ def test_a_press_during_a_hung_start_opens_a_fresh_stream():
                  device_probe=lambda: 41, refresh_devices=lambda: refreshes.append(1))
     with pytest.raises(MicOpenTimeout):
         r.start()
+    r.open_timeout = 5.0                # only the stuck open has to run into it
     r.start()                                        # start() of the first is still stuck
     second = streams[1]
     assert r._stream is second and second.started
@@ -864,6 +914,7 @@ def test_a_hung_create_then_lets_the_next_press_refresh_normally():
     late = streams[1]
     assert released(late) and not late.started and not r.is_open
     assert wait_until(lambda: not any(t.is_alive() for t in r._abandoned))
+    r.open_timeout = 5.0                # only the stuck open has to run into it
     r.start()
     assert refreshes == [1] and r._stream is streams[2]
     r.stop()
@@ -896,6 +947,7 @@ def test_the_still_closing_note_is_printed_once_per_stuck_call(capsys):
                  device_probe=lambda: 41, refresh_devices=lambda: None)
     with pytest.raises(MicOpenTimeout):
         r.start()
+    r.open_timeout = 5.0                # only the stuck open has to run into it
     for _ in range(3):
         r.mark_stale()
         r.start()

@@ -14,9 +14,8 @@ from typing import Callable
 
 import objc
 from AppKit import (NSAnimationContext, NSBox, NSButton, NSColor, NSFont, NSIndexSet, NSMakeRect,
-                    NSScrollView, NSTableColumn, NSTableView, NSTextField, NSView,
-                    NSViewFrameDidChangeNotification)
-from Foundation import NSNotificationCenter, NSObject
+                    NSScrollView, NSTableColumn, NSTableView, NSTextField, NSView)
+from Foundation import NSObject
 
 from . import text as t
 
@@ -198,7 +197,8 @@ class _HomeHistorySource(NSObject):
     def tableView_shouldSelectRow_(self, table, index):
         return False
 
-    def frameChanged_(self, note):
+    def tableViewColumnDidResize_(self, note):
+        # Not when the table's frame changes: the column follows only after that.
         self.owner.widths_changed()
 
 
@@ -218,6 +218,7 @@ class HistoryList:
         table.addTableColumn_(column)
         self.table, self.column = table, column
         self._measured_width = 0
+        self._noting = False
         table.setHeaderView_(None)
         if table.respondsToSelector_("setStyle:"):
             table.setStyle_(4)            # plain: rows run edge to edge
@@ -231,10 +232,6 @@ class HistoryList:
         self.source.owner = self
         table.setDataSource_(self.source)
         table.setDelegate_(self.source)
-        # A new width can change every row's height (the text wraps differently).
-        table.setPostsFrameChangedNotifications_(True)
-        NSNotificationCenter.defaultCenter().addObserver_selector_name_object_(
-            self.source, "frameChanged:", NSViewFrameDidChangeNotification, table)
         scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(0, 0, 600, 400))
         scroll.setDocumentView_(table)
         scroll.setHasVerticalScroller_(True)
@@ -288,20 +285,35 @@ class HistoryList:
         return self.geometry(value).height
 
     def widths_changed(self) -> None:
-        width = round(self.width())
-        if width == self._measured_width:
-            return
-        self._measured_width = width
-        if self.items:
-            self._note_heights(NSIndexSet.indexSetWithIndexesInRange_((0, len(self.items))))
+        """A new width can change every row's height (the text wraps differently)."""
+        if not self._noting and self._new_width() and self.items:
+            self._note_heights(self._every_row())
+
+    def _new_width(self) -> bool:
+        """Whether the width is not the one it was at the last call."""
+        old, self._measured_width = self._measured_width, round(self.width())
+        return old != self._measured_width
+
+    def _every_row(self):
+        return NSIndexSet.indexSetWithIndexesInRange_((0, len(self.items)))
 
     def _note_heights(self, rows) -> None:
         """New row heights, at once: the table animates them otherwise, and a row would stay at
-        its old height (cutting its text) until the animation ran."""
+        its old height (cutting its text) until the animation ran.
+
+        The table can get a new width while it does this (`widths_changed`). Asked for heights again
+        before it is done, it prints a warning, and a later macOS will end the app. So the new width
+        waits until then, and gets one more round, not one for each change."""
+        self._noting = True
         NSAnimationContext.beginGrouping()
         NSAnimationContext.currentContext().setDuration_(0)
-        self.table.noteHeightOfRowsWithIndexesChanged_(rows)
-        NSAnimationContext.endGrouping()
+        try:
+            self.table.noteHeightOfRowsWithIndexesChanged_(rows)
+            if self._new_width():
+                self.table.noteHeightOfRowsWithIndexesChanged_(self._every_row())
+        finally:
+            NSAnimationContext.endGrouping()
+            self._noting = False
 
     # ---- the rows ---------------------------------------------------------------------------------
 
