@@ -24,7 +24,7 @@ from typing import Callable
 
 from ... import config as config_module, original as original_module, session as session_module
 from ...config import CLEANUP_OFF, CLEANUP_POLISHED, CLEANUP_STRENGTHS
-from ...history import History, WipeLockError
+from ...history import RECORDING_STAYED, History, WipeLockError
 from ...live import ruled_out_by
 from ...names import load_name_corrector
 from ...pipeline import roman_original
@@ -437,11 +437,11 @@ class Home:
         d = self._dictation(did)
         if d is None:
             return False
-        path = self.cfg.history.path
+        history = History(self.cfg.history.path, True)
 
         def work() -> None:
             try:
-                ok = History(path, True).remove(did)
+                ok = history.remove(did)
             except Exception:  # noqa: BLE001
                 ok = False
             if ok:
@@ -449,11 +449,14 @@ class Home:
                 # whatever original that paste was kept with.
                 self._forget_original(d.text)
                 self.app.state.forget_text(d.text)
+            message = t.DELETED_ONE if ok else t.DELETE_FAILED
+            if ok == RECORDING_STAYED:
+                message = t.DELETED_BUT_RECORDING.format(folder=_short(history.audio_dir))
 
             def done() -> None:
                 if ok and self._dictations is not None:   # gone from the page at once
                     self._dictations = [d for d in self._dictations if d.id != did]
-                self._notice(t.TAB_HISTORY, t.DELETED_ONE if ok else t.DELETE_FAILED)
+                self._notice(t.TAB_HISTORY, message)
                 self.open_ids.discard(did)
                 self._reread("history")
                 self.on_change()

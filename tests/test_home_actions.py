@@ -771,6 +771,72 @@ def test_delete_one_removes_exactly_that_line(paths):
     assert paths["history"].stat().st_mode & 0o777 == 0o600
 
 
+RECORDING = "recordings/20260101T000000-abcdef.wav"
+
+
+def _locked_folder(target):
+    target.write_bytes(b"RIFF")
+    target.parent.chmod(0o500)
+
+
+def _unreadable_folder(target):
+    target.write_bytes(b"RIFF")
+    target.parent.chmod(0o000)
+
+
+def _folder_elsewhere(target):
+    elsewhere = target.parent.parent.parent / "elsewhere"
+    target.parent.rename(elsewhere)
+    target.parent.symlink_to(elsewhere)
+    target.write_bytes(b"RIFF")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.parametrize("stay", [_locked_folder, _unreadable_folder, _folder_elsewhere,
+                                  lambda target: target.mkdir()])
+def test_delete_one_says_so_when_its_recording_stayed(paths, stay):
+    home, app, _, engine = make(paths)
+    ids = write_history(paths["history"], ROW, raw=ROW_RAW, audio_path=RECORDING)
+    folder = paths["history"].with_name("recordings")
+    folder.mkdir()
+    home.refresh()
+    app.state.observe_record({"status": "ok", "refined": ROW})
+    engine.session.originals.last = (ROW, ROW_RAW)
+    stay(paths["history"].parent / RECORDING)
+    try:
+        home.act(m.A_DELETE, ids[0])
+    finally:
+        folder.chmod(0o700)
+    assert (paths["history"].parent / RECORDING).exists()
+    assert home.notices[t.TAB_HISTORY] == (
+        "The text is deleted, but its recording may still be there. To look, choose Go > Go to Folder "
+        f"in Finder, type {folder} and press Return.")
+    assert home._dictations == [] and paths["history"].read_bytes() == b""   # the text is gone
+    assert (app.state.snapshot().last_text, engine.session.originals.last) == NOTHING_IN_MEMORY
+
+
+@pytest.mark.parametrize("audio_path, stays", [
+    (RECORDING, None), (None, None), (5, None), ("recordings/mine.wav", "recordings/mine.wav"),
+    ("elsewhere/20260101T000000-abcdef.wav", "elsewhere/20260101T000000-abcdef.wav"),
+    ("recordings/../20260101T000000-abcdef.wav", "20260101T000000-abcdef.wav")])
+@pytest.mark.parametrize("folder", [True, False])
+def test_delete_one_says_deleted_when_no_recording_of_its_own_is_left(paths, audio_path, stays,
+                                                                      folder):
+    """It went earlier, or the line does not name one that Sayso made in the recordings folder."""
+    home, *_ = make(paths)
+    data = paths["history"].parent
+    if folder or stays and stays.startswith("recordings/"):
+        (data / "recordings").mkdir()
+    if stays:
+        (data / stays).parent.mkdir(exist_ok=True)
+        (data / stays).write_bytes(b"RIFF")
+    ids = write_history(paths["history"], ROW, audio_path=audio_path)
+    home.refresh()
+    home.act(m.A_DELETE, ids[0])
+    assert home.notices[t.TAB_HISTORY] == "Deleted." and home._dictations == []
+    assert not stays or (data / stays).exists()
+
+
 def test_delete_all_asks_first_and_does_nothing_on_cancel(paths):
     home, _, shell, _ = make(paths)
     write_history(paths["history"], "Ek.", "Do.")

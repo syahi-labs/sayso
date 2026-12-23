@@ -34,6 +34,8 @@ IN_FLIGHT_GRACE_S = 3600
 # How long a new dictation waits for the cross-process lock before it is written without it.
 APPEND_LOCK_WAIT_S = 2.0
 LOCK_POLL_S = 0.05
+# What `History.remove` returns when the line is gone and the recording it names may not be.
+RECORDING_STAYED = "recording stayed"
 
 # Filename written by save_audio: timestamp, dash, six lower-case hex digits, .wav.
 REC_RE = re.compile(r"\d{8}T\d{6}-[0-9a-f]{6}\.wav")
@@ -533,14 +535,15 @@ class History:
 
             return entries, recordings, leftovers, left_alone
 
-    def remove(self, wanted: str) -> bool:
+    def remove(self, wanted: str) -> bool | str:
         """Delete one dictation, found by the `line_id` of its line, and the recording it names.
 
         For the Sayso window's Delete. The first line whose id matches goes; every other line is
         kept byte-identical. The file is replaced atomically with a 0600 temp file, under the same
         lock as a prune or a wipe. Only a regular history file is touched, and only a recording
         that `save_audio` could have written, inside the recordings folder. False when nothing
-        matched or the file could not be rewritten (the history is then unchanged)."""
+        matched or the file could not be rewritten (the history is then unchanged), and
+        RECORDING_STAYED when only the recording could not be deleted."""
         with self._locked() as held:
             if not held:
                 return False
@@ -568,23 +571,28 @@ class History:
                 self._replace(b"\n".join(lines))
             except OSError:
                 return False
-            self.remove_recording(audio)
-            return True
+            return True if self.remove_recording(audio) else RECORDING_STAYED
 
-    def remove_recording(self, rel: object) -> None:
+    def remove_recording(self, rel: object) -> bool:
         """Delete `recordings/<name>.wav`, as a history line or `save_audio` names it, if it is one
-        of ours."""
+        of ours. False when it may still be there: it could not be deleted, or is a link or a
+        folder, or the recordings folder cannot be read or is a link, which is never followed.
+        True when `rel` names none."""
         if not isinstance(rel, str):
-            return
+            return True
         folder, _, name = rel.partition("/")
-        if folder != AUDIO_DIR_NAME or not REC_RE.fullmatch(name) or not self._is_real_audio_dir():
-            return
+        if folder != AUDIO_DIR_NAME or not REC_RE.fullmatch(name):
+            return True
         target = self.audio_dir / name
         try:
-            if stat.S_ISREG(target.lstat().st_mode):
-                target.unlink()
-        except OSError:
+            if not stat.S_ISREG(target.lstat().st_mode) or not self._is_real_audio_dir():
+                return False
+            target.unlink()
+        except (FileNotFoundError, NotADirectoryError):   # gone before
             pass
+        except OSError:
+            return False
+        return True
 
     def _replace(self, data: bytes) -> None:
         """Replace the history file with `data`: a 0600 temp file beside it, flushed, renamed,

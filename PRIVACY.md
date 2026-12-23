@@ -199,7 +199,7 @@ Clean-up on your own server never goes through a proxy, on your Mac or elsewhere
 
 ## 4. Deleting it
 
-In the Sayso window, Delete on one dictation removes that one line from `history.jsonl` (the file is rewritten with mode 0600 and every other line kept as it was) and the recording it names, if that recording is in the `recordings/` folder. Delete All History… in its Settings page does what `sayso wipe` does, after asking. If a file or folder could not be deleted, or a sound file among the recordings is not one that Sayso made, the window says how many files or folders stayed and where to look.
+In the Sayso window, Delete on one dictation removes that one line from `history.jsonl` (the file is rewritten with mode 0600 and every other line kept as it was) and the recording it names, if that recording is in the `recordings/` folder. If that recording cannot be deleted, the window says so. Delete All History… in its Settings page does what `sayso wipe` does, after asking. If a file or folder could not be deleted, or a sound file among the recordings is not one that Sayso made, the window says how many files or folders stayed and where to look.
 
 `sayso wipe` deletes the history file and every recording that carries a name the recorder wrote. If the Mac or Sayso stopped while Sayso was rewriting the history, a file with a name such as `history.jsonl.prune-tmpab12cd34` can be left beside it, with dictations in it: `sayso wipe` deletes that too, also when nothing else is there. It asks first. Use `--yes` to skip the question. It prints only counts. It does not touch your config, vocabulary or the said-again counts. Stop `sayso run` first. `sayso stats --reset` zeroes those counts.
 

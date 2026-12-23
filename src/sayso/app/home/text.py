@@ -52,6 +52,9 @@ HISTORY_MORE = "Showing the newest {shown}. Search to find older ones."
 HISTORY_LOADING = "Loading…"
 COPIED = "Copied."
 DELETED_ONE = "Deleted."
+# "may": Sayso cannot tell when it cannot read the recordings folder.
+DELETED_BUT_RECORDING = ("The text is deleted, but its recording may still be there. To look, choose "
+                         "Go > Go to Folder in Finder, type {folder} and press Return.")
 DELETE_FAILED = "Sayso could not delete that dictation. Try again in a moment."
 PASTE_NOT_RUNNING = "Sayso is not running, so it cannot paste. Copy the text instead."
 DELETE_ALL = "Delete All History…"
