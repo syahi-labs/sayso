@@ -94,7 +94,7 @@ Every change is written to `~/.config/sayso/config.toml` at once, keeping your c
 After speech becomes text, Sayso tidies it. You pick how much in the menu, under Clean-up.
 
 - **Basic** (the default). Built in, no download. It removes filler sounds like "um" and "uh", fixes spacing and punctuation, and capitalises the start of a sentence. It never adds, drops or reorders a word.
-- **Smart** (optional). Our own small model, about 400 MB, that runs on your Mac. The first time you choose Smart, Sayso downloads it once from `models.syahi.sh` and checks it against a pinned SHA256 before using it. The menu shows the progress and has a Cancel row. After that it works offline. It also removes fillers that Basic cannot tell from real words, and fixes question marks. It needs an Apple Silicon Mac. If it ever changes your words, Sayso pastes the Basic clean-up of what you said instead.
+- **Smart** (optional). Our own small model, about 400 MB, that runs on your Mac. The first time you choose Smart, Sayso downloads it once from `models.syahi.sh` and checks it against a pinned SHA256 before using it. The menu shows the progress and has a Cancel row. After that it works offline. It also removes fillers that Basic cannot tell from real words, and can add a missing question mark. It needs an Apple Silicon Mac. If it ever changes your words, Sayso pastes the Basic clean-up of what you said instead.
 - **Custom Server** (optional). Sends the text to a language model server you run or choose yourself: [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or any OpenAI-compatible server. Choosing Custom Server in the menu uses Ollama (on this Mac by default), or keeps the OpenAI-compatible server you already set. For LM Studio or another server, set `refine.backend = "openai"` and `refine.base_url` in the settings file. That address may use plain `http` only on this Mac (`localhost` or a loopback address). Any other OpenAI-compatible server must use `https`, and it receives the text you dictate. An Ollama host on another machine (`refine.host`) receives the text too. You choose the model in the settings file. Same word checks as Smart.
 
 More in [Clean-up](#clean-up).
@@ -216,6 +216,8 @@ An LM Studio setup, for the Custom Server tier:
 Basic treats every mode as `clean`. The `hindi`, `english` and `formal` modes need a model, so under Basic they get the same four steps and no translation.
 
 Known limits of Basic: a brand typed in lower case (git, iphone) gets a capital at the start of a sentence, a lone "i" in code or a list is written "I", and a full stop after an abbreviation such as `a.m.` or `prof.` is read as part of it. When the Custom Server tier yields to other GPU work, Basic cleans the text too (unless `refine.fallback = "raw"`).
+
+Known limits of Smart: the model decides which sentence is a question, and it can miss one. A question that the speech model ended with a full stop or a danda often keeps that mark, in Hindi most of all. Sayso does not add question marks from a list of question words, because the same words begin and end plain statements ("When you reach home, call me.").
 
 ## Hindi words: Devanagari or Roman script
 

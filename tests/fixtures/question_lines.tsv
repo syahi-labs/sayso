@@ -1,0 +1,47 @@
+# Made-up dictations for the marks at the end of a sentence (tests/test_smart_refiner.py). No line
+# comes from a real dictation. Three columns, separated by a tab: the kind, the line as the speech
+# model wrote it, and what the clean-up model answers ("=" when that is the same line). The marks
+# of that answer are the marks that get pasted. Each line is long enough for the clean-up model.
+# statement: nobody asks anything, though the line has a word that questions often have too, such
+#            as "when", "have", "right", "क्या" or "ना".
+# question:  the clean-up model ends it with "?", whether the speech model did or not.
+# unmarked:  a question that both models ended like a statement. Sayso does not guess: it stays.
+statement	Thanks for fixing the printer so quickly today. Have a nice day.	=
+statement	The front gate is locked after nine tonight. When you reach home, call me.	=
+statement	What a lovely evening that was with all of you. I will share the photos tomorrow.	=
+statement	I went through the second draft twice. What we agreed on Monday is still final.	=
+statement	Take the lift to the fourth floor. It is the second door on the right.	=
+statement	I checked all the totals again before lunch. Everything is all right.	=
+statement	Do let me know once the parcel reaches you. I am at my desk until six.	=
+statement	May 5 works for me and for everyone else here. Please book the small room.	=
+statement	Got your note about the missing chairs. Will call the shop in the morning.	=
+statement	The first plan was too slow for us. Which is why I picked the second one.	=
+statement	The keys are with the guard downstairs. Should be fine until you are back.	=
+statement	सामान पहुँच गया है और चाय भी बन गई है। अब आराम से बैठो ना।	=
+statement	हम सब बाहर बैठकर चाय पी रहे हैं। कितना अच्छा मौसम है।	=
+statement	पुराना नंबर अब बंद हो गया है। कैसे भी करके आज शाम तक नया नंबर ले लो।	=
+statement	मैंने दोनों रंग देख लिए हैं और दोनों ठीक हैं। कौन सा भी चलेगा।	=
+statement	मीटिंग कब है, ये मैं कैलेंडर में देख लूँगा। तुम बाकी काम पूरा कर लो।	=
+statement	कल का मैच आखिरी ओवर तक चला। क्या कमाल का खेल था।	=
+statement	वो कब का घर चला गया। अब दफ्तर में सिर्फ हम दोनों बचे हैं।	=
+statement	कल की meeting अब Friday को होगी। कितने बजे है, ये मैं invite में लिख दूँगा।	=
+statement	Client को design पसंद आया और payment भी आ गई। क्या बढ़िया news है।	=
+statement	Laptop ठीक हो गया है, बस charger लेना बाकी है। Will pick it up by six.	=
+statement	Is baar main khud station aaunga tumhe lene. Tum bas ticket ka photo bhej dena.	=
+statement	Do din baad milte hain, tab tak report ready ho jayegi. Baaki baat phone par.	=
+statement	Are yaar, kal subah jaldi nikalna hai. Raat ko hi saaman pack kar lena.	=
+question	I can bring the projector from the office tomorrow. What time is the meeting?	=
+question	You sent the final version last night, right? I only see the old one here.	=
+question	The report is ready? Then send it to the whole team before lunch.	=
+question	मैं शाम को बाज़ार की तरफ़ जा रहा हूँ। तुम कब तक घर पहुँचोगे?	=
+question	क्या तुम कल सुबह मेरे साथ स्टेशन चलोगे? मुझे सात बजे की गाड़ी पकड़नी है।	=
+question	दवा टेबल पर रख दी है, समय से ले लेना। अब तुम ठीक हो ना?	=
+question	Client ने नया design देख लिया है। क्या आज शाम को call हो सकती है?	=
+question	Kal ka plan thoda badal gaya hai mere liye. Tum kab tak free ho jaoge?	=
+question	The parcel is still at the gate. Can you pick it up on your way home.	The parcel is still at the gate. Can you pick it up on your way home?
+question	um the parcel is still at the gate can you pick it up on your way home	The parcel is still at the gate. Can you pick it up on your way home?
+question	मैं टिकट अभी बुक कर रहा हूँ। तुम कितने लोग आ रहे हो।	मैं टिकट अभी बुक कर रहा हूँ। तुम कितने लोग आ रहे हो?
+question	Menu maine dekh liya hai, sab theek lag raha hai. Khane mein kya mangwana hai.	Menu maine dekh liya hai, sab theek lag raha hai. Khane mein kya mangwana hai?
+unmarked	The chairs will be here by this evening. What time are you coming.	=
+unmarked	कुर्सियाँ आज शाम तक आ जाएँगी। तुम लोग कितने बजे तक पहुँचोगे।	=
+unmarked	Hotel की booking हो गई है, बस एक बात बाकी है। तुम कब तक आओगे।	=

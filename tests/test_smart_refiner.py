@@ -1,7 +1,10 @@
 """The Smart clean-up tier with a fake llama.cpp. No model file, no llama library, no network."""
-import pytest
+from pathlib import Path
 
-from sayso.config import RefineCfg
+import pytest
+from fakes import FakeTranscriber, build
+
+from sayso.config import RefineCfg, load_config
 from sayso.pipeline import finalize
 from sayso.refine import smart as smart_mod
 from sayso.refine.smart import SmartRefiner, build_prompt
@@ -79,12 +82,6 @@ def test_the_model_loads_once_and_close_gives_it_back():
     r.close()
     r.close()
     assert llm.closed
-
-
-def test_a_question_gets_its_mark_before_the_guards_look_at_it():
-    llm = FakeLlama("तुम कहाँ जा रहे हो।")
-    res = refiner(llm).refine("तुम कहाँ जा रहे हो", "clean")
-    assert res.text == "तुम कहाँ जा रहे हो?" and not res.used_fallback
 
 
 @pytest.mark.parametrize("raw,reply,reason", [
@@ -241,6 +238,28 @@ def test_a_good_reply_is_pasted_through_the_pipeline():
     fin = finalize(LONG, RefineCfg(backend="smart"), r)
     assert not fin.used_fallback and fin.refine_backend == "smart"
     assert fin.text.startswith("कल की meeting")
+
+
+# ---- question marks: the models decide, no list of words does --------------------------------
+
+def question_lines():
+    path = Path(__file__).parent / "fixtures" / "question_lines.tsv"
+    rows = [line.split("\t") for line in path.read_text(encoding="utf-8").splitlines()
+            if not line.startswith("#")]
+    return [pytest.param(heard, heard if answer == "=" else answer, id=f"{kind}-{number}")
+            for number, (kind, heard, answer) in enumerate(rows, 1)]
+
+
+@pytest.mark.parametrize("heard,answer", question_lines())
+def test_the_marks_of_the_model_are_the_marks_that_are_pasted(heard, answer):
+    """The whole way of a dictation, from the speech model's text to the paste."""
+    llm = FakeLlama(answer)
+    session, parts = build(cfg=load_config(overrides={"refine.backend": "smart"}), audio_seconds=8.0,
+                           transcriber=FakeTranscriber(heard), refiner=refiner(llm))
+    session.toggle()
+    session.toggle()
+    assert llm.prompts == [build_prompt(heard)]     # the line was long enough: the model was asked
+    assert parts["injector"].texts == [answer]
 
 
 # ---- review fixes ----------------------------------------------------------------------------

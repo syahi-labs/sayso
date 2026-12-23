@@ -22,6 +22,10 @@ Keywords and transcripts are NFC-normalised before matching, so a nukta typed as
 
 WAV files are gitignored. Never commit a recording of a real dictation.
 
+## Statements and questions
+
+`question_lines.tsv` holds 39 made-up dictations in English, Hindi and Hinglish: 24 statements with a word that questions often have too, such as "when", "have", "right", क्या or ना, 12 questions, and 3 questions that both models ended like a statement. Each has two texts: the line as the speech model wrote it, and what the clean-up model answers. None comes from a real dictation. `tests/test_smart_refiner.py` takes each one from the speech model's text to the paste, with a stand-in for the clean-up model, and holds it to one thing: the marks of the answer are the marks that get pasted.
+
 ## Hindi words in Roman script
 
 `hindi_script/` holds made-up Hinglish lines for the Roman script step (`src/sayso/roman/`), written the way the speech engine outputs them: Hindi in Devanagari, English mostly in Latin letters, some English words in Devanagari. None comes from a real dictation or a real person.
