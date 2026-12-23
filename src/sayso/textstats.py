@@ -285,12 +285,12 @@ def _norm_token(token: str) -> str:
 
 
 def _is_number_token(key: str) -> bool:
-    """True for a bare digit run, a common number word (English, Hindi, or a romanized Hindi
-    spelling), or "double"/"triple", checked after stripping edge punctuation and by "contains
-    a digit" rather than "is only digits" -- so "1,200" (an internal thousands separator, no
-    edge punctuation to strip) and "1," / "१," (a trailing comma) are both recognised, and so is
-    "twenty-five". `key` is expected already NFC-normalised and casefolded (`_norm_token`'s job),
-    as the words above are."""
+    """True for a token with any numeric character in it (`str.isnumeric`: a digit in any script, a
+    fraction sign such as ½, also Ⅻ), a common number word (English, Hindi, or a romanized Hindi
+    spelling), or "double"/"triple", checked after stripping edge punctuation. One such character
+    is enough, so "1,200" (an internal thousands separator, no edge punctuation to strip) and "1," /
+    "१," (a trailing comma) are both recognised, and so is "twenty-five". `key` is expected
+    already NFC-normalised and casefolded (`_norm_token`'s job), as the words above are."""
     stripped = key.strip(_EDGE_PUNCT)
     if not stripped:
         return False
