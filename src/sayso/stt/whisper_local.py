@@ -521,15 +521,26 @@ class WhisperLocalTranscriber:
             return self._detect_hi_or_en(piece)
         return None if language == "auto" else language
 
-    def live_language(self, language: str) -> str | None:
-        """The chunk language transcribe-while-talking decodes a piece with before key-up, without
-        a language detection, or None when there is none to use. Detection is left to key-up on
-        purpose: whisper.cpp's binding keeps Python's GIL through it, which would hold up the
-        audio callback. A piece decoded early is used only when key-up's own detection agrees.
-        Hindi is the guess for the detected modes, as most Hinglish chunks come out Hindi."""
+    def live_piece_language(self, piece: np.ndarray, language: str,
+                            abort: Callable[[], bool] | None = None) -> str | None:
+        """The chunk language transcribe-while-talking decodes `piece` in before key-up: with
+        `chunk_language == "auto"`, Hindi or English, found on the background thread
+        (`_live_detect`); else the caller's own `language`, as `piece_language` gives it (None
+        for "auto", where the background decodes nothing: see `live_ready`). A piece decoded
+        early is used only where key-up's own detection picks the same. `abort` as for
+        `decode_piece`."""
         if self.chunk_language == "auto":
-            return "hi"
+            return self._live_detect(piece, abort)
         return None if language == "auto" else language
+
+    def _live_detect(self, piece: np.ndarray, abort: Callable[[], bool] | None = None) -> str:
+        """Hindi or English for a piece decoded before key-up, on the background thread. Here the
+        vote key-up takes (`_detect_hi_or_en`): faster-whisper's `detect_language` lets go of
+        Python's GIL while it runs, so it does not hold up the audio callback (measured: the
+        ticker of scripts/live_parity.py was no later during it than during a decode). It cannot
+        be stopped part way, so `abort` is not asked. whisper.cpp's binding keeps the GIL through
+        its detection, so the whisper.cpp transcriber finds the language another way."""
+        return self._detect_hi_or_en(piece)
 
     def decode_piece(self, piece: np.ndarray, chunk_language: str | None, prompt: str,
                      abort: Callable[[], bool] | None = None) -> Piece:
@@ -575,10 +586,11 @@ class WhisperLocalTranscriber:
 
     def live_ready(self, language: str) -> bool:
         """True when a dictation in `language` that runs long enough would take the chunked path
-        here and a piece can be decoded before key-up (`live_language`), so decoding finished
-        chunks while the user speaks can pay off. Never loads the model: before warm-up has
-        loaded it the answer is False."""
-        if self._model is None or self.live_language(language) is None:
+        here and a piece can be decoded before key-up, so decoding finished chunks while the user
+        speaks can pay off. Not with `chunk_language == "configured"` and `language == "auto"`,
+        where key-up leaves each chunk's language to the model's own pick. Never loads the model:
+        before warm-up has loaded it the answer is False."""
+        if self._model is None or (self.chunk_language != "auto" and language == "auto"):
             return False
         return should_chunk(CHUNK_THRESHOLD_S, True, language, self._rule_device())
 

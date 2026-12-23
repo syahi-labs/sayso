@@ -38,7 +38,7 @@ class FakeTranscriber:
     def decode_piece(self, *args, **kwargs):
         raise AssertionError("the window decodes nothing")
 
-    def live_language(self, language):
+    def live_piece_language(self, piece, language, abort=None):
         return "hi"
 
     def live_ready(self, language):
