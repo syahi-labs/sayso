@@ -132,7 +132,7 @@ You need a Mac, Python 3.11 or 3.12, and [uv](https://docs.astral.sh/uv/).
 
 Open System Settings > Privacy & Security. Under Microphone, Accessibility and Input Monitoring, add the terminal app you run Sayso from. Then restart that terminal app.
 
-The first run downloads the speech model from Hugging Face. After that, dictation works with the network off. The `whispercpp` extra is the fast engine on the Mac GPU and the `smart` extra is the Smart clean-up tier; both need Apple Silicon.
+The first run downloads the speech model from Hugging Face. After that, dictation works with the network off, apart from two cases with faster-whisper that [PRIVACY.md](PRIVACY.md) describes. The `whispercpp` extra is the fast engine on the Mac GPU and the `smart` extra is the Smart clean-up tier; both need Apple Silicon.
 
 The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-licensed FFmpeg codecs. Sayso never calls PyAV for decoding, and the Sayso app does not include it.
 

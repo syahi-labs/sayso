@@ -87,4 +87,4 @@ def test_doctor_checks_the_weights_directory(tmp_path):
     c = by_name(run_checks(cfg_with(tmp_path, tmp_path / "missing"), p))["whisper_cache"]
     assert not c.ok and "model.bin" in c.detail and "stock" in c.fix
     c = by_name(run_checks(Config(), probes(whisper_cached=lambda size: True)))["whisper_cache"]
-    assert c.ok and c.detail.startswith("faster-whisper-")
+    assert c.ok and c.detail == "Systran/faster-whisper-medium"   # the repository it loads

@@ -19,6 +19,7 @@ from .keylayout import resolve_paste_keycode
 from .refine.endpoint import is_loopback_host
 from .stt.models import bundled_model_path, get_model, model_present, models_dir
 from .stt.whisper_local import whisper_cache_present as _whisper_cached, weights_dir, weights_label
+from .stt.whisper_local import hub_cache_dir, hub_cache_writable, whisper_repo, whisper_size
 
 ACCESSIBILITY_FIX = ("System Settings > Privacy & Security > Accessibility: add your terminal app "
                      "(Terminal or iTerm), then restart it.")
@@ -239,6 +240,7 @@ DEFAULT_PROBES = {
     "free_ram_gb": _free_ram_gb,
     "openai_models": _openai_models,
     "whisper_cached": _whisper_cached,
+    "hub_cache_writable": hub_cache_writable,
     "backend_choice": _backend_choice,
     "whispercpp_model": _whispercpp_model_present,
     "whispercpp_runtime": _whispercpp_runtime,
@@ -437,9 +439,19 @@ def _finish_checks(cfg: Config, p: dict, out: list[Check]) -> list[Check]:
                          "" if has else "fix stt.whisper_weights or remove it; until then the "
                                         "stock weights load"))
     else:
+        from .app.download import format_bytes
+
         cached = p["whisper_cached"](cfg.stt.whisper_model)
-        out.append(Check("whisper_cache", cached, f"faster-whisper-{cfg.stt.whisper_model}",
-                         "" if cached else "first run downloads it; small is about 480 MB"))
+        size = whisper_size(cfg.stt.whisper_model)
+        if cached:
+            fix = ""
+        elif not p["hub_cache_writable"]():
+            # HF_HOME or HF_HUB_CACHE naming a folder Sayso may not open: no download can work.
+            fix = (f"Sayso cannot write to {hub_cache_dir()}, the folder the model is kept in: "
+                   f"check its permissions, or where HF_HUB_CACHE or HF_HOME point")
+        else:
+            fix = "first run downloads it" + (f", about {format_bytes(size)}" if size else "")
+        out.append(Check("whisper_cache", cached, whisper_repo(cfg.stt.whisper_model), fix))
 
     # Only when the transcript is supposed to come from the server. On the local backend the
     # box is irrelevant, and a check that fails for a service you are not using is noise.

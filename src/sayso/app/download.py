@@ -17,16 +17,14 @@ from typing import Callable, Protocol
 
 from ..config import Config
 from ..stt import models as ggml
-from ..stt.whisper_local import whisper_cache_present
+from ..stt.whisper_local import hub_cache_dir, whisper_cache_present, whisper_repo, whisper_size
 
 # idle -> downloading -> verifying -> done, or failed / cancelled (retry goes back to downloading)
 IDLE, DOWNLOADING, VERIFYING, DONE, FAILED, CANCELLED = (
     "idle", "downloading", "verifying", "done", "failed", "cancelled")
 
-# Sizes of the faster-whisper snapshots (model.bin and its small files), in bytes. Approximate,
-# used for the progress bar and the disk check only.
-HUB_SIZES = {"tiny": 76_000_000, "base": 146_000_000, "small": 487_000_000,
-             "medium": 1_530_000_000, "large-v3": 3_090_000_000}
+# A faster-whisper repository id Sayso has no size for (`whisper_size`): about large-v3-turbo's.
+HUB_UNKNOWN_SIZE = 1_600_000_000
 HUB_ALLOW = ["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"]
 DISK_MARGIN = 0.10
 
@@ -95,12 +93,11 @@ class HubSource:
     def __init__(self, size: str, hub_dir: Path | None = None) -> None:
         self.size, self.hub_dir = size, hub_dir
         self.label = f"Whisper {size}"
-        self.size_bytes = HUB_SIZES.get(size, 1_600_000_000)
+        self.size_bytes = whisper_size(size) or HUB_UNKNOWN_SIZE
 
     def folder(self) -> Path:
-        from ..stt import whisper_local
-
-        return Path(self.hub_dir) if self.hub_dir else Path(whisper_local.HF_HUB_DIR).expanduser()
+        # Without hub_dir, snapshot_download below keeps the model in huggingface_hub's cache.
+        return Path(self.hub_dir) if self.hub_dir else hub_cache_dir()
 
     def present(self) -> bool:
         return whisper_cache_present(self.size, self.hub_dir)
@@ -132,10 +129,12 @@ class HubSource:
                     report("download", min(now, total), total)   # may raise to cancel
                 return super().update(n)
 
-        kwargs = {"allow_patterns": HUB_ALLOW, "tqdm_class": Bar}
+        # token=False: the faster-whisper models are public, so a Hugging Face token saved on
+        # this Mac (`hf auth login`) never goes out with the download.
+        kwargs = {"allow_patterns": HUB_ALLOW, "tqdm_class": Bar, "token": False}
         if self.hub_dir:
             kwargs["cache_dir"] = str(self.hub_dir)
-        huggingface_hub.snapshot_download(f"Systran/faster-whisper-{self.size}", **kwargs)
+        huggingface_hub.snapshot_download(whisper_repo(self.size), **kwargs)
         report("done", total, total)
 
 

@@ -251,8 +251,8 @@ def test_whisper_cache_present_default_lookup_targets_the_real_home(monkeypatch)
 
     monkeypatch.setattr(Path, "is_dir", spy)
     whisper_cache_present("medium")
-    expected = (REAL_HOME / ".cache" / "huggingface" / "hub"
-               / "models--Systran--faster-whisper-medium" / "snapshots")
+    expected = ((REAL_HOME / ".cache" / "huggingface" / "hub").resolve()
+                / "models--Systran--faster-whisper-medium" / "snapshots")
     assert seen and seen[0] == expected
 
 
@@ -266,6 +266,231 @@ def test_whisper_cache_present_true_with_a_symlinked_model_bin(tmp_path):
     blob.write_bytes(b"fake ct2 weights")
     (snapshot / "model.bin").symlink_to(blob)
     assert whisper_cache_present("small", hub_dir=tmp_path) is True
+
+
+def test_the_repository_table_is_faster_whispers_own():
+    """The cache check, the app's download and doctor must look where faster-whisper loads from.
+    A faster-whisper upgrade that moves a model, or adds one, fails here first."""
+    from faster_whisper.utils import _MODELS
+
+    assert whisper_local.FASTER_WHISPER_REPOS == _MODELS
+
+
+def test_a_repository_id_is_its_own_repository(tmp_path):
+    """faster-whisper also takes a repository id as the model name; its cache is that repo's."""
+    repo = "Kavya-Labs/whisper-hinglish-ct2"
+    assert whisper_local.whisper_repo(repo) == repo
+    assert whisper_cache_present(repo, hub_dir=tmp_path) is False
+    _made_up_snapshot(tmp_path, repo)
+    assert whisper_cache_present(repo, hub_dir=tmp_path) is True
+
+
+def _made_up_snapshot(hub: Path, repo: str) -> Path:
+    """A made-up model in huggingface_hub's cache layout: refs/main names a snapshot holding the
+    files faster-whisper asks for."""
+    from huggingface_hub.file_download import repo_folder_name
+
+    folder = hub / repo_folder_name(repo_id=repo, repo_type="model")
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    snapshot = folder / "snapshots" / commit
+    snapshot.mkdir(parents=True)
+    for name in ("config.json", "preprocessor_config.json", "model.bin", "tokenizer.json",
+                 "vocabulary.json"):
+        (snapshot / name).write_text("{}")
+    (folder / "refs").mkdir()
+    (folder / "refs" / "main").write_text(commit)
+    return snapshot
+
+
+def _record_requests(monkeypatch) -> list:
+    """Every HTTP request huggingface_hub makes is kept here, headers and all, and refused."""
+    import httpx
+
+    sent = []
+
+    def refuse(self, request, *args, **kwargs):
+        sent.append(request)
+        raise httpx.ConnectError("no network in tests", request=request)
+
+    monkeypatch.setattr(httpx.Client, "send", refuse)
+    return sent
+
+
+def _whisper_model_first_step(seen: dict):
+    """faster_whisper.WhisperModel up to the weights load: it hands its arguments to
+    faster_whisper.utils.download_model the way the real __init__ does (faster-whisper 1.2.1)."""
+    from faster_whisper.utils import download_model
+
+    def whisper_model(model_size_or_path, device="auto", compute_type="default",
+                      local_files_only=False, download_root=None, revision=None,
+                      use_auth_token=None, **kwargs):
+        seen.update(local_files_only=local_files_only, use_auth_token=use_auth_token)
+        seen["path"] = download_model(model_size_or_path, local_files_only=local_files_only,
+                                      cache_dir=download_root, revision=revision,
+                                      use_auth_token=use_auth_token)
+        return "model"
+
+    return whisper_model
+
+
+@pytest.mark.parametrize("name", sorted(whisper_local.FASTER_WHISPER_REPOS))
+def test_every_cached_model_loads_without_a_request(name, tmp_path, monkeypatch):
+    """README and PRIVACY.md promise that a model on disk works offline. For every name
+    faster-whisper accepts, with that model in the cache, the load asks for local files only,
+    finds them and sends nothing. faster-whisper's lookup and huggingface_hub are the real ones;
+    only the request layer and the weights load are stand-ins."""
+    import faster_whisper
+    import huggingface_hub.constants
+    from faster_whisper.utils import _MODELS
+
+    hub = tmp_path / "hub"
+    snapshot = _made_up_snapshot(hub, _MODELS[name])
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(hub))
+    sent = _record_requests(monkeypatch)
+    loaded: dict = {}
+    monkeypatch.setattr(faster_whisper, "WhisperModel", _whisper_model_first_step(loaded))
+
+    assert whisper_local._default_model_factory(name, "int8", "cpu") == "model"
+    assert [f"{r.method} {r.url}" for r in sent] == []
+    assert loaded["local_files_only"] is True
+    assert Path(loaded["path"]).resolve() == snapshot.resolve()
+
+
+def test_a_model_in_a_moved_cache_loads_without_a_request(tmp_path, monkeypatch):
+    """HF_HOME, HF_HUB_CACHE and the like move the cache faster-whisper downloads to and loads
+    from. Sayso asks huggingface_hub for that folder, so a model there loads with no request, and
+    one that is only in ~/.cache/huggingface/hub is not taken for a model faster-whisper has."""
+    import faster_whisper
+    import huggingface_hub.constants
+    from faster_whisper.utils import _MODELS
+
+    home, moved = tmp_path / "home", tmp_path / "other-disk" / "hub"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(moved))
+    _made_up_snapshot(home / ".cache" / "huggingface" / "hub", _MODELS["small"])
+    snapshot = _made_up_snapshot(moved, _MODELS["medium"])
+    assert whisper_local.hub_cache_dir() == moved
+    assert not whisper_local.whisper_cache_present("small")
+    sent = _record_requests(monkeypatch)
+    loaded: dict = {}
+    monkeypatch.setattr(faster_whisper, "WhisperModel", _whisper_model_first_step(loaded))
+
+    assert whisper_local._default_model_factory("medium", "int8", "cpu") == "model"
+    assert sent == [] and loaded["local_files_only"] is True
+    assert Path(loaded["path"]).resolve() == snapshot.resolve()
+
+
+def test_the_model_folder_is_the_one_huggingface_hub_downloads_into(tmp_path, monkeypatch):
+    """huggingface_hub follows links and takes `..` out of its cache folder before it downloads
+    into it or loads from it, and Sayso does the same: so it measures the free space on the disk
+    the model goes to, and finds a finished download where it landed."""
+    import huggingface_hub.constants
+
+    target = tmp_path / "other-disk" / "hub"        # a link to a folder not made yet
+    (tmp_path / "link").symlink_to(target)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path / "link"))
+    assert whisper_local.hub_cache_dir() == target
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE",
+                        str(tmp_path / "missing" / ".." / "hub"))   # `..` behind no folder
+    assert whisper_local.hub_cache_dir() == tmp_path / "hub"
+    _made_up_snapshot(tmp_path / "hub", "Systran/faster-whisper-medium")
+    assert whisper_local.whisper_cache_present("medium")
+
+
+def test_a_model_folder_sayso_may_not_open_holds_no_copy_and_no_error(locked_folder,
+                                                                       monkeypatch):
+    """HF_HOME or HF_HUB_CACHE naming a folder Sayso may not open, in another person's home
+    folder say, or that folder itself: the copy in it counts as missing, with no PermissionError
+    (the app stopped on one as it started, and `sayso doctor` printed no report), and Sayso may
+    not write there."""
+    import huggingface_hub.constants
+
+    hub = locked_folder / "hub"
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(hub))
+    assert not whisper_local.whisper_cache_present("medium")
+    assert not whisper_local.hub_cache_writable()
+    locked_folder.chmod(0o700)
+    hub.chmod(0)
+    try:
+        assert not whisper_local.whisper_cache_present("medium")
+        assert not whisper_local.hub_cache_writable()
+    finally:
+        hub.chmod(0o700)
+    assert whisper_local.whisper_cache_present("medium") and whisper_local.hub_cache_writable()
+
+
+def test_a_model_folder_not_made_yet_is_writable_where_it_would_be_made(tmp_path):
+    assert whisper_local.hub_cache_writable(tmp_path / "new" / "hub")
+
+
+@pytest.mark.parametrize("variable, hub", [("HF_HUB_CACHE", "x"), ("HUGGINGFACE_HUB_CACHE", "x"),
+                                           ("HF_HOME", "x/hub"),
+                                           ("XDG_CACHE_HOME", "x/huggingface/hub")])
+def test_sayso_looks_for_the_model_where_each_variable_puts_it(tmp_path, variable, hub):
+    """The variables as huggingface_hub reads them when it is first imported, in a fresh process:
+    the folder Sayso looks in is the one each of them names."""
+    import os
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("HF_", "HUGGINGFACE_")) and k != "XDG_CACHE_HOME"}
+    env.update(HOME=str(tmp_path / "home"), **{variable: str(tmp_path / "x")})
+    _made_up_snapshot(tmp_path / hub, "Systran/faster-whisper-medium")
+    out = subprocess.run([sys.executable, "-c", "import sayso\n"
+                          "from sayso.stt import whisper_local as w\n"
+                          "print(w.hub_cache_dir())\n"
+                          "print(w.whisper_cache_present('medium'))"],
+                         capture_output=True, text=True, env=env, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split("\n")[:2] == [str(tmp_path / hub), "True"]
+
+
+def test_a_first_run_download_sends_no_saved_token(tmp_path, monkeypatch):
+    """The models are public: a Hugging Face token saved on this Mac must not go out with the
+    download faster-whisper starts for a model that is not on disk yet."""
+    import faster_whisper
+    import huggingface_hub.constants
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    monkeypatch.setenv("HF_TOKEN", "hf_madeUpTestToken0000")   # what `hf auth login` would give
+    # As when the person has set HF_HUB_DISABLE_IMPLICIT_TOKEN=0: importing sayso sets it to 1,
+    # and then no token would go out even without the argument this test is about.
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_DISABLE_IMPLICIT_TOKEN", False)
+    hub = tmp_path / "hub"
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(hub))
+    sent = _record_requests(monkeypatch)
+    seen: dict = {}
+    monkeypatch.setattr(faster_whisper, "WhisperModel", _whisper_model_first_step(seen))
+
+    with pytest.raises(LocalEntryNotFoundError):   # nothing on disk and no network
+        whisper_local._default_model_factory("large-v3-turbo", "int8", "cpu")
+
+    asked = "/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/"
+    assert any(asked in str(r.url) for r in sent)   # the download did start
+    assert [str(r.url) for r in sent if "authorization" in r.headers] == []
+
+
+def test_the_factory_arguments_are_real_whisper_model_parameters(monkeypatch):
+    """WhisperModel hands an argument it does not name on to ctranslate2, which refuses it with a
+    TypeError: then no model loads at all. faster-whisper 1.1, which had no use_auth_token, did
+    exactly that, so pyproject.toml asks for 1.2 or later. Every argument the factory passes must
+    be a named one."""
+    import inspect
+    import re
+
+    from faster_whisper import WhisperModel
+
+    params = inspect.signature(WhisperModel.__init__).parameters
+    captured: dict = {}
+    _fake_faster_whisper(monkeypatch, captured)
+    monkeypatch.setattr(whisper_local, "whisper_cache_present", lambda size: True)
+    whisper_local._default_model_factory("small", "int8", "cpu")
+    captured.pop("model_size")
+    assert set(captured) <= set(params)
+    assert captured["use_auth_token"] is False
+    pyproject = (Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    floor = re.search(r'"faster-whisper>=(\d+)\.(\d+)', pyproject)
+    assert floor and (int(floor[1]), int(floor[2])) >= (1, 2)
 
 
 def _fake_faster_whisper(monkeypatch, captured):
@@ -290,6 +515,7 @@ def test_factory_asks_for_local_files_only_when_the_model_is_cached(monkeypatch)
     assert captured["compute_type"] == "int8"
     assert captured["device"] == "cpu"
     assert captured["local_files_only"] is True
+    assert captured["use_auth_token"] is False
 
 
 def test_factory_allows_the_first_run_download_when_nothing_is_cached(monkeypatch):
@@ -298,6 +524,7 @@ def test_factory_allows_the_first_run_download_when_nothing_is_cached(monkeypatc
     monkeypatch.setattr(whisper_local, "whisper_cache_present", lambda size: False)
     whisper_local._default_model_factory("small", "int8", "cpu")
     assert captured["local_files_only"] is False
+    assert captured["use_auth_token"] is False
 
 
 def _fake_faster_whisper_failing_once(monkeypatch):
@@ -327,6 +554,7 @@ def test_factory_retries_once_offline_to_online_when_the_cached_load_fails(monke
     assert len(calls) == 2
     assert calls[0]["local_files_only"] is True
     assert calls[1]["local_files_only"] is False
+    assert calls[1]["use_auth_token"] is False
 
 
 def test_factory_does_not_retry_when_the_first_attempt_was_already_online(monkeypatch):

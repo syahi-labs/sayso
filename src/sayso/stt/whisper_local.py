@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import functools
+import os
 import sys
 import threading
 import time
@@ -27,8 +28,58 @@ from .guards import (all_devanagari, collapse_repeat, drop_edge_stock_phrases,
                      drop_foreign_script, has_latin, is_silence_hallucination,
                      keeps_dictated_phrase, latin_only_prompt, retry_echoes_prompt)
 
-HF_HUB_DIR = Path("~/.cache/huggingface/hub")
 CHUNK_LANGUAGE_MODES = ("auto", "configured")
+
+# The Hugging Face repository faster-whisper loads for each model name it accepts (its own table,
+# `faster_whisper.utils._MODELS`, in faster-whisper 1.2.1). Most are
+# `Systran/faster-whisper-<name>`, but not all: `large` is large-v3, large-v3-turbo comes from
+# another publisher, and the distil models have names of their own. Kept here rather than imported
+# so the app's download and `sayso doctor` need no faster-whisper import;
+# tests/test_whisper_local.py keeps it equal to faster-whisper's table.
+FASTER_WHISPER_REPOS = {
+    "tiny.en": "Systran/faster-whisper-tiny.en",
+    "tiny": "Systran/faster-whisper-tiny",
+    "base.en": "Systran/faster-whisper-base.en",
+    "base": "Systran/faster-whisper-base",
+    "small.en": "Systran/faster-whisper-small.en",
+    "small": "Systran/faster-whisper-small",
+    "medium.en": "Systran/faster-whisper-medium.en",
+    "medium": "Systran/faster-whisper-medium",
+    "large-v1": "Systran/faster-whisper-large-v1",
+    "large-v2": "Systran/faster-whisper-large-v2",
+    "large-v3": "Systran/faster-whisper-large-v3",
+    "large": "Systran/faster-whisper-large-v3",
+    "distil-large-v2": "Systran/faster-distil-whisper-large-v2",
+    "distil-medium.en": "Systran/faster-distil-whisper-medium.en",
+    "distil-small.en": "Systran/faster-distil-whisper-small.en",
+    "distil-large-v3": "Systran/faster-distil-whisper-large-v3",
+    "distil-large-v3.5": "distil-whisper/distil-large-v3.5-ct2",
+    "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+}
+
+# What a download of each repository above weighs (model.bin, float16, and its small files), in
+# bytes: approximate, for the app's progress bar and free-space check and for `sayso doctor`. Keyed
+# by repository, so two names for one model (`large` and `large-v3`) cannot differ.
+FASTER_WHISPER_SIZES = {
+    "Systran/faster-whisper-tiny.en": 76_000_000,
+    "Systran/faster-whisper-tiny": 76_000_000,
+    "Systran/faster-whisper-base.en": 146_000_000,
+    "Systran/faster-whisper-base": 146_000_000,
+    "Systran/faster-whisper-small.en": 487_000_000,
+    "Systran/faster-whisper-small": 487_000_000,
+    "Systran/faster-whisper-medium.en": 1_530_000_000,
+    "Systran/faster-whisper-medium": 1_530_000_000,
+    "Systran/faster-whisper-large-v1": 3_090_000_000,
+    "Systran/faster-whisper-large-v2": 3_090_000_000,
+    "Systran/faster-whisper-large-v3": 3_090_000_000,
+    "Systran/faster-distil-whisper-large-v2": 1_520_000_000,
+    "Systran/faster-distil-whisper-medium.en": 790_000_000,
+    "Systran/faster-distil-whisper-small.en": 340_000_000,
+    "Systran/faster-distil-whisper-large-v3": 1_520_000_000,
+    "distil-whisper/distil-large-v3.5-ct2": 1_520_000_000,
+    "mobiuslabsgmbh/faster-whisper-large-v3-turbo": 1_620_000_000,
+}
 
 # The one-shot English retry (see WhisperLocalTranscriber._english_retry). Measured on
 # a set of clips under 20 s, on large-v3 fp16 on CUDA: for every clip that came out
@@ -47,35 +98,87 @@ ENGLISH_RETRY_P_HINDI_BELOW = 0.5
 PROBE_MAX_NEW_TOKENS = 4
 
 
+def whisper_repo(model_size: str) -> str:
+    """The Hugging Face repository faster-whisper loads for `model_size`. A name with a "/" in it
+    is a repository id already, as faster-whisper reads it. An unknown name keeps the Systran
+    pattern; faster-whisper refuses it either way."""
+    if "/" in model_size:
+        return model_size
+    return FASTER_WHISPER_REPOS.get(model_size, f"Systran/faster-whisper-{model_size}")
+
+
+def whisper_size(model_size: str) -> int | None:
+    """About how many bytes the download of `model_size` takes (`FASTER_WHISPER_SIZES`), or None
+    for a repository id Sayso does not know."""
+    return FASTER_WHISPER_SIZES.get(whisper_repo(model_size))
+
+
+def hub_cache_dir() -> Path:
+    """The folder faster-whisper keeps its models in: huggingface_hub's cache, which a person
+    can move with HF_HUB_CACHE, HF_HOME or XDG_CACHE_HOME (default ~/.cache/huggingface/hub).
+    Asked of huggingface_hub itself, which faster-whisper downloads and loads through, so Sayso
+    looks where the model is; huggingface_hub reads those variables once, when it is first
+    imported. The import is light and loads no faster-whisper. Made absolute, with links followed
+    and `..` taken out, as huggingface_hub does before it downloads into it or loads from it."""
+    from huggingface_hub import constants
+
+    return Path(constants.HF_HUB_CACHE).expanduser().resolve()
+
+
+def hub_cache_writable(hub_dir: Path | None = None) -> bool:
+    """True when Sayso may write to the model folder (`hub_dir`, or else `hub_cache_dir()`), or,
+    while that does not exist yet, to the nearest folder above it that does, where a download
+    would make it. False for a folder inside one Sayso may not open."""
+    probe = hub_cache_dir() if hub_dir is None else Path(hub_dir)
+    try:
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+    except OSError:   # a folder above it that Sayso may not open
+        return False
+    return os.access(probe, os.W_OK | os.X_OK)
+
+
 def whisper_cache_present(model_size: str, hub_dir: Path | None = None) -> bool:
-    """True when faster-whisper's snapshot for `model_size` is fully on disk.
+    """True when a snapshot of the repository faster-whisper loads for `model_size` has its
+    weights file (model.bin) on disk, in `hub_dir` or else `hub_cache_dir()`. Any snapshot
+    counts, not only the one `refs/main` names (#81), and nothing else in it is checked.
 
     faster-whisper hands an uncached-looking model id to huggingface_hub, which then calls
     huggingface.co to resolve the revision even when every file is present. Passing
-    local_files_only for a model we can see on disk is what keeps `run` off the network.
+    local_files_only for a model we can see on disk is what keeps `run` off the network, so the
+    check looks in the folder of the repository faster-whisper itself loads (`whisper_repo`):
+    for large-v3-turbo that is not a Systran one.
 
     huggingface_hub creates the repo directory (and `refs/`) before any model bytes are
-    fetched, so a bare `models--Systran--faster-whisper-<size>` directory is not proof of a
-    usable cache: a first-run download interrupted a second in can leave exactly that. Only
-    a snapshot that actually contains the CTranslate2 weights file counts. huggingface_hub
-    lays snapshots out as symlinks into a `blobs/` cache, so `model.bin` being a symlink is
-    the normal case, not a corruption sign; a broken symlink (missing blob) still reports
-    absent, which is correct.
+    fetched, so a bare `models--<org>--<name>` directory is not proof of a usable cache: a
+    first-run download interrupted a second in can leave exactly that. Only a snapshot that
+    actually contains the CTranslate2 weights file counts. huggingface_hub lays snapshots out
+    as symlinks into a `blobs/` cache, so `model.bin` being a symlink is the normal case, not a
+    corruption sign; a broken symlink (missing blob) still reports absent, which is correct.
+
+    A folder Sayso may not open (one in another person's home folder, say) holds no copy it
+    could load: then the app's guide offers the download, which says why it fails there, and
+    `sayso doctor` says it too (`hub_cache_writable`).
     """
-    root = HF_HUB_DIR.expanduser() if hub_dir is None else Path(hub_dir)
-    snapshots = root / f"models--Systran--faster-whisper-{model_size}" / "snapshots"
-    if not snapshots.is_dir():
+    root = hub_cache_dir() if hub_dir is None else Path(hub_dir)
+    snapshots = root / ("models--" + whisper_repo(model_size).replace("/", "--")) / "snapshots"
+    try:
+        return snapshots.is_dir() and any((snapshot / "model.bin").exists()
+                                          for snapshot in snapshots.iterdir())
+    except OSError:   # a folder Sayso may not open holds nothing it could load
         return False
-    return any((snapshot / "model.bin").exists() for snapshot in snapshots.iterdir())
 
 
 def _default_model_factory(model_size: str, compute_type: str, device: str = "cpu"):
     from faster_whisper import WhisperModel
 
     local_files_only = whisper_cache_present(model_size)
+    # use_auth_token=False: the models are public, so a Hugging Face token saved on this Mac
+    # (`hf auth login`) never goes out with a first-run download. faster-whisper passes it on to
+    # huggingface_hub as token=False; left as None, huggingface_hub sends the saved token.
     try:
         return WhisperModel(model_size, device=device, compute_type=compute_type,
-                            local_files_only=local_files_only)
+                            local_files_only=local_files_only, use_auth_token=False)
     except Exception as exc:
         # A cache we believed was complete turned out stale or half-written (e.g. an
         # interrupted first-run download). Retry once over the network so it self-heals
@@ -86,7 +189,7 @@ def _default_model_factory(model_size: str, compute_type: str, device: str = "cp
         if not local_files_only or is_fatal_gpu_error(exc):
             raise
         return WhisperModel(model_size, device=device, compute_type=compute_type,
-                            local_files_only=False)
+                            local_files_only=False, use_auth_token=False)
 
 
 def weights_dir(weights: str) -> Path | None:

@@ -739,7 +739,8 @@ def cmd_app(args) -> int:
 def cmd_selftest(args) -> int:
     """Hidden build check: the imports a dictation needs, without loading a speech model. The
     small Silero VAD model (inside faster-whisper) runs once on silence, to prove onnxruntime's
-    telemetry is off (see `_selftest_onnxruntime_telemetry`).
+    telemetry is off (see `_selftest_onnxruntime_telemetry`), and huggingface_hub must have taken
+    Sayso's defaults for its telemetry and its saved token (`_selftest_huggingface_hub`).
 
     `--ui` instead builds the menu bar app's objects headless (see `_selftest_ui`).
 
@@ -759,7 +760,7 @@ def cmd_selftest(args) -> int:
     import faster_whisper.vad  # noqa: F401
     import av
 
-    telemetry = _selftest_onnxruntime_telemetry()
+    telemetry = _selftest_onnxruntime_telemetry() or _selftest_huggingface_hub()
     if telemetry:
         print(f"selftest FAILED: {telemetry}", file=sys.stderr)
         return 1
@@ -774,8 +775,9 @@ def cmd_selftest(args) -> int:
     WhisperLocalTranscriber("tiny", "int8", "", 5, model_factory=lambda *a, **k: None)
     audio = to_16k(np.zeros(8000, dtype=np.float32), 8000)
     should_chunk(len(audio) / WHISPER_SR, True, "hi", "cpu")
-    print("selftest ok: faster-whisper imports, av stand-in, onnxruntime telemetry off"
-          if args.expect_stub else "selftest ok: faster-whisper imports, onnxruntime telemetry off")
+    print("selftest ok: faster-whisper imports, av stand-in, onnxruntime and huggingface_hub "
+          "telemetry off" if args.expect_stub else
+          "selftest ok: faster-whisper imports, onnxruntime and huggingface_hub telemetry off")
     code = _selftest_whispercpp(args)
     return code or _selftest_llama(args)
 
@@ -793,6 +795,19 @@ def _selftest_onnxruntime_telemetry() -> str:
         return "onnxruntime was loaded before sayso switched its telemetry off"
     folder = _onnxruntime_session_wrote_telemetry()
     return f"an onnxruntime session wrote telemetry data to {folder}" if folder else ""
+
+
+def _selftest_huggingface_hub() -> str:
+    """Prove huggingface_hub took the two defaults the sayso package sets (its telemetry off, no
+    saved token sent; see sayso/__init__.py): it reads them once, when it is first imported, so a
+    module that imports it before sayso would leave both on. A value the person has set
+    themselves is not judged. Returns the problem, or ""."""
+    from huggingface_hub import constants
+
+    for name in ("HF_HUB_DISABLE_TELEMETRY", "HF_HUB_DISABLE_IMPLICIT_TOKEN"):
+        if os.environ.get(name) == "1" and not getattr(constants, name):
+            return f"huggingface_hub was loaded before sayso set {name}"
+    return ""
 
 
 def _onnxruntime_session_wrote_telemetry() -> str:

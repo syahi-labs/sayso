@@ -113,9 +113,20 @@ Sayso asks nobody whether there is a newer version. Open Download Page in its me
 
 One library Sayso uses, onnxruntime (it runs the voice-activity model for faster-whisper), has Microsoft usage telemetry built in. Sayso switches it off before the library loads, by setting `ORT_DISABLE_TELEMETRY=1` in its own process, in the app and in a pip install alike. So onnxruntime writes no device id and sends nothing to Microsoft.
 
-The speech model is downloaded from Hugging Face the first time you need it. Only the model files are downloaded. None of your audio or text is sent. After that, dictation works offline.
+The speech model is downloaded from Hugging Face the first time you need it. Only the model files are downloaded. None of your audio or text is sent. After that, dictation works offline, apart from the two cases below in which a faster-whisper model already on your Mac makes Sayso ask Hugging Face again.
 
 With whisper.cpp (the default on Apple Silicon, or `stt.backend = "whispercpp"`) the model is a single ggml file from the official whisper.cpp repository on Hugging Face (`ggerganov/whisper.cpp`), fetched with a plain request that carries no user data and checked against a pinned SHA256 before it is used. It is kept in `~/Library/Application Support/Sayso/models` (or `stt.whispercpp_models_dir`, or `SAYSO_MODELS_DIR`) beside a small `whispercpp-last-load.json` that records only the model name and whether the GPU was in use. `sayso doctor` reads that file. `Sayso-offline.dmg` carries this model inside the app, so nothing is downloaded at all.
+
+With faster-whisper (`stt.backend = "whisper"`; `"auto"` on an Intel Mac, or on Apple Silicon when whisper.cpp does not load; and the local fallback of `"remote"`), the model is downloaded from Hugging Face once and then stays on your Mac. Hugging Face sees your internet address, the time, which model it was and the versions of the download tools. It does not get your voice, your text or your Hugging Face login. After that, Sayso loads the model from your Mac.
+
+- The model is the Hugging Face repository that faster-whisper names for `stt.whisper_model`, for example `Systran/faster-whisper-medium`, or `mobiuslabsgmbh/faster-whisper-large-v3-turbo` for `large-v3-turbo`. It is kept in the Hugging Face cache, `~/.cache/huggingface/hub`, or where you have moved that cache with `HF_HUB_CACHE` (or its older name `HUGGINGFACE_HUB_CACHE`), `HF_HOME` or `XDG_CACHE_HOME`. Sayso looks for the model where huggingface_hub keeps it.
+- The download tools are huggingface_hub and Python; each request names their versions. For files that Hugging Face keeps in its Xet storage, the helper hf_xet also sends its own version and a random number for that download session. Nothing about you.
+- No Hugging Face login saved on your Mac goes along with any request: Sayso sets `HF_HUB_DISABLE_IMPLICIT_TOKEN=1`, and its model downloads pass `token=False` as well. huggingface_hub's own telemetry is off too: Sayso sets `HF_HUB_DISABLE_TELEMETRY=1`. A value you have set yourself for either variable is left alone.
+
+A model that is already on your Mac still makes Sayso ask Hugging Face in two cases:
+
+- **The model has no `tokenizer.json`**, the file that turns the model's numbers into words: a folder you named in `stt.whisper_weights`, or a repository you named in `stt.whisper_model`, without that file. faster-whisper then asks for the tokenizer of `openai/whisper-tiny` (`openai/whisper-tiny.en` for an English-only model) each time the model loads, and downloads it once. To avoid this, put the model's `tokenizer.json` in its folder. When you convert a model, `ct2-transformers-converter --copy_files tokenizer.json preprocessor_config.json` copies it, together with a second file that a large-v3 or turbo model needs.
+- **The copy on your Mac does not load**, for example because a file in it is missing or damaged, or because a setting asks for something this Mac cannot do. Sayso then asks Hugging Face for the model again each time it tries to load it: when it starts or, with `stt.backend = "remote"`, each time the server does not answer. It downloads what is missing or newer there, which can be the whole model. It cannot repair a damaged file or change the setting.
 
 ### Smart clean-up (optional)
 
