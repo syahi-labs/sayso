@@ -19,11 +19,12 @@ import os
 import re
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Callable
 
 from ... import config as config_module, original as original_module, session as session_module
 from ...config import CLEANUP_OFF, CLEANUP_POLISHED, CLEANUP_STRENGTHS
-from ...history import History, WipeLockError
+from ...history import RECORDING_STAYED, History, WipeLockError
 from ...live import ruled_out_by
 from ...names import load_name_corrector
 from ...pipeline import roman_original
@@ -90,6 +91,21 @@ def _stat_key(path) -> tuple[int, int] | None:
     except OSError:
         return None
     return (st.st_size, st.st_mtime_ns)
+
+
+def _short(folder: Path) -> str:
+    """`folder` as Go to Folder in Finder takes it: ~ for the home folder."""
+    home = Path.home()
+    return str(Path("~") / folder.relative_to(home) if folder.is_relative_to(home) else folder)
+
+
+def _deleted_all(left_alone: int, folder: Path) -> str:
+    """What Delete All History says: `left_alone` is the count of History.wipe."""
+    if not left_alone:
+        return t.DELETED_ALL
+    # A recordings folder that is a link or cannot be read is one of them, whatever is in it.
+    stayed = "1 file or folder" if left_alone == 1 else f"{left_alone} files or folders"
+    return t.NOT_ALL_DELETED.format(stayed=stayed, folder=_short(folder))
 
 
 class Home:
@@ -421,11 +437,11 @@ class Home:
         d = self._dictation(did)
         if d is None:
             return False
-        path = self.cfg.history.path
+        history = History(self.cfg.history.path, True)
 
         def work() -> None:
             try:
-                ok = History(path, True).remove(did)
+                ok = history.remove(did)
             except Exception:  # noqa: BLE001
                 ok = False
             if ok:
@@ -433,11 +449,14 @@ class Home:
                 # whatever original that paste was kept with.
                 self._forget_original(d.text)
                 self.app.state.forget_text(d.text)
+            message = t.DELETED_ONE if ok else t.DELETE_FAILED
+            if ok == RECORDING_STAYED:
+                message = t.DELETED_BUT_RECORDING.format(folder=_short(history.audio_dir))
 
             def done() -> None:
                 if ok and self._dictations is not None:   # gone from the page at once
                     self._dictations = [d for d in self._dictations if d.id != did]
-                self._notice(t.TAB_HISTORY, t.DELETED_ONE if ok else t.DELETE_FAILED)
+                self._notice(t.TAB_HISTORY, message)
                 self.open_ids.discard(did)
                 self._reread("history")
                 self.on_change()
@@ -465,13 +484,16 @@ class Home:
         history = History(h.path, h.enabled, h.keep_audio_days, h.recordings_days, h.history_days)
 
         def work() -> None:
+            busy = False
             try:
-                history.wipe()
-                message = t.DELETED_ALL
+                message = _deleted_all(history.wipe()[-1], h.path.parent)
+            except WipeLockError:   # nothing was deleted
+                busy, message = True, t.DELETE_ALL_BUSY
+            except Exception:  # noqa: BLE001 - some of it may be gone
+                message = t.DELETE_ALL_FAILED.format(folder=_short(h.path.parent))
+            if not busy:   # also when the file itself stayed: the person asked for it to go
                 self._forget_original()   # the last paste, held in memory for Use Original
                 self.app.state.forget_text()
-            except WipeLockError:
-                message = t.DELETE_ALL_BUSY
 
             def done() -> None:
                 self._notice(t.TAB_SETTINGS, message)

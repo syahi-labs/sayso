@@ -1,7 +1,11 @@
+import re
 import unicodedata
+from pathlib import Path
 
 import pytest
 
+from sayso.refine.basic import _HINDI_FILLERS, BasicRefiner
+from sayso.refine.guards import guard_reply
 from sayso.roman.convert import to_roman
 from sayso.textstats import (
     _HINDI_NUMBERS,
@@ -26,6 +30,9 @@ def test_droppable_fillers_cover_common_english_and_hindi_filler_sounds():
     ("उम्म कल की meeting है", "कल की meeting है"),
     ("कल की meeting है उम्म।", "कल की meeting है।"),
     ("कल की, उम्म, meeting है", "कल की meeting है"),
+    ("अम्म कल की meeting है", "कल की meeting है"),
+    ("कल की, अम्म, meeting है अम्म।", "कल की meeting है।"),
+    ("umm the meeting is, uhh, tomorrow", "the meeting is tomorrow"),
 ])
 def test_a_dropped_umm_is_not_reported_as_drift(raw, out):
     assert word_drift(raw, out) == ([], [])
@@ -37,6 +44,47 @@ def test_umm_inside_a_real_word_is_still_content():
     assert missing == ["उम्मीद"]
     assert is_short_and_clean("उम्मीद है", 5) is True
     assert is_short_and_clean("उम्म ठीक है", 5) is False
+    assert is_short_and_clean("अम्म ठीक है", 5) is False
+
+
+@pytest.mark.parametrize("word", ["अम्मा", "अम्मी", "अम्माँ", "अम्मां", "अम्मान", "अम्ल", "उम्मत", "उम्मीदवार"])
+def test_a_word_that_only_starts_like_a_filler_is_still_content(word):
+    assert word_drift(f"{word} कल आएगी", "कल आएगी")[0] == [word]
+    assert word_sequence_changed(f"{word} कल आएगी", "कल आएगी")
+    assert is_short_and_clean(f"{word} आई", 5) is True
+
+
+def _basics_fillers() -> list[str]:
+    """The filler sounds that docs/clean-up.md says Basic removes."""
+    page = (Path(__file__).resolve().parents[1] / "docs" / "clean-up.md").read_text(encoding="utf-8")
+    line = re.search(r"Removes standalone filler sounds: (.+?), and the Hindi (.+?)\.", page)
+    return ", ".join(line.groups()).split(", ")
+
+
+def test_the_three_lists_of_filler_sounds_agree():
+    """Basic's, the word check's and the page's. A sound that Basic removes and the word check does
+    not know makes it turn down the whole answer of a model that rightly drops it."""
+    fillers = _basics_fillers()
+    assert _HINDI_FILLERS <= set(fillers) and len(fillers) == 11
+    for filler in fillers:
+        assert BasicRefiner().refine(f"{filler} ok", "clean").text == "Ok."
+        assert filler in DROPPABLE_FILLERS, filler
+
+
+def test_no_filler_sound_is_a_word_of_the_hindi_word_lists():
+    root = Path(__file__).resolve().parents[1]
+    words = set()
+    for name in ("tests/fixtures/hindi_script/hindi_words.txt", "src/sayso/roman/words.py",
+                 "src/sayso/roman/english.py"):
+        text = unicodedata.normalize("NFC", (root / name).read_text(encoding="utf-8"))
+        words |= set(re.findall("[\u0900-\u0963\u0971-\u097f]+", text))
+    assert len(words) > 2500 and "उम्मीद" in words and not words & _HINDI_FILLERS
+
+
+def test_an_answer_that_drops_the_filler_is_used():
+    said, answer = "अम्म मुझे याद नहीं कि मीरा कब आएगी", "मुझे याद नहीं कि मीरा कब आएगी।"
+    result = guard_reply(said, answer, "clean", "smart", False)
+    assert (result.text, result.used_fallback) == (answer, False)
 
 
 def test_a_dropped_sentence_opening_acha_is_not_reported_as_drift():

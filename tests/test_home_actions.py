@@ -771,6 +771,72 @@ def test_delete_one_removes_exactly_that_line(paths):
     assert paths["history"].stat().st_mode & 0o777 == 0o600
 
 
+RECORDING = "recordings/20260101T000000-abcdef.wav"
+
+
+def _locked_folder(target):
+    target.write_bytes(b"RIFF")
+    target.parent.chmod(0o500)
+
+
+def _unreadable_folder(target):
+    target.write_bytes(b"RIFF")
+    target.parent.chmod(0o000)
+
+
+def _folder_elsewhere(target):
+    elsewhere = target.parent.parent.parent / "elsewhere"
+    target.parent.rename(elsewhere)
+    target.parent.symlink_to(elsewhere)
+    target.write_bytes(b"RIFF")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.parametrize("stay", [_locked_folder, _unreadable_folder, _folder_elsewhere,
+                                  lambda target: target.mkdir()])
+def test_delete_one_says_so_when_its_recording_stayed(paths, stay):
+    home, app, _, engine = make(paths)
+    ids = write_history(paths["history"], ROW, raw=ROW_RAW, audio_path=RECORDING)
+    folder = paths["history"].with_name("recordings")
+    folder.mkdir()
+    home.refresh()
+    app.state.observe_record({"status": "ok", "refined": ROW})
+    engine.session.originals.last = (ROW, ROW_RAW)
+    stay(paths["history"].parent / RECORDING)
+    try:
+        home.act(m.A_DELETE, ids[0])
+    finally:
+        folder.chmod(0o700)
+    assert (paths["history"].parent / RECORDING).exists()
+    assert home.notices[t.TAB_HISTORY] == (
+        "The text is deleted, but its recording may still be there. To look, choose Go > Go to Folder "
+        f"in Finder, type {folder} and press Return.")
+    assert home._dictations == [] and paths["history"].read_bytes() == b""   # the text is gone
+    assert (app.state.snapshot().last_text, engine.session.originals.last) == NOTHING_IN_MEMORY
+
+
+@pytest.mark.parametrize("audio_path, stays", [
+    (RECORDING, None), (None, None), (5, None), ("recordings/mine.wav", "recordings/mine.wav"),
+    ("elsewhere/20260101T000000-abcdef.wav", "elsewhere/20260101T000000-abcdef.wav"),
+    ("recordings/../20260101T000000-abcdef.wav", "20260101T000000-abcdef.wav")])
+@pytest.mark.parametrize("folder", [True, False])
+def test_delete_one_says_deleted_when_no_recording_of_its_own_is_left(paths, audio_path, stays,
+                                                                      folder):
+    """It went earlier, or the line does not name one that Sayso made in the recordings folder."""
+    home, *_ = make(paths)
+    data = paths["history"].parent
+    if folder or stays and stays.startswith("recordings/"):
+        (data / "recordings").mkdir()
+    if stays:
+        (data / stays).parent.mkdir(exist_ok=True)
+        (data / stays).write_bytes(b"RIFF")
+    ids = write_history(paths["history"], ROW, audio_path=audio_path)
+    home.refresh()
+    home.act(m.A_DELETE, ids[0])
+    assert home.notices[t.TAB_HISTORY] == "Deleted." and home._dictations == []
+    assert not stays or (data / stays).exists()
+
+
 def test_delete_all_asks_first_and_does_nothing_on_cancel(paths):
     home, _, shell, _ = make(paths)
     write_history(paths["history"], "Ek.", "Do.")
@@ -782,6 +848,86 @@ def test_delete_all_asks_first_and_does_nothing_on_cancel(paths):
     shell.alert_answer = True
     home.act(m.A_DELETE_ALL)
     assert home._dictations == [] and home.notices[t.TAB_SETTINGS] == t.DELETED_ALL
+    assert home.notices[t.TAB_HISTORY] == "Your history is deleted."
+
+
+@pytest.fixture
+def delete_all(paths):
+    """A window with one dictation, which is also the last paste and the text in memory. Calling it
+    chooses Delete All History and gives the notice, the same one on both pages."""
+    home, app, shell, engine = make(paths)
+    write_history(paths["history"], ROW, raw=ROW_RAW)
+    home.refresh()
+    app.state.observe_record({"status": "ok", "refined": ROW})
+    engine.session.originals.last = (ROW, ROW_RAW)
+    shell.alert_answer = True
+
+    def run():
+        home.act(m.A_DELETE_ALL)
+        assert home.notices[t.TAB_SETTINGS] == home.notices[t.TAB_HISTORY]
+        return home.notices[t.TAB_HISTORY]
+
+    run.home, run.app = home, app
+    run.in_memory = lambda: (app.state.snapshot().last_text, engine.session.originals.last)
+    return run
+
+
+NOTHING_IN_MEMORY = ("", None)
+
+
+@pytest.mark.parametrize("names, words", [
+    (["mine.wav"], "Not everything was deleted: 1 file or folder stayed."),
+    (["mine.wav", "a.wav", "b.wav"], "Not everything was deleted: 3 files or folders stayed.")])
+def test_delete_all_says_how_many_files_stayed_and_where(delete_all, paths, names, words):
+    folder = paths["history"].parent
+    (folder / "recordings").mkdir()
+    for name in names:   # not a name that Sayso gives a recording
+        (folder / "recordings" / name).write_bytes(b"RIFF")
+    assert delete_all() == (f"{words} To look, choose Go > Go to Folder in Finder, type {folder} "
+                            "and press Return. Recordings are in the recordings folder there.")
+    assert delete_all.home._dictations == [] and delete_all.in_memory() == NOTHING_IN_MEMORY
+
+
+def test_the_folder_is_written_with_the_short_name_of_the_home_folder(delete_all, paths, monkeypatch):
+    monkeypatch.setenv("HOME", str(paths["history"].parent.parent))
+    paths["history"].with_name("recordings").write_text("not a folder")
+    assert f", type ~/{paths['history'].parent.name} and press" in delete_all()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_a_history_file_that_stays_is_still_listed_and_leaves_memory(delete_all, paths):
+    """The person asked for it to go, so nothing offers it from memory. The page shows what is
+    still on the disk, and Copy Last Transcript reads that file as always."""
+    folder = paths["history"].parent
+    paths["history"].with_name("history.jsonl.lock").touch()
+    folder.chmod(0o500)
+    try:
+        assert delete_all().startswith("Not everything was deleted: 1 file or folder stayed. ")
+    finally:
+        folder.chmod(0o700)
+    assert [d.text for d in delete_all.home._dictations] == [ROW]
+    assert delete_all.in_memory() == NOTHING_IN_MEMORY and delete_all.app.last_transcript() == ROW
+
+
+def test_delete_all_that_breaks_off_does_not_say_deleted(delete_all, paths, monkeypatch):
+    def wipe(self):
+        self.path.unlink()
+        raise RuntimeError("half way")
+
+    monkeypatch.setattr(home_module.History, "wipe", wipe)
+    folder = paths["history"].parent
+    assert delete_all() == ("Something went wrong, so part of your history may still be there. Try again "
+                            "in a moment. To look, choose Go > Go to Folder in Finder, type "
+                            f"{folder} and press Return.")
+    assert delete_all.home._dictations == [] and delete_all.in_memory() == NOTHING_IN_MEMORY
+
+
+def test_delete_all_without_the_lock_deletes_and_forgets_nothing(delete_all, paths):
+    paths["history"].with_name("history.jsonl.lock").mkdir()   # cannot be opened as a file
+    before = delete_all.in_memory()
+    assert delete_all() == t.DELETE_ALL_BUSY
+    assert [d.text for d in delete_all.home._dictations] == [ROW]
+    assert delete_all.in_memory() == before == (ROW, (ROW, ROW_RAW))
 
 
 # ---- Dictionary ----------------------------------------------------------------------------------

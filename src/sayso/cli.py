@@ -903,18 +903,26 @@ def cmd_init(args) -> int:
     return 0
 
 
+def _leftover_files(count: int) -> str:
+    return f"{count} leftover file{'' if count == 1 else 's'}"
+
+
 def cmd_wipe(args) -> int:
-    """Delete history.jsonl and every recording, after asking.
+    """Delete history.jsonl and every recording, after asking. Also the file that a rewrite of the
+    history leaves behind when it is cut short: it holds dictations too.
 
     `sayso run` should be stopped first; the command ignores `history.enabled` because it is
     about removing data that was already written, not about whether new dictation records.
     """
     cfg = _cfg_from_args(args)
     history = make_history(cfg)
-    entries, recordings, left_alone = history.count()
-    empty = entries == 0 and recordings == 0 and left_alone == 0
+    entries, recordings, leftovers, left_alone = history.count()
+    empty = not (entries or recordings or leftovers or left_alone)
     if not empty and not args.yes:
-        prompt = (f"This deletes {entries} history entries and {recordings} recordings from "
+        what = (f"{entries} history entries, {recordings} recordings and "
+                f"{_leftover_files(leftovers)} of the history" if leftovers
+                else f"{entries} history entries and {recordings} recordings")
+        prompt = (f"This deletes {what} from "
                   f"{history.path.parent}. Config and vocabulary are not touched. "
                   f"Type yes to continue: ")
         try:
@@ -930,12 +938,14 @@ def cmd_wipe(args) -> int:
             history.start_anew()
             print("nothing to wipe")
             return 0
-        removed_entries, removed_recordings, left_alone = history.wipe()
+        removed_entries, removed_recordings, removed_leftovers, left_alone = history.wipe()
     except WipeLockError as e:
         print(f"could not lock {e.lock_path}; nothing was deleted "
-              f"({entries} history entries, {recordings} recordings remain)", file=sys.stderr)
+              f"({entries} history entries, {recordings} recordings"
+              f"{', ' + _leftover_files(leftovers) if leftovers else ''} remain)", file=sys.stderr)
         return 1
-    print(f"wiped: {removed_entries} history entries, {removed_recordings} recordings")
+    print(f"wiped: {removed_entries} history entries, {removed_recordings} recordings"
+          f"{', ' + _leftover_files(removed_leftovers) if removed_leftovers else ''}")
     if left_alone > 0:
         print(f"left alone: {left_alone} (not a regular file, or could not be deleted)")
         return 1

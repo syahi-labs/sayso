@@ -588,6 +588,179 @@ def test_wipe_does_not_follow_a_history_symlink(tmp_path, capsys):
     assert not any(p.exists() for p in recordings)
 
 
+LEFTOVER = "history.jsonl.prune-tmpAB12"   # as a prune that was killed half way leaves it
+
+
+@pytest.fixture
+def only_a_leftover(tmp_path, monkeypatch):
+    """A data folder with nothing to wipe but a leftover of a prune, and `wipe(*args)`."""
+    data = tmp_path / "data"
+    data.mkdir()
+    leftover = data / LEFTOVER
+    leftover.write_text(hline(time.time(), SECRET) + "\n", encoding="utf-8")
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'[history]\npath = "{data / "history.jsonl"}"\n', encoding="utf-8")
+    monkeypatch.setattr("builtins.input", lambda prompt="": pytest.fail("must not ask"))
+    return leftover, lambda *args: cli.main(["wipe", *args, "--config", str(cfg)])
+
+
+def test_wipe_removes_a_leftover_file_when_nothing_else_is_there(only_a_leftover, capsys):
+    leftover, wipe = only_a_leftover
+    assert wipe("--yes") == 0
+    assert capsys.readouterr().out == "wiped: 0 history entries, 0 recordings, 1 leftover file\n"
+    assert not leftover.exists()
+    assert wipe("--yes") == 0
+    assert capsys.readouterr().out == "nothing to wipe\n"
+
+
+def test_wipe_asks_before_it_removes_a_leftover_file(only_a_leftover, monkeypatch, capsys):
+    leftover, wipe = only_a_leftover
+    prompts = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": (prompts.append(prompt), "no")[1])
+    assert wipe() == 1 and leftover.exists()
+    assert "cancelled, nothing deleted" in capsys.readouterr().out
+    monkeypatch.setattr("builtins.input", lambda prompt="": (prompts.append(prompt), "yes")[1])
+    assert wipe() == 0 and not leftover.exists()
+    for prompt in prompts:
+        assert prompt.startswith("This deletes 0 history entries, 0 recordings and 1 leftover file "
+                                 f"of the history from {leftover.parent}. ")
+
+
+def test_wipe_counts_leftover_files_beside_a_history(tmp_path, monkeypatch, capsys):
+    h, cfg, vocab, recordings = wipe_setup(tmp_path)
+    leftovers = [h.path.with_name(LEFTOVER), h.path.with_name("history.jsonl.prune-tmp_x9k2m4a")]
+    for leftover in leftovers:
+        leftover.write_text(hline(time.time(), SECRET) + "\n", encoding="utf-8")
+    assert cli.main(["wipe", "--yes", "--config", str(cfg)]) == 0
+    assert "wiped: 3 history entries, 2 recordings, 2 leftover files\n" in capsys.readouterr().out
+    assert not h.path.exists() and not any(leftover.exists() for leftover in leftovers)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_wipe_says_so_when_a_leftover_file_cannot_be_removed(only_a_leftover, capsys):
+    leftover, wipe = only_a_leftover
+    leftover.with_name("history.jsonl.lock").touch()
+    leftover.parent.chmod(0o500)
+    try:
+        assert wipe("--yes") == 1
+    finally:
+        leftover.parent.chmod(0o700)
+    assert capsys.readouterr().out == (
+        "wiped: 0 history entries, 0 recordings\n"
+        "left alone: 1 (not a regular file, or could not be deleted)\n")
+    assert leftover.exists()
+
+
+def test_wipe_without_the_lock_keeps_a_leftover_file_and_says_so(only_a_leftover, capsys):
+    leftover, wipe = only_a_leftover
+    leftover.with_name("history.jsonl.lock").mkdir()   # cannot be opened as a file
+    assert wipe("--yes") == 1
+    out, err = capsys.readouterr()
+    assert "(0 history entries, 0 recordings, 1 leftover file remain)" in err and out == ""
+    assert leftover.exists()
+
+
+def test_wipe_waits_for_the_lock_before_it_removes_a_leftover_file(only_a_leftover):
+    """It can be the live file of an app that is shortening its history right now."""
+    leftover, wipe = only_a_leftover
+    done = threading.Event()
+    with History(leftover.with_name("history.jsonl"))._locked() as held:
+        assert held
+        threading.Thread(target=lambda: (wipe("--yes"), done.set()), daemon=True).start()
+        assert not done.wait(0.4) and leftover.exists()
+    assert done.wait(5) and not leftover.exists()
+
+
+@pytest.mark.parametrize("name", [
+    "history.jsonl.prune-tmp", "history.jsonl.prune-tmp.bak", "history.jsonl.prune-tmpAB12.txt",
+    "history.jsonl.prune-tmpAB12 copy", "my-history.jsonl.prune-tmpAB12", "history.jsonl.bak",
+    "other.jsonl.prune-tmpAB12"])
+def test_wipe_leaves_a_file_with_a_similar_name(only_a_leftover, capsys, name):
+    leftover, wipe = only_a_leftover
+    mine = leftover.rename(leftover.with_name(name))
+    assert wipe("--yes") == 0
+    assert capsys.readouterr().out == "nothing to wipe\n" and mine.exists()
+    leftover.write_text("{}\n", encoding="utf-8")   # and beside one that goes
+    assert wipe("--yes") == 0
+    assert mine.exists() and not leftover.exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.parametrize("recordings", [1, 0])
+def test_a_recordings_folder_that_cannot_be_read_is_left_alone_unless_it_is_empty(
+        tmp_path, recordings):
+    h = History(tmp_path / "history.jsonl", keep_audio_days=3)
+    for _ in range(recordings):
+        wav(h, 0, time.time())
+    h.audio_dir.mkdir(exist_ok=True)
+    h.audio_dir.chmod(0o000)
+    try:
+        assert h.count() == (0, 0, 0, 1)
+        assert h.wipe() == (0, 0, 0, recordings)
+        assert h.audio_dir.exists() == bool(recordings)
+    finally:
+        if h.audio_dir.exists():
+            h.audio_dir.chmod(0o700)
+
+
+@pytest.mark.parametrize("act, call, readable", [
+    ("count", "iterdir", True), ("wipe", "iterdir", True), ("wipe", "rmdir", True),
+    ("wipe", "rmdir", False)])
+def test_a_recordings_folder_that_goes_by_itself_is_not_left_alone(tmp_path, monkeypatch, act, call,
+                                                                   readable):
+    h = History(tmp_path / "history.jsonl")
+    h.audio_dir.mkdir()
+    real = {name: getattr(Path, name) for name in ("iterdir", "rmdir")}
+
+    def patched(name):
+        def run(self):
+            if self == h.audio_dir and name == call:
+                os.rmdir(self)   # by someone else, right before
+            elif self == h.audio_dir and name == "iterdir" and not readable:
+                raise PermissionError
+            return real[name](self)
+        return run
+
+    for name in real:
+        monkeypatch.setattr(Path, name, patched(name))
+    assert getattr(h, act)() == (0, 0, 0, 0) and not h.audio_dir.exists()
+
+
+@pytest.mark.parametrize("name", [LEFTOVER, "history.jsonl", "recordings/20260101T000000-abcdef.wav"])
+@pytest.mark.parametrize("when", ["before the stat", "before the unlink"])
+def test_a_file_that_goes_by_itself_is_neither_wiped_nor_left_alone(only_a_leftover, monkeypatch,
+                                                                    capsys, name, when):
+    leftover, wipe = only_a_leftover
+    target = leftover.parent / name
+    leftover.unlink()
+    target.parent.mkdir(exist_ok=True)
+    target.write_text("{}\n", encoding="utf-8")
+    call = "lstat" if when == "before the stat" else "unlink"
+    real, armed = getattr(Path, call), []
+
+    def gone_first(self, *args, **kwargs):
+        if armed and self == target and os.path.lexists(target):
+            os.remove(target)   # by someone else
+        return real(self, *args, **kwargs)
+
+    count = History.count
+    monkeypatch.setattr(History, "count", lambda self: (count(self), armed.append(1))[0])
+    monkeypatch.setattr(Path, call, gone_first)
+    assert wipe("--yes") == 0
+    assert capsys.readouterr().out == "wiped: 0 history entries, 0 recordings\n"
+    assert not target.exists()
+
+
+def test_the_file_a_prune_writes_is_one_that_wipe_removes(tmp_path, monkeypatch):
+    """The names are made by `tempfile`: a kill right before the rename leaves such a file."""
+    h = History(tmp_path / "history.jsonl", history_days=1)
+    write_lines(h.path, [hline(time.time() - 9 * 86400), hline(time.time())])
+    seen = []
+    monkeypatch.setattr("sayso.history.os.replace",
+                        lambda src, dst: seen.append(h.count()[2]) or os.rename(src, dst))
+    assert h.purge_history() == 1 and seen == [1]
+
+
 # ===========================================================================================
 # E. the privacy line of `sayso doctor`
 # ===========================================================================================
