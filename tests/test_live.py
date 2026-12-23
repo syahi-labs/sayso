@@ -72,8 +72,9 @@ from sayso.stt.whispercpp import Seg, WhisperCppTranscriber
 
 BLOCK = SR // 10    # 100 ms, fed by the tests as a device would
 # The limit for a call that must return at once. Where a decode is running, it stays stuck until
-# the test lets it go, so a call that waited for it would never come back. The limit only has to
-# leave room for a machine that stops for a moment: GitHub's test machines do, for 0.15 s.
+# the test lets it go, so a call that waited for it would come back only when the decode gives up,
+# after GATE_S (10 s, `live_fakes`), and fail its test. The limit only has to leave room for a
+# machine that stops for a moment: GitHub's test machines do, for 0.15 s.
 AT_ONCE_S = 0.5
 
 
