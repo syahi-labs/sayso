@@ -107,7 +107,7 @@ def test_hold_tracker_for_session_uses_explicit_start_and_stop():
 
 
 def test_hold_mode_cancels_on_esc_and_still_feeds_the_tracker():
-    """Hold mode had no cancel at all, while the ready line and the README both said Esc
+    """Hold mode had no cancel at all, while the ready line and the docs both said Esc
     cancels. Esc is not a chord key, so the tracker must be unaffected by it."""
     s = SessionSpy()
     ht = hold_tracker("<ctrl>+<space>", s)

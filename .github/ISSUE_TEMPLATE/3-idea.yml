@@ -1,0 +1,21 @@
+name: Idea
+description: Something Sayso could do, or do better.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        We like to hear about the need first, then about the solution. You can write in English, Hindi or Hinglish.
+
+        **Everyone can read this page. Please leave out private text and recordings.**
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to do?
+      description: When do you need it, and what do you do today instead?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could Sayso help?

@@ -1,0 +1,61 @@
+name: Wrong words
+description: Sayso heard or wrote a word wrongly.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. Reports like this help Sayso most with Hindi and Hinglish.
+
+        **Everyone can read this page. Please do not paste what you really dictated, and do not attach recordings.** Make up a short sentence with the same problem instead, with made-up names.
+  - type: textarea
+    id: said
+    attributes:
+      label: What did you say?
+      description: A made-up sentence that shows the problem.
+      placeholder: kal ki meeting chaar baje shift kar do
+    validations:
+      required: true
+  - type: textarea
+    id: wrote
+    attributes:
+      label: What did Sayso write?
+    validations:
+      required: true
+  - type: textarea
+    id: original
+    attributes:
+      label: Was the original right?
+      description: In the Sayso window, open History and click Show Original on that dictation. If the original is right, the clean-up changed it. If it is wrong too, Sayso misheard.
+  - type: dropdown
+    id: script
+    attributes:
+      label: How are your Hindi words written?
+      description: See Styles in the Sayso window.
+      options:
+        - Devanagari
+        - Roman script
+        - I speak only English
+  - type: dropdown
+    id: clean-up
+    attributes:
+      label: Which clean-up do you use?
+      description: The one with a tick in the Sayso menu.
+      options:
+        - Basic
+        - Smart
+        - "Off"
+        - My own server
+        - I do not know
+  - type: input
+    id: version
+    attributes:
+      label: Which version of Sayso?
+      description: Choose About Sayso in the menu.
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you send
+      options:
+        - label: The sentences above are made up, and there is no recording.
+          required: true

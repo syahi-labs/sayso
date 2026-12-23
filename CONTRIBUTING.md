@@ -2,7 +2,7 @@
 
 ## During the beta
 
-We are not taking outside pull requests yet. Issues are welcome: bug reports, ideas, and notes about words Sayso gets wrong. When we open the project to pull requests, this file will say so.
+We are not taking outside pull requests yet. Issues are welcome: bug reports, ideas, and notes about words Sayso gets wrong. The [forms](https://github.com/syahi-labs/sayso/issues/new/choose) ask what we need to know, and our [code of conduct](CODE_OF_CONDUCT.md) applies there. For a security problem, read [SECURITY.md](SECURITY.md) first. When we open the project to pull requests, this file will say so.
 
 Everything below is how the maintainers work. It is written as plain process, so any person or software agent can follow it from this repository alone. [AGENTS.md](AGENTS.md) is the short entry point; [docs/maintainers.md](docs/maintainers.md) covers merging, releases and the release checks in full.
 

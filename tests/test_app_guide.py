@@ -1005,9 +1005,9 @@ def test_the_copy_has_no_em_dash_no_three_dots_and_no_engine_names():
         assert word not in text, word
 
 
-def test_the_unsigned_note_has_its_link_and_the_readme_section():
+def test_the_unsigned_note_has_its_link_to_the_install_page():
     assert "not signed" in g.UNSIGNED_NOTE and "again" in g.UNSIGNED_NOTE
-    assert g.UNSIGNED_LINK.endswith("#permissions-after-an-update")
+    assert g.UNSIGNED_LINK.endswith("docs/install.md#after-an-update")
 
 
 def test_the_privacy_line_is_the_same_as_about():

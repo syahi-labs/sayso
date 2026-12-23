@@ -59,7 +59,7 @@ The version has one source, `version` in `pyproject.toml`. Development versions 
 uv lock
 ```
 
-and update the version line near the top of README.md. `uv.lock` records the package's own version, so `uv lock` must be run and its diff committed. The tag build fails if the tag does not equal the `pyproject.toml` version. After the release, a second PR moves `main` to the next `.dev0`.
+Then update the version line near the top of README.md and README.hi.md, take out the note there that the first download is not out yet (0.1.0 only), and give the version its date in CHANGELOG.md. `uv.lock` records the package's own version, so `uv lock` must be run and its diff committed. The tag build fails if the tag does not equal the `pyproject.toml` version. After the release, a second PR moves `main` to the next `.dev0`.
 
 ### 3. Build
 
@@ -85,7 +85,7 @@ For a long clip (the network checks need a process that lives over a minute), jo
 | --- | --- | --- |
 | Bundle check | `uv run --group build python packaging/check_bundle.py dist/Sayso.app --require-whispercpp --require-llama`, and the same for `dist/offline/Sayso.app` | `bundle check ok`: no PyAV, no codecs, only allowed libraries, licence texts present and equal to the repository, no checkout or home path |
 | Selftests | `HOME=$(mktemp -d) dist/Sayso.app/Contents/MacOS/Sayso selftest --expect-stub --expect-whispercpp --expect-llama`; on the offline app add `--expect-bundled-model` | `selftest ok`, onnxruntime telemetry reported off |
-| Sizes | `ls -l dist/*.dmg` | Sizes match README.md, docs/install.md and packaging/README.md; update all three together if not |
+| Sizes | `ls -l dist/*.dmg` | Sizes match README.md, README.hi.md, docs/install.md and packaging/README.md; update them together if not |
 | Offline | `HOME=$(mktemp -d) sandbox-exec -p '(version 1)(allow default)(deny network-outbound)' dist/offline/Sayso.app/Contents/MacOS/Sayso once --file clip.wav --print` on a few clips | Every clip transcribed, exit 0. Repeat with `Sayso.app` after its one-time model download in the same temp `HOME` |
 | No connections in local mode | Run `Sayso once` on a long clip under `sandbox-exec -p '(version 1)(allow default)(allow network-outbound (with report))'`, then read the sandbox reports with `log show --last 10m --predicate 'sender == "Sandbox"'` | No outbound connection, and no `Library/Application Support/Microsoft` folder in the temp `HOME` |
 | First run connections | First run of `Sayso.app` in a fresh temp `HOME`, with reporting on as above | Only the speech model host (Hugging Face and the storage host it redirects to). The Smart model, when chosen, comes only from `models.syahi.sh`. Nothing else |
@@ -116,7 +116,7 @@ The tag is annotated, so its tagger is the repo-local Syahi Labs identity. The p
 1. Download both DMGs from the draft release and run the real-Mac and fresh-Mac checks on them.
 2. Write the release notes: what is new, known limits, the first-launch "Open Anyway" step (the app is not notarised), and the SHA256 of each DMG (`shasum -a 256 *.dmg`). No personal names, no internal hosts.
 3. With the founder's OK, publish the draft.
-4. Check the "latest release" links in README.md and docs/install.md, Open Download Page in the menu, and the issues link, now that they resolve.
+4. Check the "latest release" links in README.md, README.hi.md and docs/install.md, Open Download Page in the menu, and the issues link, now that they resolve.
 5. Open the PR that moves `main` to the next `.dev0` version.
 
 If a published release turns out broken, do not delete it silently. Mark it in its notes, fix forward with a new patch version, and say what happened in the new notes.
@@ -205,5 +205,5 @@ Known going in: pywhispercpp 1.5.1 lets go of the GIL during the decode (`whispe
 
 - **The backlog is the [GitHub issues](https://github.com/syahi-labs/sayso/issues).** Bugs, guard gaps, wrong words and ideas all go there. A new contributor starts from an open issue; the `good first issue` label marks small, self-contained ones.
 - **Release blockers** are issues mentioned in the release PR or the release-tracking issue.
-- **Known limits** that are accepted for now are written down in README.md (for example the Basic tier's limits and the stock-phrase guard's known gap) and PRIVACY.md. A change that closes one updates those files.
+- **Known limits** that are accepted for now are written down in docs/clean-up.md (the limits of the clean-up tiers), docs/developers.md (the stock-phrase guard's known gap), PRIVACY.md and, in short, README.md. A change that closes one updates those files.
 - When you find a problem outside the scope of your PR, open an issue for it instead of widening the PR.

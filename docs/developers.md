@@ -1,0 +1,86 @@
+# For developers
+
+Run Sayso from source, use it from the command line, and work on it.
+
+- [Install from source](#install-from-source)
+- [Command line](#command-line)
+- [Tests and checks](#tests-and-checks)
+- [The pictures in the docs](#the-pictures-in-the-docs)
+- [Stock phrases over silence](#stock-phrases-over-silence)
+
+Start with [AGENTS.md](../AGENTS.md) for a short orientation and the layout of the code. [CONTRIBUTING.md](../CONTRIBUTING.md) has the rules, and says who can send a pull request during the beta. [maintainers.md](maintainers.md) covers merging and releases, and [packaging/README.md](../packaging/README.md) how the app and the installers are built.
+
+## Install from source
+
+You need a Mac, Python 3.11 or 3.12, and [uv](https://docs.astral.sh/uv/).
+
+    git clone https://github.com/syahi-labs/sayso.git
+    cd sayso
+    uv sync --extra whispercpp --extra smart    # on an Intel Mac: plain `uv sync`
+    uv run sayso doctor      # checks permissions and models, and prints a fix for anything missing
+    uv run sayso run
+
+To start the menu bar app from the terminal, use `uv run sayso app`.
+
+Open System Settings > Privacy & Security. Under Microphone, Accessibility and Input Monitoring, add the terminal app you run Sayso from. Then restart that terminal app.
+
+The first run downloads the speech model from Hugging Face. After that, dictation works with the network off, apart from two cases with faster-whisper that [PRIVACY.md](../PRIVACY.md#local-mode-the-default) describes. The `whispercpp` extra is the fast engine on the Mac GPU and the `smart` extra is the Smart clean-up tier; both need Apple Silicon.
+
+The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-licensed FFmpeg codecs. Sayso never calls PyAV for decoding, and the Sayso app does not include it.
+
+## Command line
+
+Every command works with `uv run sayso` from a source install, or as `Sayso.app/Contents/MacOS/Sayso` from the app.
+
+Commands:
+
+    uv run sayso last                            # copy your last dictation to the clipboard
+    uv run sayso once --file clip.wav --print    # transcribe a file, no microphone, no paste
+    uv run sayso vocab                           # show your vocabulary and the prompt built from it
+    uv run sayso wipe                            # delete your history and recordings
+    uv run sayso stats                           # how often you said a dictation again within 30 s; --reset zeroes it
+    uv run sayso run --no-history                # write nothing to disk this session
+    uv run sayso styles                          # list per-app styles and the app in front now
+
+Options for a single run, such as `--set hotkey.mode=hold`, and every setting are in [Settings](settings.md).
+
+## Tests and checks
+
+    uv sync
+    HOME=$(mktemp -d) uv run pytest -q
+    uv run python scripts/check_emdash.py
+    uv run python scripts/check_private.py
+    uv run python scripts/check_private.py --log
+
+Always run the tests with `HOME` pointing at a temp folder, so they never touch your real settings or history.
+
+## The pictures in the docs
+
+    HOME=$(mktemp -d) uv run python scripts/draw_pictures.py
+
+This draws every picture of the app from the app's own code, light and dark, without showing a window or opening the microphone. Run it after a change to the look or the words of the app. The app icon comes from `packaging/make_icon.py`.
+
+## Stock phrases over silence
+
+Over silence, a speech model sometimes makes up a stock phrase such as "Thank you." Sayso drops these. This is what it drops, what it keeps, and what it still gets wrong.
+
+A stock phrase over loud non-speech is still not caught, on either backend.
+
+On both local backends a stock phrase that is the whole transcript of a mostly silent clip is blanked, with one narrow exception for a quiet, short "Thank you." that is really said.
+
+It is kept only when all of these hold:
+
+- the phrase is one a person dictates on its own ("thank you", "thanks", "bye", "धन्यवाद", "शुक्रिया"; never a subtitle outro such as "Thanks for watching", a bare "you" or "Sorry, I didn't catch that");
+- the clip looks like one short utterance (at most 3 s long and at least 5% of it voiced, counted in 30 ms frames at rms 0.01 or more);
+- the clip has voice (3 or more 30 ms frames at rms 0.005 or more in some 150 ms window, half the usual voiced level so quiet speech counts and a lone click does not); and
+- the model is sure of it (no-speech probability under 0.6, faster-whisper only, and average logprob at or above -1.1).
+
+One signal is missing: whisper.cpp does not report a no-speech probability, so the stock-phrase check on silence uses the audio test plus a second one (a stock phrase the model was unsure of, over mostly quiet audio).
+
+The known gap: a confident dictated phrase (thank you, thanks, bye, धन्यवाद, शुक्रिया) over a clip of 3 s or less with a breath, a keyboard clack or two close clicks that light 5% of it is kept, because short real speech looks the same.
+
+A stock phrase at the start or end of a longer dictation follows the same rule per segment, so an outro there is always dropped; a short confident "Thank you." segment over the tail of the last word can be kept.
+
+Two accepted limits fall on the safe side, from the 3 s cap: a real closing "Thank you." whose segment the model stretches over a pause longer than 3 s is dropped, and a short, confident "Thank you." alone in a key hold longer than 3 s is blanked when under 10% of the hold is voiced (for example 0.3 s of voice in a 3.5 s hold, or 0.6 s in a hold over 6 s).
+
+A normal "Thank you." (about 0.5 to 0.6 s of voice, 14 to 17% of a 3.5 s hold) still pastes. Say it with the rest of the sentence, or keep the key hold short.

@@ -124,6 +124,6 @@ Before a release is published, on an Apple Silicon Mac, from the draft release (
 - The start-up log shows no second load of `ggml-base` (no duplicate ggml backend loading).
 - Install `Sayso.dmg` on a clean account: first run downloads the model once, checks its SHA256, and dictation works.
 - The DMGs run only on Apple Silicon (built on a `macos-15` arm64 runner with arm64 Python and wheels). On an Intel Mac (if one is at hand), a source install (`uv sync`) falls back to faster-whisper with the one-line log and a `stt_fallback` warning in `doctor`.
-- Measure both DMGs from the release build and update README, docs/install.md and packaging/README.md together (the sizes there were measured before the menu bar app and the Smart tier's llama.cpp libraries were added).
-- Take fresh guide and menu screenshots on a real Mac from the release build, light and dark, and add them back to README and docs/install.md (the old guide screenshots were removed because they showed outdated text).
-- The "latest release" links and the issues link in README and docs/install.md work only once the repo is public and a release is published; check them after publishing.
+- Measure both DMGs from the release build and update README.md, README.hi.md, docs/install.md and packaging/README.md together (the sizes there were measured before the menu bar app and the Smart tier's llama.cpp libraries were added).
+- Draw the pictures again (`scripts/draw_pictures.py`) so they show the words of the release. Take the ones it cannot draw on a real Mac from the release build, light and dark: the menu, the dmg window, the blocked first open and Open Anyway. Their places are marked in docs/install.md.
+- The "latest release" links and the issues link in README.md, README.hi.md and docs/install.md work only once the repo is public and a release is published; check them after publishing.

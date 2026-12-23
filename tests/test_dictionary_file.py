@@ -39,7 +39,9 @@ EVERY_CHANGE = pytest.mark.parametrize("change", [
 IN_THE_SETTINGS = "a path in the settings"
 LINKS = ["a link to the file", "a link to its folder", "a link to the folder above"]
 EVERY_PLACE = pytest.mark.parametrize("place", [IN_THE_SETTINGS, *LINKS])
-README = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+DOCS = Path(__file__).parents[1] / "docs"
+GUIDE = (DOCS / "guide.md").read_text(encoding="utf-8")
+SETTINGS = (DOCS / "settings.md").read_text(encoding="utf-8")
 
 
 def spoil(path, how):
@@ -340,7 +342,7 @@ def test_a_file_that_breaks_while_sayso_runs_takes_no_words_from_it(paths):
 def test_the_dictionary_page_promises_only_what_it_does():
     assert "fix" not in t.DICTIONARY_SUBTITLE
     assert t.REMOVE_ALL == "Remove All Words…" and t.REMOVE_ALL_TITLE == "Remove All Words?"
-    assert t.REMOVE_ALL in README
+    assert t.REMOVE_ALL in GUIDE
 
 
 # ---- the words come back ---------------------------------------------------------------------------
@@ -536,7 +538,7 @@ def test_a_new_file_names_its_format(tmp_path):
     path = tmp_path / "vocabulary.txt"
     dictionary.add_word(path, "Koramangala")
     assert "# sayso: format 1" in path.read_text(encoding="utf-8").splitlines()
-    assert "`# sayso: format 1`" in README
+    assert "`# sayso: format 1`" in SETTINGS
 
 
 def test_the_page_follows_a_file_whose_format_changes(paths):

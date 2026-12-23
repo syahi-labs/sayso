@@ -590,7 +590,7 @@ def test_known_gap_a_short_thank_you_segment_over_a_word_tail_is_kept():
     """KNOWN GAP (guards.py, RESCUE_MAX_S comment): speech runs to 3.0 s and a confident
     " Thank you." segment covers 2.9 to 4.9 s, so the 0.1 s tail of the last word gives it
     voice and 6% voiced in 2 s. It is kept as a short utterance. If this starts failing, the gap
-    was closed: update that comment and README.md, and delete this test."""
+    was closed: update that comment and docs/developers.md, and delete this test."""
     from types import SimpleNamespace
     audio = np.zeros(12 * SR, dtype=np.float32)
     audio[: 3 * SR] = 0.3
