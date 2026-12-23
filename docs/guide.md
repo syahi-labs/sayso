@@ -52,7 +52,7 @@ The sounds play at your Mac's alert volume; turn them off with Sound Effects in 
 The menu has, from top to bottom:
 
 - What Sayso is doing now. When something goes wrong the menu says so in plain words and offers the fix.
-- Paste Last Transcript and Copy Last Transcript: from your history, or with history off, the last dictation since Sayso started.
+- Paste Last Transcript and Copy Last Transcript: from your history. With history off, or when your last dictation could not be saved there, it is the last one since Sayso started.
 - The clean-up tier: Basic or Smart, or a line that says clean-up runs on your own server. See [Clean-up](clean-up.md).
 - Where speech runs.
 - Open at Login.
@@ -81,7 +81,7 @@ A small dark bar sits at the bottom of the screen the pointer is on, just above 
 - Listening: bars that follow your voice, so a silent microphone shows at once, and a timer. Point at it for a cancel button (×).
 - Hands-free mode: the same, with × to cancel and Done to finish.
 - Transcribing…, then where the text went and the number of words, for example "Pasted in Mail" and "12 words", and it shrinks back. It says only Pasted when Sayso is not sure which app got the text (you changed apps in that moment, for example, or the app did not say which field has the focus), or when the name is too long for the bar. When clean-up changed your words, this stays a little longer with a Use Original button (see [Use Original](#use-original)).
-  A change to capital letters, punctuation such as the end mark, or extra spaces alone does not count (a number's point, minus or percent sign does, and so does a full stop right before a word, as in `.env`); the Use Original shortcut still puts such an original back.
+  A change to capital letters, punctuation such as the end mark, or extra spaces alone does not count. A question mark that is new or gone does, and so do a number's point, minus or percent sign and a full stop right before a word, as in `.env`. For a change that does not count, the Use Original shortcut still puts the original back.
 - No speech detected, when it heard only silence, or Nothing pasted, when it heard only filler words or was too unsure of what it heard to paste it.
 - Copied. Press Command-V to paste, when no text field had the focus. The dictation stays on the clipboard.
 - No original to use, Original already in place, or Could not use the original, for a moment after a [Use Original](#use-original) that had nothing to do or failed.
@@ -183,7 +183,7 @@ The line at the bottom of the sidebar says where your audio and text go: it name
 
 Every change is written to `~/.config/sayso/config.toml` at once, keeping your comments and the way you typed each setting.
 
-Clean-up, how Hindi words are written, the recording bar, sound effects, the Use Original shortcut, the Dictionary and history (off, or how long it is kept) apply at once: History Off stops saving dictations, and counting them in `sayso stats`, from the next one.
+Clean-up, how Hindi words are written, the recording bar, sound effects, the Use Original shortcut, the Dictionary and history (off, or how long it is kept) apply at once: History Off stops saving dictations, and counting them in `sayso stats`, from the next one, and also for one that is being turned into text at that moment.
 
 Transcribe while talking applies from your next dictation.
 

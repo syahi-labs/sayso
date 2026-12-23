@@ -25,7 +25,7 @@ body:
     id: version
     attributes:
       label: Which version of Sayso?
-      description: Choose About Sayso in the menu. If Sayso does not open, write the name of the file you downloaded.
+      description: Choose About Sayso in the menu. If Sayso does not open, write the day you downloaded it.
       placeholder: 0.1.0
     validations:
       required: true
