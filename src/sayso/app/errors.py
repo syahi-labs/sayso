@@ -17,6 +17,7 @@ HOTKEY_PERMISSION = "hotkey_permission"  # Accessibility or Input Monitoring is 
 MODEL_MISSING = "model_missing"
 OUT_OF_MEMORY = "out_of_memory"
 BAD_CONFIG = "bad_config"
+SETTINGS_NOT_SAVED = "settings_not_saved"  # a choice that could have damaged the settings file
 OTHER = "other"
 
 # What the "fix" button of each kind does. The shell maps these to real actions.
@@ -28,6 +29,11 @@ ACTION_RETRY = "retry"
 
 class ConfigError(RuntimeError):
     """The settings file is unusable. The message is one sentence naming the setting."""
+
+
+class UnsafeSettingsChange(ValueError):
+    """A setting could not be changed without harm to the rest of the settings file, or the file
+    already has a mistake. It was left as it was. The message names the setting."""
 
 
 @dataclass(frozen=True)
@@ -70,6 +76,12 @@ _MESSAGES = {
     BAD_CONFIG: ("Your settings file has a mistake",
                  "Open the settings folder, fix or delete config.toml, then choose Try Again.",
                  ACTION_OPEN_SETTINGS_FOLDER, "Open Settings Folder"),
+    # For an alert and the guide, which show only the second text.
+    SETTINGS_NOT_SAVED: ("Your choice was not saved",
+                         "Sayso could not save your choice. Your settings file may have a mistake, "
+                         "so Sayso left it as it was. Open the settings folder, check config.toml, "
+                         "then try again.",
+                         ACTION_OPEN_SETTINGS_FOLDER, "Open Settings Folder"),
     OTHER: ("Something went wrong",
             "Choose Check Setup to see what Sayso found, then choose Try Again.",
             ACTION_CHECK_SETUP, "Check Setup…"),
@@ -94,6 +106,8 @@ def _kind_of(name: str, text: str) -> str:
         return HOTKEY_PERMISSION
     if name == "ConfigError":
         return BAD_CONFIG
+    if name == "UnsafeSettingsChange":
+        return SETTINGS_NOT_SAVED
     if "no input device" in low or "querying device" in low or "no default input" in low or "invalid number of channels" in low \
             or ("portaudio" in low and "device" in low) or "no microphone" in low:
         return MIC_MISSING

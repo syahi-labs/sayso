@@ -14,7 +14,7 @@ import pytest
 
 from app_fakes import FakePermissions, FakeSource, run_now
 from sayso import config, globe
-from sayso.app import download as dl, guide as g, menu_model as mm, permissions as pm
+from sayso.app import download as dl, errors, guide as g, menu_model as mm, permissions as pm
 from sayso.app.permissions import (MIC_DENIED, MIC_GRANTED, MIC_RESTRICTED, MIC_UNDETERMINED,
                                    PANE_ACCESSIBILITY, PANE_DICTATION, PANE_INPUT_MONITORING,
                                    PANE_KEYBOARD, PANE_MICROPHONE)
@@ -692,6 +692,17 @@ def test_a_failed_save_says_so_and_stays_on_the_step():
     guide.primary()
     assert guide.step == g.SCRIPT and guide.view().detail == g.SCRIPT_NOT_SAVED
     assert statuses(guide)[g.SCRIPT] == "todo" and "script_chosen" not in store.data
+
+
+def test_a_settings_file_with_a_mistake_is_not_called_a_folder_problem():
+    def unsafe(_script):
+        raise errors.UnsafeSettingsChange("refine.hindi_script")
+
+    guide, _, _ = make(save_script=unsafe)
+    guide.go_to(g.SCRIPT)
+    guide.primary()
+    assert guide.step == g.SCRIPT
+    assert guide.view().detail == errors.make_error(errors.SETTINGS_NOT_SAVED).help
 
 
 def test_the_guide_starts_from_the_script_already_in_the_settings():

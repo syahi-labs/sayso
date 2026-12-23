@@ -1,18 +1,22 @@
 """Where the app keeps things, the settings it can change (the clean-up tier and sound effects),
 and the Smart tier hook (the real one is in `smart.py`).
 
-Writing config.toml is done line by line, not by loading and dumping the file, so the comments and
-the order a person wrote stay exactly as they were."""
+Writing config.toml changes one value in its text, not by loading and dumping the file, so the
+comments and the order a person wrote stay exactly as they were."""
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 import sys
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Iterator, Protocol
 
 from .. import config as config_module
+from .errors import UnsafeSettingsChange
 
 TIER_BASIC, TIER_SMART, TIER_POWER = "basic", "smart", "power"
 TIERS = (TIER_BASIC, TIER_SMART, TIER_POWER)
@@ -105,51 +109,127 @@ def _toml_escape(value: str) -> str:
     return "".join(out)
 
 
-_SECTION = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
+def _name(name: str) -> str:
+    """A section or a setting as a person can type it in TOML: bare or in quotes."""
+    return rf"""(?:{name}|"{name}"|'{name}')"""
+
+
+# A string in any of TOML's four quotes.
+_STRING = "|".join((r'"""(?:[^\\]|\\[\s\S])*?"""', r"'''[\s\S]*?'''", r'"(?:[^"\\]|\\.)*"',
+                    r"'[^']*'"))
+# The value of a setting Sayso writes: a string, or a word (true, 90).
+_VALUE = _STRING + r"|[^\s,#}]+"
+
+
+def _closing_brace(text: str, at: int) -> int | None:
+    """Where the { } that opens at `at` ends, which is some lines further on when a list in it goes
+    on that long. A brace in a string or in a comment does not count."""
+    depth = 0
+    for m in re.compile(rf"{_STRING}|#.*|[{{}}]").finditer(text, at):
+        depth += {"{": 1, "}": -1}.get(m[0], 0)
+        if depth == 0:
+            return m.start()
+    return None
+
+
+def _edits(text: str, section: str, key: str, value: str) -> Iterator[str]:
+    """`text` with one setting changed or added, in the form its section already has there. A line
+    that looks like the setting or its section can be part of a multi-line string or a comment, so
+    there is one result for each place that looks right, and the caller takes the first that reads
+    as it should."""
+    s, k = _name(section), _name(key)
+    newline = "\r\n" if "\r\n" in text else "\n"
+    setting = f"{key} = {value}"
+
+    def under(at: int, line: str) -> str:
+        """`text` with `line` added under the line that `at` is in, which keeps its own ending."""
+        end = re.compile(r"\r?\n|\Z").search(text, at)
+        return f"{text[:end.start()]}{end[0] or newline}{line}{text[end.start():]}"
+
+    def free(line: re.Match) -> bool:
+        """Whether there is no comment right under this line, which could be about it."""
+        return not re.compile(r"\n[ \t]*#").match(line.string, line.end())
+
+    # The setting is there, under [section], as section.key or in section = { ... }: change only its
+    # value. (?= ) so that a value which starts inside a string cannot hide the real one after it.
+    there = rf"(?:^|[{{,])[ \t]*(?:{s}[ \t]*\.[ \t]*)?{k}[ \t]*=[ \t]*"
+    for m in re.finditer(rf"(?m){there}(?=({_VALUE}))", text):
+        yield text[:m.start(1)] + value + text[m.end(1):]
+    # It is not there, so add it, but not between a comment and the setting it is about.
+    # Under [section], add it after the last line that is free, or first when there is none or that
+    # one is inside a longer value.
+    for m in re.finditer(rf"(?m)^[ \t]*\[[ \t]*{s}[ \t]*\]", text):
+        rest = re.split(r"(?m)^[ \t]*\[", text[m.end():], maxsplit=1)[0]
+        lines = [x.start() for x in re.finditer(r"(?m)^[ \t]*[^\s#].*$", rest) if free(x)]
+        for at in (*lines[-1:], 0):
+            yield under(m.end() + at, setting)
+    # Among lines typed as section.key, add it after the last one that is free. Or before the first,
+    # when none is or the value goes on over several lines: above its comment, unless that is the end
+    # of a string.
+    lines = list(re.finditer(rf"(?m)^[ \t]*{s}[ \t]*\..*$", text))
+    for m in filter(free, reversed(lines)):
+        yield under(m.start(), f"{section}.{setting}")
+    for m in lines:
+        above = re.search(r"(?m)(^[ \t]*#.*\n)*\Z", text[:m.start()]).start()
+        for at in dict.fromkeys((above, m.start())):
+            yield f"{text[:at]}{section}.{setting}{newline}{text[at:]}"
+    # In section = { ... }, add it at the end, after a comma unless there is nothing in it.
+    for m in re.finditer(rf"(?m)^[ \t]*{s}[ \t]*=[ \t]*(?=\{{)", text):
+        if at := _closing_brace(text, m.end()):
+            for comma in (", ", " "):
+                yield f"{text[:at].rstrip()}{comma}{setting} {text[at:]}"
+    # The section is not there at all: add it at the end of the file, after one blank line.
+    if text.strip():
+        text += newline * (2 - text.endswith("\n") - text.endswith(newline * 2))
+    yield f"{text}[{section}]{newline}{setting}{newline}"
+
+
+def _reads_as(text: str, wanted: dict) -> bool:
+    """Whether `text` is TOML that says exactly `wanted`, down to the kind of every value: Python
+    calls 1 and true equal, and Sayso does not take one for the other."""
+    def exact(data: dict) -> str:
+        return json.dumps(data, sort_keys=True, default=repr)
+
+    try:
+        return exact(tomllib.loads(text)) == exact(wanted)
+    except tomllib.TOMLDecodeError:
+        return False
 
 
 def set_config_value(path: Path, section: str, key: str, value: str | bool | int) -> None:
-    """Set `key = "value"` (or `key = true` for a bool, `key = 90` for a whole number) under
-    `[section]` in the TOML file at `path`, creating the file, the section or the key as needed.
-    A string value is a plain string. Other lines are left alone."""
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
-    lines = text.splitlines()
+    """Set `key` of `[section]` in the TOML file at `path` to a string, a bool or a whole number,
+    creating the file, the section or the key as needed. The setting keeps the form it was typed in
+    (`section.key = value`, say), and everything else in the file stays as it is.
+
+    The new text is read back before it replaces the file. If any other setting would change, or
+    the file cannot be read to begin with, the file is left alone: `UnsafeSettingsChange`."""
+    name = f"{section}.{key}"
+    path = path.resolve()   # a link (to a file kept with other dotfiles, say) stays one
     if isinstance(value, bool):
-        rendered = f"{key} = {'true' if value else 'false'}"
-    elif isinstance(value, int):
-        rendered = f"{key} = {value}"
+        rendered = "true" if value else "false"
     else:
-        rendered = f'{key} = "{_toml_escape(value)}"'
-    key_line = re.compile(rf"^\s*{re.escape(key)}\s*=")
-    in_section, section_end, done, has_section = False, None, False, False
-    for i, line in enumerate(lines):
-        m = _SECTION.match(line)
-        if m:
-            has_section = has_section or m.group(1).strip() == section
-            if in_section and section_end is None:
-                section_end = i
-            in_section = m.group(1).strip() == section
-            continue
-        if in_section and key_line.match(line):
-            lines[i] = rendered
-            done = True
-            break
-    if not done:
-        if has_section:
-            if section_end is None:
-                section_end = len(lines)
-            # keep a blank line that separates this section from the next one
-            at = section_end
-            while at > 0 and not lines[at - 1].strip():
-                at -= 1
-            lines.insert(at, rendered)
-        else:
-            if lines and lines[-1].strip():
-                lines.append("")
-            lines += [f"[{section}]", rendered]
+        rendered = str(value) if isinstance(value, int) else f'"{_toml_escape(value)}"'
+    try:
+        # Not read_text, which would turn Windows line endings into plain ones. It also does so to a
+        # CR on its own, and that is needed: Sayso can read such a file, but TOML does not allow it.
+        text = path.read_bytes().decode("utf-8") if path.exists() else ""
+        text = re.sub(r"\r(?!\n)", "\n", text)
+        data = tomllib.loads(text)
+    except ValueError as exc:   # not UTF-8, or not TOML
+        raise UnsafeSettingsChange(name) from exc
+    if not isinstance(data.get(section, {}), dict):
+        raise UnsafeSettingsChange(name)
+    wanted = {**data, section: {**data.get(section, {}), key: value}}
+    if _reads_as(text, wanted):
+        return
+    new = next((new for new in _edits(text, section, key, rendered) if _reads_as(new, wanted)), None)
+    if new is None:
+        raise UnsafeSettingsChange(name)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    tmp.write_bytes(new.encode("utf-8"))
+    if path.exists():
+        shutil.copymode(path, tmp)   # a file that others cannot read stays that way
     os.replace(tmp, path)
 
 
