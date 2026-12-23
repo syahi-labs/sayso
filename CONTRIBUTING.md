@@ -34,7 +34,9 @@ uv run python scripts/check_private.py
 uv run python scripts/check_private.py --log
 ```
 
-`uv run` installs the `dev` and `build` groups by default (`[tool.uv] default-groups`), so the bundle-check tests that build real PyInstaller archives always run. Always run the tests with `HOME` in a temp folder. The suite must not touch the network, the microphone, the clipboard, a global listener, `~/.config/sayso/` or `~/.local/share/sayso/`. Anything that does is marked `slow` and stays out of the default run.
+`uv run` installs the `dev` and `build` groups by default (`[tool.uv] default-groups`), so the bundle-check tests that build real PyInstaller archives always run. Always run the tests with `HOME` in a temp folder. The suite must not touch the microphone, the clipboard, a global listener, `~/.config/sayso/` or `~/.local/share/sayso/`. Anything that does is marked `slow` and stays out of the default run.
+
+Tests never reach the network, the slow ones included. A test that tries fails with a message that says what it tried and how to use a stand-in (`tests/no_network/sitecustomize.py`).
 
 **Required CI.** The `tests` workflow (`.github/workflows/tests.yml`) runs the gates on a macOS runner. A PR is mergeable when that check is green, both reviews are clean, and the branch is up to date with `main`. Once the repository is public, the check must be green: a red or missing check blocks the merge.
 
