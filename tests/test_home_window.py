@@ -24,8 +24,11 @@ LONG = ("Kavya Labs ka quarterly review Friday ko hai, Meera Iyer slides bhejegi
         "hiring plan, Koramangala office ka lease aur naya onboarding flow sab ek saath dekhenge.")
 
 
-def build(home, app, width=w.MIN_WIDTH):
+def build(home, app, width=w.MIN_WIDTH, scroll_bars=None):
+    """`scroll_bars`: 0 always shown, 1 only while scrolling, or else what this Mac is set to."""
     window = w.HomeWindow(app, home, autosave=False)
+    if scroll_bars is not None:
+        window.scroll.setScrollerStyle_(scroll_bars)
     window.window.setContentSize_((width, w.MIN_HEIGHT))
     return window
 
@@ -88,7 +91,7 @@ def long_everything(paths):
 
 @pytest.mark.parametrize("state, tab", [
     *((state, tab) for state in ("long", "bare") for tab in t.TABS),
-    ("history off", t.TAB_HISTORY), ("broken", t.TAB_SETTINGS)])
+    ("history off", t.TAB_HISTORY), ("broken", t.TAB_STYLES), ("broken", t.TAB_SETTINGS)])
 def test_nothing_is_cut_at_any_width(paths, state, tab):
     """Every page in one open window, from its smallest size to a wide one: with long words and a
     notice, with nothing saved yet, with history off and with a mistake in the settings file."""
@@ -285,34 +288,132 @@ def leaves(stack):
 
 
 def control_ends(window, home):
-    """How far each control of each setting ends from the right edge of the window. Two pop-ups
-    in one setting sit under its words, from the left, and are left out."""
+    """How far each control of each setting ends from the right edge of the page, which is where a
+    scroll bar that is always shown begins. Two pop-ups in one setting sit under its words, from the
+    left, and are left out."""
     root = window.window.contentView()
+    page = right_edge(window.doc, root)
     out = {}
     for row, card in zip(home.settings_rows(), window.body.arrangedSubviews()):
         if len(row.popups) < 2:
             _words, right = card.contentView().subviews()[0].subviews()
-            out[row.title] = [root.bounds().size.width - right_edge(x, root) for x in leaves(right)]
+            out[row.title] = [round(page - right_edge(x, root), 1) for x in leaves(right)]
     return out
 
 
+@pytest.mark.parametrize("scroll_bars", [0, 1], ids=["always shown", "shown while scrolling"])
 @pytest.mark.parametrize("downloaded", [False, True])   # a button, or words, at the right
-def test_every_setting_ends_at_the_right_edge_at_any_width(paths, downloaded):
+def test_every_setting_ends_at_the_right_edge_at_any_width(paths, downloaded, scroll_bars):
     """In a window opened at each width, and in one open window made wider and narrower again."""
     home, app, _, _ = make(paths, smart=FakeSmart(present=downloaded))
     widths = (w.MIN_WIDTH, w.WIDTH, 1300, WIDEST)
-    one = build(home, app)
+    one = build(home, app, scroll_bars=scroll_bars)
     one.show_tab(t.TAB_SETTINGS)
     settle(one)
     first = control_ends(one, home)
     assert {ends[-1] for ends in first.values()} == {w.PAGE_INSET + 20}   # the card's own margin
     for width in (*widths, *reversed(widths)):
         one.window.setContentSize_((width, w.MIN_HEIGHT))
-        new = build(home, app, width=width)
+        new = build(home, app, width=width, scroll_bars=scroll_bars)
         new.show_tab(t.TAB_SETTINGS)
         for how, window in (("resized", one), ("opened", new)):
             settle(window)
             assert control_ends(window, home) == first, (how, width)
+
+
+def row_heights(window):
+    """How tall each row of the History table is, and how tall it has to be."""
+    rows = window.history_list
+    return ([rows.table.rectOfRow_(i).size.height for i in range(len(rows.items))],
+            [rows.height_of(i) for i in range(len(rows.items))])
+
+
+def test_history_rows_are_as_tall_as_their_text_after_a_resize(paths):
+    """A row kept the height of an earlier width, and the last lines of a dictation were hidden."""
+    write_history(paths["history"], LONG, f"{LONG} {LONG}", "Chhota sa note.")
+    home, app, _, _ = make(paths)
+    home.refresh()
+    window = build(home, app)
+    window.show_tab(t.TAB_HISTORY)
+    for width in (WIDEST, w.WIDTH, w.MIN_WIDTH, w.WIDTH, WIDEST):   # each in one step
+        window.window.setContentSize_((width, w.MIN_HEIGHT))
+        settle(window)
+        has, needs = row_heights(window)
+        assert has == needs, width
+
+
+class WatchedTable:
+    """The History table, which counts how often it is asked for new heights, and how often while it
+    is still at it: macOS prints a warning then, and says that a later version will end the app.
+    `meanwhile` runs in the middle of each update, as something that changes the width there would."""
+
+    def __init__(self, table):
+        self.table, self.meanwhile = table, lambda: None
+        self.asked, self.nested, self.at_it = 0, 0, False
+
+    def __getattr__(self, name):
+        return getattr(self.table, name)
+
+    def reloadData(self):
+        self.table.reloadData()
+        self.meanwhile()
+
+    def noteHeightOfRowsWithIndexesChanged_(self, rows):
+        self.asked += 1
+        self.nested += self.at_it
+        outer, self.at_it = self.at_it, True
+        self.table.noteHeightOfRowsWithIndexesChanged_(rows)
+        self.meanwhile()
+        self.at_it = outer
+
+
+def watched_history(paths):
+    ids = write_history(paths["history"], LONG, f"{LONG} {LONG}", "Chhota sa note.",
+                        raw=f"umm {LONG.lower()}")
+    home, app, _, _ = make(paths)
+    home.refresh()
+    window = build(home, app)
+    window.show_tab(t.TAB_HISTORY)
+    settle(window)
+    table = window.history_list.table = WatchedTable(window.history_list.table)
+
+    def resize(width):
+        window.window.setContentSize_((width, w.MIN_HEIGHT))
+        settle(window)
+
+    return home, window, table, resize, ids
+
+
+@pytest.mark.parametrize("meanwhile", [None, w.MIN_WIDTH, WIDEST],
+                         ids=["same width", "narrower meanwhile", "wider meanwhile"])
+def test_the_history_table_is_not_asked_for_heights_while_it_is_at_it(paths, meanwhile):
+    home, window, table, resize, ids = watched_history(paths)
+    steps = {"open an original": lambda: home.act(m.A_ORIGINAL, ids[0]),
+             "close it": lambda: home.act(m.A_ORIGINAL, ids[0]),
+             "another list": lambda: home.act(m.A_SEARCH, "note"),
+             "an empty list": lambda: home.act(m.A_SEARCH, "Koramangala metro"),
+             "the whole list": lambda: home.act(m.A_SEARCH, ""),
+             "close the window": window.closed}
+    for name, step in steps.items():
+        for width in (w.WIDTH, 940):   # the list used to miss the second change
+            resize(width)
+        if meanwhile:
+            table.meanwhile = lambda: resize(meanwhile)
+        step()
+        settle(window)
+        table.meanwhile = lambda: None
+        has, needs = row_heights(window)
+        assert (table.nested, has) == (0, needs), name
+
+
+def test_a_width_that_changes_with_the_heights_does_not_keep_the_table_busy(paths):
+    """A scroll bar can do that: it is needed for the rows as they are without it, and not for the
+    rows as they are beside it."""
+    home, _window, table, resize, ids = watched_history(paths)
+    widths = [w.WIDTH, 1300] * 10
+    table.meanwhile = lambda: resize(widths.pop()) if widths else None
+    home.act(m.A_ORIGINAL, ids[0])
+    assert (table.asked, table.nested) == (2, 0)
 
 
 def history_lines(path, count):
