@@ -96,12 +96,12 @@ STRENGTH_NOTES = {
     "light": "Removes umm and repeats, fixes punctuation and numbers. Never changes your words.",
     # What Polished does until the grammar step ships: the on-device model, held to the same
     # word checks.
-    "polished": ("Also removes harder filler words and fixes question marks, on this Mac. Never "
-                 "changes your words."),
+    "polished": ("Also removes harder filler words and can add a missing question mark. Runs on "
+                 "this Mac. Never changes your words."),
 }
 # Polished on a Custom Server: the text goes to that server, so not "on this Mac".
-STRENGTH_POLISHED_SERVER = ("Also removes harder filler words and fixes question marks, using "
-                            "your server. Never changes your words.")
+STRENGTH_POLISHED_SERVER = ("Also removes harder filler words and can add a missing question mark. "
+                            "Runs on your server. Never changes your words.")
 STRENGTH_DOWNLOADING = "Polished needs a one-time download. {progress}"
 BY_APP = "By app"
 BY_APP_NONE = "Sayso uses the same style in every app."

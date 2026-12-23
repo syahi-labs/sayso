@@ -1,10 +1,22 @@
 """Pure text post-processing applied after the refiner (or after STT when refine=none)."""
 import re
+import unicodedata
 
 _EM_DASH = "—"  # em-dash U+2014; en-dash U+2013 is deliberately left alone
 _WRAPPING = [('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’")]
 _QUOTE_CHARS = set("\"'“”‘’")
-_SPACE_BEFORE_PUNCT = re.compile(r"[ \t]+([।,.!?;:])")
+# Opening quotes and brackets a sentence's first word may carry (shared with refine/basic.py and
+# roman/convert.py).
+OPENERS = "\"'“‘([{"
+# A full stop that starts a number (.5) or a name (.env, .MD, ../src) is part of it, not the end
+# of the sentence before it. Before a capitalised word (" .Then") it does end a sentence.
+# The recording bar goes by a wider rule of its own: `_words` in original.py.
+_OWN_POINT = r"\.(?=\d|[a-z]|[A-Z]{2}|\.?/)"
+# A number, such a name or a path starts right here: 5, .5, -5, ₹.50, .env, /usr/bin.
+_NUMBER_OR_NAME = re.compile(rf"/|[-+₹$€£]?(?:\d|{_OWN_POINT})")
+# A comma right before a digit keeps its space too: "5 ,600" is not 5,600. So does a colon (:30),
+# but not after a digit: "5 :30" is one time.
+_SPACE_BEFORE_PUNCT = re.compile(rf"[ \t]+(?!{_OWN_POINT}|,\d|(?<!\d[ \t]):\d)([।,.!?;:])")
 _EM_DASH_WITH_SPACES = re.compile(rf"[ \t]*{_EM_DASH}[ \t]*")
 _HSPACE = re.compile(r"[ \t]+")
 
@@ -21,6 +33,17 @@ _ABBREVIATIONS = {
     "e.g.", "i.e.", "etc.", "mr.", "mrs.", "ms.", "dr.", "vs.",
     "no.", "approx.", "fig.", "vol.", "jr.", "sr.", "st.",
 }
+# The same in Hindi. An ordinary word must never be on these lists: a sentence can end in न, जी or
+# प्रो ("pro"), and then it has to get its danda. Titles are a list of their own for
+# refine/basic.py. The second one there is डॉ. typed with two vowel signs.
+_HINDI_TITLES = {"डॉ.", "ड\u093e\u0945.", "डा.", "पं.", "मि.", "मो.", "स्व.", "कु.", "इंजी."}
+_HINDI_ABBREVIATIONS = {
+    "रु.", "रू.", "नं.", "क्र.", "सं.", "पृ.", "प्रा.", "लि.", "प्रा.लि.", "उ.प्र.", "म.प्र.",
+    "कि.मी.", "से.मी.", "सें.मी.", "मि.मी.", "कि.ग्रा.", "मि.ग्रा.", "मि.ली.", "वि.सं.", "ई.पू.",
+}
+# What may be the number of a list item: "2. ", at the start or after a space or a danda. The second
+# group is such a number right after it. Two digits at most, since int() raises on a very long one.
+_LIST_NUMBER = re.compile(r"(?<![^\s।])(\d{1,2})\.(?=\s+(?:(\d{1,2})\.\s)?)")
 
 
 def _strip_wrapping_quotes(text: str) -> str:
@@ -35,12 +58,40 @@ def _strip_wrapping_quotes(text: str) -> str:
     return text
 
 
+def is_hindi_abbreviation(word: str) -> bool:
+    """Whether `word`, in NFC and with its full stop, is in `_HINDI_ABBREVIATIONS`, alone or right
+    after a number ("500रु.")."""
+    return re.split(r"\d", word)[-1] in _HINDI_ABBREVIATIONS
+
+
 def _is_abbreviation_dot(text: str, index: int) -> bool:
-    """True when the "." at `index` closes an abbreviation like "e.g." rather than a sentence."""
+    """True when the "." at `index` closes an abbreviation like "e.g." or "डॉ." rather than a
+    sentence."""
     start = index
-    while start > 0 and not text[start - 1].isspace():
+    while start > 0 and not (text[start - 1].isspace() or text[start - 1] == "।"):
         start -= 1
-    return text[start:index + 1].lower() in _ABBREVIATIONS
+    word = unicodedata.normalize("NFC", text[start:index + 1].lstrip(OPENERS)).lower()
+    return word in _ABBREVIATIONS or word in _HINDI_TITLES or is_hindi_abbreviation(word)
+
+
+def _list_number_dots(text: str) -> set[int]:
+    """Where the full stops of the numbered lists in `text` are. A list counts up from 1 and has at
+    least two numbers: a lone "5." or "1." ends a sentence."""
+    dots: set[int] = set()
+    run: list[int] = []
+    for match in _LIST_NUMBER.finditer(text):
+        number = int(match[1])
+        # In "1. दूध 2. 2. ब्रेड" the first 2 says how much, because the next number of the list (or
+        # the first of a new one) comes right after it.
+        if int(match[2] or 0) in (len(run) + 1, 1):
+            continue
+        if number == 1:
+            run = []
+        if number == len(run) + 1:
+            run.append(match.end() - 1)
+            if number > 1:
+                dots.update(run)
+    return dots
 
 
 def _last_letter_token_scripts(sentence_text: str) -> tuple[bool, bool]:
@@ -63,9 +114,12 @@ def fix_sentence_enders(text: str) -> str:
     A sentence whose last word is Latin-script should end in ".", and one whose last word is
     Devanagari should end in "।". The refiner is asked to do this but does not always obey,
     so it is enforced here as a deterministic pass. "?" and "!" end a sentence too but are
-    script-neutral and never rewritten; a "." inside a number (`3.5`) or an abbreviation
-    (`e.g.`) is not a sentence end at all. A last word that mixes both scripts, and a sentence
-    with no letters in either script, are left unchanged.
+    script-neutral and never rewritten; a "." inside a number (`3.5`), in an abbreviation (`e.g.`,
+    `डॉ.`) or after the number of a list item (`2. `) is not a sentence end at all. A last word that
+    mixes both scripts, and a sentence with no letters in either script, are left unchanged.
+
+    A danda needs no space after it, but a full stop does: "this।5" becomes "this. 5", since
+    "this.5" reads as .5. Only a number, a name such as .env or a path gets that space.
 
     A stray Devanagari danda that follows a Latin "?" or "!" (possibly with spaces before the
     punctuation) is dropped: the Latin punctuation already closes the sentence and the danda was
@@ -74,6 +128,7 @@ def fix_sentence_enders(text: str) -> str:
     """
     chars = list(text)
     n = len(text)
+    list_dots = _list_number_dots(text)
     sentence_start = 0
     i = 0
     while i < n:
@@ -88,6 +143,8 @@ def fix_sentence_enders(text: str) -> str:
                     while j < n and text[j] == "।":
                         chars[j] = ""
                         j += 1
+                    if _NUMBER_OR_NAME.match(text, j):
+                        chars[i] = ". "
             if char in "?!":
                 # Drop every trailing danda when the sentence's last word is Latin-script.
                 has_latin, has_devanagari = _last_letter_token_scripts(text[sentence_start:i])
@@ -106,7 +163,7 @@ def fix_sentence_enders(text: str) -> str:
             # swap would leave "मैं..।". It still closes the sentence for the next one's start.
             if is_boundary and i > 0 and text[i - 1] == ".":
                 sentence_start = i + 1
-            elif is_boundary and not _is_abbreviation_dot(text, i):
+            elif is_boundary and i not in list_dots and not _is_abbreviation_dot(text, i):
                 has_latin, has_devanagari = _last_letter_token_scripts(text[sentence_start:i])
                 if has_devanagari and not has_latin:
                     chars[i] = "।"

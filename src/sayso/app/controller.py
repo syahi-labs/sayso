@@ -22,7 +22,7 @@ from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_NOT_PASTED,
                        PASTED)
 from .. import original as original_module, status
-from .state import NEEDS_SETUP, AppState
+from .state import NEEDS_SETUP, READY, STARTING, AppState
 
 LOGIN_APPROVAL = ("To finish, turn on Sayso in System Settings > General > Login Items & "
                   "Extensions.")
@@ -444,19 +444,12 @@ class AppController:
         # Not re-read from disk, for the same reason as a tier switch.
         self.cfg = dataclasses.replace(self.cfg, audio=dataclasses.replace(
             self.cfg.audio, sound_effects=on))
-        set_enabled = getattr(getattr(getattr(self.engine, "session", None), "sounds", None),
-                              "set_enabled", None)
-        if set_enabled is not None:
-            set_enabled(on)   # the running session follows at once; the next start reads cfg
+        self.engine.apply_sounds(self.cfg)   # the running session follows at once
 
     # ---- the recording bar --------------------------------------------------------------------
     #
     # The controller only keeps the setting; the shell reads `self.cfg.recording_bar` on its tick
     # and builds, changes or removes the bar to match.
-
-    def _set_bar_value(self, key: str, value: str) -> None:
-        settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "recording_bar", key, value)
-        self._keep_bar_value(key, value)
 
     def _keep_bar_value(self, key: str, value: str) -> None:
         # Not re-read from disk, for the same reason as a tier switch.
@@ -465,7 +458,9 @@ class AppController:
 
     def _choose_bar(self, show: str) -> None:
         if show in bar_model.SHOW_CHOICES and show != self.cfg.recording_bar.show:
-            self._set_bar_value("show", show)
+            settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "recording_bar", "show",
+                                      show)
+            self._keep_bar_value("show", show)
 
     def set_bar_position(self, edge: str) -> None:
         """The bar was dragged to an edge (main thread). Remembered in config.toml."""
@@ -521,12 +516,21 @@ class AppController:
             self.quit()
 
     def retry(self) -> None:
+        """Try Again. While Sayso runs, only a dictation failed: there is nothing to start, and the
+        next press tries again. The guide opens when that would fail too, because a permission was
+        taken away or the speech model is gone. The settings file is not read: the running session
+        would not follow it, and the window would show settings that do not run."""
+        if self.engine.running and self.state.snapshot().phase in (STARTING, READY):
+            self.state.clear_error()
+            self.guide = self._make_guide()
+            if not self.guide.setup_complete():
+                self.shell.show_guide()
+            return
+        self.state.clear_error()   # the next line puts it back while the file has a mistake
         self.cfg = self._read_cfg()
         self.guide = self._make_guide()
-        if self.state.snapshot().error is not None and \
-                self.state.snapshot().error.kind == errors.BAD_CONFIG:
+        if self.state.snapshot().error is not None:
             return   # still broken; the menu keeps saying so
-        self.state.clear_error()
         if self.guide.setup_complete():
             if not self.engine.start():
                 self.shell.alert("Sayso", STILL_STOPPING)
@@ -568,8 +572,8 @@ class AppController:
         if settings.tier_of(self.cfg.refine.backend) != tier:
             settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "backend",
                                       backend)
-            # Not re-read from disk: a typo elsewhere in the file must not turn a tier switch
-            # into an error while dictation is running.
+            # Not re-read from disk: a misspelled setting elsewhere in the file must not turn a
+            # tier switch into an error while dictation is running.
             self.cfg = dataclasses.replace(self.cfg, refine=dataclasses.replace(
                 self.cfg.refine, backend=backend))
             self.cleanup_on(tier, apply=False)

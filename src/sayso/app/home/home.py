@@ -2,10 +2,10 @@
 
 The window asks it for pages (plain data) and sends clicks back as `act(action, value)`. Every
 action is named in `ACTIONS` with a check on its value; anything else is ignored, so a control can
-never write a setting it was not built for. Settings go through `settings.set_config_value`, the
-same line-by-line writer the menu uses, and are applied to the running engine where the engine
-allows. A setting it reads only at start (the shortcut, where speech runs) shows "Quit and reopen
-Sayso to use this." until the session that runs was started with it.
+never write a setting it was not built for. Settings go through `settings.set_config_value`, as
+those in the menu do, and are applied to the running engine where the engine allows. A setting it
+reads only at start (the shortcut, where speech runs) shows "Quit and reopen Sayso to use this."
+until the session that runs was started with it.
 
 Threads. `act`, `refresh` and the page builders run on the main thread. File reads and writes run
 on the app's worker (`app._run_async`) and come back through `shell.on_main`, then `on_change`
@@ -75,7 +75,7 @@ ACTIONS: dict[str, Callable[[object], bool]] = {
     m.A_FOLDER: _none,
 }
 # With a settings file that does not load, the app runs on defaults that are not the person's:
-# these would write one more line into the broken file, so they wait until it is fixed.
+# these would change a file with a mistake in it, so they wait until it is fixed.
 NEEDS_GOOD_CONFIG = {m.A_SCRIPT, m.A_STRENGTH, m.A_KEY, m.A_MODE, m.A_SPEECH, m.A_SERVER,
                      m.A_SMART, m.A_BAR, m.A_SOUNDS, m.A_LOGIN, m.A_HISTORY, m.A_ORIGINAL_KEY,
                      m.A_TALKING}
@@ -266,7 +266,8 @@ class Home:
 
     def _write(self, section: str, key: str, value) -> None:
         """Write one setting to config.toml and keep it. Not re-read from disk, for the same reason
-        as a tier switch in the menu: a typo elsewhere must not turn a click into an error."""
+        as a tier switch in the menu: a misspelled setting elsewhere must not turn a click into an
+        error. (A file that is not TOML at all does: `set_config_value` leaves it alone.)"""
         settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, section, key, value)
         part = dataclasses.replace(getattr(self.app.cfg, section), **{key: value})
         self.app.cfg = dataclasses.replace(self.app.cfg, **{section: part})
@@ -640,24 +641,20 @@ class Home:
         """Off stops saving (and the said-again counts) at once; a number of days turns it back on
         at once and keeps that long. Both are written and both reach the running session."""
         days = m.RETENTION[choice]
-        history = getattr(self._session(), "history", None)
-        if days is None:
-            if self.cfg.history.enabled:
-                self._write("history", "enabled", False)
-            if history is not None:
-                history.enabled = False
-            return
-        if not self.cfg.history.enabled:
-            self._write("history", "enabled", True)
-        if days != self.cfg.history.history_days:
+        # The days first: a start between the two writes deletes every line older than the days it
+        # finds, and with the old ones that could be a line the person has just chosen to keep.
+        if days is not None and days != self.cfg.history.history_days:
             self._write("history", "history_days", days)
-        if history is not None:
-            history.enabled = True
-            history.history_days = days
-            prune = history.prune
-        else:
+        if self.cfg.history.enabled != (days is not None):
+            self._write("history", "enabled", days is not None)
+        self.app.engine.apply_history(self.cfg)
+        if days is None:
+            return
+        history = getattr(self._session(), "history", None)
+        if history is None:
             h = self.cfg.history
-            prune = History(h.path, True, h.keep_audio_days, h.recordings_days, days).prune
+            history = History(h.path, True, h.keep_audio_days, h.recordings_days, days)
+        prune = history.prune
 
         def work() -> None:   # a shorter time applies at once, not at the next hourly prune
             prune()

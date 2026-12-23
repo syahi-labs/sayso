@@ -9,7 +9,7 @@ import pytest
 
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from sayso import config, session as session_module
-from sayso.app import controller as ctl, errors, menu_model as mm
+from sayso.app import controller as ctl, errors, menu_model as mm, settings
 from sayso.app.home import home as home_module, model as m, text as t
 from sayso.app.home.home import ACTIONS, Home
 from sayso.app.state import AppState
@@ -108,6 +108,14 @@ class FakeEngine:
         self.cfg = dataclasses.replace(self.cfg, refine=cfg.refine)
         self.session.cfg = dataclasses.replace(self.session.cfg, refine=cfg.refine)
         self.session.transcriber.refine = refine_backend(cfg) != "none"
+
+    def apply_sounds(self, cfg):
+        pass   # this session has none
+
+    def apply_history(self, cfg):
+        if self.session is not None:
+            history = self.session.history
+            history.enabled, history.history_days = cfg.history.enabled, cfg.history.history_days
 
     def apply_transcribe_while_talking(self, cfg):
         """As the real one: only this one speech setting reaches the running session."""
@@ -226,6 +234,38 @@ def test_a_handler_that_raises_becomes_an_alert_not_a_crash(paths, monkeypatch):
     monkeypatch.setattr(home_module.settings, "set_config_value", boom)
     assert home.act(m.A_STRENGTH, "off") is True
     assert shell.events and shell.events[-1][0] == "alert"
+
+
+def settings_file(paths, text):
+    paths["config"].parent.mkdir(parents=True, exist_ok=True)
+    paths["config"].write_text(text, encoding="utf-8")
+
+
+def test_a_setting_typed_as_section_dot_key_survives_a_click(paths):
+    """A click used to add a second [history], and the next start could not read the file."""
+    settings_file(paths, "history.enabled = false\n")
+    home, *_ = make(paths, cfg=config.load_config())
+    assert home.act(m.A_HISTORY, "30")
+    assert paths["config"].read_text(encoding="utf-8") == \
+        "history.enabled = true\nhistory.history_days = 30\n"
+    cfg = config.load_config()   # what the next start reads
+    assert cfg.history.enabled is True and cfg.history.history_days == 30
+
+
+@pytest.mark.parametrize("action, value", [
+    (m.A_STRENGTH, "off"), (m.A_SCRIPT, "roman"), (m.A_KEY, "fn"), (m.A_MODE, "hold"),
+    (m.A_ORIGINAL_KEY, "off"), (m.A_SERVER, "https://speech.kavyalabs.example"), (m.A_BAR, "off"),
+    (m.A_SOUNDS, False), (m.A_HISTORY, "off"), (m.A_HISTORY, "30")])
+def test_a_choice_that_cannot_be_saved_says_so_and_changes_nothing(paths, action, value):
+    """The settings file got a mistake while Sayso was running."""
+    home, app, shell, engine = make(paths)
+    settings_file(paths, "[history\nenabled = true\n")
+    before, history = app.cfg, dict(vars(engine.session.history))
+    assert home.act(action, value) is True
+    assert shell.events == [("alert", "Sayso", errors.make_error(errors.SETTINGS_NOT_SAVED).help)]
+    assert paths["config"].read_text(encoding="utf-8") == "[history\nenabled = true\n"
+    assert app.cfg == before and engine.applied == []   # the page goes back to what applies
+    assert vars(engine.session.history) == history
 
 
 # ---- History -------------------------------------------------------------------------------------
@@ -1030,8 +1070,10 @@ def test_history_off_stops_saving_now_and_a_number_of_days_turns_it_back_on(path
     assert engine.session.history.history_days == 30 and engine.session.history.pruned == 1
     home.act(m.A_HISTORY, "forever")
     assert saved()["history"]["history_days"] == 0
+    pruned = engine.session.history.pruned
     home.act(m.A_HISTORY, "off")
     assert saved()["history"]["enabled"] is False and engine.session.history.enabled is False
+    assert engine.session.history.pruned == pruned   # Off deletes nothing
     row = {r.id: r for r in home.settings_rows()}["history"]
     assert row.popups[0].selected == "off" and row.note == ""   # nothing waits for a restart
     home.act(m.A_HISTORY, "7")
@@ -1039,6 +1081,37 @@ def test_history_off_stops_saving_now_and_a_number_of_days_turns_it_back_on(path
     assert engine.session.history.enabled is True and engine.session.history.history_days == 7
     assert app.cfg.history.enabled is True
     assert {r.id: r for r in home.settings_rows()}["history"].popups[0].selected == "7"
+
+
+def test_a_shorter_time_applies_at_once_also_while_sayso_does_not_run(paths):
+    home, _, _, engine = make(paths)
+    engine.session = None
+    write_history(paths["history"], "An old line", ts="2020-01-01T09:00:00+05:30")
+    home.act(m.A_HISTORY, "30")
+    assert saved()["history"]["history_days"] == 30 and paths["history"].read_bytes() == b""
+
+
+def test_the_days_are_saved_before_history_is_turned_on(paths, monkeypatch):
+    """They are two writes. A start between them must not find the old number of days, because it
+    deletes the lines older than that. And when the second one fails, history stays off."""
+    paths["config"].parent.mkdir(parents=True, exist_ok=True)
+    paths["config"].write_text("[history]\nenabled = false\nhistory_days = 7\n", encoding="utf-8")
+    home, app, shell, engine = make(paths, cfg=config.load_config())
+    engine.session.history.enabled = False
+    done = []
+
+    def save(*args, _real=settings.set_config_value):
+        if done:
+            raise OSError(28, "No space left on device")
+        _real(*args)
+        done.append(args)
+
+    monkeypatch.setattr(settings, "set_config_value", save)
+    assert home.act(m.A_HISTORY, "forever") is True
+    assert saved()["history"] == {"enabled": False, "history_days": 0}
+    assert [event[0] for event in shell.events] == ["alert"]
+    assert not app.cfg.history.enabled and not engine.session.history.enabled
+    assert {r.id: r for r in home.settings_rows()}["history"].popups[0].selected == "off"
 
 
 def test_a_broken_settings_file_refuses_every_setting_but_the_folder(paths):

@@ -2,9 +2,10 @@
 menu bar app. It never touches AppKit. It reports to an `AppState`, and every blocking call (model
 load, microphone open, the hotkey listener) happens on its own thread, never the main one.
 
-`start()` runs: check memory, load the settings, build the session, load the models (speech,
-voice detection, and the clean-up model with a dry run), prepare the audio library, then block in
-the hotkey loop until it ends. The microphone itself is opened only while a dictation records.
+`start()` runs: load the settings, check memory, build the session, take over what was chosen
+meanwhile, load the models (speech, voice detection, and the clean-up model with a dry run),
+prepare the audio library, then block in the hotkey loop until it ends. The microphone itself is
+opened only while a dictation records.
 Any failure becomes a friendly error on the state, and `start()` can be called again (the menu's
 Try again)."""
 from __future__ import annotations
@@ -79,6 +80,8 @@ class Engine:
         self._run_async = run_async or self._thread
         self._lock = threading.Lock()
         self._running = False
+        # Held while a choice is handed to the running session (_take_saved_choices says why).
+        self._choices_lock = threading.RLock()
         self.session = None
         # The settings the running session was built with. Only the clean-up part
         # (apply_refine_backend) and transcribe while talking (apply_transcribe_while_talking)
@@ -109,6 +112,42 @@ class Engine:
         return getattr(session, "state", "IDLE") if session is not None else "IDLE"
 
     # ---- live changes ------------------------------------------------------------------------
+    #
+    # Every setting that the session takes without a restart has a step here. A click writes the
+    # choice to the file first and takes its step second. With no session the step does nothing: a
+    # start reads the file again once its session is there and takes every step itself
+    # (_take_saved_choices).
+
+    def _take_saved_choices(self, session, cfg: Config) -> None:
+        """Hand a new session what was chosen while it was being built from `cfg`: whatever a click
+        can change without a restart. The session is in place first and the files are read second,
+        the other way round from a click, so a choice is always seen by one of the two. The locks
+        keep the older choice from being put over the newer one when both happen at once."""
+        from .home import dictionary
+
+        with self._choices_lock:
+            saved = self._load_cfg()
+            self.apply_refine_backend(saved)
+            self.apply_sounds(saved)
+            self.apply_history(saved)
+        with dictionary.locked():
+            dictionary.apply_to_session(session, cfg)
+
+    def apply_sounds(self, cfg: Config) -> None:
+        """Turn the sounds of the running session on or off."""
+        with self._choices_lock:
+            set_enabled = getattr(getattr(self.session, "sounds", None), "set_enabled", None)
+            if set_enabled is not None:
+                set_enabled(cfg.audio.sound_effects)
+
+    def apply_history(self, cfg: Config) -> None:
+        """Whether the running session saves dictations (and counts the said-again ones), and how
+        many days it keeps them."""
+        with self._choices_lock:
+            history = getattr(self.session, "history", None)
+            if history is not None:
+                history.enabled = cfg.history.enabled
+                history.history_days = cfg.history.history_days
 
     def apply_refine_backend(self, cfg: Config, *, rebuild: bool = False) -> None:
         """Switch the clean-up tier on the running session, with no restart. Only `cfg.refine` is
@@ -118,6 +157,10 @@ class Engine:
         with the same settings (the Smart model file has just arrived, and the running Smart
         refiner still remembers it missing); any other refine setting is handed over with the
         running refiner kept as it is."""
+        with self._choices_lock:
+            self._apply_refine(cfg, rebuild)
+
+    def _apply_refine(self, cfg: Config, rebuild: bool) -> None:
         session = self.session
         if session is None:
             return
@@ -186,9 +229,9 @@ class Engine:
         except BaseException as exc:  # noqa: BLE001 - the thread must end in a message, not a traceback
             self.state.fail(errors.friendly_error(exc), engine_stopped=True)
         else:
-            # The hotkey loop returned without raising: the listener ended on its own.
-            if self.state.snapshot().error is None:
-                self.state.stopped()
+            # The hotkey loop returned without raising: the listener ended on its own. A message
+            # about the last dictation stays up.
+            self.state.stopped()
         finally:
             session, self.session = self.session, None
             # Cleared before the slow part, so Try again never finds a finished run still
@@ -206,6 +249,7 @@ class Engine:
     def _serve(self) -> None:
         from .. import cli
         from ..hotkey import describe_chord
+        from .home import dictionary
 
         cfg = self._load_cfg()
         self.cfg = cfg
@@ -213,7 +257,8 @@ class Engine:
         free = (self._free_ram_gb or cli.free_ram_gb)()
         if free < cfg.safety.min_free_ram_gb:
             raise MemoryError(f"{free:.1f} GB free, need {cfg.safety.min_free_ram_gb:.1f} GB")
-        seed_vocabulary(cfg.stt.vocabulary_path)
+        with dictionary.locked():   # so that it never writes over a word that is being added
+            seed_vocabulary(cfg.stt.vocabulary_path)
         build = self._build_session or cli.build_session
         # Counted only while the session saves history: turning history off in the Sayso window
         # stops the counting at once, as it stops the saving.
@@ -235,6 +280,7 @@ class Engine:
 
             session.originals = UseOriginal(AXField(), front_app=front_app_bundle_id)
         self.session = session
+        self._take_saved_choices(session, cfg)
         session.transcriber.warmup()
         cli.warm_voice_detection(session.transcriber)   # the speech warm-up skips the VAD
         session.refiner.warmup()                         # Smart: load plus a dry run
