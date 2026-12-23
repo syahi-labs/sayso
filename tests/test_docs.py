@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from sayso.config import Config
+from sayso.original import describe_shortcut
 from sayso.pipeline import finalize
 from sayso.refine.basic import BasicRefiner
 
@@ -126,6 +127,8 @@ def test_the_settings_table_and_the_keys_in_the_guide_are_the_defaults():
     assert Config().hotkey.chord == "<fn>|<alt_r>"
     guide = read("docs/guide.md")
     assert "| Hold Fn (the Globe key) |" in guide and "use the right Option key the same way" in guide
+    keys = describe_shortcut(Config().hotkey.use_original)
+    assert keys == "Control-Command-Z" and f"Press {keys}, or click Use Original" in guide
 
 
 def examples(name: str) -> list[tuple[str, str, str]]:

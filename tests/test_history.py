@@ -5,8 +5,12 @@ import time
 import wave
 
 import numpy as np
+import pytest
+from fakes import FakeRefiner, FakeTranscriber, build
 
+from sayso import history as history_module
 from sayso.history import History
+from sayso.original import COPIED, NO_ORIGINAL, UseOriginal
 
 
 def test_append_writes_one_utf8_line_with_timestamp(tmp_path):
@@ -221,3 +225,174 @@ def test_a_stale_temp_file_is_only_removed_while_holding_the_cross_process_lock(
         os.close(fd)
     assert done.wait(5)
     assert not stale.exists()
+
+
+def test_append_says_whether_the_line_was_written(tmp_path):
+    h = History(tmp_path / "history.jsonl")
+    assert h.append({"raw": "one"}) is True
+    h.enabled = False
+    assert h.append({"raw": "two"}) is False
+    assert len(h.path.read_text(encoding="utf-8").splitlines()) == 1
+
+
+# ---- history turned off while a dictation is being turned into text ----------------------------
+
+class SwitchingTranscriber(FakeTranscriber):
+    """While it works, the person changes their mind about history, once or more."""
+
+    def __init__(self, history, *choices, fails=False, **kw):
+        super().__init__(**kw)
+        self.history, self.choices, self.fails = history, choices, fails
+
+    def transcribe(self, *args, **kw):
+        assert len(list(self.history.audio_dir.iterdir())) == 1   # saved before the pipeline runs
+        for on in self.choices:
+            self.history.enabled = on
+        if self.fails:
+            raise RuntimeError("boom")
+        return super().transcribe(*args, **kw)
+
+
+def dictate(history, transcriber, **parts):
+    records = []
+    session, _ = build(history=history, transcriber=transcriber, on_record=records.append, **parts)
+    session.toggle()
+    session.toggle()
+    return records[-1], [p.name for p in history.audio_dir.iterdir()]
+
+
+@pytest.mark.parametrize("ends", ["ok", "empty", "error"])
+def test_off_while_a_dictation_is_in_hand_leaves_no_line_and_no_recording(tmp_path, ends):
+    history = History(tmp_path / "history.jsonl", keep_audio_days=3)
+    kw = {"ok": {}, "empty": {"text": ""}, "error": {"fails": True}}[ends]
+    rec, recordings = dictate(history, SwitchingTranscriber(history, False, **kw))
+    assert rec["status"] == ends and rec["history_saved"] is False and "audio_path" not in rec
+    assert recordings == [] and not history.path.exists()
+
+
+class SwitchingRefiner(FakeRefiner):
+    """The same while the clean-up works."""
+
+    def __init__(self, history):
+        super().__init__()
+        self.history = history
+
+    def refine(self, text, mode):
+        assert len(list(self.history.audio_dir.iterdir())) == 1
+        self.history.enabled = False
+        return super().refine(text, mode)
+
+
+def test_off_while_the_clean_up_works_leaves_no_line_and_no_recording(tmp_path):
+    history = History(tmp_path / "history.jsonl", keep_audio_days=3)
+    refiner = SwitchingRefiner(history)
+    rec, recordings = dictate(history, FakeTranscriber(), refiner=refiner)
+    assert refiner.modes and rec["status"] == "ok" and rec["history_saved"] is False
+    assert "history_failed" not in rec and "audio_path" not in rec
+    assert recordings == [] and not history.path.exists()
+
+
+def test_the_mark_moves_only_when_the_history_starts_anew(tmp_path):
+    h = History(tmp_path / "history.jsonl")
+    assert h.mark() is None
+    h.append({"status": "ok", "refined": "one"})
+    first = h.mark()
+    h.append({"status": "ok", "refined": "two"})
+    h.last_ok()
+    h.prune()
+    assert first is not None and h.mark() == first
+    History(h.path).wipe()
+    wiped = h.mark()
+    assert wiped != first
+    h.append({"status": "ok", "refined": "three"})
+    assert h.mark() not in (first, wiped)
+
+
+def test_off_and_on_again_keeps_both(tmp_path):
+    history = History(tmp_path / "history.jsonl", keep_audio_days=3)
+    rec, recordings = dictate(history, SwitchingTranscriber(history, False, True))
+    assert "history_saved" not in rec and rec["audio_path"] == f"recordings/{recordings[0]}"
+    assert json.loads(history.path.read_text(encoding="utf-8"))["audio_path"] == rec["audio_path"]
+
+
+def test_a_recording_whose_line_the_disk_did_not_take_stays(tmp_path, monkeypatch):
+    """History is on: the recording is all that is left of that dictation."""
+    history = History(tmp_path / "history.jsonl", keep_audio_days=3)
+
+    def full(fd, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(history_module, "_write_all", full)
+    rec, recordings = dictate(history, SwitchingTranscriber(history))
+    assert rec["history_saved"] is False and rec["audio_path"] == f"recordings/{recordings[0]}"
+
+
+# ---- a wipe from the terminal and Use Original ---------------------------------------------------
+
+SAID, PASTED = "um call Meera at five", "Call Meera at five."
+
+
+@pytest.fixture
+def keeping(tmp_path):
+    """A session with a real history file that keeps its last paste, as the app's does."""
+    history = History(tmp_path / "history.jsonl")
+    heard = FakeTranscriber(text=SAID)
+    originals = UseOriginal(None, later=lambda *a: None, mark=history.mark)
+    session, parts = build(history=history, transcriber=heard, refiner=FakeRefiner(PASTED),
+                           originals=originals)
+
+    def say(text=SAID):
+        heard.text = text
+        session.toggle()
+        session.toggle()
+
+    return session, say, history, originals, parts["injector"].copied
+
+
+def test_use_original_works_after_the_dictation_that_makes_the_history_file(keeping):
+    session, say, history, _, copied = keeping
+    say()
+    assert history.path.exists() and session.use_original().outcome == COPIED
+    say("")   # no speech, with a line of its own
+    assert session.use_original().outcome == COPIED and copied == [SAID, SAID]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_wipe_ends_the_last_paste_held_for_use_original(keeping, enabled):
+    session, say, history, originals, copied = keeping
+    say()
+    history.enabled = enabled
+    say()
+    History(history.path).wipe()   # as `sayso wipe` does it, beside the app
+    say("")
+    assert not originals.can_try(PASTED, SAID) and originals.original_of(PASTED) is None
+    assert session.use_original().outcome == NO_ORIGINAL and copied == []
+    assert originals._last is None
+    say()   # a new dictation has its own
+    assert session.use_original().outcome == COPIED and copied == [SAID]
+
+
+def test_a_wipe_that_finds_nothing_on_disk_ends_it_too(keeping, wipe_with_no_history_left, capsys):
+    session, say, history, originals, copied = keeping
+    wipe_with_no_history_left(history, say, lambda on: setattr(history, "enabled", on))
+    assert capsys.readouterr().out.endswith("nothing to wipe\n")
+    assert session.use_original().outcome == NO_ORIGINAL and copied == []
+
+
+def test_the_window_does_not_step_back_for_a_paste_from_before_the_wipe(tmp_path):
+    """`can_try` asks for itself: the window calls it before anything else."""
+    history = History(tmp_path / "history.jsonl")
+    history.append({"status": "ok", "refined": PASTED, "raw": SAID})
+    originals = UseOriginal(object(), later=lambda *a: None, mark=history.mark)
+    originals.remember(PASTED, SAID, in_field=True, start=0)
+    assert originals.can_try(PASTED, SAID)
+    History(history.path).wipe()
+    assert not originals.can_try(PASTED, SAID)
+
+
+def test_asking_right_after_the_wipe_finds_nothing(keeping):
+    session, say, history, originals, copied = keeping
+    say()
+    History(history.path).wipe()
+    assert session.use_original().outcome == NO_ORIGINAL and copied == []
+    assert originals._last is None

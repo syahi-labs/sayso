@@ -290,6 +290,13 @@ def test_the_bar_offers_the_original_only_when_its_words_differ():
     st.observe_record({"status": "ok", "refined": "Dawai lo, 5 mg.", "injected": True,
                        "raw": "dawai lo .5 mg"})
     assert st.outcome().original is True   # a number changed
+    for text, raw in (
+            ("How we do this matters?", "How we do this matters."),   # a statement became a question
+            ("क्या कमाल का मैच था?", "क्या कमाल का मैच था।"),
+            ("Kal Nikhil ka birthday hai?", "um kal Nikhil ka birthday hai"),   # no mark was heard
+            ("Kya haal hai.", "kya haal hai?")):                      # and the other way round
+        st.observe_record({"status": "ok", "refined": text, "injected": True, "raw": raw})
+        assert st.outcome().original is True, raw
     for raw in (None, "", "  "):   # no words before clean-up to put back
         st.observe_record({"status": "ok", "refined": "Meera ko call karo.", "injected": True,
                            "raw": raw})

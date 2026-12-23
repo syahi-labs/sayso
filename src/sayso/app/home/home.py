@@ -432,6 +432,7 @@ class Home:
                 # When it was the last paste, the copy held in memory for Use Original goes too,
                 # whatever original that paste was kept with.
                 self._forget_original(d.text)
+                self.app.state.forget_text(d.text)
 
             def done() -> None:
                 if ok and self._dictations is not None:   # gone from the page at once
@@ -468,6 +469,7 @@ class Home:
                 history.wipe()
                 message = t.DELETED_ALL
                 self._forget_original()   # the last paste, held in memory for Use Original
+                self.app.state.forget_text()
             except WipeLockError:
                 message = t.DELETE_ALL_BUSY
 

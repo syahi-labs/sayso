@@ -143,7 +143,7 @@ A name your [vocabulary](settings.md#your-dictionary-file) writes in Latin lette
 
 If Sayso cannot write a word cleanly, such as a rare letter it does not know, it pastes the whole dictation in Devanagari rather than guess, and `sayso run` tags the line `devanagari:unknown_letter`.
 
-The history keeps how many words were written in Roman script, that reason code, and `original_same` when the words before clean-up, written in Roman script too, are the paste's words but for capitals, punctuation and extra spaces (see below, and [The recording bar](guide.md#the-recording-bar) for the marks that do count), never a word.
+The history keeps how many words were written in Roman script, that reason code, and `original_same` when the words before clean-up, written in Roman script too, are the paste's words but for capitals, punctuation other than a question mark, and extra spaces (see below, and [The recording bar](guide.md#the-recording-bar) for the marks that do count), never a word.
 
 ### English words the speech model wrote in Devanagari
 

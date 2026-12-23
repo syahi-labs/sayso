@@ -254,3 +254,24 @@ def tone_audio():
     sr = 16000
     t = np.arange(sr, dtype=np.float32) / sr
     return (0.3 * np.sin(2 * np.pi * 440 * t)).astype(np.float32), sr
+
+
+@pytest.fixture(params=["wiped twice", "deleted by hand"])
+def wipe_with_no_history_left(request, tmp_path):
+    """`sayso wipe` when the disk has nothing to delete and the running app still has a text in
+    memory. `say` dictates, `turn` switches history on or off."""
+    def run(history, say, turn):
+        config = tmp_path / "wipe.toml"
+        config.write_text(f'[history]\npath = "{history.path}"\n', encoding="utf-8")
+        wipe = ["wipe", "--yes", "--config", str(config)]
+        say()
+        if request.param == "wiped twice":
+            assert cli.main(wipe) == 0
+            turn(False)
+            say()
+        else:
+            turn(False)
+            history.path.unlink()
+        assert not history.path.exists()
+        assert cli.main(wipe) == 0
+    return run

@@ -276,17 +276,23 @@ class AppController:
     #
     # One rule with history on or off: the newest good dictation whose text is not blank. With
     # history on it comes from the history file (so it survives a restart, and `sayso wipe`
-    # clears it); with history off, from this run's memory only. The file is never read on the
-    # main thread: the menu uses a cached answer, refreshed on a worker when the file changes,
-    # and Copy and Paste read it again on a worker before they act.
+    # clears it); with history off, from this run's memory only, up to the next wipe. The file is
+    # never read on the main thread: the menu uses a cached answer, refreshed on a worker when the
+    # file changes, and Copy and Paste read it again on a worker before they act.
 
-    def _history_key(self) -> tuple[int, int] | None:
-        """The history file's size and mtime, or None when there is none (a stat, no read)."""
+    def _history_mark(self) -> int | None:
+        from ..history import History
+
+        return History(self.cfg.history.path, True).mark()
+
+    def _history_key(self) -> tuple[int, int, int | None] | None:
+        """The history file's size and mtime and `History.mark`, or None when there is no file (a
+        stat of each, no read)."""
         try:
             st = self.cfg.history.path.stat()
         except FileNotFoundError:
             return None
-        return (st.st_size, st.st_mtime_ns)
+        return (st.st_size, st.st_mtime_ns, self._history_mark())
 
     def _read_history_text(self) -> str:
         return self._read_history_last()[0]
@@ -303,7 +309,7 @@ class AppController:
         raw = rec.get("raw")
         return rec["refined"], (raw.strip() if isinstance(raw, str) else ""), wrote_roman(rec)
 
-    def _refresh_history_cache(self, key: tuple[int, int] | None) -> None:
+    def _refresh_history_cache(self, key: tuple[int, int, int | None] | None) -> None:
         cache = self._history_cache
         if (cache is not None and cache[0] == key) or self._history_cache_pending:
             return
@@ -330,18 +336,36 @@ class AppController:
         With history on that is the file's answer. This run's newest text counts only when it
         arrived after the cached read: the session writes a record to the file before the
         state sees it, so the file already holds that text and the next read will find it."""
-        snap_text = self.state.snapshot().last_text
+        snap_text = self._text_in_memory()
         if not self.cfg.history.enabled:
             return bool(snap_text.strip())
         key = self._history_key()
         if key is None:   # no history file, or wiped: nothing, whatever memory holds
             self._history_cache = (None, "", snap_text)
             return False
+        if self._unsaved_text():
+            return True
         self._refresh_history_cache(key)   # on a worker; it lands for a later menu open
         cache = self._history_cache
-        if cache is None or (snap_text.strip() and snap_text != cache[2]):
+        wiped = cache is not None and cache[0] is not None and cache[0][2] != key[2]
+        if cache is None or wiped or (snap_text.strip() and snap_text != cache[2]):
             return bool(snap_text.strip())
         return bool(cache[1])
+
+    def _text_in_memory(self) -> str:
+        """This run's last good dictation, or "" when the history started anew since
+        (`History.mark`): `sayso wipe` runs in another process and cannot clear this memory."""
+        snap = self.state.snapshot()
+        return snap.last_text if snap.last_text_mark == self._history_mark() else ""
+
+    def _unsaved_text(self) -> str:
+        """The text in memory when history is on but has no line for it (the write failed, or
+        history was off then), else "". The history file ends with an older one. No file at all
+        may mean that someone deleted it: nothing then."""
+        if (self.state.snapshot().last_text_unsaved and self.cfg.history.enabled
+                and self._history_key() is not None):
+            return self._text_in_memory()
+        return ""
 
     def _last_state(self) -> mm.LastTranscript:
         """Runs on every menu open, so never reads the history file here. Any problem greys
@@ -368,14 +392,16 @@ class AppController:
     def last_dictation(self) -> tuple[str, str, bool]:
         """The last good dictation's text, its words before clean-up and whether it wrote its
         Hindi words in Roman script, or ("", "", False). The words before clean-up come from the
-        history file only: with history off this run keeps no copy of them here (the session's
-        Use Original keeps its last paste's). Reads the history file when history is on, so call
-        it on a worker."""
+        history file only: with history off, or for a dictation with no line in the file, this run
+        keeps no copy of them here (the session's Use Original keeps its last paste's). Reads the
+        history file when history is on, so call it on a worker."""
         roman = False
-        if self.cfg.history.enabled:
+        if unsaved := self._unsaved_text():
+            text, original = unsaved, ""
+        elif self.cfg.history.enabled:
             text, original, roman = self._read_history_last()
         else:
-            text, original = self.state.snapshot().last_text, ""
+            text, original = self._text_in_memory(), ""
         if not (isinstance(text, str) and text.strip()):
             return "", "", False
         return text, (original if isinstance(original, str) else ""), roman

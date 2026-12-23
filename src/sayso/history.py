@@ -121,6 +121,31 @@ class History:
         self._lock = threading.Lock()
         self._lock_path = self.path.parent / (self.path.name + ".lock")
 
+    def mark(self) -> int | None:
+        """A number that changes each time the history starts anew: it was wiped, or its file was
+        made again after someone deleted it. Compared with an earlier one, it says whether a text
+        kept in memory is older than that. None before the first time. A stat, no read."""
+        try:
+            return os.stat(self._lock_path).st_mtime_ns
+        except OSError:
+            return None
+
+    def start_anew(self) -> None:
+        """The part of `wipe` that is left when there is nothing to delete: move `mark`, so that the
+        running app forgets a text that has no line. It makes no folder. Raises WipeLockError when
+        the lock cannot be taken."""
+        with self._locked() as held:
+            if held:
+                self._move_mark()
+            elif os.path.isdir(self.path.parent):
+                raise WipeLockError(self._lock_path)
+
+    def _move_mark(self) -> None:
+        """Move `mark` on. It is the time of the lock file, which nothing else sets and no wipe
+        deletes. Every process sees it: `sayso wipe` runs beside the app."""
+        with contextlib.suppress(OSError):
+            os.utime(self._lock_path)
+
     @property
     def audio_dir(self) -> Path:
         return self.path.parent / AUDIO_DIR_NAME
@@ -223,15 +248,17 @@ class History:
                     raise
                 time.sleep(LOCK_POLL_S)
 
-    def append(self, record: dict) -> None:
+    def append(self, record: dict) -> bool:
+        """Write one line. False when history is off, and nothing is written. Raises OSError when
+        the disk does not take it."""
         if not self.enabled:
-            return
+            return False
         rec = dict(record)
         rec.setdefault("ts", datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"))
         line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
         with self._locked(create=True, wait_s=APPEND_LOCK_WAIT_S):
             if not self.enabled:   # turned off while this line waited
-                return
+                return False
             # The lock can be missing when another process (or a prune or wipe in this one)
             # held it for the whole wait, or when the lock file cannot be opened. The line is
             # written anyway: a dictation is never dropped for want of the lock, and a single
@@ -239,11 +266,14 @@ class History:
             # of ours can run, since both block on it and neither gives up. A write failure
             # raises OSError, which Session._record swallows.
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            if not self._history_file_exists():
+                self._move_mark()
             fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
             try:
                 _write_all(fd, line)
             finally:
                 os.close(fd)
+        return True
 
     def save_audio(self, audio: np.ndarray, sample_rate: int) -> str | None:
         """Write one dictation as 16-bit PCM and return its path relative to the history dir.
@@ -439,6 +469,7 @@ class History:
                     raise WipeLockError(self._lock_path)
                 return (0, 0, 0)
             entries, recordings, left_alone = 0, 0, 0
+            self._move_mark()
             self._remove_stale_tmp()   # under the lock: never another process's live temp file
             try:
                 st = self.path.lstat()
@@ -517,11 +548,12 @@ class History:
                 self._replace(b"\n".join(lines))
             except OSError:
                 return False
-            self._remove_recording(audio)
+            self.remove_recording(audio)
             return True
 
-    def _remove_recording(self, rel: object) -> None:
-        """Delete `recordings/<name>.wav` named by a history line, if it is one of ours."""
+    def remove_recording(self, rel: object) -> None:
+        """Delete `recordings/<name>.wav`, as a history line or `save_audio` names it, if it is one
+        of ours."""
         if not isinstance(rel, str):
             return
         folder, _, name = rel.partition("/")

@@ -14,7 +14,7 @@ from typing import Callable
 
 from ..original import (COPIED as ORIGINAL_COPIED, FAILED as ORIGINAL_FAILED, NO_ORIGINAL,
                         SAME as ORIGINAL_SAME, SWAPPED as ORIGINAL_SWAPPED, has_original,
-                        same_words)
+                        same_text, same_words)
 from ..session import IDLE, PASTE_BUSY, PROCESSING, RECORDING
 from ..status import COPIED_NO_FIELD
 from .errors import FriendlyError, friendly_error, record_error, record_notice
@@ -57,6 +57,9 @@ class Snapshot:
     # result of the dictation under way clears it, and so does the start of a recording, unless
     # the line is about that dictation (a press it made busy); the ticks of a recording never do.
     transient: str = ""
+    # `last_text` has no line in the history file: the write failed, or history was off then.
+    last_text_unsaved: bool = False
+    last_text_mark: int | None = None   # `History.mark` when it was dictated
 
     @property
     def icon(self) -> str:
@@ -106,7 +109,7 @@ class Outcome:
     injected: bool = False  # Cmd+V went out
     code: str = ""          # a status code (copied_no_field), or ""
     words: int = 0          # how many words were pasted; the text itself is not kept here
-    original: bool = False  # it was pasted, and the words before clean-up differ: Use Original
+    original: bool = False  # it was pasted, and what was said differs: Use Original
     app: int = 0            # it was pasted: the number of the app it went to, 0 when not known
     asking: bool = False    # which app that was is being asked right now
 
@@ -125,6 +128,8 @@ class AppState:
         self._last_problem = ""
         self._no_speech = False
         self._last_text = ""
+        self._last_text_unsaved = False
+        self._last_text_mark: int | None = None
         self._outcome = NO_OUTCOME
         # The app the last paste went to, as the number macOS gives a running app. Never its name:
         # the bar asks macOS for that, shows it and forgets it (pasted_in.py).
@@ -155,7 +160,14 @@ class AppState:
                 self._transient = ""
             return Snapshot(self._phase, self._session_state, self._error, self._hotkey_words,
                             self._last_problem, self._no_speech, self._last_text, self._notice,
-                            self._transient)
+                            self._transient, self._last_text_unsaved, self._last_text_mark)
+
+    def forget_text(self, text: str | None = None) -> None:
+        """The history was deleted, or the dictation with this `text`: what memory still has of it
+        for Copy Last Transcript goes too."""
+        with self._lock:
+            if text is None or same_text(text, self._last_text):
+                self._last_text, self._last_text_unsaved = "", False
 
     def set_hotkey_words(self, words: str) -> None:
         with self._lock:
@@ -216,8 +228,8 @@ class AppState:
         speech is not an error either: the status line says so until the next one.
 
         The text of the last good dictation is kept here, in memory, for Copy Last Transcript
-        and Paste Last Transcript. With history off it is the only copy, and it is gone when
-        the app quits.
+        and Paste Last Transcript. With history off, or when its history line could not be
+        written, it is the only copy, and it is gone when the app quits.
 
         A press dropped while a dictation is being transcribed shows "Still working on the last
         dictation" over "Transcribing…" for `BUSY_NOTICE_SECONDS`; any result clears it."""
@@ -244,6 +256,8 @@ class AppState:
                 self._notice = notice or ""   # "Copied. Press Command-V to paste", or nothing
                 if isinstance(text, str) and text.strip():
                     self._last_text = text
+                    self._last_text_unsaved = rec.get("history_saved") is False
+                    self._last_text_mark = rec.get("history_mark")
                     if rec.get("code") != COPIED_NO_FIELD:
                         self._dictations += 1
         elif status == "empty":
@@ -284,10 +298,10 @@ class AppState:
         injected = rec.get("injected") is True
         raw = rec.get("raw")
         # Read here, compared and dropped: only whether there is an original is kept. The bar
-        # offers one only when its words differ from the paste's, not for capitals or punctuation
-        # alone (original.same_words); the shortcut and History still use it. With Hindi words in
-        # Roman script the session has compared them in that script, as Use Original puts them
-        # back, and says when the words are the same (session.py, original_same).
+        # offers one only when its words or its question marks differ from the paste's, not for
+        # capitals or other marks (original.same_words); the shortcut and History still use it.
+        # With Hindi words in Roman script the session has compared them in that script, as Use
+        # Original puts them back, and says when they are the same (session.py, original_same).
         pasted = status == "ok" and injected and code != COPIED_NO_FIELD
         original = (pasted and has_original(text, raw) and not same_words(text, raw)
                     and not rec.get("original_same"))

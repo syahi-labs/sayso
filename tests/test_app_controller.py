@@ -853,6 +853,185 @@ def test_with_history_off_the_last_transcript_comes_from_memory_for_this_run(tmp
     assert not cfg.history.path.exists()                     # nothing written to disk
 
 
+def dictating(tmp_path):
+    """The app with a real session and a real history file. `say(text)` is one dictation."""
+    from fakes import FakeTranscriber, build
+    from sayso.history import History
+
+    cfg = history_cfg(tmp_path)
+    c, shell, engine, state, _ = make(granted(), cfg=cfg, seen=True)
+    history, heard = History(cfg.history.path), FakeTranscriber()
+    session, parts = build(history=history, transcriber=heard, on_record=state.observe_record)
+    c.launch()
+    engine.session = session
+
+    def say(text):
+        heard.text = text
+        session.toggle()
+        session.toggle()
+
+    return c, shell, say, history, parts["injector"]
+
+
+REPORT, CALL, NEXT = ("Send the Kavya Labs report to Meera.", "Call Meera at five.",
+                      "See you on Monday.")
+
+
+def test_copy_and_paste_last_take_the_newest_dictation_when_its_history_line_failed(
+        tmp_path, monkeypatch):
+    from sayso import history as history_module
+
+    c, shell, say, history, injector = dictating(tmp_path)
+    say(REPORT)
+    with monkeypatch.context() as m:
+        m.setattr(history_module, "_write_all", lambda *a: (_ for _ in ()).throw(OSError(28, "full")))
+        say(CALL)
+    assert history.last_ok()["refined"] == REPORT   # what the file ends with
+    for _ in range(2):
+        assert last_items(c)[mm.ACT_COPY_LAST].enabled
+        c.handle(mm.ACT_COPY_LAST)
+        assert shell.events[-1] == ("copy", CALL)
+        c.handle(mm.ACT_PASTE_LAST)
+        assert injector.texts[-1] == CALL
+        say("")   # no speech: its line is written, and the last transcript stays the same one
+    say(NEXT)
+    c.handle(mm.ACT_COPY_LAST)
+    assert shell.events[-1] == ("copy", NEXT) and history.last_ok()["refined"] == NEXT
+
+
+def test_the_items_are_on_when_only_a_dictation_with_no_line_has_text(tmp_path, monkeypatch):
+    from sayso import history as history_module
+
+    c, shell, say, *_ = dictating(tmp_path)
+    say("")
+    with monkeypatch.context() as m:
+        m.setattr(history_module, "_write_all", lambda *a: (_ for _ in ()).throw(OSError(28, "full")))
+        say(CALL)
+    say("")
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled and last_items(c)[mm.ACT_COPY_LAST].enabled
+    c.handle(mm.ACT_COPY_LAST)
+    assert shell.events[-1] == ("copy", CALL)
+
+
+def test_a_dictation_made_while_history_was_off_is_still_the_last_one_after_on(tmp_path):
+    c, shell, say, history, _ = dictating(tmp_path)
+    say(REPORT)
+    history.enabled = False
+    say(CALL)
+    history.enabled = True
+    c.handle(mm.ACT_COPY_LAST)
+    assert shell.events[-1] == ("copy", CALL)
+    history.path.unlink()   # someone deleted the file
+    nothing_to_copy(c, shell)
+
+
+def nothing_to_copy(c, shell):
+    assert not last_items(c)[mm.ACT_COPY_LAST].enabled   # at the first look at the menu
+    c.handle(mm.ACT_COPY_LAST)
+    assert shell.events[-1] == ("alert", "Sayso", ctl.NOTHING_TO_COPY)
+
+
+def turn_history(c, history, on):
+    history.enabled = on
+    c.cfg = dataclasses.replace(c.cfg, history=dataclasses.replace(c.cfg.history, enabled=on))
+
+
+@pytest.mark.parametrize("wipe", ["wipe", "by hand"])
+@pytest.mark.parametrize("why", ["the write failed", "history was off", "saved"])
+def test_a_wipe_from_another_process_takes_the_text_in_memory_too(tmp_path, monkeypatch, why, wipe):
+    """`sayso wipe` runs beside the app and cannot reach its memory. A dictation after it makes a
+    new history file, and the old text must not come back with that."""
+    from sayso import history as history_module
+
+    c, shell, say, history, _ = dictating(tmp_path)
+    say(REPORT)
+    if why == "history was off":
+        turn_history(c, history, False)
+        say(CALL)
+        turn_history(c, history, True)
+    elif why == "saved":
+        say(CALL)
+    else:
+        with monkeypatch.context() as m:
+            m.setattr(history_module, "_write_all",
+                      lambda *a: (_ for _ in ()).throw(OSError(28, "full")))
+            say(CALL)
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled
+    c.handle(mm.ACT_COPY_LAST)
+    assert shell.events[-1] == ("copy", CALL)
+    if wipe == "wipe":
+        history_module.History(history.path).wipe()
+    else:
+        history.path.unlink()
+    say("")   # no speech: it has a line, but no text
+    assert history.path.exists()
+    nothing_to_copy(c, shell)
+    turn_history(c, history, False)
+    nothing_to_copy(c, shell)
+    turn_history(c, history, True)
+    say(NEXT)
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled
+    c.handle(mm.ACT_COPY_LAST)
+    assert shell.events[-1] == ("copy", NEXT)
+    turn_history(c, history, False)
+    c.handle(mm.ACT_COPY_LAST)
+    assert shell.events[-1] == ("copy", NEXT)
+
+
+def test_the_menu_does_not_go_by_an_answer_from_before_the_wipe(tmp_path):
+    """The file is read on a worker, so until that is done the menu has only the old answer."""
+    from sayso.history import History
+
+    c, shell, say, history, _ = dictating(tmp_path)
+    queue = []
+    c._run_async = queue.append
+    say(CALL)
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled
+    while queue:
+        queue.pop(0)()
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled and c._history_cache[1] == CALL
+    History(history.path).wipe()
+    say("")
+    assert not last_items(c)[mm.ACT_COPY_LAST].enabled and queue   # not read again yet
+
+
+def test_with_history_off_a_wipe_of_what_was_saved_takes_the_text_in_memory(tmp_path):
+    from sayso.history import History
+
+    c, shell, say, history, _ = dictating(tmp_path)
+    say(REPORT)
+    turn_history(c, history, False)
+    say(CALL)
+    c.handle(mm.ACT_COPY_LAST)
+    assert shell.events[-1] == ("copy", CALL)
+    History(history.path).wipe()
+    nothing_to_copy(c, shell)
+
+
+def test_a_wipe_that_finds_nothing_on_disk_takes_the_text_in_memory_too(
+        tmp_path, wipe_with_no_history_left):
+    c, shell, say, history, _ = dictating(tmp_path)
+    wipe_with_no_history_left(history, lambda: say(CALL), lambda on: turn_history(c, history, on))
+    nothing_to_copy(c, shell)
+
+
+def test_deleting_another_dictation_keeps_the_one_that_has_no_line(tmp_path, monkeypatch):
+    """The file is written anew then, but the history did not start anew."""
+    from sayso import history as history_module
+
+    c, shell, say, history, _ = dictating(tmp_path)
+    say(REPORT)
+    say(NEXT)
+    with monkeypatch.context() as m:
+        m.setattr(history_module, "_write_all", lambda *a: (_ for _ in ()).throw(OSError(28, "full")))
+        say(CALL)
+    lines = history.path.read_bytes().split(b"\n")
+    history._replace(b"\n".join(lines[1:]))   # as Delete and the pruning do
+    assert last_items(c)[mm.ACT_COPY_LAST].enabled
+    c.handle(mm.ACT_COPY_LAST)
+    assert shell.events[-1] == ("copy", CALL)
+
+
 def test_a_wiped_history_turns_the_items_off(tmp_path):
     cfg = history_cfg(tmp_path)
     write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})

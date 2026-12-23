@@ -1,6 +1,8 @@
 """The engine thread: start-up order, failures as friendly errors, live tier switch, quit."""
 import dataclasses
+import threading
 
+import numpy as np
 import pytest
 
 from app_fakes import run_now
@@ -9,6 +11,7 @@ from sayso import cli
 from sayso.app import engine as eng, errors
 from sayso.app.state import AppState
 from sayso.config import Config
+from sayso.history import History
 from sayso.hotkey import HotkeyPermissionError
 from sayso.recorder import MicStalled
 from sayso.session import PROCESSING
@@ -20,6 +23,9 @@ class FakeHistory:
 
     def prune(self):
         self.pruned += 1
+
+    def mark(self):
+        return None
 
 
 class FakeStyles:
@@ -420,6 +426,7 @@ def test_the_app_gives_its_session_use_original_with_the_text_field():
 
     assert built[0].originals._front_app is inject.front_app_bundle_id
     assert built[0].originals._clock is original.clock_with_sleep
+    assert built[0].originals._mark == built[0].history.mark   # so that a wipe ends it
 
 
 def test_a_use_original_already_given_is_kept():
@@ -529,3 +536,55 @@ def test_the_app_a_paste_went_to_is_on_the_bar_and_nowhere_else(monkeypatch, tmp
     for text in [p.read_text(encoding="utf-8", errors="replace") for p in files] + [
             repr(state.snapshot()), *capfd.readouterr()]:
         assert "Kavya" not in text and str(number) not in text and "4321" not in text
+
+
+# ---- history turned off after Sayso stopped by itself -------------------------------------------
+
+def test_off_reaches_a_dictation_that_was_in_hand_when_sayso_stopped(tmp_path):
+    """The shortcut listener fails while a dictation is being turned into text, and only then the
+    person turns history off. That dictation leaves no line and no recording."""
+    history = History(tmp_path / "history.jsonl", keep_audio_days=3)
+    working, go_on = threading.Event(), threading.Event()
+
+    class Slow(FakeTranscriber):
+        def transcribe(self, *args, **kw):
+            working.set()
+            assert go_on.wait(10)
+            return super().transcribe(*args, **kw)
+
+    def build_session(cfg, on_record=None):
+        session, _ = real_session(cfg=cfg, on_record=on_record, transcriber=Slow(), history=history)
+        session.refiner.warmup = session.transcriber.warmup = lambda: 0.0
+        session.recorder.prepare = lambda: None
+        return session
+
+    workers = []
+
+    def listen(chord, mode, session):
+        workers.append(threading.Thread(
+            target=session.process_audio, args=(np.zeros(16000, dtype=np.float32),)))
+        workers[0].start()
+        assert working.wait(10)
+        raise RuntimeError("the listener ended")
+
+    engine, state, _ = make(hotkey=listen, build=build_session)
+    engine.start()
+    assert engine.session is None and state.snapshot().error is not None
+    assert len(list(history.audio_dir.iterdir())) == 1
+    off = dataclasses.replace(Config().history, enabled=False)
+    engine.apply_history(dataclasses.replace(Config(), history=off))
+    go_on.set()
+    workers[0].join(10)
+    assert not history.path.exists() and list(history.audio_dir.iterdir()) == []
+
+
+def test_a_new_start_after_that_still_leaves_the_choice_to_both():
+    engine, _, sessions = make()
+    engine.start()
+    engine.start()
+    first, second = (s.history for s in sessions)
+    engine.session = sessions[1]   # as while it runs
+    engine._ended_history = first
+    off = dataclasses.replace(Config().history, enabled=False)
+    engine.apply_history(dataclasses.replace(Config(), history=off))
+    assert first.enabled is False and second.enabled is False
