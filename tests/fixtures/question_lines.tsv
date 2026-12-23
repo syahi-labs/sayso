@@ -18,6 +18,7 @@ statement	May 5 works for me and for everyone else here. Please book the small r
 statement	Got your note about the missing chairs. Will call the shop in the morning.	=
 statement	The first plan was too slow for us. Which is why I picked the second one.	=
 statement	The keys are with the guard downstairs. Should be fine until you are back.	=
+statement	When you get to the station call me and I will come down to the gate.	=
 statement	सामान पहुँच गया है और चाय भी बन गई है। अब आराम से बैठो ना।	=
 statement	हम सब बाहर बैठकर चाय पी रहे हैं। कितना अच्छा मौसम है।	=
 statement	पुराना नंबर अब बंद हो गया है। कैसे भी करके आज शाम तक नया नंबर ले लो।	=
@@ -47,4 +48,5 @@ question	Menu maine dekh liya hai, sab theek lag raha hai. Khane mein kya mangwa
 unmarked	The chairs will be here by this evening. What time are you coming.	=
 unmarked	The chairs will be here by this evening. What time are you coming	=
 unmarked	कुर्सियाँ आज शाम तक आ जाएँगी। तुम लोग कितने बजे तक पहुँचोगे।	=
+unmarked	कुर्सियाँ आज शाम तक आ जाएँगी। तुम लोग कितने बजे तक पहुँचोगे	=
 unmarked	Hotel की booking हो गई है, बस एक बात बाकी है। तुम कब तक आओगे।	=
