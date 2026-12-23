@@ -178,6 +178,38 @@ def test_a_model_that_cannot_load_is_the_model_message():
     assert state.snapshot().error.kind == errors.MODEL_MISSING
 
 
+def test_a_warm_up_whisper_cpp_fails_on_is_something_went_wrong_and_try_again_starts(
+        monkeypatch, tmp_path):
+    """The real whisper.cpp engine and transcriber over the stand-in for its C calls: the
+    warm-up's decode fails once. The start ends with "Something went wrong", the menu offers Try
+    Again, and Try Again starts Sayso."""
+    from cpp_fakes import CppStandIn
+
+    from sayso.app import menu_model
+    from sayso.stt.whispercpp import WhisperCppTranscriber
+
+    c = CppStandIn(monkeypatch, tmp_path, script=[(0, -7)])
+    monkeypatch.setattr(cli, "warm_voice_detection", lambda transcriber: 0.0)
+    listened = []
+
+    def build(cfg, on_record=None):
+        s = FakeSession(cfg, on_record)
+        s.transcriber = WhisperCppTranscriber("medium-q5_0", "", 5,
+                                              model_factory=lambda *a: c.engine)
+        return s
+
+    engine, state, _ = make(build=build, hotkey=lambda chord, mode, s: listened.append(chord))
+    engine.start()
+    snap = state.snapshot()
+    assert snap.phase == "stopped" and snap.error.kind == errors.OTHER
+    assert snap.error.title == "Something went wrong" and snap.error.detail == "WhisperCppFailed"
+    titles = [item.title for item in menu_model.build_menu(
+        snap, Config(), smart_present=False, login_status="", setup_complete=True)]
+    assert "Try Again" in titles and listened == []
+    engine.start()   # Try Again
+    assert state.snapshot().error is None and len(listened) == 1 and c.decodes == [-7, 0]
+
+
 def test_start_twice_runs_once():
     started = []
     engine = eng.Engine(AppState(), load_cfg=Config, run_async=started.append,

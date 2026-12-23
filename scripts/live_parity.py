@@ -95,7 +95,7 @@ Pass, with either decoding:
   so does a set that shows nothing about English pieces;
 - no playback had key-up wait for a background piece and then not use it (`wait ms` says
   `unused`, with the reason): that wait bought nothing. A piece that came back without text
-  (`empty`) is the exception, listed in a note: its decode failed, which key-up could not know
+  (`empty`) is the exception, listed in a note: its decode gave nothing, which key-up could not know
   before it waited. Whether key-up had to wait at all is only reported (a note when no playback
   waited): on a fast machine the background may be done with every piece before the key comes
   up, and then this rule was not put to the test. The `-short` clips from `--english-first` are
@@ -1353,8 +1353,8 @@ def evaluate(report: Report) -> Report:
     from sayso.live import EMPTY
 
     waits = [(r, i, o) for r in ok for i, o in enumerate(r.on, 1) if o.wait_unused]
-    # A piece that came back without text: its decode failed, which key-up could not know.
-    failed_decode = [(r, i, o) for r, i, o in waits if o.wait_reason == EMPTY]
+    # A piece that came back without text: its decode gave nothing, which key-up could not know.
+    no_text = [(r, i, o) for r, i, o in waits if o.wait_reason == EMPTY]
     lost = [(r, i, o) for r, i, o in waits if o.wait_reason != EMPTY]
     if lost:
         failures.append(
@@ -1400,12 +1400,12 @@ def evaluate(report: Report) -> Report:
     if short and not share_failed:
         notes.append(f"{len(short)} run(s) with the setting on used fewer chunks than they "
                      f"could, within the share allowed: {_shortfall(short)}")
-    if failed_decode:
+    if no_text:
         notes.append(
-            f"{len(failed_decode)} playback(s) waited at key-up for a background piece that came "
-            "back without text (a failed decode) and decoded its chunk again: " + ", ".join(
+            f"{len(no_text)} playback(s) waited at key-up for a background piece that came "
+            "back without text and decoded its chunk again: " + ", ".join(
                 f"{r.clip} {r.language} #{r.repeat} on {i}: {o.wait_ms} ms"
-                for r, i, o in failed_decode))
+                for r, i, o in no_text))
     ons = [o for r in ok for o in r.on]
     if ons and not any(o.wait_ms or o.wait_unused for o in ons):
         notes.append("no playback made key-up wait for a background piece, so the rule against "
