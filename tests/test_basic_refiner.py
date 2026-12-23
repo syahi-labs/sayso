@@ -658,6 +658,9 @@ def test_a_hindi_abbreviation_without_its_last_full_stop_is_not_split():
     assert clean("डॉ.मीरा आई") == "डॉ. मीरा आई।"
     assert clean("ठीक है.चलो") == "ठीक है. चलो।"                       # two sentences
     assert clean("ठीक है.कुल500रु हुए") == "ठीक है. कुल500रु हुए।"
+    assert clean("घर 5कि.मी,500रु लगेंगे") == "घर 5कि.मी,500रु लगेंगे।"
+    assert clean("घर 5कि.मी,500 रुपये लगेंगे") == "घर 5कि.मी,500 रुपये लगेंगे।"
+    assert clean("कमरा नं.A में है") == "कमरा नं. A में है।"       # its last full stop is there
 
 
 def test_s4_the_end_mark_follows_the_last_word_like_normalize():
