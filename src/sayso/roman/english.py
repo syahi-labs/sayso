@@ -6,9 +6,9 @@ This table is the whole method: no model, no guessing. A word is turned back int
 when its Devanagari spelling (after `convert.fold`) is listed here exactly, or is one of the
 regular forms built from a listed spelling (`english_table`):
 
-- a long vowel for a short one and back (मीटिंग, मिटिंग; कंप्यूटर, कंप्युटर), and ै for े
-  (मैसेज, मेसेज), only in words of at least MIN_VARIANT_UNITS letters, where they cannot turn
-  into a Hindi word;
+- a long vowel for a short one and back (मीटिंग, मिटिंग; कंप्यूटर, कंप्युटर), ै for े (मैसेज,
+  मेसेज), and कॉन for कन and back at the start (कंटेंट, कॉन्टेंट), only in words of at least
+  MIN_VARIANT_UNITS letters, where they cannot turn into a Hindi word;
 - for a word marked with a + after its English spelling (a noun people count), its plurals the way
   they are said: मीटिंग्स, फाइलें, फाइलों (meetings, files), पार्टीज़, डेज़ (parties, days), and
   क्लासेस, क्लासेज़ (classes) when the plural adds a syllable (the word ends in s, x, z, ch, sh,
@@ -32,6 +32,7 @@ record each of these decisions, and a test holds the lines to them.
 """
 from __future__ import annotations
 
+import re
 import unicodedata
 from typing import Callable
 
@@ -1087,6 +1088,9 @@ pricing प्राइसिंग
 estimate+ एस्टीमेट
 timeline+ टाइमलाइन
 launch लॉन्च
+launched लॉन्च्ड
+launching लॉन्चिंग
+bond+ बॉन्ड
 deploy डिप्लॉय
 down डाउन
 priority+ प्रायोरिटी
@@ -1380,6 +1384,7 @@ def acronym_spelling(acronym: str) -> str:
 # long, counted in base letters: short words are where English and Hindi spellings collide.
 MIN_VARIANT_UNITS = 4
 _SWAPS = {"ि": "ी", "ी": "ि", "ु": "ू", "ू": "ु"}
+_CON = re.compile("कॉ?(?:ं|[नम]्)")
 _CONSONANT_END = tuple(chr(c) for c in range(ord("क"), ord("ह") + 1))
 # A spelling that ends in a vowel: a vowel sign (पार्टी, डे, शो) or a vowel letter (रिप्लाई, and
 # in an acronym the ए of A, the ई of E, the ओ of O).
@@ -1414,6 +1419,8 @@ def _variants(spelling: str) -> list[str]:
                 out.append(spelling[:i] + _SWAPS[ch] + spelling[i + 1:])
         if "ै" in spelling:
             out.append(spelling.replace("ै", "े"))
+        if _CON.match(spelling):   # con- and com-, said either way
+            out.append("क" + spelling[2:] if spelling[1] == "ॉ" else "कॉ" + spelling[1:])
     return out
 
 

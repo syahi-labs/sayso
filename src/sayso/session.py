@@ -459,8 +459,7 @@ class Session:
                               and transcript.refine_skipped in ("", SKIP_SHORT_CLEAN))
                 roman = roman_step(final, refine_cfg, self.names, capitalize=capitalize)
                 if roman is not None:
-                    if roman.text != final:
-                        final = normalize(roman.text)
+                    final = normalize(roman.text, roman=True)
                     rec["romanized"], rec["roman_reason"] = roman.words, roman.reason
             else:
                 fin = finalize(transcript.text, refine_cfg, self.refiner, self.clock,

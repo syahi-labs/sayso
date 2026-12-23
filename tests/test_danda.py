@@ -20,6 +20,8 @@ def test_a_roman_sentence_loses_its_danda(line, expected):
     "कल की meeting में client ने budget approve कर दिया\u0964",    # mixed: has Devanagari
     "I will go to the office, फिर घर\u0964",
     "Flat ४०२\u0964",    # a Devanagari digit counts too
+    "ठीक है\u0964 500\u0964 चलो\u0964",    # only a number: textnorm settles it by its neighbours
+    "500\u0964", "₹1,200\u0964",
 ])
 def test_a_sentence_with_a_devanagari_letter_keeps_its_danda(line):
     assert latin_danda_to_period(line) == line

@@ -73,3 +73,58 @@ def test_every_number_is_pasted_exactly_as_it_was_heard(strength, tier, script, 
             if words(pasted) != want or rec["used_fallback"]:
                 wrong.append((line, pasted))
     assert not wrong, f"{len(wrong)} lines changed (heard, pasted), the first ones: {wrong[:5]}"
+
+
+# A long dash (U+2014), then what each tier pastes for the line. Off adds no capital and no end mark.
+DASHES = [
+    # Between two numbers it is a range, a date or a code.
+    ("take 5\u20146 mg a day", "take 5-6 mg a day"),
+    ("read pages 10 \u2014 12 today", "read pages 10 - 12 today"),
+    ("it costs ₹500\u2014₹600 now", "it costs ₹500-₹600 now"),
+    ("come at 5:30\u20146:30 today", "come at 5:30-6:30 today"),
+    ("come at 10am\u201412pm today", "come at 10am-12pm today"),
+    ("it is 5%\u20146% more", "it is 5%-6% more"),
+    ("we met on 12\u20143\u20142026 there", "we met on 12-3-2026 there"),
+    ("call 98765\u201443210 now", "call 98765-43210 now"),
+    # Right before a number, after a space, it is a minus sign.
+    ("it is \u20145 today", "it is -5 today"),
+    ("it is \u2014.5 today", "it is -.5 today"),
+    ("\u20145 is cold", "-5 is cold"),
+    ("today (\u20145) is cold", "today (-5) is cold"),
+    ("from \u20145 to \u20143 today", "from -5 to -3 today"),
+    # Anywhere else it is a comma.
+    ("yes \u2014 of course", "yes, of course"),
+    ("oh yes\u2014of course", "oh yes, of course"),
+    ("oh yes\u20145 people came", "oh yes, 5 people came"),
+    ("yes \u2014 5 people came", "yes, 5 people came"),
+    ("there were 5 \u2014 not many", "there were 5, not many"),
+    ("we left at 5pm\u20146 people stayed", "we left at 5pm, 6 people stayed"),
+]
+DASHES_IN_HINDI = [   # the line, in Devanagari, and in Roman script
+    ("दवाई 5\u20146 गोली रोज़", "दवाई 5-6 गोली रोज़", "dawai 5-6 goli roz"),
+    ("दवाई ५\u2014६ गोली रोज़", "दवाई ५-६ गोली रोज़", "dawai 5-6 goli roz"),
+    ("आज \u20145 है", "आज -5 है", "aaj -5 hai"),
+    ("आज \u2014५ है", "आज -५ है", "aaj -5 hai"),
+    ("कल 5बजे\u20146बजे आना", "कल 5बजे-6बजे आना", "kal 5baje-6baje aana"),
+    ("हाँ \u2014 ठीक है", "हाँ, ठीक है", "haan, theek hai"),
+    ("हाँ\u20145 लोग थे", "हाँ, 5 लोग थे", "haan, 5 log the"),
+]
+
+
+@pytest.mark.parametrize("hindi_script", ["devanagari", "roman"])
+@pytest.mark.parametrize("strength", ["off", "light"])
+def test_a_long_dash_beside_a_number_is_a_hyphen_or_a_minus_sign(strength, hindi_script):
+    refine = dataclasses.replace(Config().refine, strength=strength, hindi_script=hindi_script)
+    cfg = dataclasses.replace(Config(), refine=refine)
+    heard = FakeTranscriber()
+    session, parts = build(cfg=cfg, transcriber=heard, refiner=make_refiner(cfg))
+    rows = DASHES + [(line, roman if hindi_script == "roman" else devanagari)
+                     for line, devanagari, roman in DASHES_IN_HINDI]
+    for line, want in rows:
+        heard.text = line
+        rec = session.process_audio(np.zeros(16000, dtype=np.float32), save_audio=False)
+        if strength == "light":
+            latin = want.isascii() or hindi_script == "roman" or "₹" in want
+            want = want[0].upper() + want[1:] + ("." if latin else "।")
+        assert parts["injector"].texts[-1] == want
+        assert not rec["used_fallback"]

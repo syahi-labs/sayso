@@ -99,7 +99,8 @@ FRACTIONS = "¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞⅟↉"      # a
 # In formal mode the words may change, so no other check sees these.
 CHANGED_FORMAL = [
     *[(f"it was {sign}5 yesterday", "It was 5 yesterday.") for sign in "-+\u2013\u2212₹$€£"],
-    *[(f"it was 5{mark}30 yesterday", "It was 5 30 yesterday.") for mark in ".:/-\u2013"],
+    *[(f"it was 5{mark}30 yesterday", "It was 5 30 yesterday.") for mark in ".:/-\u2013\u2014"],
+    ("it was \u20145 yesterday", "It was 5 yesterday."),            # a long dash as a minus sign
     ("so only .5% of them saw it", "Only .5 of them saw it."),
     ("it was -5% yesterday", "It was --5% yesterday."),
     ("it was -5% yesterday", "It was -5%% yesterday."),

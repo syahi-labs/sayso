@@ -66,6 +66,7 @@ from dataclasses import dataclass
 from typing import Callable, Protocol
 
 from . import status
+from .textnorm import number_dashes
 
 # How long after a paste Sayso may still replace it in place. Past this the original is only
 # copied: the paste may be right where Sayso left it, but the person has moved on. Counted on
@@ -214,13 +215,14 @@ _PARTS = re.compile(r"[;?!\u2026\u0964\u0965\u2014]|,(?!\d)")
 
 
 def _words(text: str) -> list[str]:
-    """`text` after NFC, cut at spaces and at the marks that part two words, each piece without
+    """`text` after NFC, with a long dash beside a number as the hyphen it is pasted as
+    (`number_dashes`), cut at spaces and at the marks that part two words, each piece without
     the sentence marks, quotes and brackets at its ends and in lower case. A full stop right
     before a letter or a digit stays (.5, .env, .Md). It may be a slip (" .Then"), but nothing
     in the text tells the two apart. The last point of an ellipsis stays only before a digit
     (...5 may be .5). A piece of such marks only is no word."""
     words = []
-    for token in _PARTS.sub(r"\g<0> ", _nfc(text)).split():
+    for token in _PARTS.sub(r"\g<0> ", number_dashes(_nfc(text))).split():
         i, j = 0, len(token)
         while i < j and token[i] in _AROUND:
             after = token[i + 1:i + 2]
