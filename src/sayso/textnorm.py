@@ -26,8 +26,6 @@ _DANDA_LOOKAHEAD_SKIP = set("?!") | _QUOTE_CHARS | set(")]}")
 
 _ASCII_LETTER = re.compile(r"[A-Za-z]")
 _DEVANAGARI_LETTER = re.compile(r"[ऀ-ॿ]")
-# From the first letter in a text, of any script, to the next danda, "?" or "!".
-_FIRST_WORDS = re.compile(r"[^\W\d_][^।?!]*")
 
 # A trailing "." on one of these does not end a sentence, so it never triggers the
 # sentence-ender swap in the middle of an abbreviation.
@@ -96,6 +94,15 @@ def _list_number_dots(text: str) -> set[int]:
     return dots
 
 
+def _ends_sentence(text: str, index: int, list_dots: set[int]) -> bool:
+    """Whether the danda, "?", "!" or "." at `index` ends a sentence. A "." does so at the end or
+    before a space, but not in an abbreviation or after the number of a list item."""
+    if text[index] != ".":
+        return True
+    return ((index + 1 == len(text) or text[index + 1].isspace())
+            and index not in list_dots and not _is_abbreviation_dot(text, index))
+
+
 def _last_letter_token_scripts(sentence_text: str) -> tuple[bool, bool]:
     """(has_latin, has_devanagari) for the last whitespace token of `sentence_text` that
     contains a letter in either script, ignoring trailing punctuation and quotes. Tokens
@@ -126,8 +133,9 @@ def fix_sentence_enders(text: str) -> str:
     script-neutral and never rewritten; a "." inside a number (`3.5`), in an abbreviation (`e.g.`,
     `डॉ.`) or after the number of a list item (`2. `) is not a sentence end at all. A last word that
     mixes both scripts, and a sentence with no letters in either script, are left unchanged. One
-    exception: the danda of a sentence that is only a number goes by the words before it, or at the
-    start of the text by the words after it. So "Theek hai. 500।" ends in a full stop too.
+    exception: the danda of a sentence that is only a number goes by the last sentence before it
+    that has a word, or at the start of the text by the first one after it. So "Theek hai. 500।"
+    ends in a full stop too.
 
     A danda needs no space after it, but a full stop does: "this।5" becomes "this. 5", since
     "this.5" reads as .5. Only a number, a name such as .env or a path gets that space.
@@ -140,21 +148,20 @@ def fix_sentence_enders(text: str) -> str:
     chars = list(text)
     n = len(text)
     list_dots = _list_number_dots(text)
-    sentence_start = 0
-    # The scripts of the last words so far, for a sentence after them that is only a number.
-    first = _FIRST_WORDS.search(text)
-    before = _word_scripts(first[0]) if first else None
-    i = 0
-    while i < n:
+    ends = [i for i, char in enumerate(text)
+            if char in "।?!." and _ends_sentence(text, i, list_dots)]
+    starts = [0, *(i + 1 for i in ends)]
+    # The scripts of each sentence's last word, and of the last word after the last end mark.
+    words = [_word_scripts(text[start:end]) for start, end in zip(starts, [*ends, n])]
+    nearest = next(filter(None, words), None)
+    for start, i, scripts in zip(starts, ends, words):
         char = text[i]
+        if scripts:
+            nearest = scripts
+        elif char != "." and any(map(str.isnumeric, text[start:i])):   # only a number
+            scripts = nearest
+        has_latin, has_devanagari = scripts or (False, False)
         if char in "।?!":
-            sentence = text[sentence_start:i]
-            scripts = _word_scripts(sentence)
-            if scripts:
-                before = scripts
-            elif any(map(str.isdigit, sentence)):   # only a number
-                scripts = before
-            has_latin, has_devanagari = scripts or (False, False)
             if char == "।":
                 if has_latin and not has_devanagari:
                     chars[i] = "."
@@ -175,18 +182,10 @@ def fix_sentence_enders(text: str) -> str:
                     while j < n and text[j] == "।":
                         chars[j] = ""
                         j += 1
-            sentence_start = i + 1
-        elif char == ".":
-            is_boundary = i + 1 == n or text[i + 1].isspace()
-            if is_boundary and i not in list_dots and not _is_abbreviation_dot(text, i):
-                scripts = _word_scripts(text[sentence_start:i])
-                before = scripts or before
-                sentence_start = i + 1
-                # A dot that is part of a ".." run is an ellipsis, never a full stop to swap: the
-                # swap would leave "मैं..।". It still closes the sentence for the next one's start.
-                if scripts == (False, True) and text[i - 1] != ".":
-                    chars[i] = "।"
-        i += 1
+        # A dot that is part of a ".." run is an ellipsis, never a full stop to swap: the swap
+        # would leave "मैं..।". It still closes the sentence for the next one's start.
+        elif has_devanagari and not has_latin and text[i - 1] != ".":
+            chars[i] = "।"
     return "".join(chars)
 
 

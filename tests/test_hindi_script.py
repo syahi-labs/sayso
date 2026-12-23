@@ -140,6 +140,7 @@ def test_on_basic_an_abbreviation_and_a_double_danda_read_as_written():
     ("ठीक है। 500। चलो।", "theek hai. 500. chalo.", "Theek hai. 500. Chalo."),
     ("ठीक है. 500. चलो", "theek hai. 500. chalo", "Theek hai. 500. Chalo."),
     ("५००। ठीक है।", "500. theek hai.", "500. Theek hai."),
+    ("1 ½। चलो।", "1 ½. chalo.", "1 ½. Chalo."),
 ])
 def test_a_danda_next_to_a_number_becomes_a_full_stop_but_no_decimal_point(line, off, basic):
     """The danda becomes a full stop after a Latin word, and "hai.5" would read as .5. The original

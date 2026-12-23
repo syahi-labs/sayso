@@ -188,13 +188,22 @@ def test_mixed_sentence_follows_last_word_script():
     ("It is done. 500?।", "It is done. 500?"),
     ("It is done. 500।5 more", "It is done. 500. 5 more"),    # not 500.5
     ("500। It is done।", "500. It is done."),                 # nothing before it: the words after
+    ("500। Okay. ठीक है।", "500. Okay. ठीक है।"),             # of the next sentence, no further
+    ("500। Dr. मीरा is here।", "500. Dr. मीरा is here."),     # which "Dr." does not end
+    ("500। 600? Okay", "500. 600? Okay"),                     # nor need it have an end mark
+    ("1 ½। It is done।", "1 ½. It is done."),                 # ½ is a number, no letter
+    ("½। It is done।", "½. It is done."),
     # The words next to it are Hindi, so the danda stays, and so does a full stop.
     ("Okay? ठीक है। 500।", "Okay? ठीक है। 500।"),
     ("Okay? ठीक है. 500।", "Okay? ठीक है। 500।"),
     ("Okay? मैं... 500।", "Okay? मैं... 500।"),
     ("500। ठीक है। Okay.", "500। ठीक है। Okay."),
+    ("500। ठीक है. Okay.", "500। ठीक है। Okay."),
+    ("500। ठीक है? Okay।", "500। ठीक है? Okay."),
+    ("500। मैं... Okay।", "500। मैं... Okay."),
     ("500। Meeting है। Okay.", "500। Meeting है। Okay."),
     ("ठीक है. 500. चलो.", "ठीक है। 500. चलो।"),
+    ("मैं... 500.", "मैं... 500."),
     # Not only a number, or no words to go by.
     ("Okay? ५००।", "Okay? ५००।"),                             # digits in Devanagari are Hindi
     ("Okay? আমি আসছি। 500।", "Okay? আমি আসছি। 500।"),   # Bengali ends in a danda too
