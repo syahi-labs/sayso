@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 from typing import Callable
 
+from ..connect import ollama_client
 from .base import RefineResult, system_prompt
 # The guard pipeline lives in guards.py, shared with the OpenAI-compatible refiner. These names
 # are re-exported because callers import them from here.
@@ -29,12 +30,6 @@ NUM_CTX = 4096
 YIELD_CACHE_TTL_S = 5.0
 
 
-def _default_client_factory(host: str, timeout_s: float):
-    import ollama
-
-    return ollama.Client(host=host, timeout=timeout_s)
-
-
 class OllamaRefiner:
     name = "ollama"
 
@@ -52,7 +47,7 @@ class OllamaRefiner:
         self.num_ctx = num_ctx
         self.strict_word_guard = strict_word_guard
         self.last_warmup_error = ""
-        self._factory = client_factory or _default_client_factory
+        self._factory = client_factory or ollama_client
         self._clock = clock
         self._client = None
         self.yield_to_gpu_work = yield_to_gpu_work

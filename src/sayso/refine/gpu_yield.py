@@ -23,8 +23,9 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.request
 from typing import Callable
+
+from ..connect import open_url
 
 GIB = 1024 ** 3
 # Request-path defaults, not the generous keepalive/warm-up ones (REFINER_WARMUP_TIMEOUT_S):
@@ -163,7 +164,7 @@ def parse_free_bytes(nvidia_smi_output: str) -> int:
 
 def default_ps_fetcher(host: str, timeout_s: float = PS_TIMEOUT_S) -> Callable[[], dict]:
     def fetch() -> dict:
-        with urllib.request.urlopen(f"{host.rstrip('/')}/api/ps", timeout=timeout_s) as resp:
+        with open_url(f"{host.rstrip('/')}/api/ps", timeout_s) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
     return fetch

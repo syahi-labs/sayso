@@ -119,8 +119,9 @@ class Session:
         self._lock = threading.Condition()
         # Transcribe while talking (`stt.transcribe_while_talking`, see live.py): the background
         # decoder, None when the setting is off or the backend cannot use it, and the current
-        # recording's share of its work. The take is set and taken under `_lock`, and every way a
-        # recording ends without a transcript cancels it.
+        # recording's share of its work. The decoder is read once, as a recording starts, so the
+        # app can swap it at any time (`set_transcribe_while_talking`). The take is set and taken
+        # under `_lock`, and every way a recording ends without a transcript cancels it.
         self.live = live if live is not None else make_live(cfg, transcriber)
         self._live_take = None
         recorder.on_limit = self.stop_recording
@@ -897,6 +898,18 @@ class Session:
 
     # ---- transcribe while talking ------------------------------------------------------------
 
+    def set_transcribe_while_talking(self, on: bool) -> None:
+        """Turn it on or off from the next recording, with no restart (the Sayso window's switch).
+        A recording under way ends as it started: its take holds its own decoder, which stops
+        with it when it is turned off here."""
+        self.cfg = dataclasses.replace(self.cfg, stt=dataclasses.replace(
+            self.cfg.stt, transcribe_while_talking=on))
+        if on and self.live is None:
+            self.live = make_live(self.cfg, self.transcriber)
+        elif not on and self.live is not None:
+            live, self.live = self.live, None
+            live.retire()
+
     def _begin_live(self) -> None:
         """Start the background decoding for the recording that just opened, if it is on.
         Never raises and never waits on the background thread: a failure only means the
@@ -912,9 +925,9 @@ class Session:
         if take is None:
             return
         with self._lock:
-            if self.state == RECORDING and self._live_take is None:
+            if self.state == RECORDING and self._live_take is None and not self._closing:
                 self._live_take, take = take, None
-        self._cancel_take(take)   # the recording ended meanwhile: nothing to decode for
+        self._cancel_take(take)   # the recording ended, or Sayso quits: nothing to decode for
 
     def _drop_live(self) -> None:
         with self._lock:

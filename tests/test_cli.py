@@ -1494,12 +1494,16 @@ NO_NETWORK = "(version 1)(allow default)(deny network-outbound)"
 def _run_python(code: str, tmp_path) -> "subprocess.CompletedProcess":
     """Run `code` in a child with onnxruntime's telemetry possibly on, so with all outbound
     network denied (IP and DNS alike): whatever it queues can never be uploaded. Skips where
-    sandbox-exec is missing."""
+    sandbox-exec is missing.
+
+    The child gets a bare environment, not ours: onnxruntime keeps its telemetry off by itself
+    when it sees the variables of a CI machine (`CI`, `GITHUB_ACTIONS`), and then these tests
+    would say nothing about a person's Mac."""
     import subprocess
 
     if not os.path.exists(SANDBOX_EXEC):
         pytest.skip("needs /usr/bin/sandbox-exec to keep the telemetry-on child off the network")
-    env = {k: v for k, v in os.environ.items() if k != "ORT_DISABLE_TELEMETRY"}
+    env = {k: os.environ[k] for k in ("PATH", "TMPDIR", "LANG") if k in os.environ}
     env["HOME"] = str(tmp_path)
     return subprocess.run([SANDBOX_EXEC, "-p", NO_NETWORK, sys.executable, "-c", code],
                           capture_output=True, text=True, env=env, timeout=120)

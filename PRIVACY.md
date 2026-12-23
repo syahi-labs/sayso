@@ -80,7 +80,7 @@ The microphone is open only while you dictate. Sayso opens it when you press the
 
 In the menu bar app, a click on the recording bar opens the microphone too: it starts a hands-free dictation exactly as a tap on the key does, and the same rules apply (× or Esc cancels, Done or the key finishes). While you dictate, the bar works out one loudness level from each block of audio to draw its bars. That level is a single number in memory, replaced many times a second; it is never written to disk, never put in the history and never sent anywhere, and no audio is kept for it. With the bar set to Off (`recording_bar.show = "off"`) it is not computed at all.
 
-To keep your first word, recording is armed before the microphone starts, so the very first sound the microphone delivers is kept. A recording stays in memory until it is transcribed; whether it is also saved to disk is covered under Recordings above. With `stt.transcribe_while_talking` on, a background thread also reads the recording in memory while you speak, to turn its finished parts into text early. It writes nothing to disk, and what it made is dropped when the dictation ends, transcribed or not.
+To keep your first word, recording is armed before the microphone starts, so the very first sound the microphone delivers is kept. A recording stays in memory until it is transcribed; whether it is also saved to disk is covered under Recordings above. With `stt.transcribe_while_talking` on (Transcribe while talking in the Settings page of the Sayso window, off by default), a background thread also reads the recording in memory while you speak, to turn its finished parts into text early. It writes nothing to disk, and what it made is dropped when the dictation ends, transcribed or not. Turning it off there applies from your next dictation.
 
 ## 2. How long it is kept
 
@@ -144,9 +144,19 @@ With a remote backend, how long the server keeps your audio and text is that ser
 
 Sayso has no default server. If `stt.remote_url` is empty, the remote backend refuses to start.
 
+### If your Mac uses a web proxy
+
+A web proxy is a machine that web requests go through. Offices often have one. It is set in System Settings or in the environment (`http_proxy`).
+
+**A server on your own Mac**, at an address such as `http://127.0.0.1:11434` or `http://localhost:8000`: Sayso goes straight to it and never through the proxy. If the server answers with a redirect, Sayso does not follow it. This holds for every server that `sayso doctor` counts as local. Your Mac's own name on the network, such as `meera-mac.local`, does not count as local.
+
+**A server on another machine:** Sayso uses the proxy that is set for its kind of address, `http` or `https`. With `http` the proxy can read what you dictate. Sayso may use the proxy even for a machine that System Settings lists as an exception, but not for one named in `no_proxy` in the environment. `sayso doctor` names the server and not the proxy.
+
+Clean-up with an OpenAI-compatible server never goes through a proxy.
+
 ### How to check
 
-`sayso doctor` prints a `privacy` line that names every machine your dictation can be sent to. In local mode with no Ollama or OpenAI-compatible server on another machine it says `none: local only`.
+`sayso doctor` prints a `privacy` line that names every server on another machine that your dictation can be sent to. In local mode with no Ollama or OpenAI-compatible server on another machine it says `none: local only`.
 
 ## 4. Deleting it
 

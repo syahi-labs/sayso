@@ -1,8 +1,8 @@
 """Transcribe while talking on a real model: does it run today's decode, and how much sooner?
 
-`stt.transcribe_while_talking` stays off until this passes on a real speech model, with both
-decodings below, on each backend the setting can run on (see docs/maintainers.md). Never run it
-in the test suite: it loads the model.
+`stt.transcribe_while_talking` stays off by default until this passes on a real speech model, with
+both decodings below, on each backend the setting can run on (see docs/maintainers.md). Never run
+it in the test suite: it loads the model.
 
     uv sync --extra whispercpp
     uv run python scripts/live_parity.py --make-clips /tmp/live-clips        # made up, with `say`
