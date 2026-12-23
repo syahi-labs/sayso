@@ -170,7 +170,8 @@ def start(monkeypatch):
 
         def build(cfg, on_record=None):
             transcriber, history = fakes.FakeTranscriber(SENTENCE), fakes.FakeHistory()
-            transcriber.warmup, history.prune = while_loading, lambda: None
+            transcriber.warmup = while_loading
+            history.prune = history.mark = lambda: None
             transcriber.initial_prompt = factories.make_transcriber(cfg).initial_prompt
             return fakes.build(cfg=cfg, on_record=on_record, transcriber=transcriber,
                                history=history, refiner=factories.make_refiner(cfg),

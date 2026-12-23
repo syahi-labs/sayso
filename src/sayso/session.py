@@ -981,6 +981,8 @@ class Session:
         mark = getattr(self.history, "mark", None)
         if mark is not None:
             rec["history_mark"] = mark()
+            if self.originals is not None and rec.get("status") == "ok":
+                self.originals.recorded(rec.get("refined") or "", rec["history_mark"])
         if self.on_record is not None:
             try:
                 self.on_record(rec)

@@ -24,6 +24,9 @@ class FakeHistory:
     def prune(self):
         self.pruned += 1
 
+    def mark(self):
+        return None
+
 
 class FakeStyles:
     def __init__(self):
@@ -423,6 +426,7 @@ def test_the_app_gives_its_session_use_original_with_the_text_field():
 
     assert built[0].originals._front_app is inject.front_app_bundle_id
     assert built[0].originals._clock is original.clock_with_sleep
+    assert built[0].originals._mark == built[0].history.mark   # so that a wipe ends it
 
 
 def test_a_use_original_already_given_is_kept():

@@ -126,6 +126,7 @@ class LastPaste:
     caret: int | None = None        # its insertion point then, kept only when it was at `end`
     looked: bool = False            # the field has been looked at (`target` may still be None)
     used: bool = False              # the original replaced this paste in place
+    mark: int | None = None         # `History.mark` when it was dictated
 
 
 @dataclass(frozen=True)
@@ -279,12 +280,14 @@ class UseOriginal:
     def __init__(self, field: Field | None = None, *,
                  clock: Callable[[], float] = clock_with_sleep, window_s: float = WINDOW_S,
                  front_app: Callable[[], str | None] | None = None,
-                 later: Callable[[float, Callable[[], None]], object] | None = None) -> None:
+                 later: Callable[[float, Callable[[], None]], object] | None = None,
+                 mark: Callable[[], int | None] = lambda: None) -> None:
         self.field = field
         self.window_s = window_s
         self._clock = clock
         self._front_app = front_app   # the front app's bundle id; None: never asked
         self._later = later or _later
+        self._mark = mark   # `History.mark`: it moves when the history is wiped
         self._lock = threading.Lock()
         self._looking = threading.Lock()
         self._last: LastPaste | None = None
@@ -301,7 +304,7 @@ class UseOriginal:
         far plus its length. `in_field` False: it went to the clipboard only (no text field had
         the focus), so there is no paste to replace, only an original to copy."""
         last = LastPaste(text, original.strip() if isinstance(original, str) else "",
-                         self._clock(), in_field=in_field)
+                         self._clock(), in_field=in_field, mark=self._mark())
         if (in_field and self.field is not None and has_original(last.text, last.original)
                 and isinstance(start, int) and start >= 0):
             last.end = start + utf16_len(last.text)
@@ -313,9 +316,25 @@ class UseOriginal:
             except Exception:  # noqa: BLE001 - no timer: a request looks at the field itself
                 pass
 
+    def recorded(self, text: str, mark: int | None) -> None:
+        """The dictation with this `text` has its history line now. That may have made the file, and
+        so moved the mark that its paste was kept with."""
+        with self._lock:
+            if self._last is not None and same_text(self._last.text, text):
+                self._last.mark = mark
+
+    def _forget_wiped(self) -> None:
+        """Drop a paste from before the last wipe of the history. `sayso wipe` runs in another
+        process and cannot call `forget`, so every question about the paste starts here."""
+        mark = self._mark()
+        with self._lock:
+            if self._last is not None and self._last.mark != mark:
+                self._last = None
+
     def original_of(self, text: str) -> str | None:
         """The original kept for `text` when it is the last paste's text, else None. A swap does
         not change this: the last paste is still that dictation."""
+        self._forget_wiped()
         with self._lock:
             last = self._last
         if last is not None and same_text(last.text, text):
@@ -336,7 +355,8 @@ class UseOriginal:
     def can_try(self, text: str, original: str) -> bool:
         """Whether a History row's dictation is the last paste, not yet replaced and recent
         enough to replace in place, so the window steps back first. Only what Sayso holds in
-        memory is read."""
+        memory is read, and the mark of the history."""
+        self._forget_wiped()
         with self._lock:
             last = self._last
             # No `end`: where the paste ended is not known, or the field was named with the
@@ -349,6 +369,7 @@ class UseOriginal:
     def already_in_place(self, text: str, original: str) -> bool:
         """Whether a History row's dictation is the last paste and its original already replaced
         it."""
+        self._forget_wiped()
         with self._lock:
             last = self._last
             return last is not None and last.used and self._is(last, text, original)
@@ -360,6 +381,7 @@ class UseOriginal:
         """Put the original in place of the last paste when that is certain to be safe, else on
         the clipboard. `text` and `original` name a History row's dictation: unless it is the
         last paste, its original is only copied. `in_place` False copies whatever the case."""
+        self._forget_wiped()
         with self._lock:
             last = self._last
             used = last is not None and last.used

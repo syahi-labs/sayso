@@ -334,7 +334,8 @@ class Engine:
             from ..inject import front_app_bundle_id
             from ..original import UseOriginal
 
-            session.originals = UseOriginal(AXField(), front_app=front_app_bundle_id)
+            session.originals = UseOriginal(AXField(), front_app=front_app_bundle_id,
+                                            mark=session.history.mark)
         injector = getattr(session, "injector", None)
         if injector is not None:
             injector.on_paste = self._observe_paste

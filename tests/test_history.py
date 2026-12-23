@@ -10,6 +10,7 @@ from fakes import FakeRefiner, FakeTranscriber, build
 
 from sayso import history as history_module
 from sayso.history import History
+from sayso.original import COPIED, NO_ORIGINAL, UseOriginal
 
 
 def test_append_writes_one_utf8_line_with_timestamp(tmp_path):
@@ -324,3 +325,56 @@ def test_a_recording_whose_line_the_disk_did_not_take_stays(tmp_path, monkeypatc
     monkeypatch.setattr(history_module, "_write_all", full)
     rec, recordings = dictate(history, SwitchingTranscriber(history))
     assert rec["history_saved"] is False and rec["audio_path"] == f"recordings/{recordings[0]}"
+
+
+# ---- a wipe from the terminal and Use Original ---------------------------------------------------
+
+SAID, PASTED = "um call Meera at five", "Call Meera at five."
+
+
+@pytest.fixture
+def keeping(tmp_path):
+    """A session with a real history file that keeps its last paste, as the app's does."""
+    history = History(tmp_path / "history.jsonl")
+    heard = FakeTranscriber(text=SAID)
+    originals = UseOriginal(None, later=lambda *a: None, mark=history.mark)
+    session, parts = build(history=history, transcriber=heard, refiner=FakeRefiner(PASTED),
+                           originals=originals)
+
+    def say(text=SAID):
+        heard.text = text
+        session.toggle()
+        session.toggle()
+
+    return session, say, history, originals, parts["injector"].copied
+
+
+def test_use_original_works_after_the_dictation_that_makes_the_history_file(keeping):
+    session, say, history, _, copied = keeping
+    say()
+    assert history.path.exists() and session.use_original().outcome == COPIED
+    say("")   # no speech, with a line of its own
+    assert session.use_original().outcome == COPIED and copied == [SAID, SAID]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_wipe_ends_the_last_paste_held_for_use_original(keeping, enabled):
+    session, say, history, originals, copied = keeping
+    say()
+    history.enabled = enabled
+    say()
+    History(history.path).wipe()   # as `sayso wipe` does it, beside the app
+    say("")
+    assert not originals.can_try(PASTED, SAID) and originals.original_of(PASTED) is None
+    assert session.use_original().outcome == NO_ORIGINAL and copied == []
+    assert originals._last is None
+    say()   # a new dictation has its own
+    assert session.use_original().outcome == COPIED and copied == [SAID]
+
+
+def test_asking_right_after_the_wipe_finds_nothing(keeping):
+    session, say, history, originals, copied = keeping
+    say()
+    History(history.path).wipe()
+    assert session.use_original().outcome == NO_ORIGINAL and copied == []
+    assert originals._last is None
