@@ -786,6 +786,8 @@ NUMBERS_SAID_TWICE = [
     "twenty-five thirty-six forty-one",
     "two + two = four",        # a sign that stands alone is no word
     "one two nine- ।",
+    "two+ three four",
+    "twenty-five + thirty-six = sixty-one",
     "98-76 five twenty-five -",
     "पच्चीस, तीस, दो",
 ]

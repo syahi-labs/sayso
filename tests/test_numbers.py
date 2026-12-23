@@ -12,7 +12,9 @@ from fakes import FakeTranscriber, build
 
 from sayso.config import Config
 from sayso.factories import make_refiner
-from sayso.textnorm import number_dashes
+from sayso.original import same_words
+from sayso.refine.guards import number_changed
+from sayso.textnorm import normalize, number_dashes
 
 NUMBERS = [".5", "0.5", "-5", "-.5", "50%", ".5%", "₹.50", "₹500", "1,000", "1,00,000", "5:30", "5-6",
            "5", "५", ".५", "५.५", "-५", "५०%", "₹.५०", "१,०००", "५:३०", "५-६",
@@ -99,6 +101,8 @@ DASHES = [
     ("room (4) \u20145 today", "room (4) -5 today"),
     # Anywhere else it is a comma.
     ("yes \u2014 of course", "yes, of course"),
+    ("yes \u2014 \u2014 of course", "yes,, of course"),
+    ("we saw 5 \u2014 \u20146 today", "we saw 5, -6 today"),
     ("oh yes\u2014of course", "oh yes, of course"),
     ("oh yes\u20145 people came", "oh yes, 5 people came"),
     ("yes \u2014 5 people came", "yes, 5 people came"),
@@ -146,4 +150,7 @@ def test_a_long_run_of_one_character_takes_no_time(line):
     """The search for a dash must not start again at every space of a run."""
     began = time.perf_counter()
     number_dashes(line)
+    normalize(line)
+    same_words(line, line)
+    number_changed("clean", line, line)
     assert time.perf_counter() - began < 1

@@ -17,7 +17,8 @@ _NUMBER_OR_NAME = re.compile(rf"/|[-+₹$€£]?(?:\d|{_OWN_POINT})")
 # A comma right before a digit keeps its space too: "5 ,600" is not 5,600. So does a colon (:30),
 # but not after a digit: "5 :30" is one time.
 _SPACE_BEFORE_PUNCT = re.compile(rf"[ \t]+(?!{_OWN_POINT}|,\d|(?<!\d[ \t]):\d)([।,.!?;:])")
-_EM_DASH_WITH_SPACES = re.compile(rf"(?<![ \t])[ \t]*{_EM_DASH}[ \t]*")
+# Spaces are tried from the first one of a run only. That is for the speed on a long run of them.
+_EM_DASH_WITH_SPACES = re.compile(rf"(?:(?<![ \t])[ \t]+)?{_EM_DASH}[ \t]*")
 # What stands on each side of a long dash between two numbers: a digit, and a unit written on it
 # (5pm, 50%, 5kg), on the right with the sign or the point that starts the number.
 _UNIT = r"([A-Za-z\u0900-\u0963\u0971-\u097f%]{0,6})"
@@ -80,7 +81,7 @@ def number_dashes(text: str) -> str:
     """`text` with a long dash that belongs to a number written as a hyphen: between two numbers it
     is a range or a code (5-6), and right before a number, after a word and a space, a minus sign
     (-5). Any other long dash stays: `normalize` makes it a comma."""
-    return _EM_DASH_WITH_SPACES.sub(_number_dash, text)
+    return _EM_DASH_WITH_SPACES.sub(_number_dash, text) if _EM_DASH in text else text
 
 
 def _strip_wrapping_quotes(text: str) -> str:
@@ -105,7 +106,7 @@ def _is_abbreviation_dot(text: str, index: int) -> bool:
     """True when the "." at `index` closes an abbreviation like "e.g." or "डॉ." rather than a
     sentence."""
     start = index
-    while start > 0 and not (text[start - 1].isspace() or text[start - 1] == "।"):
+    while start > 0 and not (text[start - 1].isspace() or text[start - 1] in "।?!"):
         start -= 1
     word = unicodedata.normalize("NFC", text[start:index + 1].lstrip(OPENERS)).lower()
     return word in _ABBREVIATIONS or word in _HINDI_TITLES or is_hindi_abbreviation(word)
@@ -230,14 +231,15 @@ def fix_sentence_enders(text: str, roman: bool = False) -> str:
         if char in "।?!":
             if char == "।":
                 if has_latin and not has_devanagari:
-                    chars[i] = "."
+                    # "Dr.।" is one full stop, but "wait..।" is an ellipsis.
+                    chars[i] = stop = "" if re.search(r"(?<!\.)\.\Z", text[max(0, i - 2):i]) else "."
                     # "done।।" is one sentence end: the rest of the run goes in the same pass.
                     j = i + 1
                     while j < n and text[j] == "।":
                         chars[j] = ""
                         j += 1
                     if _needs_space(text, j):
-                        chars[i] = ". "
+                        chars[i] = stop + " "
             if char in "?!":
                 # Drop every trailing danda when the sentence's last word is Latin-script.
                 if has_latin and not has_devanagari:

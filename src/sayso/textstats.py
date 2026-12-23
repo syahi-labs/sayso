@@ -458,10 +458,13 @@ _FILLER_KEYS = {_word_key(f) for f in DROPPABLE_FILLERS}
 
 
 def is_number(word: str) -> bool:
-    """Whether a word as it stands in the text is a number: digits or number words. It has to see
-    the hyphen of "twenty-five", which `_word_key` drops."""
-    key = "-".join(filter(None, map(_word_key, word.split("-"))))
-    return _is_number_token(key)
+    """Whether a word as it stands in the text is a number: digits or number words. Only a hyphen
+    inside it counts ("twenty-five"). Any other mark is dropped, also one that stands alone after
+    the word: the guards' words can be "two +" or "nine- ।"."""
+    folded = unicodedata.normalize("NFC", word).casefold()
+    parts = ("".join(ch for ch in part if unicodedata.category(ch)[0] in "LMN")
+             for part in folded.split("-"))
+    return _is_number_token("-".join(filter(None, parts)))
 
 
 def _word_spans(text: str) -> list[tuple[str, int, int]]:

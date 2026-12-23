@@ -176,8 +176,8 @@ def _collapsible(keys: list[str], words: list[str]) -> bool:
     if not all(keys) or not _is_primitive_block(keys):
         return False
     # A PIN or a phone number read out twice is intentional repetition, exactly as
-    # trim_repetition_loops treats it. A word here can have a mark of its own after it ("two +").
-    return not all(is_number(t) for word in words for t in word.split() if _norm(t))
+    # trim_repetition_loops treats it.
+    return not all(map(is_number, words))
 
 
 def _trailing_mark(word: str) -> str:

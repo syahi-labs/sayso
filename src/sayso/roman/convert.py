@@ -82,7 +82,10 @@ _AA = {"ॉ": "ा", "ऑ": "आ"}
 # Devanagari zero, for the abbreviation sign: डॉ०, कि०मी०.
 _LETTER = "\u0900-\u0963\u0971-\u097f"
 _STAND_INS = re.compile(rf"(?<![०{_LETTER}])(?:(?:दु|नि)(:)(?=[{_LETTER}])"
-                        rf"|((?:[{_LETTER}]+०)+)(?![०-९0-9{_LETTER}]))")
+                        rf"|((?:[{_LETTER}]+०)+)(?![०-९0-9{_LETTER}])(\.(?!\.))?)")
+# The English a of app at the start of a word, as it is typed for ऍ. The rules would write ॲसिड (acid)
+# as "esid", so a word with it is read only if the English list has it.
+_TYPED_E = ("\u0972", "\u0905\u0945", "\u090f\u0945")
 # A token (the text between two spaces or dandas) with one of these in it is an address or a handle
 # and is copied as it is, even with Devanagari in it: a URL, a web or email address (a dot and then
 # Latin letters: meera.example.com, हिंदी.com, रिपोर्ट.pdf), an @handle.
@@ -158,9 +161,11 @@ def _tables() -> tuple[dict[str, str], dict[str, str], frozenset[str]]:
 def _key(word: str) -> str:
     """`fold(word)`, or the key of its other reading where a word list has that one: after ा, ॅ and
     ं are the ँ of हाँ or the ॉ and the nasal of लॉन्च, and ॉ and ं are also typed for ाँ. The same
-    for आ and ऑ."""
+    for आ and ऑ. The ऍ of ऍक्सेस is written ऐ or ए on the English list."""
     hindi, english, _ = _tables()
     key = fold(word)
+    if key not in english and "ऍ" in rules.compose(word):
+        key = other if (other := key.replace("ऐ", "ए")) in english else key
     if "ॅ" in word:
         other, table = key.replace("ां", "ॉं").replace("आं", "ऑं"), english
     else:
@@ -175,13 +180,16 @@ def _typed_aa(word: str) -> str:
 
 def _stand_ins(text: str) -> str:
     """`text` with the colon of दु:ख as ः and the zero of डॉ० as ॰, one character for one. A zero
-    only in an abbreviation that textnorm knows."""
+    only in an abbreviation that textnorm knows. A full stop right after such a zero ends the
+    sentence: it becomes a danda, and textnorm makes one full stop of the two."""
     def read(match: re.Match) -> str:
         if match[1]:
             return match[0].replace(":", rules.VISARGA)
         short = unicodedata.normalize("NFC", match[2].replace("०", "."))
         known = short in _HINDI_TITLES or is_hindi_abbreviation(short)
-        return match[0].replace("०", "\u0970") if known else match[0]
+        if not known:
+            return match[0]
+        return match[2].replace("०", "\u0970") + ("।" if match[3] else "")
     return _STAND_INS.sub(read, text)
 
 
@@ -339,7 +347,7 @@ def _convert(segment: str) -> tuple[str, bool]:
     if key in english:
         return english[key], True
     roman = rules.romanize(_typed_aa(segment))
-    if roman is None:
+    if roman is None or any(typed in segment for typed in _TYPED_E):
         raise _Unknown
     return roman, False
 

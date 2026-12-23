@@ -144,6 +144,9 @@ IN_ROMAN_SCRIPT = [
     ("“ठीक है।” कल", "“theek hai.” kal", "“Theek hai.” Kal."),
     ("यह API ठीक है।.OTP आ गया", "yeh API theek hai. .OTP aa gaya", "Yeh API theek hai. .OTP aa gaya."),
     ("ठीक है।example.com देखो", "theek hai. example.com dekho", "Theek hai. example.com dekho."),
+    ("वह डॉ०। कल आना", "woh Dr. kal aana", "Woh Dr. Kal aana."),      # one full stop, not two
+    ("वह डॉ०. कल आना", "woh Dr. kal aana", "Woh Dr. Kal aana."),
+    ("कुल 500 रु०।", "kul 500 ru.", "Kul 500 ru."),
     ("500।", "500.", "500."),
     ("12 34 56।", "12 34 56.", "12 34 56."),
     ("५००।", "500.", "500."),
@@ -195,3 +198,17 @@ def test_smart_leaves_the_danda_of_a_number_between_hindi_sentences():
 def test_an_abbreviation_right_after_a_danda_keeps_its_full_stop_in_a_second_pass(line, want):
     assert normalize(line) == want
     assert normalize(want) == want
+
+
+@pytest.mark.parametrize("line, off, basic", [
+    ("is it ok?।डॉ. मीरा आएँगी।", "is it ok? डॉ. मीरा आएँगी।", "Is it ok?डॉ. मीरा आएँगी।"),
+    ("वाह!डॉ. मीरा आएँगी।", "वाह!डॉ. मीरा आएँगी।", "वाह!डॉ. मीरा आएँगी।"),
+])
+def test_an_abbreviation_right_after_a_question_mark_keeps_its_full_stop(line, off, basic):
+    for strength, want in (("off", off), ("light", basic)):
+        cfg = dataclasses.replace(Config(), refine=dataclasses.replace(
+            Config().refine, strength=strength, hindi_script="devanagari"))
+        session, parts = build(cfg=cfg, transcriber=FakeTranscriber(text=line),
+                               refiner=make_refiner(cfg))
+        session.process_audio(np.zeros(16000, dtype=np.float32), save_audio=False)
+        assert parts["injector"].texts == [want]

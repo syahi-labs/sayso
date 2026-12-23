@@ -754,6 +754,8 @@ def test_a_dictation_converts_in_milliseconds_on_cpu():
     ("छुट्टियॉं कब हैं?", "Chhuttiyan kab hain?"),
     ("दायॉं और बायॉं", "Dayan aur bayan"),
     ("बाॅंड भर दो", "Bond bhar do"), ("बॉंड भर दो", "Bond bhar do"),
+    # Before any other letter ॉं is still an o: too many English words are written so.
+    ("चॉंद निकला", "Chond nikla"), ("बॉंबर देखो", "Bombar dekho"),
     ("लॉंचिंग कल है", "Launching kal hai"), ("कॉंप्लेक्स है", "Complex hai"),
     # A colon for the sign in दुःख, a zero for the abbreviation sign.
     ("मुझे दु:ख है", "Mujhe dukh hai"), ("यह नि:शुल्क है", "Yeh nishulk hai"),
@@ -765,6 +767,9 @@ def test_a_dictation_converts_in_milliseconds_on_cpu():
     # A sign in a place where no word has it.
     ("वह थ्\u093e\u093e", "Woh tha"), ("घर क\u0947\u0947 पास", "Ghar ke paas"),
     ("ए\u0945प खोलो", "App kholo"), ("अ\u0945प खोलो", "App kholo"), ("\u0972प खोलो", "App kholo"),
+    # The English list has most words with that sound under ए.
+    ("अ\u0945क्सेस दो", "Access do"), ("\u0972क्सेस दो", "Access do"), ("ऍक्सेस दो", "Access do"),
+    ("\u0972डमिन कौन है", "Admin kaun hai"), ("\u0972ड्रेस भेजो", "Address bhejo"),
     # One English word, said either way.
     ("कॉन्टेंट", "Content"), ("कंटेंट", "Content"), ("काॅंटेंट", "Content"), ("कंसर्ट", "Concert"),
 ])
@@ -784,3 +789,10 @@ def test_a_long_row_of_zeros_typed_for_the_abbreviation_sign_takes_no_time():
     began = time.perf_counter()
     convert.to_roman("क०" * 20000 + "5")
     assert time.perf_counter() - began < 2
+
+
+@pytest.mark.parametrize("word", ["अ\u0945क्टिव", "\u0972सिड", "\u0972क्शन", "ए\u0945निमल"])
+def test_an_english_a_in_a_word_that_is_not_listed_leaves_the_text_as_it_came(word):
+    """By the rules alone it would be a made-up word: "esid" for acid."""
+    line = f"कल {word} लाना"
+    assert to_roman(line) == convert.Romanized(line, 0, 0, REASON_UNKNOWN)
