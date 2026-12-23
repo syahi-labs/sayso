@@ -11,7 +11,8 @@ ALL_CHECKS = {"ram", "ollama", "ollama_model", "stt_backend", "whisper_cache", "
 
 def probes(**over):
     base = dict(free_ram_gb=lambda: 8.0, ollama_models=lambda host: ["qwen2.5-coder:7b", "qwen3:8b"],
-                whisper_cached=lambda size: True, input_devices=lambda: ["MacBook Pro Microphone"],
+                whisper_cached=lambda size: True, hub_cache_writable=lambda: True,
+                input_devices=lambda: ["MacBook Pro Microphone"],
                 mic_rms=lambda: 0.02, accessibility_trusted=lambda: True,
                 paste_keycode=lambda: KeycodeResolution("ABC - India", 9, False),
                 input_monitoring=lambda: True, secure_input_pid=lambda: None,
@@ -214,6 +215,24 @@ def test_the_model_check_names_the_repository_and_its_size(name, repo, fix):
     assert (c.ok, c.detail, c.fix) == (False, repo, fix)
     c = by_name(run_checks(cfg, probes()))["whisper_cache"]
     assert (c.ok, c.detail, c.fix) == (True, repo, "")
+
+
+def test_a_model_folder_sayso_may_not_open_is_named_in_the_report(locked_folder, monkeypatch):
+    """HF_HOME or HF_HUB_CACHE naming a folder Sayso may not open: the report still comes (it
+    ended in a PermissionError), and says why a first-run download cannot work there. The real
+    checks, not stand-ins."""
+    import huggingface_hub.constants
+    from sayso.stt import whisper_local
+
+    hub = locked_folder / "hub"
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(hub))
+    cfg = load_config(None, {"stt.backend": "whisper", "stt.whisper_model": "medium"})
+    real = probes(whisper_cached=whisper_local.whisper_cache_present,
+                  hub_cache_writable=whisper_local.hub_cache_writable)
+    c = by_name(run_checks(cfg, real))["whisper_cache"]
+    assert (c.ok, c.detail) == (False, "Systran/faster-whisper-medium")
+    assert c.fix == (f"Sayso cannot write to {hub}, the folder the model is kept in: check its "
+                     f"permissions, or where HF_HUB_CACHE or HF_HOME point")
 
 
 def test_the_local_whisper_cache_still_matters_on_the_remote_backend(tmp_path):

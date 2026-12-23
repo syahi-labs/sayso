@@ -62,6 +62,24 @@ def granted():
     return p
 
 
+def test_a_model_folder_sayso_may_not_open_does_not_stop_the_app(locked_folder, monkeypatch):
+    """HF_HOME or HF_HUB_CACHE naming a folder Sayso may not open, in another person's home folder
+    say: the app still starts (it stopped on a PermissionError while it built its guide), and the
+    guide offers the download, with the real model source."""
+    import huggingface_hub.constants
+    from sayso.app import download
+
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(locked_folder / "hub"))
+    cfg = config.load_config(None, {"stt.backend": "whisper"})
+    shell, state = FakeShell(), AppState()
+    c = ctl.AppController(shell, state=state, engine=FakeEngine(state),
+                          permissions=FakePermissions(), login=FakeLogin(),
+                          load_cfg=lambda: cfg, run_async=run_now, guide_seen=lambda: False,
+                          mark_guide_seen=lambda: None, model_source=download.source_for)
+    assert c.guide.download.source.folder() == locked_folder / "hub"
+    assert c.guide.download.state == download.IDLE
+
+
 def test_a_first_launch_with_nothing_granted_shows_the_guide_once_and_does_not_listen():
     c, shell, engine, state, marks = make()
     c.launch()

@@ -121,6 +121,22 @@ def isolate_home(monkeypatch, tmp_path_factory, request):
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(REAL_HF_HOME / "hub"))
 
 
+@pytest.fixture
+def locked_folder(tmp_path):
+    """A folder Sayso may not open, as another person's home folder would be. Inside it, `hub`
+    holds a made-up copy of the medium model in huggingface_hub's layout. It is opened again
+    after the test, so it can be deleted. Root may open any folder, so these tests skip there."""
+    if os.geteuid() == 0:
+        pytest.skip("root may open any folder")
+    folder = tmp_path / "locked"
+    snapshot = folder / "hub" / "models--Systran--faster-whisper-medium" / "snapshots" / ("0" * 40)
+    snapshot.mkdir(parents=True)
+    (snapshot / "model.bin").write_bytes(b"made up")
+    folder.chmod(0)
+    yield folder
+    folder.chmod(0o700)
+
+
 @pytest.fixture(autouse=True)
 def no_force_exit(monkeypatch):
     """cmd_run arms an os._exit fallback for the real terminal. A live one inside the test

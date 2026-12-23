@@ -322,7 +322,45 @@ def test_a_download_into_a_moved_cache_ends_as_downloaded(tmp_path, monkeypatch)
 
 
 def test_one_table_has_a_size_for_every_model_faster_whisper_loads():
+    """Every row against a fixed figure, so a slip in one of them shows: the tests below compare
+    the app with the table, this one the table with the sizes."""
     assert set(FASTER_WHISPER_SIZES) == set(FASTER_WHISPER_REPOS.values())
+    assert FASTER_WHISPER_SIZES == {
+        "Systran/faster-whisper-tiny.en": 76_000_000,
+        "Systran/faster-whisper-tiny": 76_000_000,
+        "Systran/faster-whisper-base.en": 146_000_000,
+        "Systran/faster-whisper-base": 146_000_000,
+        "Systran/faster-whisper-small.en": 487_000_000,
+        "Systran/faster-whisper-small": 487_000_000,
+        "Systran/faster-whisper-medium.en": 1_530_000_000,
+        "Systran/faster-whisper-medium": 1_530_000_000,
+        "Systran/faster-whisper-large-v1": 3_090_000_000,
+        "Systran/faster-whisper-large-v2": 3_090_000_000,
+        "Systran/faster-whisper-large-v3": 3_090_000_000,
+        "Systran/faster-distil-whisper-large-v2": 1_520_000_000,
+        "Systran/faster-distil-whisper-medium.en": 790_000_000,
+        "Systran/faster-distil-whisper-small.en": 340_000_000,
+        "Systran/faster-distil-whisper-large-v3": 1_520_000_000,
+        "distil-whisper/distil-large-v3.5-ct2": 1_520_000_000,
+        "mobiuslabsgmbh/faster-whisper-large-v3-turbo": 1_620_000_000,
+    }
+
+
+def test_a_download_into_a_folder_sayso_may_not_open_says_why_it_failed(locked_folder,
+                                                                        monkeypatch):
+    """The guide's download into such a folder ends with the sentence about its permissions, not
+    a Python error. The free-space check cannot look there either, so it lets the download try."""
+    import huggingface_hub
+
+    def makes_its_folder(repo_id, **kwargs):   # a stand-in: huggingface_hub makes this folder
+        (Path(kwargs["cache_dir"]) / "models--x").mkdir(parents=True)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", makes_its_folder)
+    d = ModelDownload(dl.HubSource("medium", hub_dir=locked_folder / "hub"), run_async=run_now)
+    assert d.state == dl.IDLE and d.start() is True
+    assert d.state == dl.FAILED
+    assert d.view().caption == ("Sayso cannot write to the folder where the model is kept. "
+                                "Check its permissions.")
 
 
 @pytest.mark.parametrize("name", sorted(FASTER_WHISPER_REPOS))
@@ -345,6 +383,7 @@ def test_the_free_space_check_uses_the_size_of_the_repository(tmp_path):
 
 
 def test_a_repository_id_with_no_size_in_the_table_gets_the_unknown_size(tmp_path):
+    assert dl.HUB_UNKNOWN_SIZE == 1_600_000_000      # a fixed figure too: about large-v3-turbo's
     assert dl.HubSource("Kavya-Labs/whisper-hinglish-ct2", hub_dir=tmp_path).size_bytes \
         == dl.HUB_UNKNOWN_SIZE
 

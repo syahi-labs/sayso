@@ -120,7 +120,7 @@ With faster-whisper (`stt.backend = "whisper"`; `"auto"` on an Intel Mac, or on 
 A model that is already on your Mac still makes Sayso ask Hugging Face in two cases:
 
 - **The model has no `tokenizer.json`**, the file that turns the model's numbers into words: a folder you named in `stt.whisper_weights`, or a repository you named in `stt.whisper_model`, without that file. faster-whisper then asks for the tokenizer of `openai/whisper-tiny` (`openai/whisper-tiny.en` for an English-only model) each time the model loads, and downloads it once. To avoid this, put the model's `tokenizer.json` in its folder. When you convert a model, `ct2-transformers-converter --copy_files tokenizer.json preprocessor_config.json` copies it, together with a second file that a large-v3 or turbo model needs.
-- **The copy on your Mac does not load**, for example because one of its files is damaged, or because a setting asks for something this Mac cannot do. Sayso then asks Hugging Face for the model again each time it starts. That request cannot repair the copy.
+- **The copy on your Mac does not load**, for example because a file in it is missing or damaged, or because a setting asks for something this Mac cannot do. Sayso then asks Hugging Face for the model again each time it tries to load it: when it starts or, with `stt.backend = "remote"`, each time the server does not answer. It downloads what is missing or newer there, which can be the whole model. It cannot repair a damaged file or change the setting.
 
 ### Smart clean-up (optional)
 

@@ -1474,6 +1474,19 @@ def test_selftest_fails_if_onnxruntime_telemetry_is_on(capsys, monkeypatch):
     assert "telemetry is not switched off" in capsys.readouterr().err
 
 
+def test_selftest_fails_if_huggingface_hub_would_send_the_saved_token(capsys, monkeypatch):
+    """The command itself, not only its helper: huggingface_hub that has not taken Sayso's
+    default for the token (imported before sayso) fails the build check."""
+    import huggingface_hub.constants
+    from sayso.cli import main
+
+    monkeypatch.setenv("HF_HUB_DISABLE_IMPLICIT_TOKEN", "1")
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_DISABLE_IMPLICIT_TOKEN", False)
+    assert main(["selftest"]) == 1
+    assert ("huggingface_hub was loaded before sayso set HF_HUB_DISABLE_IMPLICIT_TOKEN"
+            in capsys.readouterr().err)
+
+
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 NO_NETWORK = "(version 1)(allow default)(deny network-outbound)"
 

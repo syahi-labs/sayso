@@ -170,7 +170,7 @@ def test_only_the_vocabulary_default_is_redirected_under_test(tmp_path):
     cfg = load_config(tmp_path / "missing.toml")
     assert cfg.stt.vocabulary_path != Path("~/.config/sayso/vocabulary.txt").expanduser()
     assert cfg.history.path == Path("~/.local/share/sayso/history.jsonl").expanduser()
-    assert hub_cache_dir() == REAL_HOME / ".cache/huggingface/hub"
+    assert hub_cache_dir() == (REAL_HOME / ".cache/huggingface/hub").resolve()
 
 
 def test_the_vocabulary_default_follows_the_module_constant(monkeypatch, tmp_path):

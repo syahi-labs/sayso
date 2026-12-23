@@ -380,6 +380,49 @@ def test_a_model_in_a_moved_cache_loads_without_a_request(tmp_path, monkeypatch)
     assert Path(loaded["path"]).resolve() == snapshot.resolve()
 
 
+def test_the_model_folder_is_the_one_huggingface_hub_downloads_into(tmp_path, monkeypatch):
+    """huggingface_hub follows links and takes `..` out of its cache folder before it downloads
+    into it or loads from it, and Sayso does the same: so it measures the free space on the disk
+    the model goes to, and finds a finished download where it landed."""
+    import huggingface_hub.constants
+
+    target = tmp_path / "other-disk" / "hub"        # a link to a folder not made yet
+    (tmp_path / "link").symlink_to(target)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path / "link"))
+    assert whisper_local.hub_cache_dir() == target
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE",
+                        str(tmp_path / "missing" / ".." / "hub"))   # `..` behind no folder
+    assert whisper_local.hub_cache_dir() == tmp_path / "hub"
+    _made_up_snapshot(tmp_path / "hub", "Systran/faster-whisper-medium")
+    assert whisper_local.whisper_cache_present("medium")
+
+
+def test_a_model_folder_sayso_may_not_open_holds_no_copy_and_no_error(locked_folder,
+                                                                       monkeypatch):
+    """HF_HOME or HF_HUB_CACHE naming a folder Sayso may not open, in another person's home
+    folder say, or that folder itself: the copy in it counts as missing, with no PermissionError
+    (the app stopped on one as it started, and `sayso doctor` printed no report), and Sayso may
+    not write there."""
+    import huggingface_hub.constants
+
+    hub = locked_folder / "hub"
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(hub))
+    assert not whisper_local.whisper_cache_present("medium")
+    assert not whisper_local.hub_cache_writable()
+    locked_folder.chmod(0o700)
+    hub.chmod(0)
+    try:
+        assert not whisper_local.whisper_cache_present("medium")
+        assert not whisper_local.hub_cache_writable()
+    finally:
+        hub.chmod(0o700)
+    assert whisper_local.whisper_cache_present("medium") and whisper_local.hub_cache_writable()
+
+
+def test_a_model_folder_not_made_yet_is_writable_where_it_would_be_made(tmp_path):
+    assert whisper_local.hub_cache_writable(tmp_path / "new" / "hub")
+
+
 @pytest.mark.parametrize("variable, hub", [("HF_HUB_CACHE", "x"), ("HUGGINGFACE_HUB_CACHE", "x"),
                                            ("HF_HOME", "x/hub"),
                                            ("XDG_CACHE_HOME", "x/huggingface/hub")])

@@ -472,7 +472,8 @@ def test_the_model_cache_is_pointed_at_the_real_one_while_home_is_a_temp_dir():
     from sayso.stt import whisper_local
 
     assert Path.home() != conftest.REAL_HOME
-    assert whisper_local.hub_cache_dir() == conftest.REAL_HOME / ".cache" / "huggingface" / "hub"
+    assert whisper_local.hub_cache_dir() == (conftest.REAL_HOME / ".cache" / "huggingface"
+                                             / "hub").resolve()
     assert os.environ["HF_HOME"] == str(conftest.REAL_HOME / ".cache" / "huggingface")
 
 

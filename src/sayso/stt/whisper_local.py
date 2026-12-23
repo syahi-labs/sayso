@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import functools
+import os
 import sys
 import threading
 import time
@@ -117,10 +118,24 @@ def hub_cache_dir() -> Path:
     can move with HF_HUB_CACHE, HF_HOME or XDG_CACHE_HOME (default ~/.cache/huggingface/hub).
     Asked of huggingface_hub itself, which faster-whisper downloads and loads through, so Sayso
     looks where the model is; huggingface_hub reads those variables once, when it is first
-    imported. The import is light and loads no faster-whisper."""
+    imported. The import is light and loads no faster-whisper. Made absolute, with links followed
+    and `..` taken out, as huggingface_hub does before it downloads into it or loads from it."""
     from huggingface_hub import constants
 
-    return Path(constants.HF_HUB_CACHE).expanduser()
+    return Path(constants.HF_HUB_CACHE).expanduser().resolve()
+
+
+def hub_cache_writable(hub_dir: Path | None = None) -> bool:
+    """True when Sayso may write to the model folder (`hub_dir`, or else `hub_cache_dir()`), or,
+    while that does not exist yet, to the nearest folder above it that does, where a download
+    would make it. False for a folder inside one Sayso may not open."""
+    probe = hub_cache_dir() if hub_dir is None else Path(hub_dir)
+    try:
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+    except OSError:   # a folder above it that Sayso may not open
+        return False
+    return os.access(probe, os.W_OK | os.X_OK)
 
 
 def whisper_cache_present(model_size: str, hub_dir: Path | None = None) -> bool:
@@ -140,12 +155,18 @@ def whisper_cache_present(model_size: str, hub_dir: Path | None = None) -> bool:
     actually contains the CTranslate2 weights file counts. huggingface_hub lays snapshots out
     as symlinks into a `blobs/` cache, so `model.bin` being a symlink is the normal case, not a
     corruption sign; a broken symlink (missing blob) still reports absent, which is correct.
+
+    A folder Sayso may not open (one in another person's home folder, say) holds no copy it
+    could load: then the app's guide offers the download, which says why it fails there, and
+    `sayso doctor` says it too (`hub_cache_writable`).
     """
     root = hub_cache_dir() if hub_dir is None else Path(hub_dir)
     snapshots = root / ("models--" + whisper_repo(model_size).replace("/", "--")) / "snapshots"
-    if not snapshots.is_dir():
+    try:
+        return snapshots.is_dir() and any((snapshot / "model.bin").exists()
+                                          for snapshot in snapshots.iterdir())
+    except OSError:   # a folder Sayso may not open holds nothing it could load
         return False
-    return any((snapshot / "model.bin").exists() for snapshot in snapshots.iterdir())
 
 
 def _default_model_factory(model_size: str, compute_type: str, device: str = "cpu"):
