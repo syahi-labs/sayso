@@ -17,6 +17,7 @@ from . import bar_model, errors, menu_model as mm, report, settings
 from .download import ModelDownload, source_for
 from .engine import Engine, prepare_config
 from .guide import FileStore, Guide, GuideStore
+from .home.text import TAB_DICTIONARY
 from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissions, Permissions
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_NOT_PASTED,
@@ -72,8 +73,8 @@ class Shell(Protocol):
         action was chosen; without it, a plain OK and False."""
         ...
     def open_folder(self, path: Path) -> None: ...
-    def show_home(self) -> None:
-        """Show the Sayso window (History, Dictionary, Styles, Settings)."""
+    def show_home(self, tab: str = "") -> None:
+        """Show the Sayso window (History, Dictionary, Styles, Settings), at `tab` when given."""
         ...
     def copy_text(self, text: str) -> None:
         """Put `text` on the clipboard."""
@@ -512,6 +513,8 @@ class AppController:
             self.check_setup()
         elif action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_SETTINGS_FOLDER:
             self._handle(mm.ACT_OPEN_SETTINGS)
+        elif action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_DICTIONARY:
+            self.shell.show_home(TAB_DICTIONARY)
         elif action == mm.ACT_QUIT:
             self.quit()
 

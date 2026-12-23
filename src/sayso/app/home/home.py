@@ -15,6 +15,7 @@ row that wrote its Hindi words in Roman script reads the Dictionary file on the 
 from __future__ import annotations
 
 import dataclasses
+import os
 import re
 import time
 from datetime import datetime
@@ -64,6 +65,7 @@ ACTIONS: dict[str, Callable[[object], bool]] = {
     m.A_USE_ORIGINAL: _is_id,
     m.A_SEARCH: _text(history_view.MAX_QUERY), m.A_DELETE_ALL: _none,
     m.A_ADD: _text(MAX_ADD_CHARS), m.A_REMOVE: _text(MAX_ADD_CHARS), m.A_REMOVE_ALL: _none,
+    m.A_DICTIONARY_FOLDER: _none,
     m.A_SCRIPT: _text(32), m.A_STRENGTH: _one_of(CLEANUP_STRENGTHS),
     m.A_KEY: _one_of(tuple(m.KEY_CHORDS)), m.A_MODE: _one_of(m.MODES),
     m.A_ORIGINAL_KEY: _one_of(tuple(m.USE_ORIGINAL_CHORDS)),
@@ -98,6 +100,8 @@ class Home:
         self.notices: dict[str, str] = {tab: "" for tab in t.TABS}
         self._dictations: list[history_view.Dictation] | None = None if load else []
         self._words: list[dictionary.Word] | None = None if load else []
+        self._words_problem = ""   # why Sayso cannot read the file with the words, and what to do
+        self._words_note = ""      # why the words can be read and not changed
         self._history_key: object = object()   # never equal to a real key: the first refresh reads
         self._vocab_key: object = object()
         self._reading: set[str] = set()
@@ -129,7 +133,9 @@ class Home:
         return error is not None and error.kind == errors.BAD_CONFIG
 
     def refresh(self) -> None:
-        """Cheap, on the main thread: re-read a file only when its size or time changed."""
+        """Cheap, on the main thread: re-read a file only when its size or time changed. A
+        Dictionary that Sayso could not read is tried each time: allowing it to open the file
+        changes neither."""
         if not self._load:
             return
         if self.cfg.history.enabled:
@@ -137,8 +143,8 @@ class Home:
             if key != self._history_key:
                 self._read("history", key, lambda: history_view.read_dictations(self.cfg.history.path))
         key = _stat_key(self.cfg.stt.vocabulary_path)
-        if key != self._vocab_key:
-            self._read("words", key, lambda: dictionary.read_words(self.cfg.stt.vocabulary_path))
+        if key != self._vocab_key or self._words_problem:
+            self._read("words", key, lambda: dictionary.read_page(self.cfg.stt.vocabulary_path))
 
     def forget(self) -> None:
         """The window closed: drop the dictations it read, so they are not held in memory until
@@ -154,17 +160,24 @@ class Home:
         self._reading.add(what)
 
         def work() -> None:
+            problem = ""
             try:
                 result = reader()
+            except dictionary.DictionaryUnreadable as exc:
+                result, problem = None, exc.help
             except Exception:  # noqa: BLE001 - an unreadable file shows as empty, never a crash
-                result = []
+                result = None
 
             def done() -> None:
                 self._reading.discard(what)
                 if what == "history":
-                    self._dictations, self._history_key = result, key
+                    self._dictations, self._history_key = result or [], key
                 else:
-                    self._words, self._vocab_key = result, key
+                    had_problem, self._words_problem = self._words_problem, problem
+                    self._words, self._words_note = result or ([], "")
+                    self._vocab_key = key
+                    if had_problem and not problem:
+                        self._words_are_back()
                 self.on_change()
 
             self.app.shell.on_main(done)
@@ -193,6 +206,15 @@ class Home:
 
     def words(self) -> list[dictionary.Word] | None:
         return self._words
+
+    def words_problem(self) -> str:
+        """What the Dictionary page says in place of the words when Sayso cannot read their file:
+        which file it is, what is wrong and what to do. "" when all is well."""
+        return self._words_problem
+
+    def words_note(self) -> str:
+        """What the page says above words that it shows and that cannot be changed there."""
+        return self._words_note
 
     def styles_page(self) -> m.StylesPage:
         return m.styles_page(self.cfg, smart_progress=self._smart_progress(),
@@ -428,6 +450,20 @@ class Home:
         self.app._run_async(work)
 
     # Dictionary.
+
+    def _words_are_back(self) -> None:
+        """Sayso can read the file again, or it was moved away: the running session takes what is in
+        it now, with no restart."""
+        error = self.app.state.snapshot().error
+        if error is not None and error.kind == errors.DICTIONARY_UNREADABLE:
+            self.app.state.clear_error()
+        self._change_words(lambda: t.DICTIONARY_BACK if self._words else "")
+
+    def _dictionary_folder(self, _value):
+        folder = self.cfg.stt.vocabulary_path.parent
+        while not os.path.isdir(folder):   # on a disk that is not connected: where disks show up
+            folder = folder.parent
+        self.app.shell.open_folder(folder)
 
     def _change_words(self, change: Callable[[], str], *, adding: bool = False) -> None:
         """Run a Dictionary change on the worker and give the running session the new words in

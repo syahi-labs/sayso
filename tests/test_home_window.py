@@ -4,6 +4,7 @@ window server (a logged-in Mac); skipped without them."""
 import json
 import time
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -91,13 +92,23 @@ def long_everything(paths):
 
 @pytest.mark.parametrize("state, tab", [
     *((state, tab) for state in ("long", "bare") for tab in t.TABS),
-    ("history off", t.TAB_HISTORY), ("broken", t.TAB_STYLES), ("broken", t.TAB_SETTINGS)])
+    ("history off", t.TAB_HISTORY), ("broken", t.TAB_STYLES), ("broken", t.TAB_SETTINGS),
+    ("not text", t.TAB_DICTIONARY), ("cannot open", t.TAB_DICTIONARY),
+    ("newer", t.TAB_DICTIONARY)])
 def test_nothing_is_cut_at_any_width(paths, state, tab):
     """Every page in one open window, from its smallest size to a wide one: with long words and a
-    notice, with nothing saved yet, with history off and with a mistake in the settings file."""
+    notice, with nothing saved yet, with history off, with a mistake in the settings file and with
+    a Dictionary that Sayso cannot read or that is from a newer Sayso."""
     from sayso.app import errors
 
-    cfg = long_everything(paths)[0] if state == "long" else None
+    cfg = long_everything(paths)[0] if state in ("long", "newer") else None
+    if state == "newer":
+        with open(paths["vocab"], "a", encoding="utf-8") as f:
+            f.write("# format: 2\n")
+    elif state == "not text":
+        paths["vocab"].write_bytes("Kavya Labs\n".encode("utf-16"))
+    elif state == "cannot open":
+        paths["vocab"].mkdir()
     home, app, _, _ = make(paths, cfg=cfg, enabled=state != "history off")
     home.refresh()
     if state == "broken":
@@ -487,6 +498,98 @@ def test_a_broken_settings_file_shows_the_notice_and_the_folder_button_only(path
     settle(window)
     shown = [str(x.stringValue()) for x in labels(window.window.contentView())]
     assert t.CONFIG_BROKEN in shown and t.SHORTCUT not in shown
+
+
+def test_a_dictionary_that_sayso_cannot_read_shows_why_and_the_folder_button_only(paths):
+    paths["vocab"].write_bytes("Kavya Labs\n".encode("utf-16"))
+    home, app, shell, _ = make(paths)
+    home.refresh()
+    window = build(home, app)
+    window.show_tab(t.TAB_DICTIONARY)
+    settle(window)
+
+    def shown():
+        root = window.window.contentView()
+        return ([str(x.stringValue()) for x in labels(root)],
+                {str(b.title()): b for b in controls(root, AppKit.NSButton)})
+
+    words, buttons = shown()
+    assert t.DICTIONARY_NOT_TEXT.format(file="vocabulary.txt") in words
+    assert t.DICTIONARY_EMPTY not in words and t.REMOVE_ALL not in buttons
+    assert not buttons[t.ADD].isEnabled()   # there is nothing it could add to
+    buttons[t.OPEN_FOLDER].performClick_(None)
+    assert shell.events == [("folder", paths["vocab"].parent)]
+    paths["vocab"].write_text("Kavya Labs\n", encoding="utf-8")
+    home.refresh()   # as the app's timer does while the window is open
+    words, buttons = shown()
+    assert "Kavya Labs" in words and t.DICTIONARY_BACK in words
+    assert t.REMOVE_ALL in buttons and t.OPEN_FOLDER not in buttons
+    assert buttons[t.ADD].isEnabled()
+
+
+def test_a_dictionary_from_a_newer_sayso_is_shown_and_cannot_be_changed(paths):
+    paths["vocab"].write_text("# format: 2\nKavya Labs\n", encoding="utf-8")
+    home, app, _, _ = make(paths)
+    home.refresh()
+    window = build(home, app)
+    window.show_tab(t.TAB_DICTIONARY)
+
+    def shown():
+        settle(window)
+        root = window.window.contentView()
+        changes = [b for b in controls(root, AppKit.NSButton)
+                   if str(b.title()) in (t.ADD, t.REMOVE, t.REMOVE_ALL)]
+        assert len(changes) == 3
+        return ([str(x.stringValue()) for x in labels(root)],
+                {bool(control.isEnabled()) for control in (window.add_field, *changes)})
+
+    words, enabled = shown()
+    assert words.index(t.DICTIONARY_NEWER.format(file="vocabulary.txt")) < words.index("Kavya Labs")
+    assert enabled == {False}
+    paths["vocab"].write_text("# format: 1\nKavya Labs\n", encoding="utf-8")
+    home.refresh()
+    words, enabled = shown()
+    assert "Kavya Labs" in words and not any("newer" in text for text in words)
+    assert enabled == {True}
+
+
+def test_a_dictionary_from_a_newer_sayso_with_no_word_it_can_read_is_not_called_empty(paths):
+    paths["vocab"].write_text("# format: 2\n", encoding="utf-8")
+    home, app, _, _ = make(paths)
+    home.refresh()
+    window = build(home, app)
+    window.show_tab(t.TAB_DICTIONARY)
+    settle(window)
+    words = [str(x.stringValue()) for x in labels(window.window.contentView())]
+    assert t.DICTIONARY_NEWER.format(file="vocabulary.txt") in words
+    assert t.DICTIONARY_EMPTY not in words
+
+
+def test_a_word_that_is_being_typed_stays_while_the_list_changes(paths):
+    paths["vocab"].write_text("Kavya Labs\n", encoding="utf-8")
+    home, app, _, _ = make(paths)
+    home.refresh()
+    window = build(home, app)
+    window.show_tab(t.TAB_DICTIONARY)
+    settle(window)
+    window.window.makeFirstResponder_(window.add_field)
+    editor = window.add_field.currentEditor()
+    editor.insertText_("Meera")
+    home.act(m.A_REMOVE, "Kavya Labs")
+    settle(window)
+    assert home.words() == [] and window.add_field.currentEditor() is not None
+    assert str(window.add_field.currentEditor().string()) == "Meera"
+
+
+def test_the_window_opens_at_the_page_that_is_asked_for():
+    from sayso.app.ui import AppKitShell
+
+    seen = []
+    shell = SimpleNamespace(_home=SimpleNamespace(show_tab=seen.append,
+                                                  show=lambda: seen.append("shown")))
+    AppKitShell.show_home(shell, t.TAB_DICTIONARY)
+    AppKitShell.show_home(shell)   # Sayso opened again: at the page it was at
+    assert seen == [t.TAB_DICTIONARY, "shown", "shown"]
 
 
 def test_an_open_original_has_its_own_use_original_button_inside_its_box(paths):
