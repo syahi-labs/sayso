@@ -487,6 +487,11 @@ def test_a_cloud_model_behind_a_server_on_this_mac_is_not_called_local(model, cl
     both = load_config(None, {**settings, "stt.backend": "remote",
                               "stt.remote_url": "https://speech.example.com"})
     assert remote_hosts(both) == ["speech.example.com"] + [f"the cloud that runs {model}"] * cloud
+    for line in (privacy_line(cfg), privacy_line(both), privacy_line(there, cfg)):
+        # The cloud is not a server that somebody chose.
+        assert ("you chose" in line) != cloud
+        assert line.endswith("the server you chose on this Mac." if line == privacy_line(cfg)
+                             and not cloud else "Everything else stays on this Mac.")
 
 
 # --- review round 1 ----------------------------------------------------------------------------

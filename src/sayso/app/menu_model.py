@@ -16,9 +16,9 @@ from .state import Snapshot
 LOGIN_ON, LOGIN_OFF, LOGIN_NEEDS_APPROVAL, LOGIN_UNAVAILABLE = "on", "off", "needs_approval", "unavailable"
 
 # Where dictation can go, in one sentence. The About panel and the setup guide both use it, so the
-# two cannot drift apart. Off this Mac means a remote speech server, or a clean-up server of the
-# person's own on another computer (doctor.remote_hosts lists exactly those).
-PRIVACY_LINE = "Your audio and text stay on this Mac unless you choose a server on another computer."
+# two cannot drift apart. A server is one for speech, or one of the person's own for the clean-up.
+# On this Mac or not: what it does with the text, Sayso cannot see.
+PRIVACY_LINE = "Your audio and text stay on this Mac unless you set up a server."
 ABOUT_PRIVACY = f"Runs on this Mac. {PRIVACY_LINE}"
 ABOUT_LICENCE = "Open source under the Apache License 2.0."
 ABOUT_PITCH = "Speak English, Hindi or both, and Sayso types it in any app."
@@ -93,7 +93,7 @@ def cleanup_line(cfg: Config) -> str:
 
     if basic_replaces_ollama(cfg):
         return "Ollama was removed. Sayso uses Basic now."
-    return "Clean-up runs on your server" if refine_backend(cfg) == "openai" else ""
+    return "Clean-up goes through your server" if refine_backend(cfg) == "openai" else ""
 
 
 def login_title(status: str) -> str:

@@ -68,7 +68,7 @@ Slow or costly internet? `Sayso-offline.dmg` (about 605 MB) has the speech model
 
 ## Your privacy
 
-Your voice becomes text on your Mac, and both stay there unless you choose a server on another computer yourself. The microphone is open only while you dictate, and there is no account, no advertising and no tracking. Sayso keeps your text for 90 days and the recordings for 3 days, in files on your Mac, and you can delete them or turn this off. [Read the full privacy page](PRIVACY.md)
+Your voice becomes text on your Mac, and both stay there unless you set up a server. The microphone is open only while you dictate, and there is no account, no advertising and no tracking. Sayso keeps your text for 90 days and the recordings for 3 days, in files on your Mac, and you can delete them or turn this off. [Read the full privacy page](PRIVACY.md)
 
 ## What you need
 

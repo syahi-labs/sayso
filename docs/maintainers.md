@@ -152,7 +152,7 @@ A release that misses it has a fault, which gets an issue of its own. The bar st
 
 The last column of its table is what the model itself wrote, before Sayso's checks on the answer. It has no bar. It shows how often those checks have to step in.
 
-This is a first check. It does not see a changed meaning that keeps all these words, such as "before the meeting" where "after the meeting" was said, and it does not look at marks: a statement that got a question mark passes. It is also stricter than a reader: "4:30 p.m." for "4:30 pm" counts as a fault, though it means the same. A clean run is no proof either. A slip as rare as 1 in 200 can hide from 240 lines.
+This is a first check. It does not see a changed meaning that keeps all these words, such as "before the meeting" where "after the meeting" was said, and it does not look at marks: a statement that got a question mark passes. It is also stricter than a reader: "4:30 p.m." for "4:30 pm" counts as a fault, though it means the same. A changed number or "no" counts in two rows, as lost and as added. A clean run is no proof either. A slip as rare as 1 in 200 can hide from 240 lines.
 
 ### First result
 

@@ -27,8 +27,7 @@ def rows(cfg, **kw):
 
 def test_the_privacy_line_is_the_exact_local_sentence_until_a_server_is_chosen():
     assert m.privacy_line(Config()) == ("Runs on this Mac. No account needed. Your audio and text "
-                                        "stay on this Mac unless you choose a server on another "
-                                        "computer.")
+                                        "stay on this Mac unless you set up a server.")
     server = cfg_with(stt={"backend": "remote", "remote_url": "https://speech.example.com"})
     line = m.privacy_line(server)
     assert "speech.example.com" in line and line != t.PRIVACY_LOCAL

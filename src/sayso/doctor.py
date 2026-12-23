@@ -260,6 +260,10 @@ DEFAULT_PROBES = {
 }
 
 
+# Stands in place of an address in `remote_hosts` when a server on this Mac runs a cloud model.
+THE_CLOUD = "the cloud that runs "
+
+
 def remote_hosts(cfg: Config) -> list[str]:
     """Every machine other than this one that dictation can be sent to, as far as Sayso can know:
     with a cloud model, a clean-up server on this Mac passes the text on."""
@@ -285,7 +289,7 @@ def remote_hosts(cfg: Config) -> list[str]:
                 hosts.append(h)
                 seen.add(h)
         elif h and is_cloud_model(cfg.refine.model):
-            hosts.append(f"the cloud that runs {cfg.refine.model.strip()}")
+            hosts.append(THE_CLOUD + cfg.refine.model.strip())
     return hosts
 
 

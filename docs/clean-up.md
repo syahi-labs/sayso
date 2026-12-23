@@ -74,7 +74,7 @@ It is `refine.backend = "openai"`, in the settings file only (`~/.config/sayso/c
     base_url = "http://localhost:11434/v1"   # LM Studio: http://localhost:1234/v1
     model = "your-model-id"                  # as listed by the server; for Ollama, by `ollama list`
 
-Quit and reopen Sayso. The menu then says "Clean-up runs on your server" and ticks neither Basic nor Smart. Choosing one of them in the menu switches to it and sets `backend`; your address and model stay in the file. To go back to your server, set `backend = "openai"` again.
+Quit and reopen Sayso. The menu then says "Clean-up goes through your server" and ticks neither Basic nor Smart. Choosing one of them in the menu switches to it and sets `backend`; your address and model stay in the file. To go back to your server, set `backend = "openai"` again.
 
 - **The address (`refine.base_url`).** There is no default. A server on this Mac may use `http://`. Any other host must use `https://`, and Sayso refuses to start with `http://` to a host that is not on this Mac. Proxy settings are ignored, and redirects are not followed.
 - **The key.** If the server needs one, put it in the `SAYSO_REFINE_API_KEY` environment variable (or name another variable in `refine.api_key_env`; set it to `""` to never use a key). The key is never read from the config file, never printed, and never written to history. A local server needs no key.

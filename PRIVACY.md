@@ -191,7 +191,7 @@ Clean-up on your own server never goes through a proxy, on your Mac or elsewhere
 
 ### How to check
 
-`sayso doctor` prints a `privacy` line that names every server on another machine that your dictation can be sent to. In local mode with no clean-up server it says `none: local only`. With a server on this Mac it says that Sayso sends only to that server.
+`sayso doctor` prints a `privacy` line that names every server on another machine that your dictation can be sent to. In local mode with no clean-up server it says `none: local only`. With a server on this Mac it says that Sayso sends only to that server, unless the clean-up model is one of Ollama's cloud models by its name: then it names the cloud that runs it.
 
 ## 4. Deleting it
 

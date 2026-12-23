@@ -608,10 +608,10 @@ def test_choosing_a_tier_in_place_of_a_server_keeps_its_address_for_later():
     path.write_text(OWN_SERVER_FILE, encoding="utf-8")
     c, _, engine, *_ = make(granted(), load_cfg=prepare_config)
     c.launch()
-    assert any(i.title == "Clean-up runs on your server" for i in c.menu())
+    assert any(i.title == "Clean-up goes through your server" for i in c.menu())
     c.handle("tier:basic")
     assert engine.applied == ["basic"]
-    assert not any(i.title == "Clean-up runs on your server" for i in c.menu())
+    assert not any(i.title == "Clean-up goes through your server" for i in c.menu())
     assert path.read_text(encoding="utf-8") == OWN_SERVER_FILE.replace('"openai"', '"basic"')
 
 
