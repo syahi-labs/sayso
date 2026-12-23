@@ -39,6 +39,14 @@ Neither check reads issue, PR or review text on GitHub, so keep that text to the
 - The Syahi API is one compatible server, invite-only. A PR that changes the request fields or the response handling changes this contract: say so in the PR description, and a maintainer merges it.
 - PRIVACY.md, "A remote backend", is the user-facing description and must stay true to the code.
 
+## A new connection
+
+PRIVACY.md has one table of every connection Sayso can make, and `tests/test_connections.py` holds it to the code. The test fails when a function can open a connection, hand over to a library that can, or start a program that can, and nobody has said which row of the table it belongs to. It fails for a new library and a new web address too. So a PR with a new connection adds its row, and a place that opens none goes on the test's second list with a few words on what it does instead. Code that reaches a server from the settings uses `src/sayso/connect.py`, so that what goes to a server on the same Mac never passes a web proxy and is not sent on after a redirect. Clean-up on a server of your own (`src/sayso/refine/openai_refiner.py`) is the one that does not need it: it never uses a proxy and follows no redirect.
+
+Some libraries go online by themselves, such as `huggingface-hub` and `onnxruntime`. The test names them with the version somebody has looked at, and it reads `uv.lock`. So it fails after an upgrade of one of them, and for every new package. Then look at what the new version sends: read its release notes, search its code for web addresses and for "telemetry", and correct PRIVACY.md if needed. After that, write the new version into the test.
+
+**What the test does not see** is when a library goes online in a place it knows. That is how [#70](https://github.com/syahi-labs/sayso/issues/70) stayed unseen: Sayso gives faster-whisper the name of a model, the table said that this is a download, and for some names faster-whisper asked Hugging Face at every start. So when you change such a place, load a model that is already on the Mac and record the requests. `test_every_cached_model_loads_without_a_request` in `tests/test_whisper_local.py` shows how. On the built app, "No connections in local mode" and "First run connections" in the [release checks](#4-release-checks) see everything, but only with the settings they use.
+
 ## Releases
 
 A release is two DMGs on a GitHub release page: `Sayso.dmg` (the app downloads its speech model on first run) and `Sayso-offline.dmg` (the model is inside the app). `build.yml` builds both on a tag and attaches them to a DRAFT release. Nothing is ever published automatically.
@@ -150,7 +158,7 @@ This is a first check. It does not see a changed meaning that keeps all these wo
 
 2026-12-23, with the model file that Sayso downloads (`sayso-smart-v3-q4_k_m.gguf`), but through llama.cpp's own server on the processor of a Linux computer. A Mac runs it on its graphics chip and may differ in a line or two.
 
-| | named | pasted text | pasted text, with #55 | the model's own answer |
+| | named | pasted text, in that run | pasted text, with the number check | the model's own answer |
 |---|---|---|---|---|
 | names lost | 191 | 0 | 0 | 0 |
 | names in another spelling | 191 | 0 | 0 | 0 |
@@ -161,7 +169,7 @@ This is a first check. It does not see a changed meaning that keeps all these wo
 | numbers added | | 0 | 0 | 0 |
 | lines with any of these | 240 | 8 | 0 | 9 |
 
-**The bar was missed.** Eight numbers that were said twice on purpose were pasted once: `4 4 8 2` as `4 8 2`, and "do do" (two each) as "do". This is [#43](https://github.com/syahi-labs/sayso/issues/43). With its fix, the check on numbers from [#55](https://github.com/syahi-labs/sayso/pull/55), the same lines meet the bar: the model still gives the same nine wrong answers, and Sayso turns down all nine. The ninth had lost a "मत" (don't) as well, which the check on words had caught already.
+**That run missed the bar, and Sayso meets it now.** Eight numbers that were said twice on purpose were pasted once: `4 4 8 2` as `4 8 2`, and "do do" (two each) as "do". This is [#43](https://github.com/syahi-labs/sayso/issues/43). The fix is the check on numbers from [#55](https://github.com/syahi-labs/sayso/pull/55). The model's 240 answers were kept and put through Sayso's checks again with that fix, without a new run of the model: Sayso turns down all nine wrong ones and pastes the Basic clean-up. The ninth had lost a "मत" (don't) as well, which the check on words had caught already.
 
 The lines grew that day. The very first run had the first 156 of them, and 3 of 131 numbers were pasted wrong. But 118 of its 156 answers were the line as it was heard: the model had little to do. So 84 harder lines were added. None of the first ones was changed.
 

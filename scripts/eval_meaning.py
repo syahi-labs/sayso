@@ -163,7 +163,7 @@ def main(argv: list[str]) -> int:
         cfg = load_config(Path(empty) / "none.toml", parse_overrides(
             ["refine.backend=smart", "refine.timeout_s=60", *args.overrides]))
     if refine_backend(cfg) in ("basic", "none"):
-        parser.error("no model to ask: set refine.backend to smart, ollama or openai, and leave "
+        parser.error("no model to ask: set refine.backend to smart or openai, and leave "
                      "refine.strength on")
     lines = read_lines()
     results = evaluate(make_refiner(cfg), cfg.refine, lines)

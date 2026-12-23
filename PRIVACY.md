@@ -9,6 +9,26 @@ This page describes what Syahi Sayso stores, where it stores it, and what can le
 - Sayso has no built-in server for your audio or text, and no built-in key.
 - Your history is a plain file with file mode 0600. You can turn it off and wipe it.
 
+## Every connection Sayso can make
+
+This is the whole list. A test in this repository compares it with the code and fails when a place that can open a connection is missing here. [Section 3](#3-what-can-leave-your-mac) says more about each one.
+
+| What | Where to | When | What is sent | How to keep it off |
+|---|---|---|---|---|
+| Speech model download | `models.syahi.sh`, our own host | When the speech model is not on your Mac yet: in the app, after you click Download in the setup guide, and from a terminal, as soon as Sayso needs it. With a speech server, `sayso run` needs it when the server does not answer | The request for the file | Install `Sayso-offline.dmg`, which has the model inside. With a speech server, set `stt.remote_fallback = false` |
+| Other speech models | Hugging Face (`huggingface.co` and its file servers) | The same, but only with faster-whisper (on an Intel Mac, or when whisper.cpp does not load or you choose it), or if you name another model in `stt.whispercpp_model`. Section 3 names two cases in which faster-whisper asks again later | The requests for the files. A Hugging Face token saved on your Mac is not sent | On a Mac with Apple silicon, keep the default engine and model |
+| Smart model download | `models.syahi.sh`, our own host | Only after you choose Smart or Polished in the app, or click Download… in Settings, and the model is not on your Mac yet | The request for the file | Keep Basic, the default |
+| Speech on a server | The address you enter (`stt.remote_url`). None is built in | Only if you choose Your Server in Settings: at each start, at each dictation, and in Check Setup | Your audio, the words in your Dictionary, the language, the clean-up mode and the model name. A server that cleans up the text too does it with this one request | Leave Speech at On This Mac, the default |
+| Clean-up on your own server | The address you enter (`refine.base_url`). None is built in | Only if you set `refine.backend = "openai"` in the settings file: at each start, at each dictation, and in Check Setup | The words of your dictation, the clean-up prompt, the model name, and your key if you set one. At a start and in Check Setup, none of your words | Keep Basic or Smart |
+| Learn More in the setup guide | Our page on `github.com`, in your browser | When you click it | What your browser sends to every website. Nothing from Sayso | Do not click it |
+| Open Download Page in the menu | The page of the latest version on `github.com`, in your browser | When you choose it | What your browser sends to every website. Nothing from Sayso | Do not choose it |
+| Analytics, usage data and crash reports | Nowhere | Never | Nothing | There is nothing to turn off |
+| A check for a new version | Nowhere | Never | Nothing | There is nothing to turn off |
+
+`sayso doctor` asks the same servers as Check Setup.
+
+If your Mac uses a web proxy, requests to other machines can go through it. A server on your own Mac, at an address such as `http://127.0.0.1:8000`, is always reached directly. There is [more about this below](#if-your-mac-uses-a-web-proxy).
+
 ## 1. What is stored on your Mac
 
 ### History file
@@ -113,7 +133,7 @@ Sayso asks nobody whether there is a newer version. Open Download Page in its me
 
 One library Sayso uses, onnxruntime (it runs the voice-activity model for faster-whisper), has Microsoft usage telemetry built in. Sayso switches it off before the library loads, by setting `ORT_DISABLE_TELEMETRY=1` in its own process, in the app and in a pip install alike. So onnxruntime writes no device id and sends nothing to Microsoft.
 
-The speech model is downloaded the first time you need it: the default whisper.cpp model from `models.syahi.sh`, our own domain, and the other speech models from Hugging Face, as described below. Only the model files are downloaded. None of your audio or text is sent. After that, dictation works offline, apart from the two cases below in which a faster-whisper model already on your Mac makes Sayso ask Hugging Face again.
+The speech model is downloaded the first time you need it: the default whisper.cpp model from `models.syahi.sh`, our own domain, and the other speech models from Hugging Face (`huggingface.co`), as described below. Only the model files are downloaded. None of your audio or text is sent. After that, dictation works offline, apart from the two cases below in which a faster-whisper model already on your Mac makes Sayso ask Hugging Face again.
 
 With whisper.cpp (the default on Apple Silicon, or `stt.backend = "whispercpp"`) the model is a single ggml file, one of the files of the official whisper.cpp repository on Hugging Face (`ggerganov/whisper.cpp`). It is fetched with a plain request that carries no user data and checked against a pinned SHA256 before it is used.
 
@@ -135,7 +155,7 @@ A model that is already on your Mac still makes Sayso ask Hugging Face in two ca
 
 ### Smart clean-up (optional)
 
-If you choose Smart (`refine.backend = "smart"`), Sayso downloads one model file, about 400 MB, the first time: a plain request to `https://models.syahi.sh/sayso-smart-v3-q4_k_m.gguf`, our own domain, served by Cloudflare. Like any website, the host sees the request itself: your IP address, the time, and the `sayso-model-fetch` User-Agent. No audio and no text is sent, and Syahi does not turn on request logging for this host. The file is checked against a pinned SHA256 and size before it is used. It is kept in the same folder as the speech models. After that the clean-up runs on your Mac and your text goes nowhere. Choosing Smart again is not a download if the file is there.
+If you choose Smart in the app, Sayso downloads one model file, about 400 MB, the first time: a plain request to `https://models.syahi.sh/sayso-smart-v3-q4_k_m.gguf`, our own domain, served by Cloudflare. Like any website, the host sees the request itself: your IP address, the time, and the `sayso-model-fetch` User-Agent. No audio and no text is sent, and Syahi does not turn on request logging for this host. The file is checked against a pinned SHA256 and size before it is used. It is kept in the same folder as the speech models. After that the clean-up runs on your Mac and your text goes nowhere. Choosing Smart again is not a download if the file is there. Writing `refine.backend = "smart"` into `config.toml` yourself downloads nothing: until the file is there, Sayso uses Basic.
 
 ### Clean-up on your own server (optional)
 
@@ -145,13 +165,19 @@ If the server needs a key, Sayso reads it from the environment variable named in
 
 ### A remote backend (optional)
 
-If you set `stt.backend = "remote"`, your audio goes to the server named in `stt.remote_url`. That is the Syahi API if you were given an invite, or any server you choose. The request carries your audio, the language, the clean-up mode, whether clean-up is wanted, the model name, and the transcription prompt. The prompt contains your vocabulary words, apart from Latin-only aliases, which stay on your Mac.
+If you set `stt.backend = "remote"`, your audio goes to the server named in `stt.remote_url`. That is the Syahi API if you were given an invite, or any server you choose. The request carries your audio, the language, the clean-up mode, whether clean-up is wanted, the model name, and the transcription prompt. The prompt contains your vocabulary words, apart from Latin-only aliases, which stay on your Mac. A server that cleans up the text too, as the Syahi API does, sends back the finished text, and then no other clean-up runs.
+
+At each start, in Check Setup and `sayso doctor`, and while Sayso waits for a server that is starting again, it also asks the server whether it is ready (`GET /health`). That request holds nothing of yours. If the server does not answer, the speech model on your Mac does the work instead, and `sayso run` downloads it first if it is not there. `stt.remote_fallback = false` turns that off.
 
 With a remote backend, how long the server keeps your audio and text is that server's choice. Read the privacy policy of whoever runs it before you use it. `refine.backend` and `stt.backend` can point at different machines.
 
 Sayso has no default server. If `stt.remote_url` is empty, the remote backend refuses to start.
 
 The address must use `https://`, unless the server is on your Mac (`localhost` or a loopback address such as `127.0.0.1` or `::1`), where plain `http://` is fine. Another computer on your home or office network needs `https://` too, and so does `0.0.0.0`. With `http://` to another computer, a user name or password inside the address, or a `?` or `#` in it, Sayso does not start: it says what is wrong and sends nothing. The server cannot move your audio to an unencrypted address: a redirect is followed only to `https://`, never from your Mac to another computer, and the recording is not sent on with it.
+
+### Links
+
+Two links open a page of ours on `github.com` in your browser: Learn More in the setup guide, and Open Download Page in the menu. Sayso adds nothing to them. GitHub sees what your browser sends to every website.
 
 ### If your Mac uses a web proxy
 
