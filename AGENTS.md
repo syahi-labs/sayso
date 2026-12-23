@@ -57,7 +57,7 @@ Run all of these before you push. CI runs the same steps (see `.github/workflows
 - **Do not start the app on a machine where nobody wants it listening.** `sayso run`, `sayso app` and opening `Sayso.app` open the microphone and install a global key listener. Headless checks are `sayso --help` and `sayso selftest`, always with `HOME` in a temp folder. `sayso doctor` is not one of them: it records 0.5 s from the microphone, which can raise the macOS microphone prompt, so run it only on a machine whose owner expects that.
 - **Never read or change the real `~/.config/sayso/` or `~/.local/share/sayso/`** of the machine you run on.
 - **Licences.** Every dependency and model must be open and free for commercial use. A new one is named in `THIRD_PARTY_NOTICES.md` (and its licence text added under `licenses/` if the package ships none) in the same PR.
-- **Heavy model work** (training, large benchmarks) does not belong on a laptop or in the test suite. Benchmarks that download models are manual workflows or `slow` tests.
+- **Heavy model work** (training, large benchmarks) does not belong on a laptop or in the test suite. Benchmarks that download models are manual workflows.
 - **Never merge from the context that wrote the PR.** The merge is done by a separate maintainer or a separate merging agent, never by the author's own working context. Do not tag or publish a release either. CONTRIBUTING.md says who does.
 
 ## How work flows
