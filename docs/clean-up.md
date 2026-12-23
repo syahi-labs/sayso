@@ -90,7 +90,7 @@ The settings that only Ollama read (`refine.host`, `keep_alive`, `num_ctx`, `oll
 
 ## Off
 
-`refine.backend = "none"` pastes what the speech model wrote, with only the small fixes every tier makes: names are corrected, spacing and end marks are tidied, a repetition is trimmed, a long dash becomes a comma, and quotes around the whole text are removed.
+`refine.backend = "none"` pastes what the speech model wrote, with only the small fixes every tier makes: names are corrected, spacing and end marks are tidied, a repetition is trimmed, a long dash becomes a comma, or a hyphen or minus sign beside a number (5-6, -5), and quotes around the whole text are removed.
 
 `refine.strength` (`off`, `light` or `polished`, default `light`) is the clean-up strength from the Sayso window's Styles page.
 
@@ -137,7 +137,7 @@ From a speech server, the Roman words get capitals after the server's clean-up o
 
 Only the script of a Hindi word changes. Latin words, numbers, punctuation, line breaks, web and email addresses and @handles (a Devanagari part included), everything between a pair of backticks on one line, a word holding a lone backtick, and a fenced code block are copied as they are, and the number of words never changes.
 
-Three Devanagari signs take their Roman form: the digits ० to ९ become 0 to 9, the abbreviation sign (डॉ॰) a full stop, and the double danda ॥ a danda, which then becomes a full stop after a Roman word.
+Three Devanagari signs take their Roman form: the digits ० to ९ become 0 to 9, the abbreviation sign (डॉ॰) a full stop, and the double danda ॥ a danda, which then becomes a full stop after a Roman word. A colon typed for the sign in दुःख (दु:ख) and a zero typed for the one in डॉ॰ (डॉ०) are read as those signs.
 
 A name your [vocabulary](settings.md#your-dictionary-file) writes in Latin letters stays exactly as written there, and so does a Devanagari word or phrase in your Dictionary with no "heard as" spelling, a hyphen or a dot in it included (the Dictionary page lists it as "kept in Devanagari").
 
@@ -161,6 +161,6 @@ An app whose [style](settings.md#a-different-style-for-each-app) is `hindi` keep
 
 Show Original on the History page shows the words as the speech model wrote them. [Use Original](guide.md#use-original) puts them back the way that dictation wrote its Hindi words, whatever the setting is now: when it wrote them in Roman script, by the same rules, with no capital added, and a danda after a word in Roman letters becomes a full stop, as in the paste. The recording bar compares their words with the paste's in that script, so a capital at the start of a sentence is no reason for it to offer Use Original.
 
-When the original is the pasted text itself, there is nothing to put back: Use Original says the original is already in place. That is how it is with clean-up Off, unless a name was corrected, spacing or an end mark was tidied, a repetition was trimmed, a long dash became a comma, or quotes around the whole text were removed.
+When the original is the pasted text itself, there is nothing to put back: Use Original says the original is already in place. That is how it is with clean-up Off, unless a name was corrected, spacing or an end mark was tidied, a repetition was trimmed, a long dash became a comma or a hyphen, or quotes around the whole text were removed.
 
 `uv run python scripts/eval_hindi_script.py` measures it on the made-up lines in `tests/fixtures/hindi_script/`.
