@@ -217,7 +217,7 @@ Basic treats every mode as `clean`. The `hindi`, `english` and `formal` modes ne
 
 Known limits of Basic: a brand typed in lower case (git, iphone) gets a capital at the start of a sentence, a lone "i" in code or a list is written "I", and a full stop after an abbreviation such as `a.m.` or `prof.` is read as part of it. When the Custom Server tier yields to other GPU work, Basic cleans the text too (unless `refine.fallback = "raw"`).
 
-Known limits of Smart: the model decides which sentence is a question, and it can miss one. A question that the speech model ended with a full stop or a danda often keeps that mark, in Hindi most of all. Sayso does not add question marks from a list of question words, because the same words begin and end plain statements ("When you reach home, call me.").
+Known limits of Smart: the model decides which sentence is a question, and it can be wrong both ways. It can miss a question: one that the speech model ended with a full stop or a danda often keeps that mark, in Hindi most of all. It can also put a question mark on a statement, mostly on one with a question word in it ("क्या कमाल का मैच था।"). Sayso does not add question marks from a list of question words, because the same words begin and end plain statements ("When you reach home, call me.").
 
 ## Hindi words: Devanagari or Roman script
 
