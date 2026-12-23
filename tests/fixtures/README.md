@@ -24,7 +24,7 @@ WAV files are gitignored. Never commit a recording of a real dictation.
 
 ## Statements and questions
 
-`question_lines.tsv` holds 39 made-up dictations in English, Hindi and Hinglish: 24 statements with a word that questions often have too, such as "when", "have", "right", क्या or ना, 12 questions, and 3 questions that both models ended like a statement. Each has two texts: the line as the speech model wrote it, and what the clean-up model answers. None comes from a real dictation. `tests/test_smart_refiner.py` takes each one from the speech model's text to the paste, with a stand-in for the clean-up model, and holds it to one thing: the marks of the answer are the marks that get pasted.
+`question_lines.tsv` holds 41 made-up dictations in English, Hindi and Hinglish: 24 statements with a word that questions often have too, such as "when", "have", "right", क्या or ना, 13 questions, and 4 questions that neither model marked. Each has two texts: the line as it comes from the speech model, and a made-up answer of the clean-up model. The real model can answer differently: this is not a measure of how good it is. None comes from a real dictation. `tests/test_smart_refiner.py` takes each one from the speech model's text to the paste, with a stand-in for the clean-up model, and holds it to one thing: the marks of the answer are the marks that get pasted.
 
 ## Hindi words in Roman script
 

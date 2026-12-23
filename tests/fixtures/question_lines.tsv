@@ -1,11 +1,12 @@
 # Made-up dictations for the marks at the end of a sentence (tests/test_smart_refiner.py). No line
-# comes from a real dictation. Three columns, separated by a tab: the kind, the line as the speech
-# model wrote it, and what the clean-up model answers ("=" when that is the same line). The marks
-# of that answer are the marks that get pasted. Each line is long enough for the clean-up model.
+# comes from a real dictation. Three columns, separated by a tab: the kind, the line as it comes
+# from the speech model, and an answer of the clean-up model ("=" when that is the same line). The
+# answers are made up too: the real model can give other ones. The marks of the answer are the marks
+# that get pasted. Each line is long enough for the clean-up model.
 # statement: nobody asks anything, though the line has a word that questions often have too, such
 #            as "when", "have", "right", "क्या" or "ना".
-# question:  the clean-up model ends it with "?", whether the speech model did or not.
-# unmarked:  a question that both models ended like a statement. Sayso does not guess: it stays.
+# question:  the answer ends it with "?", whether the speech model did or not.
+# unmarked:  a question that neither of the two marked. Sayso does not guess: it stays as it is.
 statement	Thanks for fixing the printer so quickly today. Have a nice day.	=
 statement	The front gate is locked after nine tonight. When you reach home, call me.	=
 statement	What a lovely evening that was with all of you. I will share the photos tomorrow.	=
@@ -33,6 +34,7 @@ statement	Are yaar, kal subah jaldi nikalna hai. Raat ko hi saaman pack kar lena
 question	I can bring the projector from the office tomorrow. What time is the meeting?	=
 question	You sent the final version last night, right? I only see the old one here.	=
 question	The report is ready? Then send it to the whole team before lunch.	=
+question	The clinic called about the appointment this morning. When is Dr. Mehta coming?	=
 question	मैं शाम को बाज़ार की तरफ़ जा रहा हूँ। तुम कब तक घर पहुँचोगे?	=
 question	क्या तुम कल सुबह मेरे साथ स्टेशन चलोगे? मुझे सात बजे की गाड़ी पकड़नी है।	=
 question	दवा टेबल पर रख दी है, समय से ले लेना। अब तुम ठीक हो ना?	=
@@ -43,5 +45,6 @@ question	um the parcel is still at the gate can you pick it up on your way home	
 question	मैं टिकट अभी बुक कर रहा हूँ। तुम कितने लोग आ रहे हो।	मैं टिकट अभी बुक कर रहा हूँ। तुम कितने लोग आ रहे हो?
 question	Menu maine dekh liya hai, sab theek lag raha hai. Khane mein kya mangwana hai.	Menu maine dekh liya hai, sab theek lag raha hai. Khane mein kya mangwana hai?
 unmarked	The chairs will be here by this evening. What time are you coming.	=
+unmarked	The chairs will be here by this evening. What time are you coming	=
 unmarked	कुर्सियाँ आज शाम तक आ जाएँगी। तुम लोग कितने बजे तक पहुँचोगे।	=
 unmarked	Hotel की booking हो गई है, बस एक बात बाकी है। तुम कब तक आओगे।	=
