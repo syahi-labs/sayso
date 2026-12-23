@@ -40,7 +40,7 @@ def test_strength_comes_from_the_tier_that_runs_unless_clean_up_is_off():
 
     assert of(backend="none") == config.CLEANUP_OFF
     assert of(backend="basic") == config.CLEANUP_LIGHT
-    assert of(backend="smart") == of(backend="ollama") == config.CLEANUP_POLISHED
+    assert of(backend="smart") == of(backend="openai") == config.CLEANUP_POLISHED
     assert of(backend="smart", strength="off") == config.CLEANUP_OFF
 
 
@@ -81,7 +81,7 @@ def test_by_app_lists_what_the_engine_has_and_says_where_it_applies():
     named = m.styles_page(cfg, app_name=lambda bundle: "Slack")
     assert named.apps[0].app == "Slack" and named.apps[0].bundle == "com.tinyspeck.slackmacgap"
     assert page.apps_note == t.BY_APP_ONLY_SERVER
-    on_server = cfg_with(refine={"apps": (("x", "formal"),), "backend": "ollama"})
+    on_server = cfg_with(refine={"apps": (("x", "formal"),), "backend": "openai"})
     assert m.styles_page(on_server).apps_note == ""
 
 
@@ -131,8 +131,8 @@ def test_the_speech_row_names_the_server_when_one_is_set():
     assert local.selected == m.SPEECH_LOCAL and local.choices[1].title == t.SPEECH_SERVER_ASK
 
 
-def test_the_smart_row_says_it_is_not_needed_on_a_custom_server():
-    row = rows(cfg_with(refine={"backend": "ollama"}))["smart"]
+def test_the_smart_row_says_it_is_not_needed_with_a_server_of_ones_own():
+    row = rows(cfg_with(refine={"backend": "openai"}))["smart"]
     assert row.buttons == () and row.value == t.SMART_SERVER
 
 

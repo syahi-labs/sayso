@@ -379,7 +379,7 @@ def test_after_a_wipe_the_next_run_is_not_seeded(monkeypatch, tmp_path, run_with
 # ===========================================================================================
 
 def probes():
-    return dict(free_ram_gb=lambda: 8.0, ollama_models=lambda host: ["qwen2.5-coder:7b"],
+    return dict(free_ram_gb=lambda: 8.0,
                 whisper_cached=lambda size: True, input_devices=lambda: ["Mic"],
                 mic_rms=lambda: 0.02, accessibility_trusted=lambda: True,
                 paste_keycode=lambda: KeycodeResolution("ABC", 9, False),
@@ -394,12 +394,10 @@ def privacy(cfg: Config) -> str:
 
 @pytest.mark.parametrize("bad", ["http://[::1", "http://[bad", "[::1"])
 def test_a_malformed_url_does_not_crash_doctor_and_counts_as_remote(tmp_path, bad):
-    cfg = load_config(tmp_path / "none.toml", overrides={"refine.backend": "ollama", "refine.host": bad})
-    detail = privacy(cfg)
-    assert detail.startswith("remote host: ") and "none: local only" not in detail
     cfg = load_config(tmp_path / "none.toml", overrides={"stt.backend": "remote",
                                                          "stt.remote_url": bad})
-    assert "none: local only" not in privacy(cfg)
+    detail = privacy(cfg)
+    assert detail.startswith("remote host: ") and "none: local only" not in detail
 
 
 # ===========================================================================================

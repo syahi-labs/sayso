@@ -215,7 +215,7 @@ def test_an_empty_transcript_is_returned_as_it_is():
     assert not res.used_fallback and res.text == "   "
 
 
-# ---- through the pipeline: the same fallbacks the Power tier gets ----------------------------
+# ---- through the pipeline: the same fallbacks a server gets --------------------------------
 
 LONG = "um कल की meeting में client ने uh budget approve कर दिया और हम सब खुश हैं"
 

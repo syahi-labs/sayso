@@ -127,13 +127,13 @@ STRENGTH_NOTES = {
     "polished": ("Also removes harder filler words and can add a missing question mark. Runs on "
                  "this Mac. Never changes your words."),
 }
-# Polished on a Custom Server: the text goes to that server, so not "on this Mac".
+# Polished on a server of the person's own: the text goes there, so not "on this Mac".
 STRENGTH_POLISHED_SERVER = ("Also removes harder filler words and can add a missing question mark. "
                             "Runs on your server. Never changes your words.")
 STRENGTH_DOWNLOADING = "Polished needs a one-time download. {progress}"
 BY_APP = "By app"
 BY_APP_NONE = "Sayso uses the same style in every app."
-BY_APP_ONLY_SERVER = "These styles change the text only with Custom Server clean-up."
+BY_APP_ONLY_SERVER = "These styles change the text only when your own server does the clean-up."
 APP_STYLE_TITLES = {"clean": "Default", "formal": "Formal", "hindi": "Hindi", "english": "English"}
 
 # Settings.

@@ -10,10 +10,8 @@ from sayso.config import Config, load_config
 from sayso.doctor import privacy_detail, remote_hosts, run_checks
 from sayso.factories import make_refiner
 from sayso.pipeline import finalize
-from sayso.refine import guards
 from sayso.refine.base import system_prompt
 from sayso.refine.endpoint import is_loopback_host, validate_base_url
-from sayso.refine.ollama_refiner import OllamaRefiner
 from sayso.refine.openai_refiner import OpenAIRefiner, list_models, read_key
 
 from test_doctor import by_name, probes
@@ -118,7 +116,7 @@ def test_a_trailing_slash_on_the_base_url_is_fine(fake):
 
 
 @pytest.mark.parametrize("mode", ["clean", "hindi", "english", "formal"])
-def test_the_mode_picks_the_same_system_prompt_as_ollama(fake, mode):
+def test_the_mode_picks_the_system_prompt(fake, mode):
     make(fake).refine(RAW, mode)
     assert fake.requests[0]["json"]["messages"][0]["content"] == system_prompt(mode)
 
@@ -281,16 +279,6 @@ def test_input_loop_trim_is_carried_on_a_fallback(fake):
     assert r.used_fallback and r.loop_trimmed is True
 
 
-def test_ollama_and_openai_use_one_guard_implementation():
-    import sayso.refine.ollama_refiner as ol
-    import sayso.refine.openai_refiner as oa
-    assert ol.length_ok is guards.length_ok
-    assert ol.word_drift_detected is guards.word_drift_detected
-    assert ol.script_flipped is guards.script_flipped
-    assert ol.guard_reply is guards.guard_reply and oa.guard_reply is guards.guard_reply
-    assert OllamaRefiner.name == "ollama" and OpenAIRefiner.name == "openai"
-
-
 # --- the address -----------------------------------------------------------------------------
 
 @pytest.mark.parametrize("url", ["http://localhost:1234/v1", "http://127.0.0.1:8080/v1",
@@ -345,7 +333,7 @@ def test_config_load_refuses_openai_without_a_usable_address():
                            "refine.base_url": "http://llm.example.com/v1"})
     # a bad address is only an error when the openai backend is the one chosen
     assert load_config(None, {"refine.base_url": "http://llm.example.com/v1"}).refine.backend == "basic"
-    with pytest.raises(ValueError, match="Ollama default"):
+    with pytest.raises(ValueError, match="refine.model is empty"):
         load_config(None, {"refine.backend": "openai", "refine.base_url": "http://localhost:1234/v1"})
     ok = load_config(None, {"refine.backend": "openai", "refine.base_url": "http://localhost:1234/v1",
                             "refine.model": "some-model"})
@@ -385,6 +373,15 @@ def test_warmup_on_loopback_sends_one_token_and_not_a_dictation(fake):
     assert req["json"]["messages"] == [{"role": "user", "content": "ok"}]
 
 
+def test_warmup_can_take_longer_than_a_dictation_waits(fake):
+    """A server that loads the model first needs more time than a paste can wait."""
+    r = make(fake, timeout_s=0.2)
+    fake.delay = 0.6
+    r.warmup(timeout_s=5.0)
+    assert r.last_warmup_error == ""
+    assert_raw(r.refine(RAW, "clean"), "timeout")
+
+
 def test_warmup_records_the_reason_and_never_raises(fake):
     fake.status = 500
     r = make(fake)
@@ -421,7 +418,6 @@ def test_doctor_reports_the_configured_server_without_sending_text(fake, monkeyp
     c = by_name(run_checks(cfg, probes() | {"openai_models": _real_probe()}))
     assert c["refiner_server"].ok and f"2 models at {fake.url}" in c["refiner_server"].detail
     assert c["refiner_model"].ok and c["refiner_model"].detail == "model-a"
-    assert "ollama" not in c
     assert [(r["method"], r["path"], r["json"]) for r in fake.requests] == [("GET", "/v1/models", None)]
     assert fake.requests[0]["headers"]["Authorization"] == f"Bearer {KEY}"
     assert all(KEY not in f"{x.detail} {x.fix}" for x in c.values())
@@ -454,11 +450,6 @@ def test_doctor_flags_a_server_that_is_down_and_a_401(fake):
     assert not c["refiner_model"].ok
 
 
-def test_ollama_checks_are_unchanged_for_the_other_backends():
-    c = by_name(run_checks(Config(), probes()))
-    assert "ollama" in c and "refiner_server" not in c
-
-
 def test_privacy_line_names_a_remote_refiner_host_and_not_a_local_one(fake):
     local = load_config(None, {"refine.backend": "openai", "refine.base_url": fake.url,
                                "refine.model": "m"})
@@ -488,24 +479,6 @@ def test_the_key_is_absent_from_every_failure_reason_and_from_doctor_output(fake
     fake.delay = 1.0
     seen.append(make(fake, api_key=KEY, timeout_s=0.2).refine(RAW, "clean"))
     assert all(r.used_fallback and KEY not in repr(r) for r in seen)
-
-
-def test_the_low_memory_notice_names_ollama_only_for_the_ollama_backend(monkeypatch, tmp_path, capsys):
-    from sayso import cli
-    from test_cli import FakeR, StubSession
-
-    def run(backend_args):
-        frees = iter([8.0, 0.6])
-        monkeypatch.setattr(cli, "free_ram_gb", lambda: next(frees))
-        monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession(refiner=FakeR()))
-        monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
-        cli.main(["run", "--config", str(tmp_path / "none.toml"), *backend_args])
-        return capsys.readouterr().err
-
-    assert "ollama stop" in run(["--set", "refine.backend=ollama"])
-    err = run(["--set", "refine.backend=openai", "--set", "refine.base_url=http://localhost:1/v1",
-               "--set", "refine.model=m"])
-    assert "low memory" in err and "ollama stop" not in err
 
 
 # --- proxies and the hard deadline, with real loopback sockets -----------------------------------

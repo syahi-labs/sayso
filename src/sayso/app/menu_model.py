@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from .. import __version__
 from ..config import CLEANUP_OFF, Config
+from .errors import OLLAMA_GONE
 from .settings import TIERS, tier_of, tier_title
 from .state import Snapshot
 
@@ -16,8 +17,8 @@ from .state import Snapshot
 LOGIN_ON, LOGIN_OFF, LOGIN_NEEDS_APPROVAL, LOGIN_UNAVAILABLE = "on", "off", "needs_approval", "unavailable"
 
 # Where dictation can go, in one sentence. The About panel and the setup guide both use it, so the
-# two cannot drift apart. Off this Mac means a remote speech server, or an Ollama or
-# OpenAI-compatible clean-up server on another computer (doctor.remote_hosts lists exactly those).
+# two cannot drift apart. Off this Mac means a remote speech server, or a clean-up server of the
+# person's own on another computer (doctor.remote_hosts lists exactly those).
 PRIVACY_LINE = "Your audio and text stay on this Mac unless you choose a server on another computer."
 ABOUT_PRIVACY = f"Runs on this Mac. {PRIVACY_LINE}"
 ABOUT_LICENCE = "Open source under the Apache License 2.0."
@@ -81,6 +82,13 @@ def speech_line(cfg: Config) -> str:
     return "Speech runs on this Mac"
 
 
+def cleanup_line(cfg: Config) -> str:
+    """Said when neither tier in the menu runs, because the settings file names a server."""
+    from ..factories import refine_backend
+
+    return "Clean-up runs on your server" if refine_backend(cfg) == "openai" else ""
+
+
 def login_title(status: str) -> str:
     if status == LOGIN_NEEDS_APPROVAL:
         return "Open at Login (Needs Approval)"
@@ -123,8 +131,11 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
     items.append(separator())
 
     items.append(MenuItem(KIND_HEADER, "Clean-up"))
-    # Clean-up turned off in the Sayso window: no tier runs, so none is ticked.
-    current = tier_of(cfg.refine.backend) if cfg.refine.strength != CLEANUP_OFF else None
+    # Clean-up turned off in the Sayso window: no tier runs, so none is ticked. Nor is one while the
+    # settings still ask for Ollama: nothing runs until the person chooses.
+    off = cfg.refine.strength == CLEANUP_OFF
+    asked = snap.error is not None and snap.error.kind == OLLAMA_GONE
+    current = None if off or asked else tier_of(cfg.refine.backend)
     for tier in TIERS:
         if tier == "smart" and smart_view is not None:
             # Downloading: the row shows the progress and cannot be clicked until it ends.
@@ -135,6 +146,8 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
             continue
         items.append(MenuItem(title=tier_title(tier, smart_present), action=ACT_TIER + tier,
                               checked=current == tier, indent=1))
+    if cleanup_line(cfg):
+        items.append(MenuItem(KIND_HEADER, cleanup_line(cfg)))
     items.append(MenuItem(KIND_HEADER, speech_line(cfg)))
     items.append(separator())
 

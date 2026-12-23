@@ -1,7 +1,8 @@
 """The menu model: what is in the menu for each state, and what each item hands back."""
 from sayso import __version__
 from sayso.app import menu_model as mm
-from sayso.app.errors import ACTION_OPEN_GUIDE, ACTION_RETRY, make_error, MIC_MISSING, MODEL_MISSING
+from sayso.app.errors import (ACTION_OPEN_GUIDE, ACTION_RETRY, ConfigError, MIC_MISSING,
+                              MODEL_MISSING, OllamaGone, make_error)
 from sayso.app.state import AppState
 from sayso.config import Config
 import dataclasses
@@ -18,6 +19,10 @@ def menu(state=None, cfg=None, *, smart=False, login=mm.LOGIN_OFF, complete=True
                          setup_complete=complete)
 
 
+def ticks(state=None, cfg=None):
+    return {i.action: i.checked for i in menu(state, cfg) if i.action.startswith(mm.ACT_TIER)}
+
+
 def titles(items):
     return [i.title for i in items if i.kind != mm.KIND_SEPARATOR]
 
@@ -28,11 +33,13 @@ def test_the_menu_has_every_entry_the_brief_asks_for():
     t = titles(menu(st))
     assert t[0] == "Ready. Hold Fn to talk."
     for needed in ("Paste Last Transcript", "Copy Last Transcript", "Clean-up", "Basic",
-                   "Custom Server…", "Speech runs on this Mac", "Open at Login", "Sound Effects",
+                   "Speech runs on this Mac", "Open at Login", "Sound Effects",
                    "Check Setup…", "Setup Guide…", "Settings…", "About Sayso",
                    "Quit Sayso"):
         assert needed in t
     assert any(x.startswith("Smart") for x in t)
+    assert [i.action for i in menu(st) if i.action.startswith(mm.ACT_TIER)] == [
+        "tier:basic", "tier:smart"]
 
 
 def test_the_menu_follows_the_wording_standard():
@@ -85,10 +92,10 @@ def test_the_status_line_is_a_header_you_cannot_click():
 
 
 def test_the_current_tier_is_checked():
-    assert [i.checked for i in menu() if i.action.startswith(mm.ACT_TIER)] == [True, False, False]
-    items = menu(cfg=cfg_with(backend="ollama"))
-    assert {i.action: i.checked for i in items if i.action.startswith(mm.ACT_TIER)} == {
-        "tier:basic": False, "tier:smart": False, "tier:power": True}
+    assert ticks() == {"tier:basic": True, "tier:smart": False}
+    assert ticks(cfg=cfg_with(backend="smart")) == {"tier:basic": False, "tier:smart": True}
+    assert ticks(cfg=cfg_with(backend="smart", strength="off")) == {"tier:basic": False,
+                                                                    "tier:smart": False}
 
 
 def test_off_checks_no_tier():
@@ -192,10 +199,30 @@ def test_the_default_auto_backend_names_what_will_really_run(monkeypatch):
     assert mm.speech_line(cfg) == "Speech runs on your server"
 
 
-def test_an_openai_backend_ticks_custom_server_and_nothing_else():
-    ticked = {i.action: i.checked for i in menu(cfg=cfg_with(backend="openai"))
-              if i.action.startswith("tier:")}
-    assert ticked == {"tier:basic": False, "tier:smart": False, "tier:power": True}
+ON_YOUR_SERVER = "Clean-up runs on your server"
+
+
+def test_a_server_of_ones_own_ticks_no_tier_and_has_a_line():
+    items = menu(cfg=cfg_with(backend="openai"))
+    line = next(i for i in items if i.title == ON_YOUR_SERVER)
+    assert line.kind == mm.KIND_HEADER and not line.action
+    assert titles(items).index(ON_YOUR_SERVER) < titles(items).index("Speech runs on this Mac")
+    assert ticks(cfg=cfg_with(backend="openai")) == {"tier:basic": False, "tier:smart": False}
+
+
+def test_no_line_about_a_server_while_none_does_the_clean_up():
+    for refine in ({"backend": "basic"}, {"backend": "smart"}, {"backend": "none"},
+                   {"backend": "openai", "strength": "off"}):
+        assert ON_YOUR_SERVER not in titles(menu(cfg=cfg_with(**refine)))
+
+
+def test_no_tier_is_ticked_while_the_settings_still_ask_for_ollama():
+    """The menu then goes by the default settings, and those say Basic. Nothing runs."""
+    st = AppState("Fn")
+    st.fail(OllamaGone("refine.backend"), engine_stopped=True)
+    assert ticks(st) == {"tier:basic": False, "tier:smart": False}
+    st.fail(ConfigError("hotkey.mode"), engine_stopped=True)
+    assert ticks(st) == {"tier:basic": True, "tier:smart": False}
 
 
 def test_not_running_with_nothing_wrong_offers_try_again_and_ready_does_not():

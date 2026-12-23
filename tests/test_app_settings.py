@@ -20,19 +20,19 @@ def read(path):
 
 def test_a_missing_file_is_created_with_the_section(tmp_path):
     path = tmp_path / "sub" / "config.toml"
-    set_config_value(path, "refine", "backend", "ollama")
-    assert read(path) == {"refine": {"backend": "ollama"}}
+    set_config_value(path, "refine", "backend", "smart")
+    assert read(path) == {"refine": {"backend": "smart"}}
 
 
 def test_an_existing_key_is_replaced_in_place_and_comments_survive(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text("# mine\n[history]\nhistory_days = 90\n\n[refine]\n# tier\nbackend = \"basic\"  \n"
                     "fallback = \"raw\"\n", encoding="utf-8")
-    set_config_value(path, "refine", "backend", "ollama")
+    set_config_value(path, "refine", "backend", "smart")
     text = path.read_text(encoding="utf-8")
     assert "# mine" in text and "# tier" in text
     assert read(path) == {"history": {"history_days": 90},
-                          "refine": {"backend": "ollama", "fallback": "raw"}}
+                          "refine": {"backend": "smart", "fallback": "raw"}}
 
 
 def test_a_new_key_lands_inside_its_section_not_the_next_one(tmp_path):
@@ -46,15 +46,15 @@ def test_a_new_key_lands_inside_its_section_not_the_next_one(tmp_path):
 def test_a_new_section_is_appended(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text("[history]\nhistory_days = 5\n", encoding="utf-8")
-    set_config_value(path, "refine", "backend", "ollama")
-    assert read(path) == {"history": {"history_days": 5}, "refine": {"backend": "ollama"}}
+    set_config_value(path, "refine", "backend", "smart")
+    assert read(path) == {"history": {"history_days": 5}, "refine": {"backend": "smart"}}
 
 
 def test_the_same_key_in_another_section_is_left_alone(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text("[stt]\nbackend = \"whisper\"\n", encoding="utf-8")
-    set_config_value(path, "refine", "backend", "ollama")
-    assert read(path) == {"stt": {"backend": "whisper"}, "refine": {"backend": "ollama"}}
+    set_config_value(path, "refine", "backend", "smart")
+    assert read(path) == {"stt": {"backend": "whisper"}, "refine": {"backend": "smart"}}
 
 
 def test_a_bool_is_written_as_a_toml_bool_and_flips_in_place(tmp_path):
@@ -75,8 +75,8 @@ def test_the_smart_size_is_one_figure_from_the_pinned_file():
 
 def test_the_written_file_loads_as_a_real_config(tmp_path):
     path = tmp_path / "config.toml"
-    set_config_value(path, "refine", "backend", "ollama")
-    assert config.load_config(path).refine.backend == "ollama"
+    set_config_value(path, "refine", "backend", "smart")
+    assert config.load_config(path).refine.backend == "smart"
 
 
 # ---- a file typed by hand -------------------------------------------------------------------------
@@ -434,18 +434,18 @@ def test_a_new_text_is_read_back_before_it_replaces_the_file(tmp_path, monkeypat
 
 
 def test_tiers_map_to_backends():
-    assert tier_of("basic") == TIER_BASIC and tier_of("ollama") == TIER_POWER
+    assert tier_of("basic") == TIER_BASIC
     assert tier_of("smart") == TIER_SMART
     assert tier_of("none") is None
-    assert tier_of("openai") == TIER_POWER      # an OpenAI-compatible server is Power too
+    assert tier_of("openai") == TIER_POWER
 
 
 def test_smart_offers_a_download_when_absent_and_nothing_is_checked_for_off():
     choices = {c.tier: c for c in tier_choices("basic", smart_present=False)}
     assert choices[TIER_SMART].title == "Smart (397 MB Download)…"
-    assert choices[TIER_POWER].title == "Custom Server…"
-    assert choices[TIER_BASIC].checked and not choices[TIER_POWER].checked
-    assert not any(c.checked for c in tier_choices("none", smart_present=True))
+    assert choices[TIER_BASIC].checked and list(choices) == [TIER_BASIC, TIER_SMART]
+    for backend in ("none", "openai"):
+        assert not any(c.checked for c in tier_choices(backend, smart_present=True))
     assert {c.tier: c.title for c in tier_choices("basic", True)}[TIER_SMART] == "Smart"
 
 

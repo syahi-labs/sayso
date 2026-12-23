@@ -591,13 +591,21 @@ class AppController:
         self._apply_tier(tier)
 
     def _apply_tier(self, tier: str) -> None:
-        backend = TIER_BACKENDS.get(tier)
-        if backend is None:
+        if tier not in settings.TIERS:
             return
+        backend = TIER_BACKENDS[tier]
         if tier != TIER_SMART:
             self.smart.unwant()   # a Smart download still running must not flip back at its end
-        # Already on a backend of this tier (Custom Server on an OpenAI-compatible server):
-        # nothing to write, and the person's server stays as it is.
+        error = self.state.snapshot().error
+        if error is not None and error.kind == errors.OLLAMA_GONE:
+            # Nothing runs, and self.cfg is not the person's file. This choice is what was missing:
+            # write it, then read the file and start.
+            settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "backend",
+                                      backend)
+            self.cfg = self._read_cfg()
+            self.cleanup_on(tier, apply=False)
+            self.retry()
+            return
         if settings.tier_of(self.cfg.refine.backend) != tier:
             settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "backend",
                                       backend)
@@ -609,20 +617,12 @@ class AppController:
             self.engine.apply_refine_backend(self.cfg)
         else:
             self.cleanup_on(tier)
-        if tier == "power":
-            if self.cfg.refine.backend == "openai":
-                what = (f"Sayso uses your server ({self.cfg.refine.model}) for clean-up. If "
-                        "Sayso cannot reach it, it uses Basic instead.")
-            else:
-                what = ("Sayso uses Ollama on this Mac for clean-up. If Ollama is not running, "
-                        "Sayso uses Basic instead.")
-            self.shell.alert("Custom Server", what)
 
     def cleanup_on(self, tier: str, *, apply: bool = True) -> None:
         """Choosing a tier turns clean-up back on when the Sayso window turned it off
         (refine.strength = "off"), writing the strength that tier gives: Basic is light, Smart
-        and Custom Server are polished. Clean-up that is on is left as it is, and the file is
-        not touched. With `apply`, a change reaches the running session."""
+        and a server of the person's own are polished. Clean-up that is on is left as it is, and
+        the file is not touched. With `apply`, a change reaches the running session."""
         if self.cfg.refine.strength != config_module.CLEANUP_OFF:
             return
         wanted = (config_module.CLEANUP_LIGHT if tier == settings.TIER_BASIC
@@ -635,8 +635,7 @@ class AppController:
 
     def _smart_ready(self) -> None:
         """The Smart model is on disk and llama.cpp runs: switch to it, on the main thread, if
-        the user still wants it (`claim()`; a Basic or Custom Server pick handled before this
-        wins)."""
+        the user still wants it (`claim()`; a Basic pick handled before this wins)."""
         if not self.smart.claim():
             return
         try:

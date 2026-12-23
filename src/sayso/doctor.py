@@ -13,7 +13,7 @@ import numpy as np
 
 from . import globe
 from .config import Config
-from .connect import hostname_of, is_this_mac, ollama_client
+from .connect import hostname_of, is_this_mac
 from .history import describe_retention
 from .keylayout import resolve_paste_keycode
 from .refine.endpoint import is_loopback_host
@@ -80,12 +80,6 @@ def _free_ram_gb() -> float:
     import psutil
 
     return psutil.virtual_memory().available / 1e9
-
-
-def _ollama_models(host: str) -> list[str]:
-    resp = ollama_client(host, 3).list()
-    models = resp["models"] if isinstance(resp, dict) else resp.models
-    return [m["model"] if isinstance(m, dict) else m.model for m in models]
 
 
 def _openai_models(base_url: str, key_env: str) -> list[str]:
@@ -243,7 +237,6 @@ DEFAULT_PROBES = {
     "smart_model": _smart_model_path,
     "smart_runtime": _smart_runtime,
     "free_ram_gb": _free_ram_gb,
-    "ollama_models": _ollama_models,
     "openai_models": _openai_models,
     "whisper_cached": _whisper_cached,
     "backend_choice": _backend_choice,
@@ -274,12 +267,7 @@ def remote_hosts(cfg: Config) -> list[str]:
     from .factories import refine_backend
 
     backend = refine_backend(cfg)   # clean-up off sends the text to no clean-up server
-    if backend == "ollama":
-        h = hostname_of(cfg.refine.host)
-        if h and not is_this_mac(h) and h not in seen:
-            hosts.append(h)
-            seen.add(h)
-    elif backend == "openai":
+    if backend == "openai":
         # The same test the address validator applies, so the privacy line and the refusal of
         # plain http agree on what "this Mac" means (0.0.0.0 and a .localhost name are not it).
         h = hostname_of(cfg.refine.base_url)
@@ -398,13 +386,9 @@ def run_checks(cfg: Config, probes: dict | None = None) -> list[Check]:
     from .factories import refine_backend
 
     backend = refine_backend(cfg)
-    if backend == "none" and cfg.refine.backend != "none":
-        pass   # clean-up is off (refine.strength): no clean-up server is asked anything
-    elif backend == "openai":
-        out.extend(_openai_checks(cfg, p))
-    else:
-        out.extend(_ollama_checks(cfg, p))
-    if backend == "smart":
+    if backend == "openai":
+        out += _openai_checks(cfg, p)
+    elif backend == "smart":
         out += _smart_checks(cfg, p)
     return _finish_checks(cfg, p, out)
 
@@ -428,22 +412,6 @@ def _openai_checks(cfg: Config, p: dict) -> list[Check]:
     return [Check("refiner_server", True, f"{len(models)} models at {where}"),
             Check("refiner_model", has, cfg.refine.model,
                   "" if has else "set refine.model to one of the ids the server lists")]
-
-
-def _ollama_checks(cfg: Config, p: dict) -> list[Check]:
-    out: list[Check] = []
-    needs_ollama = cfg.refine.backend == "ollama"
-    try:
-        models = p["ollama_models"](cfg.refine.host)
-        out.append(Check("ollama", True, f"{len(models)} models at {cfg.refine.host}"))
-        has = cfg.refine.model in models
-        out.append(Check("ollama_model", has, cfg.refine.model,
-                         "" if has or not needs_ollama else f"ollama pull {cfg.refine.model}"))
-    except Exception as e:  # noqa: BLE001
-        out.append(Check("ollama", False, f"unreachable: {type(e).__name__}",
-                         "start it with: ollama serve" if needs_ollama else ""))
-        out.append(Check("ollama_model", not needs_ollama, "skipped", ""))
-    return out
 
 
 def _finish_checks(cfg: Config, p: dict, out: list[Check]) -> list[Check]:
@@ -492,8 +460,8 @@ def _finish_checks(cfg: Config, p: dict, out: list[Check]) -> list[Check]:
                     refiner_note = (f"; refiner yielding to other GPU work: {names}, "
                                     "cleanup skipped until the GPU frees")
                 else:
-                    refiner_note = ("; refiner yielding to other GPU work (not an Ollama "
-                                    "model), cleanup skipped until the GPU frees")
+                    refiner_note = ("; refiner yielding to other GPU work, "
+                                    "cleanup skipped until the GPU frees")
             # An older server has no `state` at all, only the raw `ok` flag; treat that
             # the same as `cold` so an older server reads byte-for-byte as it always has.
             elif state == "cold" or (state != "ok" and not refiner.get("ok", True)):

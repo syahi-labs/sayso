@@ -192,7 +192,7 @@ _EMPHATIC_WORDS = frozenset({
 
 # The reason string a caller reports when trim_repetition_loops actually changed something.
 # Shared here, not owned by the refiner, because more than one caller can be the one that
-# trims a loop out of whisper's raw text (OllamaRefiner.refine, pipeline.finalize, and a
+# trims a loop out of whisper's raw text (OpenAIRefiner.refine, pipeline.finalize, and a
 # host application's raw-text route all call trim_repetition_loops) and all of them should agree on
 # what to call it.
 REPETITION_LOOP_REASON = "repetition_loop"

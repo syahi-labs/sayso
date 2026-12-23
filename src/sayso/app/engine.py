@@ -40,6 +40,8 @@ def prepare_config(config_path: Path | None = None) -> Config:
                 and not os.path.lexists(cfg.history.path.parent)):
             if seed_config(path):
                 cfg = load_config(path)
+    except config_module.OllamaGone as exc:
+        raise errors.OllamaGone(str(exc)) from None
     except ValueError as exc:   # includes TOMLDecodeError
         raise errors.ConfigError(str(exc)) from None
     problem = config_problem(cfg)

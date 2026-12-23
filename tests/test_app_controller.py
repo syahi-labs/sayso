@@ -206,13 +206,10 @@ def test_a_broken_config_is_an_error_at_launch_not_a_crash():
 
 
 def test_choosing_a_tier_writes_the_config_and_switches_live():
-    c, shell, engine, *_ = make(granted(), load_cfg=lambda: config.load_config(config.DEFAULT_CONFIG_PATH))
-    c.handle("tier:power")
-    assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.backend == "ollama"
-    assert engine.applied == ["ollama"]
-    assert shell.events[-1][0] == "alert" and "Ollama" in shell.events[-1][2]
+    c, shell, engine, *_ = make(granted(), cfg=openai_cfg())
     c.handle("tier:basic")
-    assert engine.applied == ["ollama", "basic"] and len(shell.events) == 1
+    assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.backend == "basic"
+    assert engine.applied == ["basic"] and shell.events == []
 
 
 def test_choosing_smart_goes_to_the_stub_and_changes_nothing():
@@ -488,26 +485,26 @@ def test_try_again_while_the_old_run_is_still_closing_says_so():
 
 
 def test_a_tier_switch_does_not_reread_a_file_that_has_a_typo_elsewhere():
-    c, shell, engine, state, _ = make(granted())
+    c, shell, engine, state, _ = make(granted(), cfg=openai_cfg())
     path = config.DEFAULT_CONFIG_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('[hotkey]\nmdoe = "hold"\n', encoding="utf-8")
-    c.handle("tier:power")
+    c.handle("tier:basic")
     assert state.snapshot().error is None
-    assert c.cfg.refine.backend == "ollama" and engine.applied == ["ollama"]
+    assert c.cfg.refine.backend == "basic" and engine.applied == ["basic"]
     assert path.read_text(encoding="utf-8") == \
-        '[hotkey]\nmdoe = "hold"\n\n[refine]\nbackend = "ollama"\n'
+        '[hotkey]\nmdoe = "hold"\n\n[refine]\nbackend = "basic"\n'
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
 def test_a_menu_choice_that_the_settings_folder_does_not_take_says_what_to_check():
-    c, shell, engine, *_ = make(granted())
+    c, shell, engine, *_ = make(granted(), cfg=openai_cfg())
     folder = config.DEFAULT_CONFIG_PATH.parent
     folder.mkdir(parents=True, exist_ok=True)
     before = c.cfg
     folder.chmod(0o500)
     try:
-        for action in ("tier:power", mm.ACT_SOUNDS, mm.ACT_BAR + "off"):
+        for action in ("tier:basic", mm.ACT_SOUNDS, mm.ACT_BAR + "off"):
             c.handle(action)
             assert shell.events[-1] == ("alert", "Sayso",
                                         errors.make_error(errors.SETTINGS_NOT_WRITTEN).help)
@@ -520,12 +517,12 @@ def test_a_menu_choice_that_the_settings_folder_does_not_take_says_what_to_check
 
 
 def test_a_menu_choice_that_cannot_be_saved_says_so_and_changes_nothing():
-    c, shell, engine, *_ = make(granted())
+    c, shell, engine, *_ = make(granted(), cfg=openai_cfg())
     path = config.DEFAULT_CONFIG_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("[refine\n", encoding="utf-8")
     before = c.cfg
-    for action in ("tier:power", mm.ACT_SOUNDS, mm.ACT_BAR + "off"):
+    for action in ("tier:basic", mm.ACT_SOUNDS, mm.ACT_BAR + "off"):
         c.handle(action)
         assert shell.events[-1] == ("alert", "Sayso",
                                     errors.make_error(errors.SETTINGS_NOT_SAVED).help)
@@ -549,32 +546,98 @@ def openai_cfg():
         base.refine, backend="openai", model="my-model", base_url="http://localhost:1234/v1"))
 
 
-def test_choosing_custom_server_on_an_openai_server_changes_nothing_and_names_it():
-    c, shell, engine, *_ = make(granted(), cfg=openai_cfg())
+def test_the_menu_does_not_offer_a_server_and_a_choice_of_one_does_nothing():
+    c, shell, engine, *_ = make(granted())
     c.handle("tier:power")
-    assert not config.DEFAULT_CONFIG_PATH.exists()      # config.toml untouched, not even created
-    assert engine.applied == [] and c.cfg.refine.backend == "openai"
-    kind, title, text = shell.events[-1]
-    assert kind == "alert" and title == "Custom Server"
-    assert "your server (my-model)" in text and "Ollama" not in text
-    assert "key" not in text.lower() and "localhost" not in text
+    assert not config.DEFAULT_CONFIG_PATH.exists() and engine.applied == []
+    assert c.cfg.refine.backend == "basic" and shell.events == []
 
 
-def test_choosing_custom_server_on_an_existing_config_file_leaves_the_file_byte_for_byte():
+OWN_SERVER_FILE = """\
+# mine
+[refine]
+backend = "openai"  # my server
+base_url = "http://localhost:1234/v1"
+model = "my-model"
+"""
+
+
+def test_choosing_a_tier_in_place_of_a_server_keeps_its_address_for_later():
     path = config.DEFAULT_CONFIG_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('# mine\n[refine]\nbackend = "openai"  # my server\n', encoding="utf-8")
-    before = path.read_bytes()
-    c, *_ = make(granted(), cfg=openai_cfg())
-    c.handle("tier:power")
-    assert path.read_bytes() == before
-
-
-def test_choosing_basic_from_an_openai_server_still_works():
-    c, shell, engine, *_ = make(granted(), cfg=openai_cfg())
+    path.write_text(OWN_SERVER_FILE, encoding="utf-8")
+    c, _, engine, *_ = make(granted(), load_cfg=prepare_config)
+    c.launch()
+    assert any(i.title == "Clean-up runs on your server" for i in c.menu())
     c.handle("tier:basic")
     assert engine.applied == ["basic"]
-    assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.backend == "basic"
+    assert not any(i.title == "Clean-up runs on your server" for i in c.menu())
+    assert path.read_text(encoding="utf-8") == OWN_SERVER_FILE.replace('"openai"', '"basic"')
+
+
+# ---- clean-up with Ollama, which Sayso no longer has ----------------------------------------
+
+OLD_FILE = '[refine]\nbackend = "ollama"\nhost = "http://192.0.2.7:11434"\n'
+
+
+def ticked(c):
+    return [i.action for i in c.menu() if i.checked and i.action.startswith("tier:")]
+
+
+def with_the_old_file(text=OLD_FILE, **kw):
+    config.DEFAULT_CONFIG_PATH.write_text(text, encoding="utf-8")
+    made = make(granted(), seen=True, load_cfg=prepare_config, **kw)
+    made[0].launch()
+    return made
+
+
+def test_an_old_file_that_asks_for_ollama_starts_nothing_and_says_why():
+    c, shell, engine, state, _ = with_the_old_file()
+    assert state.snapshot().error.kind == errors.OLLAMA_GONE and engine.starts == 0
+    assert "refine.base_url" in state.snapshot().error.help and ticked(c) == []
+    assert config.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8") == OLD_FILE
+    c.handle("retry")
+    assert state.snapshot().error.kind == errors.OLLAMA_GONE and engine.starts == 0
+
+
+def test_choosing_basic_then_writes_it_and_starts():
+    c, shell, engine, state, _ = with_the_old_file()
+    c.handle("tier:basic")
+    assert state.snapshot().error is None and engine.starts == 1 and shell.events == []
+    assert c.cfg.refine.backend == "basic" and ticked(c) == ["tier:basic"]
+    assert config.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8") == OLD_FILE.replace(
+        '"ollama"', '"basic"')
+
+
+def test_choosing_smart_then_starts_it_once_its_model_is_there():
+    class Smart(StubSmartHook):
+        def present(self):
+            return True
+
+        def select(self, ready, say):
+            ready()
+
+        def claim(self):
+            return True
+
+    c, _, engine, state, _ = with_the_old_file(smart=Smart())
+    c.handle("tier:smart")
+    assert state.snapshot().error is None and engine.starts == 1
+    assert c.cfg.refine.backend == "smart" and ticked(c) == ["tier:smart"]
+
+
+def test_choosing_a_tier_then_turns_clean_up_on_if_it_was_off():
+    c, _, engine, *_ = with_the_old_file(OLD_FILE + 'strength = "off"\n')
+    c.handle("tier:basic")
+    assert engine.starts == 1 and ticked(c) == ["tier:basic"]
+    saved = config.load_config(config.DEFAULT_CONFIG_PATH)
+    assert (saved.refine.backend, saved.refine.strength) == ("basic", "light")
+
+
+def test_another_mistake_in_the_old_file_is_told_after_the_choice():
+    c, _, engine, state, _ = with_the_old_file(OLD_FILE + 'mode = "wiggle"\n')
+    assert state.snapshot().error.kind == errors.OLLAMA_GONE
+    c.handle("tier:basic")
+    assert state.snapshot().error.kind == errors.BAD_CONFIG and engine.starts == 0
 
 
 # ---- sound effects ------------------------------------------------------------------------------

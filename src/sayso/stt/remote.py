@@ -392,7 +392,7 @@ class RemoteTranscriber:
     def warmup(self) -> float:
         """GET /health, and never raise: an unreachable box is a warning, not a dead start.
 
-        Mirrors OllamaRefiner.warmup: the error is recorded on `last_warmup_error` so
+        Mirrors OpenAIRefiner.warmup: the error is recorded on `last_warmup_error` so
         `run` can print one line about it, and the fallback (if any) is warmed instead
         so the first dictation is not the one that pays for the model load.
 

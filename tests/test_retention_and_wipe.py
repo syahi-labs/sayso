@@ -42,8 +42,8 @@ SECRET = "the quarterly figures are confidential \u0917\u094b\u092a\u0928\u0940\
 # The shape of an existing install this must never hurt: only [refine], [stt] and [safety].
 EXISTING_CONFIG = """\
 [refine]
-backend = "ollama"
-host = "http://192.0.2.7:11434"
+backend = "openai"
+base_url = "https://192.0.2.7:8443/v1"
 model = "qwen2.5:7b-instruct"
 
 [stt]
@@ -593,7 +593,7 @@ def test_wipe_does_not_follow_a_history_symlink(tmp_path, capsys):
 # ===========================================================================================
 
 def probes():
-    return dict(free_ram_gb=lambda: 8.0, ollama_models=lambda host: ["qwen2.5-coder:7b"],
+    return dict(free_ram_gb=lambda: 8.0,
                 whisper_cached=lambda size: True, input_devices=lambda: ["Mic"],
                 mic_rms=lambda: 0.02, accessibility_trusted=lambda: True,
                 paste_keycode=lambda: KeycodeResolution("ABC", 9, False),
@@ -610,7 +610,6 @@ def privacy(cfg: Config):
 
 
 def cfg_with(tmp_path, **overrides) -> Config:
-    overrides = {"refine.backend": "ollama", **overrides}
     return load_config(tmp_path / "none.toml", overrides=overrides)
 
 
@@ -626,30 +625,24 @@ def test_doctor_privacy_line_names_the_one_server(tmp_path):
                             "recordings: kept 14 days; history: kept 90 days")
 
 
-def test_doctor_privacy_line_names_the_ollama_host_too_when_it_is_another_machine(tmp_path):
-    """The real install: audio goes to the server, and text to the Ollama host when the Mac
+def test_doctor_privacy_line_names_the_clean_up_server_too_when_it_is_another_machine(tmp_path):
+    """Audio goes to the speech server, and text to the clean-up server when the Mac
     transcribes by itself. Naming only one of them would be a false reassurance."""
     cfg = load_config(write_config(tmp_path, EXISTING_CONFIG))
     assert privacy(cfg) == ("remote hosts: api.example.com, 192.0.2.7; "
                             "recordings: kept 3 days; history: kept forever")
 
 
-@pytest.mark.parametrize("host", ["http://localhost:11434", "http://127.0.0.1:11434",
-                                  "http://[::1]:11434"])
-def test_doctor_counts_this_machine_as_local(tmp_path, host):
-    assert privacy(cfg_with(tmp_path, **{"refine.host": host})).startswith(
-        "remote host: none: local only;")
-
-
-def test_doctor_ignores_an_ollama_host_that_is_not_used(tmp_path):
-    cfg = cfg_with(tmp_path, **{"refine.backend": "none", "refine.host": "http://10.1.2.3:11434"})
+def test_doctor_ignores_a_clean_up_server_that_is_not_used(tmp_path):
+    cfg = cfg_with(tmp_path, **{"refine.base_url": "https://10.1.2.3:8443/v1"})
     assert privacy(cfg).startswith("remote host: none: local only;")
 
 
 def test_doctor_lists_a_shared_host_once(tmp_path):
     cfg = cfg_with(tmp_path, **{"stt.backend": "remote",
                                 "stt.remote_url": "https://box.example.com:8443/x",
-                                "refine.host": "http://box.example.com:11434"})
+                                "refine.backend": "openai", "refine.model": "m",
+                                "refine.base_url": "https://box.example.com:1234/v1"})
     assert privacy(cfg).startswith("remote host: box.example.com;")
 
 

@@ -805,12 +805,12 @@ def test_polished_from_off_writes_the_strength_once_smart_runs(paths):
     assert home.styles_page().strength == "polished"
 
 
-def test_polished_on_a_custom_server_keeps_the_server_and_says_so(paths):
+def test_polished_on_a_server_of_ones_own_keeps_the_server_and_says_so(paths):
     smart = FakeSmart()
-    home, app, shell, _ = make(paths, cfg=with_refine(backend="ollama", strength="off"),
+    home, app, shell, _ = make(paths, cfg=with_refine(backend="openai", strength="off"),
                                smart=smart)
     home.act(m.A_STRENGTH, "polished")
-    assert smart.selected == 0 and app.cfg.refine.backend == "ollama" and shell.events == []
+    assert smart.selected == 0 and app.cfg.refine.backend == "openai" and shell.events == []
     assert saved()["refine"] == {"strength": "polished"}
     page = home.styles_page()
     assert page.strength == "polished" and page.strength_note == t.STRENGTH_POLISHED_SERVER
@@ -1148,6 +1148,15 @@ def test_a_broken_settings_file_refuses_every_setting_but_the_folder(paths):
     assert home.act(m.A_FOLDER) and shell.events[-1][0] == "folder"
 
 
+def test_a_file_that_still_asks_for_ollama_refuses_the_settings_and_says_what_to_choose(paths):
+    home, app, *_ = make(paths)
+    app.state.fail(errors.OllamaGone("refine.backend"))
+    assert "choose Basic or Smart" in home.config_broken()
+    assert home.act(m.A_STRENGTH, "off") is False and home.act(m.A_SOUNDS, False) is False
+    app.state.fail("boom")
+    assert home.config_broken() == ""
+
+
 def test_a_notice_lasts_until_the_next_action(paths):
     home, *_ = make(paths)
     home.act(m.A_ADD, "@bad")
@@ -1175,7 +1184,7 @@ def test_closing_the_window_lets_go_of_the_dictations(paths):
     assert [d.text for d in home._dictations] == ["Meera Iyer ko call karo."]
 
 
-def test_smart_row_is_not_offered_while_a_custom_server_cleans_up(paths):
+def test_smart_row_is_not_offered_while_the_persons_own_server_cleans_up(paths):
     smart = FakeSmart()
     home, *_ = make(paths, cfg=with_refine(backend="openai"), smart=smart)
     row = {r.id: r for r in home.settings_rows()}["smart"]

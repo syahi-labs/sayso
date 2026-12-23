@@ -93,6 +93,7 @@ def long_everything(paths):
 @pytest.mark.parametrize("state, tab", [
     *((state, tab) for state in ("long", "bare") for tab in t.TABS),
     ("history off", t.TAB_HISTORY), ("broken", t.TAB_STYLES), ("broken", t.TAB_SETTINGS),
+    ("ollama", t.TAB_STYLES), ("ollama", t.TAB_SETTINGS),
     ("not text", t.TAB_DICTIONARY), ("cannot open", t.TAB_DICTIONARY),
     ("newer", t.TAB_DICTIONARY)])
 def test_nothing_is_cut_at_any_width(paths, state, tab):
@@ -113,6 +114,8 @@ def test_nothing_is_cut_at_any_width(paths, state, tab):
     home.refresh()
     if state == "broken":
         app.state.fail(errors.ConfigError("hotkey.mode is 'x'"))
+    elif state == "ollama":
+        app.state.fail(errors.OllamaGone("refine.backend"))
     window = build(home, app)
     window.show_tab(tab)
     if state == "long":
@@ -518,6 +521,20 @@ def test_a_broken_settings_file_shows_the_notice_and_the_folder_button_only(path
     settle(window)
     shown = [str(x.stringValue()) for x in labels(window.window.contentView())]
     assert t.CONFIG_BROKEN in shown and t.SHORTCUT not in shown
+
+
+def test_a_file_that_still_asks_for_ollama_says_so_in_place_of_the_settings(paths):
+    from sayso.app import errors
+
+    home, app, _, _ = make(paths)
+    app.state.fail(errors.ConfigError("hotkey.mode is 'x'"))
+    window = build(home, app)
+    window.show_tab(t.TAB_STYLES)
+    app.state.fail(errors.OllamaGone("refine.backend"))   # the next reason, on the same page
+    window.reload()
+    settle(window)
+    shown = [str(x.stringValue()) for x in labels(window.window.contentView())]
+    assert app.state.snapshot().error.help in shown and t.CONFIG_BROKEN not in shown
 
 
 def test_a_dictionary_that_sayso_cannot_read_shows_why_and_the_folder_button_only(paths):

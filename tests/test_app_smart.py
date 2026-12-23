@@ -282,7 +282,7 @@ def test_choosing_another_tier_mid_download_stops_it_switching_to_smart_at_the_e
     queue = []
     h = SmartModelHook(lambda: tmp_path, run_async=queue.append, runtime_check=lambda: "",
                        opener=net(), free_bytes=lambda p: 10 ** 12)
-    set_config_value(config.DEFAULT_CONFIG_PATH, "refine", "backend", "ollama")   # on Power
+    set_config_value(config.DEFAULT_CONFIG_PATH, "refine", "backend", "none")
     c, shell = controller(h, tmp_path)
     c.handle("tier:smart")
     queue.pop(0)()                    # the select job: it starts the download, which is queued
@@ -387,7 +387,7 @@ class DeferredShell(FakeShell):
 
 def test_a_basic_pick_handled_before_the_queued_switch_means_no_smart(published, tmp_path):
     (tmp_path / sm.FILENAME).write_bytes(PAYLOAD)
-    set_config_value(config.DEFAULT_CONFIG_PATH, "refine", "backend", "ollama")   # on Power
+    set_config_value(config.DEFAULT_CONFIG_PATH, "refine", "backend", "none")
     shell, perms = DeferredShell(), FakePermissions()
     perms.grant_all()
     c = ctl.AppController(shell, state=AppState(), engine=FakeEngine(), permissions=perms,
