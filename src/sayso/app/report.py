@@ -44,9 +44,6 @@ _BAD = {
     "secure_input": ("Secure Keyboard Entry",
                      "Another app has Secure Keyboard Entry on, which blocks your shortcut. Turn "
                      "it off in that app, often Terminal or a password manager."),
-    "ollama": ("Custom server (Ollama)",
-               "Not running. Sayso uses Basic clean-up until you start Ollama."),
-    "ollama_model": ("Custom server model", "The model in your settings is not on the server."),
     "refiner_server": ("Clean-up server",
                        "Sayso cannot reach your server. Check that it is running."),
     "refiner_model": ("Clean-up model", "Your server does not have the model in your settings."),
@@ -77,8 +74,6 @@ _OK = {
     "whisper_cache": "Ready",
     "whispercpp_metal": "Using the graphics chip",
     "smart_model": "Ready",
-    "ollama": "Running",
-    "ollama_model": "Ready",
     "refiner_server": "Running",
     "refiner_model": "Ready",
     "remote_stt": "Ready",
@@ -88,11 +83,8 @@ _OK = {
 _NOTES = {"paste_keycode", "globe_key", "dictation_shortcut", "whispercpp_metal"}
 # Failures that need the person even when doctor has no fix line for them. Any other failure with
 # no fix line is a note.
-_ATTENTION = {"ram", "microphone", "accessibility", "input_monitoring", "secure_input", "ollama",
-              "ollama_model", "smart_model", "smart_runtime", "whisper_cache", "whispercpp_model",
-              "remote_stt"}
-# Only worth a line when Custom Server clean-up with Ollama is chosen.
-_POWER_ONLY = {"ollama", "ollama_model"}
+_ATTENTION = {"ram", "microphone", "accessibility", "input_monitoring", "secure_input",
+              "smart_model", "smart_runtime", "whisper_cache", "whispercpp_model", "remote_stt"}
 # Only worth a line when Smart clean-up is chosen.
 _SMART_ONLY = {"smart_model", "smart_runtime"}
 # The OpenAI-compatible server's two checks: shown only while that server does the clean-up.
@@ -119,8 +111,6 @@ def format_report(checks: list[Check], cfg: Config, last_problem: str = "") -> l
     for c in checks:
         if c.name == "mic_rms":
             continue   # the microphone is only opened by the Test Microphone button
-        if c.name in _POWER_ONLY and backend != "ollama":
-            continue
         if c.name in _SMART_ONLY and backend != "smart":
             continue
         if c.name in _OPENAI_ONLY and backend != "openai":

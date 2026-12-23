@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from fakes import FakeRefiner, FakeTranscriber, YieldingRefiner
+from fakes import FakeRefiner, FakeTranscriber
 
 from sayso import __version__
 from sayso.config import RefineCfg, load_config
@@ -62,7 +62,7 @@ def _fake_decode(data: bytes) -> np.ndarray:
 
 def _doctor_remote_stt(tmp_path, health):
     cfg = load_config(tmp_path / "none.toml", overrides={"stt.backend": "remote", "stt.remote_url": "https://api.example.com"})
-    probes = dict(free_ram_gb=lambda: 8.0, ollama_models=lambda host: ["qwen2.5-coder:7b"],
+    probes = dict(free_ram_gb=lambda: 8.0,
                   whisper_cached=lambda size: True, input_devices=lambda: ["Mic"],
                   mic_rms=lambda: 0.02, accessibility_trusted=lambda: True,
                   paste_keycode=lambda: KeycodeResolution("ABC - India", 9, False),
@@ -142,7 +142,7 @@ def test_a_danda_run_is_resolved_in_one_pass_and_is_idempotent(raw, want):
     assert normalize(once) == once
 
 
-_CFG = RefineCfg(backend="ollama", fallback="raw")
+_CFG = RefineCfg(backend="openai", fallback="raw")
 _LATIN_Q = "is this the right build to ship today?" + DANDA
 _HINDI = "\u0915\u0932 \u092e\u093f\u0932\u0924\u0947 \u0939\u0948\u0902" + DANDA
 
@@ -164,7 +164,7 @@ def test_the_shared_finalize_path_fixes_a_fallback_answer():
 
 
 def test_the_shared_finalize_path_fixes_the_short_clean_skip():
-    fin = finalize(_LATIN_Q, RefineCfg(backend="ollama", skip_short_words=20), FakeRefiner(out="UNUSED"))
+    fin = finalize(_LATIN_Q, RefineCfg(backend="openai", skip_short_words=20), FakeRefiner(out="UNUSED"))
     assert fin.skipped == "short_clean"
     assert fin.text == "is this the right build to ship today?"
 
@@ -174,14 +174,8 @@ def test_the_shared_finalize_path_fixes_the_none_backend():
     assert fin.text == "is this the right build to ship today?"
 
 
-def test_the_shared_finalize_path_fixes_a_yielded_raw_paste():
-    fin = finalize(_LONG_Q, _CFG, YieldingRefiner())
-    assert fin.skipped == "yield:gpu_busy"
-    assert fin.text == _LONG_Q_FIXED
-
-
 def test_the_shared_finalize_path_leaves_devanagari_endings_alone():
-    fin = finalize(_HINDI, RefineCfg(backend="ollama", skip_short_words=20), FakeRefiner(out="UNUSED"))
+    fin = finalize(_HINDI, RefineCfg(backend="openai", skip_short_words=20), FakeRefiner(out="UNUSED"))
     assert fin.text == _HINDI
     fin = finalize("um \u0915\u0932 \u092e\u093f\u0932\u0924\u0947 \u0939\u0948\u0902 "
                    "\u0920\u0940\u0915", _CFG, FakeRefiner(out=_HINDI))

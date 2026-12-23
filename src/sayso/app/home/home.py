@@ -574,8 +574,9 @@ class Home:
 
     def _styles_strength(self, strength: str):
         """Off runs no clean-up (refine.strength = "off"), with the tier kept for when it comes
-        back. Light is Basic. Polished is Smart (downloaded first if needed), or the Custom Server
-        already set. refine.strength is written only once the tier really runs."""
+        back. Light is Basic. Polished is Smart (downloaded first if needed), or the person's own
+        server when the settings name one. refine.strength is written only once the tier really
+        runs."""
         tier = settings.tier_of(self.cfg.refine.backend)
         if strength == CLEANUP_OFF:
             self.app.smart.unwant()   # a Smart download still running must not switch at its end
@@ -665,7 +666,8 @@ class Home:
 
     def _settings_smart(self, _value):
         """Download Smart clean-up and switch to it, also when the settings already say Smart and
-        the model file is missing. Not offered while a Custom Server does the clean-up."""
+        the model file is missing. Not offered while the person's own server does the
+        clean-up."""
         if settings.tier_of(self.cfg.refine.backend) == settings.TIER_POWER:
             return False
         self.app.handle(mm.ACT_TIER + settings.TIER_SMART)

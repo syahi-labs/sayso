@@ -15,7 +15,6 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import eval_number_check as script  # noqa: E402
 
 from test_openai_refiner import Fake, make as openai_tier  # noqa: E402
-from test_refine import FakeClient, make as ollama_tier  # noqa: E402
 from test_smart_refiner import FakeLlama, refiner as smart_tier  # noqa: E402
 
 from sayso import config  # noqa: E402
@@ -330,13 +329,12 @@ def server():
     fake.close()
 
 
-@pytest.mark.parametrize("tier, mode", [("smart", "clean"), ("ollama", "clean"), ("ollama", "formal"),
-                                        ("openai", "clean"), ("openai", "formal")])
+@pytest.mark.parametrize("tier, mode", [("smart", "clean"), ("openai", "clean"),
+                                        ("openai", "formal")])
 def test_every_tier_that_asks_a_model_checks_the_answer(tier, mode, server):
     def pasted(reply):
         server.content = reply
         model = {"smart": lambda: smart_tier(FakeLlama(reply)),
-                 "ollama": lambda: ollama_tier(FakeClient(reply)),
                  "openai": lambda: openai_tier(server)}[tier]()
         fin = finalize("um the otp is 4 4 8 2 and take .5 mg twice a day",
                        RefineCfg(backend=tier, mode=mode), model)

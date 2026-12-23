@@ -4,14 +4,14 @@ from sayso.config import Config, load_config
 from sayso.doctor import run_checks
 from sayso.keylayout import KeycodeResolution
 
-ALL_CHECKS = {"ram", "ollama", "ollama_model", "stt_backend", "whisper_cache", "microphone", "mic_rms",
+ALL_CHECKS = {"ram", "stt_backend", "whisper_cache", "microphone", "mic_rms",
               "accessibility", "paste_keycode", "input_monitoring", "secure_input", "globe_key",
               "privacy"}
 
 
 def probes(**over):
-    base = dict(free_ram_gb=lambda: 8.0, ollama_models=lambda host: ["qwen2.5-coder:7b", "qwen3:8b"],
-                whisper_cached=lambda size: True, input_devices=lambda: ["MacBook Pro Microphone"],
+    base = dict(free_ram_gb=lambda: 8.0, whisper_cached=lambda size: True,
+                input_devices=lambda: ["MacBook Pro Microphone"],
                 mic_rms=lambda: 0.02, accessibility_trusted=lambda: True,
                 paste_keycode=lambda: KeycodeResolution("ABC - India", 9, False),
                 input_monitoring=lambda: True, secure_input_pid=lambda: None,
@@ -32,16 +32,13 @@ def test_all_green():
     assert set(c) == ALL_CHECKS
 
 
-def test_missing_model_names_the_pull_command():
-    cfg = load_config(None, {"refine.backend": "ollama"})
-    c = by_name(run_checks(cfg, probes(ollama_models=lambda host: ["qwen3:8b"])))
-    assert not c["ollama_model"].ok and "ollama pull qwen2.5-coder:7b" in c["ollama_model"].fix
+@pytest.mark.parametrize("backend", ["basic", "none"])
+def test_without_a_server_in_the_settings_no_clean_up_server_is_asked(backend):
+    def never(*a):
+        raise AssertionError("a clean-up server was asked")
 
-
-def test_ollama_down_is_a_warning_not_fatal_when_refine_none(tmp_path):
-    cfg = load_config(tmp_path / "none.toml", overrides={"refine.backend": "none"})
-    c = by_name(run_checks(cfg, probes(ollama_models=lambda host: (_ for _ in ()).throw(ConnectionError()))))
-    assert not c["ollama"].ok and c["ollama"].fix == ""
+    cfg = load_config(None, {"refine.backend": backend})
+    assert set(by_name(run_checks(cfg, probes(openai_models=never)))) == ALL_CHECKS
 
 
 def test_no_accessibility_has_settings_path():
@@ -222,7 +219,7 @@ def test_remote_stt_names_a_dead_refiner_in_the_detail(tmp_path):
 
 
 def test_remote_stt_yielding_refiner_is_not_an_error_and_names_holding_models(tmp_path):
-    """The real v0.4.0 shape: ok False, state yielding, holding names an Ollama model."""
+    """The real v0.4.0 shape: ok False, state yielding, holding names a model."""
     h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
          "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": False,
                      "state": "yielding", "holding": ["qwen3-coder:30b-64k"]}}
@@ -241,25 +238,28 @@ def test_remote_stt_yielding_refiner_joins_multiple_holding_models(tmp_path):
     assert "qwen3-coder:30b-64k" in c.detail and "other:model" in c.detail
 
 
-def test_remote_stt_yielding_with_empty_holding_says_not_an_ollama_model(tmp_path):
-    """VRAM is short but /api/ps shows nothing resident: a non-Ollama GPU job, not a model."""
+YIELDS_AND_NAMES_NO_MODEL = "; refiner yielding to other GPU work, cleanup skipped"
+
+
+def test_remote_stt_yielding_with_empty_holding_names_no_model(tmp_path):
+    """VRAM is short but /api/ps shows nothing resident: another GPU job, not a model."""
     h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
          "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": False,
                      "state": "yielding", "holding": []}}
     c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
     assert c.ok is True and c.fix == ""
     assert "not responding" not in c.detail and "another model" not in c.detail
-    assert "yielding" in c.detail and "not an Ollama model" in c.detail
+    assert YIELDS_AND_NAMES_NO_MODEL in c.detail
 
 
-def test_remote_stt_yielding_with_missing_holding_says_not_an_ollama_model(tmp_path):
+def test_remote_stt_yielding_with_missing_holding_names_no_model(tmp_path):
     h = {"ok": True, "ready": True, "model": "large-v3", "device": "cuda",
          "refiner": {"backend": "ollama", "model": "qwen3-coder:30b", "ok": False,
                      "state": "yielding"}}
     c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
     assert c.ok is True and c.fix == ""
     assert "not responding" not in c.detail
-    assert "yielding" in c.detail and "not an Ollama model" in c.detail
+    assert YIELDS_AND_NAMES_NO_MODEL in c.detail
 
 
 def test_remote_stt_yielding_with_non_list_holding_does_not_crash(tmp_path):
@@ -269,7 +269,7 @@ def test_remote_stt_yielding_with_non_list_holding_does_not_crash(tmp_path):
                      "state": "yielding", "holding": 42}}
     c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
     assert c.ok is True and c.fix == ""
-    assert "not responding" not in c.detail and "not an Ollama model" in c.detail
+    assert "not responding" not in c.detail and YIELDS_AND_NAMES_NO_MODEL in c.detail
 
 
 def test_remote_stt_yielding_with_string_holding_wraps_it_as_one_name(tmp_path):
@@ -278,7 +278,7 @@ def test_remote_stt_yielding_with_string_holding_wraps_it_as_one_name(tmp_path):
                      "state": "yielding", "holding": "qwen3-coder:30b-64k"}}
     c = by_name(run_checks(remote_cfg(tmp_path), probes(remote_health=lambda url, t: h)))["remote_stt"]
     assert c.ok is True and c.fix == ""
-    assert "qwen3-coder:30b-64k" in c.detail and "not an Ollama model" not in c.detail
+    assert "qwen3-coder:30b-64k" in c.detail and YIELDS_AND_NAMES_NO_MODEL not in c.detail
 
 
 def test_remote_stt_yielding_with_none_in_holding_list_does_not_crash(tmp_path):
@@ -560,7 +560,7 @@ def test_the_mic_probe_names_a_hung_open_as_the_stall_hint(monkeypatch):
     assert doctor.MIC_PROBE_TIMEOUT_S > doctor.MIC_PROBE_STALL_S + 2.0
 
 
-@pytest.mark.parametrize("backend", ["openai", "ollama", "smart"])
+@pytest.mark.parametrize("backend", ["openai", "smart"])
 def test_clean_up_off_asks_no_clean_up_server_and_checks_no_smart_model(backend):
     """refine.strength = "off" runs no clean-up, so the checks leave every clean-up server and
     the Smart model alone, whatever tier is kept for later."""
@@ -570,8 +570,8 @@ def test_clean_up_off_asks_no_clean_up_server_and_checks_no_smart_model(backend)
     cfg = load_config(None, {"refine.backend": backend, "refine.strength": "off",
                              "refine.base_url": "https://llm.kavyalabs.example/v1",
                              "refine.model": "kavya-small"})
-    c = by_name(run_checks(cfg, probes(ollama_models=never, openai_models=never,
+    c = by_name(run_checks(cfg, probes(openai_models=never,
                                        smart_present=never)))
-    assert not {"ollama", "ollama_model", "refiner_server", "refiner_model", "smart_model",
+    assert not {"refiner_server", "refiner_model", "smart_model",
                 "smart_runtime"} & set(c)
     assert all(x.ok for x in c.values())

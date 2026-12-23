@@ -35,7 +35,7 @@ def test_privacy_md_names_the_real_settings_commands_and_paths():
     text = read("PRIVACY.md")
     for needle in ("history.jsonl", "recordings", "0600", "recordings_days", "history_days",
                    "keep_audio_days", "sayso wipe", "sayso init", "sayso doctor",
-                   "stt.remote_url", "refine.host", "Hugging Face", ".config/sayso",
+                   "stt.remote_url", "refine.base_url", "Hugging Face", ".config/sayso",
                    ".local/share/sayso", "no analytics"):
         assert needle in text, needle
 

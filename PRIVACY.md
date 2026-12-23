@@ -43,7 +43,7 @@ The window shows your history and Dictionary from the files above; it reads them
 
 ### Per-app styles
 
-If you set a `[refine.apps]` table (see the README), Sayso asks macOS which app is in front when a recording starts and reads its bundle id, for example `com.apple.mail`. This needs no permission. The bundle id is used on your Mac only, to pick a clean-up mode from your table. It is not written to `history.jsonl`, not printed in the terminal line, and not sent anywhere. With no table, the front app is not read for styles. (The paste reads it once to check for a remote-desktop app, and Use Original reads it to check for a terminal; see Clipboard and Use Original.) What can travel onward is the chosen mode and nothing else about the app. A remote server you configured gets it as the mode word (for example `formal`) in the request described below. An Ollama server, or an OpenAI-compatible server such as LM Studio, gets the transcript with a clean-up prompt written for that mode. `history.jsonl` keeps that mode, as it always has, but not the app.
+If you set a `[refine.apps]` table (see the README), Sayso asks macOS which app is in front when a recording starts and reads its bundle id, for example `com.apple.mail`. This needs no permission. The bundle id is used on your Mac only, to pick a clean-up mode from your table. It is not written to `history.jsonl`, not printed in the terminal line, and not sent anywhere. With no table, the front app is not read for styles. (The paste reads it once to check for a remote-desktop app, and Use Original reads it to check for a terminal; see Clipboard and Use Original.) What can travel onward is the chosen mode and nothing else about the app. A remote server you configured gets it as the mode word (for example `formal`) in the request described below. A clean-up server of your own, such as LM Studio, gets the transcript with a clean-up prompt written for that mode. `history.jsonl` keeps that mode, as it always has, but not the app.
 
 ### Clipboard
 
@@ -121,13 +121,9 @@ With whisper.cpp (the default on Apple Silicon, or `stt.backend = "whispercpp"`)
 
 If you choose Smart (`refine.backend = "smart"`), Sayso downloads one model file, about 400 MB, the first time: a plain request to `https://models.syahi.sh/sayso-smart-v3-q4_k_m.gguf`, our own domain, served by Cloudflare. Like any website, the host sees the request itself: your IP address, the time, and the `sayso-model-fetch` User-Agent. No audio and no text is sent, and Syahi does not turn on request logging for this host. The file is checked against a pinned SHA256 and size before it is used. It is kept in the same folder as the speech models. After that the clean-up runs on your Mac and your text goes nowhere. Choosing Smart again is not a download if the file is there.
 
-### Clean-up with Ollama (optional)
+### Clean-up on your own server (optional)
 
-If you set `refine.backend = "ollama"`, the raw transcript is sent to the Ollama server at `refine.host`. The default is `http://127.0.0.1:11434`, which is your own Mac. If you point it at another machine, your text goes to that machine.
-
-### Clean-up with an OpenAI-compatible server (optional)
-
-If you set `refine.backend = "openai"`, the raw transcript is sent to the server at `refine.base_url`, in a `POST /chat/completions` request that also carries the model name and the clean-up prompt. There is no default address. A server on your own Mac (`localhost`, `127.0.0.1`, `::1`) can use plain `http`. Any other host is your explicit choice, must use `https`, and receives your dictated text; Sayso refuses `http` to such a host. How that server stores or uses your text is its operator's choice, so read their policy first (a hosted API is a third party).
+If you set `refine.backend = "openai"` in the settings file, the raw transcript is sent to the server at `refine.base_url`, in a `POST /chat/completions` request that also carries the model name and the clean-up prompt. There is no default address. A server on your own Mac (`localhost`, `127.0.0.1`, `::1`) can use plain `http`. Any other host is your explicit choice, must use `https`, and receives your dictated text; Sayso refuses `http` to such a host. How that server stores or uses your text is its operator's choice, so read their policy first (a hosted API is a third party). A server on your own Mac can also send the text on by itself: Ollama does that with its cloud models. Sayso cannot see it, and `sayso doctor` then still says `none: local only`.
 
 If the server needs a key, Sayso reads it from the environment variable named in `refine.api_key_env` (default `SAYSO_REFINE_API_KEY`) and sends it as a bearer token to that server only. The key is never read from the config file, never printed, and never written to `history.jsonl`. Proxy settings (environment variables and macOS system proxies) are ignored, and redirects are not followed, so the text and the key cannot be sent on to another host. Only the exact name `localhost` and the loopback addresses count as this Mac. `sayso doctor` asks the server for its model list (`GET /models`) and sends no dictation text. Warming up sends one token ("ok") to a server on your Mac and only the model list to any other.
 
@@ -139,9 +135,19 @@ With a remote backend, how long the server keeps your audio and text is that ser
 
 Sayso has no default server. If `stt.remote_url` is empty, the remote backend refuses to start.
 
+### If your Mac uses a web proxy
+
+A web proxy is a machine that web requests go through. Offices often have one. It is set in System Settings or in the environment (`http_proxy`).
+
+**A speech server on your own Mac**, at an address such as `http://127.0.0.1:8000` or `http://localhost:8000`: Sayso goes straight to it and never through the proxy. If the server answers with a redirect, Sayso does not follow it. This holds for every address that `sayso doctor` counts as local. Your Mac's own name on the network, such as `meera-mac.local`, does not count as local.
+
+**A speech server on another machine:** Sayso uses the proxy that is set for its kind of address, `http` or `https`. With `http` the proxy can hear what you dictate. Sayso may use the proxy even for a machine that System Settings lists as an exception, but not for one named in `no_proxy` in the environment. `sayso doctor` names the server and not the proxy.
+
+Clean-up on your own server never goes through a proxy, on your Mac or elsewhere, and never follows a redirect.
+
 ### How to check
 
-`sayso doctor` prints a `privacy` line that names every machine your dictation can be sent to. In local mode with no Ollama or OpenAI-compatible server on another machine it says `none: local only`.
+`sayso doctor` prints a `privacy` line that names every server on another machine that your dictation can be sent to. In local mode with no clean-up server on another machine it says `none: local only`.
 
 ## 4. Deleting it
 

@@ -21,8 +21,9 @@ from pathlib import Path
 
 import pytest
 
+from test_refine import Server, make
+
 from sayso.names import NameCorrector
-from sayso.refine.ollama_refiner import OllamaRefiner
 from sayso.stt.guards import collapse_repeat
 from sayso.stt.whisper_local import WhisperLocalTranscriber
 from sayso.textstats import collapse_input_echo, trim_repetition_loops
@@ -200,18 +201,8 @@ def test_a_reply_that_is_not_a_doubled_remainder_is_untouched(said, reply):
     assert collapse_input_echo(said, reply) == (reply, [])
 
 
-class _FakeClient:
-    def __init__(self, reply):
-        self.reply = reply
-
-    def chat(self, **kw):
-        return iter([{"message": {"content": self.reply}}])
-
-
 def _refine(said, reply):
-    refiner = OllamaRefiner("qwen2.5:1.5b", "http://localhost:11434", 8.0, "30m",
-                            client_factory=lambda host, timeout: _FakeClient(reply))
-    return refiner.refine(said, "clean")
+    return make(Server(reply)).refine(said, "clean")
 
 
 @pytest.mark.parametrize("said,reply,expected", [

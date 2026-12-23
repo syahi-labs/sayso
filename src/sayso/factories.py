@@ -84,6 +84,12 @@ def refine_backend(cfg: Config) -> str:
     return "none" if cfg.refine.strength == CLEANUP_OFF else cfg.refine.backend
 
 
+def basic_replaces_ollama(cfg: Config) -> bool:
+    """Whether Basic runs only because the settings still ask for Ollama, which was removed. False
+    while clean-up is off: nothing runs in its place then."""
+    return cfg.ollama_removed and refine_backend(cfg) == "basic"
+
+
 def make_refiner(cfg: Config):
     if refine_backend(cfg) == "none":
         from .refine.none import NoneRefiner
@@ -103,17 +109,6 @@ def make_refiner(cfg: Config):
         folder = Path(models_dir(cfg.stt.whispercpp_models_dir))
         return SmartRefiner(lambda: smart_model.ready_path(folder), timeout_s=cfg.refine.timeout_s,
                             strict_word_guard=cfg.refine.strict_word_guard)
-    if cfg.refine.backend == "ollama":
-        from .refine.ollama_refiner import OllamaRefiner
-
-        return OllamaRefiner(cfg.refine.model, cfg.refine.host, cfg.refine.timeout_s,
-                             cfg.refine.keep_alive,
-                             yield_to_gpu_work=cfg.refine.yield_to_gpu_work,
-                             yield_min_free_margin_gb=cfg.refine.yield_min_free_margin_gb,
-                             refiner_vram_gb_default=cfg.refine.refiner_vram_gb_default,
-                             ollama_num_parallel=cfg.refine.ollama_num_parallel,
-                             num_ctx=cfg.refine.num_ctx,
-                             strict_word_guard=cfg.refine.strict_word_guard)
     if cfg.refine.backend == "openai":
         from .refine.openai_refiner import OpenAIRefiner, read_key
 
