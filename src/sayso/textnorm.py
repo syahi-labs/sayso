@@ -33,16 +33,17 @@ _ABBREVIATIONS = {
     "e.g.", "i.e.", "etc.", "mr.", "mrs.", "ms.", "dr.", "vs.",
     "no.", "approx.", "fig.", "vol.", "jr.", "sr.", "st.",
 }
-# The same in Hindi. An ordinary word must never be on these lists: a sentence can end in न or जी,
-# and then it has to get its danda. Titles are a list of their own for refine/basic.py.
-_HINDI_TITLES = {"डॉ.", "डा.", "प्रो.", "पं.", "मि.", "मो.", "स्व.", "कु.", "इंजी."}
+# The same in Hindi. An ordinary word must never be on these lists: a sentence can end in न, जी or
+# प्रो ("pro"), and then it has to get its danda. Titles are a list of their own for
+# refine/basic.py. The second one there is डॉ. typed with two vowel signs.
+_HINDI_TITLES = {"डॉ.", "ड\u093e\u0945.", "डा.", "पं.", "मि.", "मो.", "स्व.", "कु.", "इंजी."}
 _HINDI_ABBREVIATIONS = {
-    "रु.", "रू.", "नं.", "क्र.", "सं.", "पृ.", "प्रा.", "लि.", "उ.प्र.", "म.प्र.",
-    "कि.मी.", "से.मी.", "मि.मी.", "कि.ग्रा.", "मि.ली.",
+    "रु.", "रू.", "नं.", "क्र.", "सं.", "पृ.", "प्रा.", "लि.", "प्रा.लि.", "उ.प्र.", "म.प्र.",
+    "कि.मी.", "से.मी.", "सें.मी.", "मि.मी.", "कि.ग्रा.", "मि.ग्रा.", "मि.ली.", "वि.सं.", "ई.पू.",
 }
-# What may be the number of a list item: "2. ", at the start or after a space or a danda. Two digits
-# at most, since int() raises on a very long number.
-_LIST_NUMBER = re.compile(r"(?<![^\s।])(\d{1,2})\.(?=\s)")
+# What may be the number of a list item: "2. ", at the start or after a space or a danda. The second
+# group is such a number right after it. Two digits at most, since int() raises on a very long one.
+_LIST_NUMBER = re.compile(r"(?<![^\s।])(\d{1,2})\.(?=\s+(?:(\d{1,2})\.\s)?)")
 
 
 def _strip_wrapping_quotes(text: str) -> str:
@@ -57,6 +58,12 @@ def _strip_wrapping_quotes(text: str) -> str:
     return text
 
 
+def is_hindi_abbreviation(word: str) -> bool:
+    """Whether `word`, in NFC and with its full stop, is in `_HINDI_ABBREVIATIONS`, alone or right
+    after a number ("500रु.")."""
+    return re.split(r"\d", word)[-1] in _HINDI_ABBREVIATIONS
+
+
 def _is_abbreviation_dot(text: str, index: int) -> bool:
     """True when the "." at `index` closes an abbreviation like "e.g." or "डॉ." rather than a
     sentence."""
@@ -64,7 +71,7 @@ def _is_abbreviation_dot(text: str, index: int) -> bool:
     while start > 0 and not (text[start - 1].isspace() or text[start - 1] == "।"):
         start -= 1
     word = unicodedata.normalize("NFC", text[start:index + 1].lstrip(OPENERS)).lower()
-    return word in _ABBREVIATIONS or word in _HINDI_TITLES or word in _HINDI_ABBREVIATIONS
+    return word in _ABBREVIATIONS or word in _HINDI_TITLES or is_hindi_abbreviation(word)
 
 
 def _list_number_dots(text: str) -> set[int]:
@@ -74,6 +81,10 @@ def _list_number_dots(text: str) -> set[int]:
     run: list[int] = []
     for match in _LIST_NUMBER.finditer(text):
         number = int(match[1])
+        # In "1. दूध 2. 2. ब्रेड" the first 2 says how much, because the next number of the list (or
+        # the first of a new one) comes right after it.
+        if int(match[2] or 0) in (len(run) + 1, 1):
+            continue
         if number == 1:
             run = []
         if number == len(run) + 1:

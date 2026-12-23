@@ -163,11 +163,16 @@ def test_a_hindi_abbreviation_and_a_numbered_list_keep_their_full_stops():
     """The whole path is in tests/test_hindi_full_stops.py."""
     assert normalize("यह ठीक है।डॉ. मीरा आएँगी.") == "यह ठीक है।डॉ. मीरा आएँगी।"   # no space between
     assert normalize("ये लाना है।1. दूध 2. ब्रेड.") == "ये लाना है।1. दूध 2. ब्रेड।"
+    assert normalize("'डॉ. मीरा' आई.") == "'डॉ. मीरा' आई।"
+    assert normalize("यह (No. 5।)") == "यह (No. 5.)"
+    assert normalize("ड\u093e\u0945. मीरा आई.") == "ड\u093e\u0945. मीरा आई।"   # डॉ. in two signs
+    assert normalize("मैंने बी.ए. किया है.") == "मैंने बी.ए। किया है।"   # initials
     # What that costs: a sentence that ends in one gets no danda, and two sentences that end in 1
     # and in 2 are taken for a list.
     assert normalize("कुल 500 रु. ठीक है.") == "कुल 500 रु. ठीक है।"
     assert normalize("कमरा 1. कमरा 2. ठीक है.") == "कमरा 1. कमरा 2. ठीक है।"
-    assert normalize("9" * 5000 + ". ठीक है.") == "9" * 5000 + ". ठीक है।"   # too long for int()
+    too_long = "1. " + "9" * 5000                                           # for int()
+    assert normalize(f"{too_long}. ठीक है.") == f"{too_long}. ठीक है।"
 
 
 def test_mixed_sentence_follows_last_word_script():

@@ -16,9 +16,10 @@ from sayso.config import Config
 from sayso.factories import make_refiner
 from sayso.textnorm import normalize
 
-ABBREVIATIONS = ["डॉ.", "डा.", "प्रो.", "पं.", "मि.", "मो.", "स्व.", "कु.", "इंजी.",   # titles
-                 "रु.", "रू.", "नं.", "क्र.", "सं.", "पृ.", "प्रा.", "लि.", "उ.प्र.", "म.प्र.",
-                 "कि.मी.", "से.मी.", "मि.मी.", "कि.ग्रा.", "मि.ली."]
+ABBREVIATIONS = ["डॉ.", "डा.", "पं.", "मि.", "मो.", "स्व.", "कु.", "इंजी.",   # titles
+                 "रु.", "रू.", "नं.", "क्र.", "सं.", "पृ.", "प्रा.", "लि.", "प्रा.लि.",
+                 "उ.प्र.", "म.प्र.", "वि.सं.", "ई.पू.", "कि.मी.", "से.मी.", "सें.मी.", "मि.मी.",
+                 "कि.ग्रा.", "मि.ग्रा.", "मि.ली."]
 # In all these lines a * is a full stop that ends a Hindi sentence.
 AROUND_AN_ABBREVIATION = [
     "{} मीरा से मिलना है* फिर चलो*",
@@ -33,6 +34,13 @@ AROUND_AN_ABBREVIATION = [
     "पहले यह {}\nफिर वह*",
     "यह {} 5* फिर चलो*",             # the sentence goes on after it, so this 5 ends it
 ]
+AFTER_A_NUMBER = [
+    "कुल 500रु. हुए* फिर चलो*",
+    "कुल (1,200रु. लगभग) हुए*",
+    "घर 5कि.मी. दूर है*",
+    "घर 1.5कि.मी. दूर है*",
+    "घर ५-६कि.मी. दूर है*",
+]
 LISTS = [
     "1. दूध 2. ब्रेड 3. अंडे*",
     "१. दूध २. ब्रेड ३. अंडे*",
@@ -40,6 +48,14 @@ LISTS = [
     "1. दूध* 2. ब्रेड* 3. अंडे*",
     "ये लाना है* 1. दूध 2. ब्रेड* फिर 1. चाय 2. कॉफ़ी*",
     "1. डॉ. मीरा 2. रु. 500*",
+    "1. दूध 2* 2. ब्रेड 1* 3. अंडे 12*",      # how many of each
+    "१. दूध २*\n\n२. ब्रेड १*",
+    " ".join(f"{i}. कमरा {i + 1}*" for i in range(1, 12)),
+    "1. 1 किलो दूध 2. 2.5 किलो आटा*",
+    "1. मीरा को चाहिए 1*\n2. राहुल को चाहिए 6*\n3. मुझे चाहिए 6*",
+    "1. कमरा 5* फिर 2. कमरा 7* चलो*",
+    "1. दूध 2* 2. ब्रेड 3* 1. चावल 4* 2. दाल 5*",   # two lists
+    "जवाब हैं 1. 41 2. 48 3. 78* ठीक है*",
     " ".join(f"{n}. चीज़" for n in range(1, 13)) + "*",
 ]
 NO_LISTS = [
@@ -54,7 +70,7 @@ NO_LISTS = [
     "पहले 1* फिर 2002* चलो*",
 ]
 LINES = [line.replace("{}", a) for line in AROUND_AN_ABBREVIATION for a in ABBREVIATIONS]
-LINES += LISTS + NO_LISTS
+LINES += AFTER_A_NUMBER + LISTS + NO_LISTS
 
 
 def shape(text):
@@ -90,7 +106,7 @@ def test_an_ordinary_word_at_the_end_of_a_sentence_still_gets_its_danda():
     listed = Path(__file__).parent / "fixtures" / "hindi_script" / "hindi_words.txt"
     lines = listed.read_text(encoding="utf-8").splitlines()
     words = [line for line in lines if line and not line.startswith("#")]
-    words += ["न", "जी", "पी", "आई", "के", "सी", "ली", "से", "कि", "श्री", "एड", "किमी"]
+    words += ["न", "जी", "पी", "आई", "के", "सी", "ली", "से", "कि", "श्री", "एड", "किमी", "प्रो"]
     assert len(words) > 1000
     kept = [w for w in words if normalize(f"यह लो {w} . फिर चलो") != f"यह लो {w}। फिर चलो"]
     assert not kept

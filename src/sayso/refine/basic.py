@@ -41,8 +41,8 @@ import re
 import unicodedata
 from typing import Iterable
 
-from ..textnorm import (_ABBREVIATIONS, _HINDI_ABBREVIATIONS, _OWN_POINT, OPENERS,
-                        _last_letter_token_scripts)
+from ..textnorm import (_ABBREVIATIONS, _OWN_POINT, OPENERS, _last_letter_token_scripts,
+                        is_hindi_abbreviation)
 from ..textstats import _tokenize
 from .base import MODES, REASON_SCRIPT_FLIP, REASON_WORD_DRIFT, RefineResult
 from .guards import script_flipped
@@ -97,9 +97,9 @@ def _free_sentinels(text: str) -> tuple[str, str]:
 @functools.lru_cache(maxsize=8)
 def _hole_rules(hole: str):
     gap = rf"[ \t\n,;:.?!।॥…{hole}]*"
-    # A removed filler takes the marks after it, but not the full stop of .5 or .env. The last full
-    # stop of "um ...then" is not one of those.
-    not_own = rf"(?!(?<!\.){_OWN_POINT})"
+    # A removed filler takes the marks after it, but not the full stop of .5 or .env, nor the colon
+    # of :30. The last full stop of "um ...then" is not one of those.
+    not_own = rf"(?!(?<!\.){_OWN_POINT}|:\d)"
     pairs = [
         (re.compile(re.escape(o) + gap + hole + gap + re.escape(c)), hole) for o, c in _PAIRS
     ] + [
@@ -203,14 +203,14 @@ def _collapse_run(match: re.Match) -> str:
     if "?" in rest or "!" in rest:
         rest = "".join(c for c in rest if c in "?!")
         return re.sub(r"(.)\1+", r"\1", rest)
-    if "।" in rest and _core(text[_token_start(text, a):a]) + "." in _HINDI_ABBREVIATIONS:
+    if "।" in rest and is_hindi_abbreviation(_core(text[_token_start(text, a):a]) + "."):
         return "।"  # the full stop belongs to "रु.", so the danda ends the sentence
     return rest[0]  # a danda and a full stop together: the first one stands
 
 
 def _is_abbreviation(bare: str) -> bool:
     low = _norm(bare.lstrip(OPENERS))
-    if low in _ABBREVIATIONS or low in _ABBREVIATIONS_LOCAL or low in _HINDI_ABBREVIATIONS:
+    if low in _ABBREVIATIONS or low in _ABBREVIATIONS_LOCAL or is_hindi_abbreviation(low):
         return True
     parts = low.rstrip(".").split(".")  # a.m., p.m., u.s., e.g., i.e.
     return len(parts) > 1 and all(p.isalpha() and len(p) <= 2 for p in parts)
@@ -240,7 +240,7 @@ def _mark_capital(match: re.Match) -> str:
         return match.group(1)
     if len(after) >= 2 and after[:2].isupper() and after[:2].isascii():
         return match.group(1)  # Node.JS
-    if _core(f"{before}.{after}") + "." in _HINDI_ABBREVIATIONS:
+    if is_hindi_abbreviation(_core(f"{before}.{after}") + "."):
         return match.group(1)  # कि.मी, written without its last full stop
     return match.group(1) + " "
 

@@ -523,7 +523,8 @@ def test_with_capitalize_a_converted_word_that_starts_a_sentence_gets_a_capital(
     # The sentence goes on after an abbreviation, but a name follows a title.
     for dot in ".॰":
         assert roman(f"कुल 500 रु{dot} हुए। ठीक", capitalize=True) == "Kul 500 ru. hue। Theek"
-        assert roman(f"प्रो{dot} मीरा से मिलो", capitalize=True) == "Pro. Meera se milo"
+        assert roman(f"कुल 500रु{dot} हुए। ठीक", capitalize=True) == "Kul 500ru. hue। Theek"
+        assert roman(f"पं{dot} मीरा से मिलो", capitalize=True) == "Pan. Meera se milo"
 
 
 def test_a_word_written_with_capitals_of_its_own_keeps_them_at_a_sentence_start(monkeypatch):
