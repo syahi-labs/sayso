@@ -45,6 +45,7 @@ def is_deva(token):
     ("मित्र", "mitra"), ("सत्य", "satya"),          # the vowel kept after a र or य cluster
     ("दफ्तर", "daftar"),                            # फ as f inside a word
     ("करें", "karein"), ("अतः", "atah"), ("अरेऽ", "are"),   # final nasal े, visarga, avagraha
+    ("स\u095cक", "sadak"),                         # ड़ as one character
 ])
 def test_the_rules_spell_a_word_the_way_chat_does(deva, spelled):
     """No diacritics, and the inherent vowel dropped where speakers drop it: milte, not milate."""
@@ -68,7 +69,7 @@ def test_a_letter_the_rules_do_not_know_is_refused_never_guessed():
 
 @pytest.mark.parametrize("word", [
     "की" + "ी",                         # a second vowel sign
-    "अ" + "ा",                          # a vowel sign on a vowel letter
+    "इ" + "ा",                          # a vowel sign on a vowel letter
     "कि" + "्",                         # a virama after a vowel sign
     "क्" + "ं", "क्" + "ः",              # a nasal mark or a visarga after a virama
     "कँ" + "्", "कः" + "्",              # a virama after a nasal mark or a visarga
@@ -79,6 +80,22 @@ def test_a_sign_where_no_word_can_have_it_is_refused_and_the_text_kept(word):
     assert rules.romanize(word) is None
     assert to_roman(f"कल {word} देखो") == convert.Romanized(f"कल {word} देखो", 0, 0,
                                                             REASON_UNKNOWN)
+
+
+@pytest.mark.parametrize("typed, vowel", [
+    ("\u0905\u093e", "\u0906"),
+    ("\u0906\u0945", "\u0911"), ("\u0905\u0949", "\u0911"),
+    ("\u0906\u0947", "\u0913"), ("\u0906\u0948", "\u0914"), ("\u090f\u0947", "\u0910"),
+    ("\u093e\u0945", "\u0949"), ("\u093e\u0947", "\u094b"), ("\u093e\u0948", "\u094c"),
+    ("\u0905\u093e\u0947", "\u0913"),          # the first pair, and then the fourth
+])
+def test_a_vowel_typed_as_two_signs_is_read_as_the_one_it_looks_like(typed, vowel):
+    """By the rules and by the lookup key of the two word tables alike."""
+    before = "" if rules.INDEPENDENT_VOWELS.get(vowel) else "क"
+    for after in ("", "स", "ं"):
+        usual, word = before + vowel + after, before + typed + after
+        assert rules.romanize(usual) and rules.romanize(word) == rules.romanize(usual)
+        assert convert.fold(word) == convert.fold(usual)
 
 
 # ---- the lookup key ---------------------------------------------------------------------------
@@ -475,6 +492,7 @@ def test_a_kept_dictionary_word_stays_exactly_as_listed():
     assert roman("कल डॉ.मीरा", kept=kept) == "kal डॉ.मीरा"        # its own dot
     assert roman("कल डॉ. मीरा", kept=kept) == "kal डॉ. मीरा"      # a space after it too
     assert roman("कल डॉ मीरा", kept=kept) == "kal Dr मीरा"        # no dot: not the entry
+    assert roman("ड\u093e\u0945.मीरा", kept=kept) == "ड\u093e\u0945.मीरा"   # डॉ in two signs
 
 
 def test_the_dictionarys_words_are_read_once_and_a_thousand_of_them_cost_little():

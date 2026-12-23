@@ -60,6 +60,13 @@ ANUSVARA, CHANDRABINDU, VISARGA = "ं", "ँ", "ः"
 AVAGRAHA = "ऽ"   # marks a drawn-out vowel ("अरेऽ"): it adds no letter
 OM = "ॐ"
 ZERO_WIDTH = "\u200c\u200d"   # zero-width non-joiner and joiner
+# Vowels typed as two signs that look like one: ा and ॅ for the ॉ of कॉफी. NFC does not join them,
+# and no word has such a pair for another reason. Letters come first: अ, ा and े are आ and े, so ओ.
+_TWO_SIGNS = {
+    "\u0905\u093e": "आ", "\u0906\u0945": "ऑ", "\u0905\u0949": "ऑ",
+    "\u0906\u0947": "ओ", "\u0906\u0948": "औ", "\u090f\u0947": "ऐ",
+    "\u093e\u0945": "ॉ", "\u093e\u0947": "ो", "\u093e\u0948": "ौ",
+}
 
 
 @dataclass
@@ -83,10 +90,18 @@ def is_devanagari_letter(ch: str) -> bool:
     return "ऀ" <= ch <= "ॿ" and unicodedata.category(ch)[0] in "LM"
 
 
+def compose(word: str) -> str:
+    """`word` in NFC, and each vowel typed as two signs as the one it looks like (`_TWO_SIGNS`)."""
+    word = unicodedata.normalize("NFC", word)
+    for typed, vowel in _TWO_SIGNS.items():
+        word = word.replace(typed, vowel)
+    return word
+
+
 def parse(word: str) -> list[Unit] | None:
     """The word's units, or None when it holds a character this module does not know."""
     units: list[Unit] = []
-    chars = [c for c in unicodedata.normalize("NFC", word) if c not in ZERO_WIDTH]
+    chars = [c for c in compose(word) if c not in ZERO_WIDTH]
     i, n = 0, len(chars)
     while i < n:
         ch = chars[i]

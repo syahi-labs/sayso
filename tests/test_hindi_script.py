@@ -144,6 +144,23 @@ def test_a_number_right_after_a_danda_does_not_become_a_decimal(line, off, basic
     assert roman_original(line) == off
 
 
+@pytest.mark.parametrize("line, basic", [
+    ("ड\u093e\u0945क्टर से मिलना है", "Doctor se milna hai."),
+    ("ड\u093e\u0945. मीरा से मिलना है", "Dr. meera se milna hai."),
+    ("मुझे क\u093e\u0945फी चाहिए", "Mujhe coffee chahiye."),
+    ("कल \u0906\u0945फिस जाना है और शाम को meeting है",
+     "Kal office jana hai aur shaam ko meeting hai."),
+    ("\u0905\u093eज बारिश है", "Aaj barish hai."),
+])
+def test_a_vowel_typed_as_two_signs_does_not_keep_a_dictation_in_devanagari(line, basic):
+    """With Hindi words in Devanagari the two signs stay, as the speech model wrote them."""
+    cfg = RefineCfg(backend="basic", **ROMAN)
+    fin = finalize(line, cfg, BasicRefiner.from_cfg(cfg))
+    assert fin.text == basic and fin.roman_reason == ""
+    cfg = dataclasses.replace(cfg, hindi_script=HINDI_SCRIPT_DEVANAGARI)
+    assert finalize(line, cfg, BasicRefiner.from_cfg(cfg)).text == line + "।"
+
+
 def test_on_basic_a_name_right_after_a_danda_leaves_no_word_in_devanagari():
     """With no space between them the Roman script step takes "है।.OTP" for a web address."""
     cfg = RefineCfg(backend="basic", **ROMAN)
