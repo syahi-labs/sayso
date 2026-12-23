@@ -36,7 +36,7 @@ NUMBER_MODES = ("clean", "formal")
 _WORD = r"A-Za-z0-9\u0900-\u0963\u0966-\u097f"
 # Digits, with a comma only where it groups them: 1,2,3 is three numbers, and 25,2026 is two. The
 # {0,5} keeps a long list of groups fast. A fraction sign counts too, alone or as in 1½.
-_DIGITS = r"(?:\d{1,3}(?:,\d{2,3}){0,5},\d{3}(?!\d)|\d+|[¼½¾])"
+_DIGITS = r"(?:\d{1,3}(?:,\d{2,3}){0,5},\d{3}(?!\d)|\d+|[¼½¾⅐-⅞])"
 # A number with all that belongs to it: -5, ₹.50, 3.5, 5:30, 12/03/2026, 10,000-15,000, 50%, 10+. A
 # sign is its own unless a letter, a digit or a sign is right before it (covid-19), and so is a full
 # stop unless a digit or another one is (wait...5).
@@ -53,10 +53,10 @@ _NUMBER_OR_DOT_NAME = re.compile(f"{_NUMBER}|{_DOT_NAME}")
 # Two spellings of one word: पाँच and पांच, करोड़ and करोड. In formal these marks come off both
 # texts, and off the words below that they are compared with.
 _SPELLING = str.maketrans({"\u0901": "\u0902", "\u093c": None})
-# The words a number is read out in: the number words, a point, a quarter, and साढ़े and पौने, which
-# add a half to the number after them or take a quarter off.
+# The words a number is read out in: the number words, a point, and साढ़े and पौने, which add a half
+# to the number after them or take a quarter off.
 _READ_OUT = {word.translate(_SPELLING) for word in (*_NUMBER_WORDS, *unicodedata.normalize("NFC", (
-    "point quarter पॉइंट पॉइन्ट प्वाइंट दशमलव साढ़े पौने saadhe sadhe paune "
+    "point पॉइंट पॉइन्ट प्वाइंट दशमलव साढ़े पौने saadhe sadhe paune "
     "hundreds thousands millions billions")).split())}
 # A word that belongs to a number in digits, one group for each meaning: साढ़े 5, point 5, 5 lakh.
 _BESIDE = re.compile(unicodedata.normalize("NFC", (
@@ -131,7 +131,7 @@ def number_changed(mode: str, text: str, out: str) -> bool:
     Strict on purpose: a tidier way to write a number is a change too, and so is a number that the
     speaker took back ("at 5 no sorry at 6") or that moved past another one. What is pasted then has
     them as heard. Not seen: a mark between two whole numbers ("5 ,600" to "5 600"), a letter said
-    twice beside a single number ("A A 4" to "A 4"), a number word that is not in the list ("पाव"),
+    twice beside a single number ("A A 4" to "A 4"), a number word not in the list ("dozen"),
     and in formal a number with only one or two number words ("two" to "three") and a word next to a
     number ("5 pm" to "5 am")."""
     if mode not in NUMBER_MODES:

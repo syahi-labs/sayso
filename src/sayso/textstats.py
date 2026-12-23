@@ -227,13 +227,14 @@ tiranbe/tiranve chauranbe/chauranve panchanbe/panchanve/pachanve chhiyanbe/chhiy
 sattanbe/sattanve atthanbe/atthanve ninyanbe/ninyanve
 """
 # English numbers as the speech model writes them inside Hindi (roman/english.py has more such
-# words). Then a half and the like, which people say twice for "each", and the usual Roman spelling
-# of ten.
+# words). Then a half and the like, which people say twice for "each", the usual Roman spelling of
+# ten, and a quarter.
 _SAID_IN_HINDI = """
 ज़ीरो/जीरो वन टू थ्री फ़ोर/फोर फ़ाइव/फाइव सिक्स सेवन एट नाइन टेन इलेवन ट्वेल्व थर्टीन
 फ़ोर्टीन/फोर्टीन फ़िफ़्टीन/फिफ्टीन सिक्सटीन सेवनटीन एटीन नाइनटीन ट्वेंटी थर्टी फ़ोर्टी/फोर्टी
 फ़िफ़्टी/फिफ्टी सिक्सटी सेवेंटी एटी नाइंटी हंड्रेड थाउज़ेंड/थाउजेंड मिलियन बिलियन डबल ट्रिपल
 आधा/आधे/आधी हाफ़/हाफ सवा डेढ़ ढाई aadha/aadhe/aadhi half sava dedh dhai dus
+पाव क्वार्टर paav/pav quarter
 """
 
 # Number words -- English, Hindi (Devanagari), and Hindi romanized -- spoken alongside bare
@@ -261,7 +262,7 @@ _NUMBER_WORDS = {
     # people use interchangeably, not a nukta-normalisation gap; "lac" is a common alternate
     # spelling of "lakh".
     "सौ", "हज़ार", "हजार", "लाख", "करोड़", "अरब",
-    "hundred", "thousand", "lakh", "lakhs", "lac", "crore", "crores", "million", "billion",
+    "hundred", "thousand", "lakh", "lakhs", "lac", "lacs", "crore", "crores", "million", "billion",
     "hazaar", "hazar", "karod", "sau",
     # Romanized Hindi 1-10, the spellings a Latin-script dictation or a keyboard transliterator
     # is likely to produce.
