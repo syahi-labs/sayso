@@ -7,8 +7,8 @@ in the test suite: it loads the model.
     uv sync --extra whispercpp
     uv run python scripts/live_parity.py --make-clips /tmp/live-clips        # made up, with `say`
     uv run python scripts/live_parity.py --join-clips UTTERANCES /tmp/live-real
-    uv run python scripts/live_parity.py --join-clips UTTERANCES /tmp/live-real-en \\
-        --english-first ENGLISH_UTTERANCES                                # starts in English
+    uv run python scripts/live_parity.py --join-clips UTTERANCES /tmp/live-real \\
+        --english-first ENGLISH_UTTERANCES          # start in English; the same --real folder
     uv run python scripts/live_parity.py /tmp/live-clips --real /tmp/live-real \\
         --decoding deterministic --out /tmp/live-exact.json
     uv run python scripts/live_parity.py /tmp/live-clips --real /tmp/live-real \\
@@ -81,18 +81,23 @@ Pass, with either decoding:
 - of the chunks that could have been reused (`reusable`, counted once for each run with the
   setting on), at least `--min-chunk-share` (0.5) were (`reused`, with the English ones as
   `en`), with reuse on real speech (`--real`) and with `stt.language = auto`. A piece is rightly
-  left unused when key-up detects another language in it or a guard flags it; the runs that used fewer than they could are listed with the reason
-  for each reusable chunk they did not use: the app's word for a piece set aside
-  (`other_language`, `guard`, `boundary_moved`...), or `not_decoded` (the background had not
-  reached it by key-up), `timed_out` (key-up waited for its decode until the wait ran out),
+  left unused when key-up detects another language in it or a guard flags it; the runs that used
+  fewer than they could are listed with the reason for each reusable chunk they did not use: the
+  app's word for a piece set aside (`other_language`, `guard`, `boundary_moved`...), or
+  `not_decoded` (the background had not reached it by key-up), `timed_out` (key-up waited for its
+  decode until the wait ran out),
   `background_failed`, or `no_reason` when nothing set its piece aside;
 - when some run could reuse two or more chunks, some playback reused two or more: a build whose
   reuse stops after the first piece of a dictation fails here, whatever the mix of clips;
-- when some run could reuse a chunk key-up decodes in English, at least `--min-chunk-share` of
-  those chunks (and one at least) were reused: a build that decodes English pieces in another
-  language than key-up fails here. A set with no such chunk says so in a note;
+- some run could reuse a chunk key-up decodes in English (clips that start in English, from
+  `--english-first`), and at least `--min-chunk-share` of those chunks (and one at least) were
+  reused: a build that decodes English pieces in another language than key-up fails here, and
+  so does a set that shows nothing about English pieces;
 - no playback had key-up wait for a background piece and then not use it (`wait ms` says
-  `unused`, with the reason): that wait bought nothing.
+  `unused`, with the reason): that wait bought nothing. Whether key-up had to wait at all is
+  only reported (a note when no playback waited): on a fast machine the background may be done
+  with every piece before the key comes up, and then this rule was not put to the test. The
+  `-short` clips from `--english-first` are made to have key-up wait.
 
 With `--decoding deterministic`, also:
 
@@ -136,9 +141,11 @@ Real speech goes in its own folder, given with `--real`: a public set with a lic
 commercial use (for example FLEURS Hindi, CC BY 4.0) or your own recordings, joined to 30 to 60 s
 with `--join-clips SRC DST`. With `--english-first EN`, `--join-clips` makes clips that start in
 English instead: 18 to 24 s of the utterances in EN (FLEURS English, for example), a 2.5 s
-pause, then 2 to 8 s of those in SRC, so the English chunk settles shortly before key-up, often
-while the background is still on it. Keep real recordings out of the repository; they are never
-shipped.
+pause, then 2 to 8 s of those in SRC, so the English chunk settles in time to be reused. Every
+second pair of them ends 0.5 to 2 s into the Hindi instead (`-short`), so key-up comes while the
+background is still on the English chunk, also on a Mac's GPU, where it rarely does with the
+longer endings. Write them into the `--real` folder, beside the other real clips. Keep real
+recordings out of the repository; they are never shipped.
 
 The speech settings are Sayso's defaults plus `--set key=value`, parsed as `sayso --set` parses
 them (for example `--set stt.backend=whispercpp`). The real config file and vocabulary are not
@@ -254,10 +261,13 @@ EN_SENTENCES = (
 PAUSES_MS = (400, 900, 1300, 2000, 700, 1600, 500)
 # Clips that start in English (`--english-first`): an English part, a pause, a Hindi part, each
 # part between these lengths in seconds. Within a part the pauses stay under the 1.5 s merge gap,
-# so each part is one chunk; the pause between them is well past it, so the English chunk is one
-# of its own, settled as soon as the Hindi starts.
+# so each part is usually one chunk (silence at the ends of the utterances can still split one);
+# the pause between them is well past it, so the English speech is in chunks of its own, settled
+# as soon as the Hindi starts. Every second pair of clips (`-short`) ends this far into the Hindi
+# instead, so key-up comes while the background is still on the English chunk, also on a Mac.
 EN_FIRST_EN_S = (18.0, 24.0)
 EN_FIRST_HI_S = (2.0, 8.0)
+EN_FIRST_SHORT_S = (0.5, 2.0)
 EN_FIRST_PAUSES_MS = tuple(ms for ms in PAUSES_MS if ms < 1500)
 EN_FIRST_SWITCH_S = 2.5
 
@@ -647,11 +657,13 @@ def _part(pool: list[np.ndarray], lo_s: float, hi_s: float, rng, pauses) -> list
 
 def join_english_first(english: Path, hindi: Path, dst: Path, *, seed: int = 0,
                        snr_db: float = NOISE_SNR_DB) -> list[Path]:
-    """Clips that start in English, for the check on English pieces: 18 to 24 s of the
+    """Clips that start in English, for the checks on English pieces: 18 to 24 s of the
     utterances in `english`, a 2.5 s pause, then 2 to 8 s of those in `hindi` (16-bit PCM WAV
     files, each folder taken in name order), with short pauses within each part, so each part is
-    one chunk, and white noise `snr_db` under the speech on every second clip. Written to `dst`
-    until either language runs out. Returns the paths written."""
+    usually one chunk, and white noise `snr_db` under the speech on every second clip. Every
+    second pair of clips (3 and 4, 7 and 8...: `-short`) is cut 0.5 to 2 s into the Hindi, so
+    key-up comes while the background is still on the English chunk. Written to `dst` until
+    either language runs out. Returns the paths written."""
     rng = np.random.default_rng(seed)
     en, hi = _utterances_in(english), _utterances_in(hindi)
     pauses = itertools.cycle(EN_FIRST_PAUSES_MS)
@@ -665,12 +677,16 @@ def join_english_first(english: Path, hindi: Path, dst: Path, *, seed: int = 0,
             return written
         audio = np.concatenate([*first, switch, *then])
         i = len(written) + 1
+        short = (i - 1) // 2 % 2 == 1
+        if short:
+            hindi_s = rng.uniform(*EN_FIRST_SHORT_S)
+            audio = audio[:sum(len(a) for a in first) + len(switch) + int(hindi_s * SR)]
         noisy = i % 2 == 0
         if noisy:
             speech = np.concatenate(first[::2] + then[::2]).astype(np.float64)
             level = float(np.sqrt(np.mean(speech ** 2))) / 10 ** (snr_db / 20)
             audio = audio + (rng.standard_normal(len(audio)) * level).astype(np.float32)
-        path = dst / f"en-first-{i:02d}{'-noise' if noisy else ''}.wav"
+        path = dst / f"en-first-{i:02d}{'-short' if short else ''}{'-noise' if noisy else ''}.wav"
         write_clip(path, audio)
         written.append(path)
 
@@ -1303,9 +1319,16 @@ def evaluate(report: Report) -> Report:
                 f"the {report.min_chunk_share:g} share required (--min-chunk-share); runs that "
                 f"used fewer than they could: {_shortfall(short)}")
         # English pieces on their own: a build that decodes them in another language than key-up
-        # can pass the share above on the Hindi ones alone.
+        # can pass the share above on the Hindi ones alone, and a set without them shows nothing
+        # about them (issue 39).
         reused_en, reusable_en = english_share(ok)
-        if reusable_en and reused_en < max(1.0, report.min_chunk_share * reusable_en) - 1e-9:
+        if not reusable_en:
+            failures.append(
+                "no run could reuse a chunk key-up decodes in English (one settled "
+                f"{report.reuse_margin_s:g} s of playback before key-up, --reuse-margin-s), so "
+                "the set shows nothing about English pieces: add clips that start in English "
+                "(--join-clips SRC DST --english-first EN) to the --real folder")
+        elif reused_en < max(1.0, report.min_chunk_share * reusable_en) - 1e-9:
             failures.append(
                 f"{reused_en} of the {reusable_en} English chunks that could have been reused were "
                 f"reused, under the {report.min_chunk_share:g} share required (--min-chunk-share) "
@@ -1370,10 +1393,11 @@ def evaluate(report: Report) -> Report:
     if short and not share_failed:
         notes.append(f"{len(short)} run(s) with the setting on used fewer chunks than they "
                      f"could, within the share allowed: {_shortfall(short)}")
-    if ok and not english_share(ok)[1]:
-        notes.append("no run could reuse a chunk key-up decodes in English, so the set shows "
-                     "nothing about English pieces: clips that start in English come from "
-                     "--join-clips SRC DST --english-first EN")
+    ons = [o for r in ok for o in r.on]
+    if ons and not any(o.wait_ms or o.wait_unused for o in ons):
+        notes.append("no playback made key-up wait for a background piece, so the rule against "
+                     "an unused wait was not put to the test: the background was done with every "
+                     "piece it could use before the key came up")
     report.notes = notes
     return report
 
@@ -1648,6 +1672,15 @@ def main(argv: list[str] | None = None, transcriber=None,
                 else join_clips(src, dst))
         for path in made:
             print(path)
+        if not made:
+            print("made no clip: " + (
+                f"{args.english_first} needs {EN_FIRST_EN_S[0]:g} s of English utterances and "
+                f"{src} {EN_FIRST_HI_S[0]:g} s of Hindi ones for a clip, each utterance short "
+                f"enough for its part (at most {EN_FIRST_EN_S[1]:g} s and {EN_FIRST_HI_S[1]:g} s)"
+                if args.english_first is not None
+                else f"{src} has too few readable utterances for a clip of {JOIN_MIN_S:g} s"),
+                  file=sys.stderr)
+            return 1
         return 0
     if args.reuse_margin_s < 0:
         ap.error("--reuse-margin-s cannot be negative")

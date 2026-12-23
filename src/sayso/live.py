@@ -22,8 +22,8 @@ How it stays the same decode:
   vote, whose detection lets go of the GIL. On whisper.cpp it is the language whisper.cpp ranks
   first, found inside its decode call (`PyWhisperCppEngine.top_language`), because the call
   key-up's vote uses keeps the GIL through the mel step and an encoder pass, which would hold up
-  the audio callback; a third language ranked first is decoded as Hindi. Where whisper.cpp ranks
-  Hindi or English first, key-up's vote picks the same.
+  the audio callback; a third language ranked first, or none, is decoded as Hindi. Where
+  whisper.cpp ranks Hindi or English first, key-up's vote picks the same.
 - At key-up the normal `transcribe` runs on the whole clip, with the transcriber and the language
   setting of that moment, its own voice detection and its own per-chunk language detection. A
   background piece is used only for a chunk with exactly the same start and end, whose audio has
@@ -35,8 +35,9 @@ How it stays the same decode:
 - A background piece that is not used is said why, in `fallback` (the first reason seen):
   `setting_changed`, `boundary_moved` (its audio is not exactly the audio of a final chunk),
   `guard`, or `other_language` (key-up detected another language in the chunk than the piece was
-  decoded in: on whisper.cpp, after a third language came first). Its chunk is then decoded at
-  key-up like any other.
+  decoded in: on whisper.cpp, after a third language came first and the piece was decoded as
+  Hindi, or after a language step that failed). Its chunk is then decoded at key-up like any
+  other.
 - When a guard blanks the joined text (`last_reason`) and a background piece gave some of that
   text, those chunks are decoded again at key-up and the clip is joined again. The voice
   detection, the language detections and the chunks already decoded at key-up are kept from the
@@ -88,8 +89,9 @@ PLAN_EVERY_S = 1.0
 # Most pieces one dictation may decode in the background. The 120 s cap at the 25 s chunk size
 # is five; many short pieces split by long pauses stay well under this too.
 MAX_PIECES = 32
-# Longest key-up waits for a background decode still running whose piece it can use. Past it the
-# decode is cut short (or, where it cannot be, dropped) and key-up decodes that chunk itself.
+# Longest key-up waits for the background's work on a piece it can use (the piece's language
+# step, then its decode). Past it that work is cut short (or, where it cannot be, dropped) and
+# key-up decodes that chunk itself.
 FINISH_WAIT_S = 30.0
 # macOS quality-of-service class for the background thread: utility, under the default class of
 # the threads that record, handle keys and decode at key-up.
@@ -150,7 +152,7 @@ class LiveStats:
     background: int = 0      # pieces decoded during the recording
     chunks: int = 0          # final chunks at key-up; 0 when the clip was not split
     fallback: str = ""       # "" or the first reason a background piece was not used
-    wait_ms: int = 0         # key-up's wait for a background decode still running
+    wait_ms: int = 0         # key-up's wait for a piece's language step or decode
     wait_unused: bool = False   # key-up waited for a piece and then did not use it
     plan_ms_max: int = 0     # background CPU time of the longest look for finished pieces
     plan_ms_total: int = 0   # and of all of them
@@ -326,18 +328,19 @@ class LiveTake:
         # numbers, which only the background thread writes until the take has stopped.
         self.stopping = False
         self.cancelled = False
-        self.busy = False
+        self.busy = False   # the background is on a piece: its language step or its decode
         self.done = False
         self.failed = False
-        # Set once key-up has its final chunks and has waited (or not) for the decode running:
-        # from then on key-up reads the cache, and a decode still running is cut short and its
-        # result dropped.
+        # Set once key-up has its final chunks and has waited (or not) for the background's work
+        # on a piece (its language step or its decode): from then on key-up reads the cache, and
+        # work still running is cut short and its result dropped.
         self.sealed = False
         self.background = 0
         self.wait_ms = 0
         self.waited: tuple[int, int] | None = None   # the chunk key-up waited for, if any
         self.plan_ms_max = 0.0
         self.plan_ms_total = 0.0
+        # The chunk the background is on (its language step or its decode), if any.
         self._decoding: tuple[int, int] | None = None
         self._rec_take = rec_take
         self._taken = 0                       # recorder blocks read so far
@@ -532,7 +535,7 @@ class LiveDecoder:
         self._take: LiveTake | None = None
         self._thread: threading.Thread | None = None
         self._closed = False
-        self._decoding = False
+        self._decoding = False   # on a piece, for any take: its language step or its decode
 
     def begin(self, source: Callable[[int], tuple[int, list]], language: str) -> LiveTake | None:
         """Start background work for the recording `source` reads (`Recorder.blocks_since`).
@@ -578,7 +581,8 @@ class LiveDecoder:
 
     @property
     def busy(self) -> bool:
-        """True while a background decode is running, for any take. For tests."""
+        """True while the background works on a piece (its language step or its decode), for any
+        take. For tests."""
         return self._decoding
 
     def _loop(self) -> None:

@@ -692,6 +692,9 @@ def test_a_piece_whose_take_ended_while_its_language_was_found_is_not_decoded(mo
     rec.add(dictation(30, 60))
     assert dec._step(take) is False
     assert t.decodes == [] and take.background == 0 and not take.failed
+    # Not even started: a decode started and then stopped at its first question would leave the
+    # model busy for one more encoder pass (a whole decode on faster-whisper).
+    assert not t.entered.is_set() and t.aborted == 0
 
 
 class CppEngine:
