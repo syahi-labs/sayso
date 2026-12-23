@@ -21,6 +21,7 @@ Sections:
 from __future__ import annotations
 
 import ast
+import dataclasses
 import fcntl
 import inspect
 import json
@@ -602,19 +603,24 @@ def test_doctor_counts_every_form_of_this_machine_as_local_for_the_refiner(tmp_p
         "remote host: none: local only;")
 
 
+def speech_server_at(tmp_path, url):
+    """Built by hand: the settings do not load with every one of these (#23), and doctor still has
+    to read the host right."""
+    cfg = cfg_with(tmp_path, **{"stt.backend": "remote"})
+    return dataclasses.replace(cfg, stt=dataclasses.replace(cfg.stt, remote_url=url))
+
+
 @pytest.mark.parametrize("url", ["http://127.0.0.1:8765", "localhost:8765", "http://0.0.0.0:8765",
                                  "https://[::1]:8443/x"])
 def test_doctor_counts_a_server_on_this_machine_as_local_too(tmp_path, url):
-    cfg = cfg_with(tmp_path, **{"stt.backend": "remote", "stt.remote_url": url})
-    assert privacy(cfg).startswith("remote host: none: local only;")
+    assert privacy(speech_server_at(tmp_path, url)).startswith("remote host: none: local only;")
 
 
 @pytest.mark.parametrize("url,shown", [("192.0.2.7:8765", "192.0.2.7"),
                                        ("http://Box.Example.COM:8765/x", "box.example.com"),
                                        ("box.example.com", "box.example.com")])
 def test_doctor_names_a_remote_host_given_with_or_without_a_scheme(tmp_path, url, shown):
-    cfg = cfg_with(tmp_path, **{"stt.backend": "remote", "stt.remote_url": url})
-    assert privacy(cfg).startswith(f"remote host: {shown};")
+    assert privacy(speech_server_at(tmp_path, url)).startswith(f"remote host: {shown};")
 
 
 def test_doctor_still_names_the_speech_server_and_the_clean_up_server(tmp_path):

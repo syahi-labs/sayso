@@ -259,6 +259,46 @@ def test_a_refused_server_address_puts_the_pop_up_back_on_this_mac(paths):
     assert home.notices[t.TAB_SETTINGS] == t.SERVER_BAD
 
 
+@pytest.mark.parametrize("saved, filled", [
+    ("https://speech.kavyalabs.example", True), ("http://localhost:8000", True), ("", False),
+    ("http://meera:hunter2@example.com", False),
+    ("https://meera:hunter2@example.com", False),
+    ("meera:hunter2%40speech.kavyalabs.example", False),
+    ("https://speech.kavyalabs.example/a@b", False),
+    ("http://speech.kavyalabs.example", False),   # the window would not take it
+])
+def test_asking_for_a_server_fills_in_only_an_address_it_would_take(paths, monkeypatch, saved, filled):
+    fields = []
+
+    class Box:
+        def __getattr__(self, name):
+            return lambda *args: None
+
+        @classmethod
+        def alloc(cls):
+            return cls()
+
+        def init(self):
+            return self
+
+        def setAccessoryView_(self, view):
+            fields.append(view)
+
+        def window(self):
+            return self
+
+        def runModal(self):
+            return 0   # not the first button: Cancel
+
+    cfg = dataclasses.replace(config.Config(), stt=dataclasses.replace(
+        config.Config().stt, remote_url=saved))
+    home, app, _, _ = make(paths, cfg=cfg)
+    window = build(home, app)
+    monkeypatch.setattr(w, "NSAlert", Box)
+    assert window._ask_server() is None
+    assert str(fields[-1].stringValue()) == (saved if filled else "")
+
+
 def components(cg):
     colour = AppKit.NSColor.colorWithCGColor_(cg).colorUsingColorSpace_(
         AppKit.NSColorSpace.sRGBColorSpace())

@@ -637,16 +637,29 @@ class Home:
             else "auto"
         self._write("stt", "backend", backend)
 
+    def server_field_text(self) -> str:
+        """What "Your Server…" fills in: the address set in the file, only when the window would
+        take it and it has no @. A password is never put on the screen."""
+        from ...refine.endpoint import may_hold_a_password, validate_remote_url
+
+        url = self.cfg.stt.remote_url
+        try:
+            validate_remote_url(url)
+        except ValueError:
+            return ""
+        return "" if may_hold_a_password(url) else url
+
     def _settings_server(self, url: str):
-        from ...refine.endpoint import validate_base_url
+        from ...refine.endpoint import validate_remote_url
 
         url = url.strip()
         current = self.cfg.stt.remote_url
         try:
-            if any(ch.isspace() or ch in "\"\\" for ch in url):
+            if '"' in url:   # it could not be written to the settings file as it is
                 raise ValueError(url)
-            if not (url and url == current):   # the address already set is kept as it is
-                url = validate_base_url(url)
+            checked = validate_remote_url(url)
+            if url != current:   # the address already set is not written again
+                url = checked
         except ValueError:
             self._notice(t.TAB_SETTINGS, t.SERVER_BAD)
             return

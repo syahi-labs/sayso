@@ -19,6 +19,7 @@ Sections:
 """
 from __future__ import annotations
 
+import dataclasses
 import fcntl
 import inspect
 import json
@@ -394,8 +395,9 @@ def privacy(cfg: Config) -> str:
 
 @pytest.mark.parametrize("bad", ["http://[::1", "http://[bad", "[::1"])
 def test_a_malformed_url_does_not_crash_doctor_and_counts_as_remote(tmp_path, bad):
-    cfg = load_config(tmp_path / "none.toml", overrides={"stt.backend": "remote",
-                                                         "stt.remote_url": bad})
+    cfg = load_config(tmp_path / "none.toml", overrides={"stt.backend": "remote"})
+    # Built by hand: the settings do not load with such an address (#23).
+    cfg = dataclasses.replace(cfg, stt=dataclasses.replace(cfg.stt, remote_url=bad))
     detail = privacy(cfg)
     assert detail.startswith("remote host: ") and "none: local only" not in detail
 

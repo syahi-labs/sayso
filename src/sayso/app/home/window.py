@@ -767,7 +767,7 @@ class HomeWindow:
     def _ask_server(self) -> str | None:
         field = NSTextField.alloc().initWithFrame_(NSMakeRect(0, 0, 320, 24))
         field.setPlaceholderString_(t.SERVER_ASK_PLACEHOLDER)
-        current = self.home.cfg.stt.remote_url
+        current = self.home.server_field_text()
         if current:
             field.setStringValue_(current)
         box = NSAlert.alloc().init()

@@ -23,6 +23,7 @@ from typing import Callable
 import numpy as np
 
 from ..connect import open_url
+from ..refine.endpoint import validate_remote_url
 from .base import WHISPER_SR, Transcript, is_prompt_echo, to_16k
 
 REMOTE_NAME = "remote"
@@ -181,7 +182,7 @@ class RemoteTranscriber:
                 "stt.backend = \"remote\" needs stt.remote_url, and it is empty. Sayso has no "
                 "built-in server address. Set stt.remote_url in config.toml, or use "
                 "stt.backend = \"whisper\" to dictate on this Mac.")
-        self.url = url.strip().rstrip("/")
+        self.url = validate_remote_url(url)   # nothing is built that could send a recording there
         self.timeout_s = timeout_s
         # See SttCfg.remote_timeout_per_audio_s / remote_timeout_max_s: the flat timeout
         # above fits a short clip but not a long one, so the effective per-request timeout

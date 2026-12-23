@@ -205,6 +205,7 @@ class AppController:
     def launch(self) -> None:
         """Called once when the app is up. Starts listening when setup is done, and shows the
         guide on the first launch until it is finished."""
+        self._say_server_address()
         if self.state.snapshot().error is None and self.guide.setup_complete():
             self.engine.start()
         elif self.state.snapshot().error is None:
@@ -214,6 +215,18 @@ class AppController:
         if not self._guide_seen() and not self.guide.finished():
             self._mark_guide_seen()
             self.shell.show_guide()
+
+    def _server_address_error(self):
+        """The error for a server address Sayso will not use, or None."""
+        error = self.state.snapshot().error
+        return error if error is not None and error.detail == errors.ServerAddress.__name__ else None
+
+    def _say_server_address(self) -> None:
+        """The menu only has room for a title. Nothing is heard until the address is right, so the
+        sentence that says what to do is shown, at the start and on Try Again."""
+        error = self._server_address_error()
+        if error is not None:
+            self.shell.alert("Sayso", error.help)
 
     # ---- the main-thread timer ---------------------------------------------------------------
 
@@ -567,6 +580,7 @@ class AppController:
         self.cfg = self._read_cfg()
         self.guide = self._make_guide()
         if self.state.snapshot().error is not None:
+            self._say_server_address()
             return   # still broken; the menu keeps saying so
         if self.guide.setup_complete():
             if not self.engine.start():
@@ -666,13 +680,17 @@ class AppController:
     def check_setup(self) -> None:
         self.shell.show_report(None)
         cfg, last = self.cfg, self.state.snapshot().last_problem
+        address = self._server_address_error()
 
         def work() -> None:
             try:
-                lines = self._check_runner(cfg, last)
+                lines = self._check_runner(cfg, "" if address else last)
             except Exception as exc:  # noqa: BLE001
                 lines = [report.ReportLine("Check Setup", report.ATTENTION,
                                            errors.friendly_error(exc).help)]
+            if address is not None:
+                label = "Speech server" if "speech" in address.title else "Clean-up server"
+                lines = [report.ReportLine(label, report.ATTENTION, address.help), *lines]
             self.shell.on_main(lambda: self.shell.show_report(lines))
 
         self._run_async(work)

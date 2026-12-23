@@ -146,13 +146,15 @@ With a remote backend, how long the server keeps your audio and text is that ser
 
 Sayso has no default server. If `stt.remote_url` is empty, the remote backend refuses to start.
 
+The address must use `https://`, unless the server is on your Mac (`localhost` or a loopback address such as `127.0.0.1` or `::1`), where plain `http://` is fine. Another computer on your home or office network needs `https://` too, and so does `0.0.0.0`. With `http://` to another computer, a user name or password inside the address, or a `?` or `#` in it, Sayso does not start: it says what is wrong and sends nothing. The server cannot move your audio to an unencrypted address: a redirect is followed only to `https://`, never from your Mac to another computer, and the recording is not sent on with it.
+
 ### If your Mac uses a web proxy
 
 A web proxy is a machine that web requests go through. Offices often have one. It is set in System Settings or in the environment (`http_proxy`).
 
 **A speech server on your own Mac**, at an address such as `http://127.0.0.1:8000` or `http://localhost:8000`: Sayso goes straight to it and never through the proxy. If the server answers with a redirect, Sayso does not follow it. This holds for every address that `sayso doctor` counts as local. Your Mac's own name on the network, such as `meera-mac.local`, does not count as local.
 
-**A speech server on another machine:** Sayso uses the proxy that is set for its kind of address, `http` or `https`. With `http` the proxy can hear what you dictate. Sayso may use the proxy even for a machine that System Settings lists as an exception, but not for one named in `no_proxy` in the environment. `sayso doctor` names the server and not the proxy.
+**A speech server on another machine:** its address uses `https://`, and Sayso uses the proxy that is set for `https`. Sayso may use the proxy even for a machine that System Settings lists as an exception, but not for one named in `no_proxy` in the environment. `sayso doctor` names the server and not the proxy.
 
 Clean-up on your own server never goes through a proxy, on your Mac or elsewhere, and never follows a redirect.
 

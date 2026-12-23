@@ -282,9 +282,12 @@ def settings_rows(cfg: Config, *, running: Config | None, login_status: str,
     # Speech: on this Mac, or a server the person runs. Read when Sayso starts.
     on_server = cfg.stt.backend == "remote"
     if on_server:
-        from ...refine.endpoint import host_of
+        from ...refine.endpoint import host_of, shown_address
 
-        desc = t.SPEECH_SERVER_DESC.format(host=host_of(cfg.stt.remote_url) or cfg.stt.remote_url)
+        url = cfg.stt.remote_url
+        shown = shown_address(url)
+        host = host_of(url) or url if shown == url else shown
+        desc = t.SPEECH_SERVER_DESC.format(host=host)
     else:
         desc = t.SPEECH_LOCAL_DESC
     rows.append(SettingRow(

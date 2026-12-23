@@ -971,11 +971,21 @@ def test_a_server_url_is_checked_before_it_is_written(paths):
     assert saved()["stt"]["backend"] == "auto" and home.sidebar().privacy == t.PRIVACY_LOCAL
 
 
-def test_the_server_already_set_is_kept_even_where_a_new_one_would_be_refused(paths):
+def test_a_server_already_set_with_plain_http_is_not_switched_to(paths):
+    """The settings load while the speech server is not in use, so this address can be there."""
     cfg = dataclasses.replace(Config(), stt=dataclasses.replace(
         Config().stt, backend="auto", remote_url="http://speech.kavyalabs.lan:9000"))
     home, *_ = make(paths, cfg=cfg)
     home.act(m.A_SERVER, "http://speech.kavyalabs.lan:9000")
+    assert home.notices[t.TAB_SETTINGS] == t.SERVER_BAD
+    assert not paths["config"].exists()
+
+
+def test_a_server_already_set_that_may_be_used_is_switched_to_without_a_new_write(paths):
+    cfg = dataclasses.replace(Config(), stt=dataclasses.replace(
+        Config().stt, backend="auto", remote_url="https://speech.kavyalabs.example/"))
+    home, *_ = make(paths, cfg=cfg)
+    home.act(m.A_SERVER, "https://speech.kavyalabs.example/")
     assert home.notices[t.TAB_SETTINGS] == ""
     assert saved()["stt"] == {"backend": "remote"}
 

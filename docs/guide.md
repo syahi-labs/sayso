@@ -189,7 +189,7 @@ Transcribe while talking applies from your next dictation.
 
 The shortcut and where speech runs are read when Sayso starts, and the window says "Quit and reopen Sayso to use this." until the Sayso that runs uses them.
 
-A server address set in the settings file is kept as it is when you choose it again in the window, even one the window would not accept as new (a plain `http` address on your network, say).
+A server on another computer needs an address that starts with `https://`, in the window and in the settings file. A server on this Mac may use `http://`.
 
 If the settings file has a mistake, the Styles and Settings pages say so and offer only Open Settings Folder until it is fixed.
 
