@@ -40,7 +40,7 @@ body:
     id: clean-up
     attributes:
       label: Which clean-up do you use?
-      description: The one with a tick in the Sayso menu.
+      description: The one with a tick in the Sayso menu. No tick means Off or your own server.
       options:
         - Basic
         - Smart

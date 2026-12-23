@@ -43,7 +43,7 @@ Both install the same app and work the same way after setup.
 Sayso is signed ad hoc. Apple has not checked it (it is not "notarised", which needs a paid developer account). So macOS blocks the first open. This is expected.
 
 1. Open `Sayso` from Applications (double-click it).
-2. macOS shows a message that Sayso cannot be verified or opened. Click Done. Do not choose Move to Trash.
+2. macOS shows a message that Sayso cannot be verified or opened. Close the message with Done or Cancel; the name of the button depends on your macOS. Never choose Move to Trash.
 
 <!-- screenshot: the Gatekeeper dialog shown on first open of Sayso, with its buttons -->
 

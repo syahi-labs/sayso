@@ -20,12 +20,12 @@ body:
     id: check-setup
     attributes:
       label: What does Check Setup say?
-      description: Click the small microphone at the top of your screen and choose Check Setup. Copy the lines that start with "Needs attention". Take out the address of your own server if one is shown.
+      description: Click the small microphone at the top of your screen and choose Check Setup. Copy the lines that start with "Needs attention" and the sentence under each. Take out the address of your own server if one is shown.
   - type: input
     id: version
     attributes:
       label: Which version of Sayso?
-      description: Choose About Sayso in the menu.
+      description: Choose About Sayso in the menu. If Sayso does not open, write the name of the file you downloaded.
       placeholder: 0.1.0
     validations:
       required: true

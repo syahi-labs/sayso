@@ -37,9 +37,9 @@ Some common settings:
 
 ## A different style for each app
 
-You can tell Sayso to clean up differently in different apps, for example more formally in your mail app. Each style is one of `clean`, `hindi`, `english` or `formal`, set per app in `~/.config/sayso/config.toml`. Run `sayso styles` to see your table and the app in front now; it records nothing. Styles change the text only with clean-up on [your own server](clean-up.md#clean-up-on-your-own-server) (or a remote speech server that cleans up text). Sayso looks at which app is in front once, when you start speaking, only to pick the style, and it never stores or sends which app it was.
+You can tell Sayso to clean up differently in different apps, for example more formally in your mail app. When a dictation starts, Sayso looks at which app is in front and uses the style you set for it, else `refine.mode`. Styles change the text only with clean-up on [your own server](clean-up.md#clean-up-on-your-own-server) (`refine.backend = "openai"`) or a remote speech server that cleans up text.
 
-Pick a clean-up mode for each app. When a dictation starts, Sayso notes which app is in front and uses the mode you set for it, else `refine.mode`. In `~/.config/sayso/config.toml`:
+In `~/.config/sayso/config.toml`:
 
     [refine]
     mode = "clean"
@@ -48,14 +48,13 @@ Pick a clean-up mode for each app. When a dictation starts, Sayso notes which ap
     "com.apple.mail" = "formal"
     "com.tinyspeck.slackmacgap" = "clean"
 
-- Keys are macOS bundle ids. Values are `clean`, `hindi`, `english` or `formal`.
-- Apps not in the table use `refine.mode`. A bad key or value is a config error.
-- The app is read when recording starts, so switching windows before the text lands changes nothing.
+- Keys are macOS bundle ids. Quote each key, since an unquoted `com.apple.mail = ...` is read as nested tables.
+- Values are `clean`, `hindi`, `english` or `formal`. A bad key or value is a config error.
+- Switching windows before the text lands does not change the style.
 - `sayso styles` lists the table and the app in front now, without recording; `sayso styles --wait 5` waits 5 seconds first so you can switch to the app you want to check.
-- Quote each key, since an unquoted `com.apple.mail = ...` is read as nested tables.
 - `sayso once` always uses `refine.mode`, because no app is involved.
-- Basic treats every mode as `clean`, and Smart does `clean` only (in another mode it steps aside and the fallback cleans the text), so styles change the text only with clean-up on your own server (`refine.backend = "openai"`) or a remote server that cleans up the text.
-- `history.jsonl` records the mode that was used, never the app.
+- Basic treats every mode as `clean`, and Smart does `clean` only (in another mode it steps aside and the fallback cleans the text).
+- Sayso uses the app only to pick the style, and never stores or sends which app it was. `history.jsonl` records the mode that was used.
 - With [Hindi words in Roman script](clean-up.md#hindi-words-devanagari-or-roman-script), an app whose style is `hindi` keeps Devanagari.
 
 ## Your Dictionary file

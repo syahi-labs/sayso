@@ -24,18 +24,20 @@ For Macs with an M1 chip or newer, macOS 13 or later.
 
 </div>
 
-<!-- At v0.1.0: take out the next paragraph and change the version (docs/maintainers.md, "Release"). -->
-> Early beta, version 0.1.0.dev0. **The first download is not out yet.** Until then the button opens an empty page.
+> Early beta, version 0.1.0.dev0.
+
+<!-- At v0.1.0: take out this comment and the next paragraph. The version line above stays (docs/maintainers.md, "Version bump"). -->
+> **The first download is not out yet.** Until then the button opens an empty page.
 
 ## Start in three steps
 
 1. **Download and install.** Click the button above. On the page that opens, under Assets, click `Sayso.dmg` (about 65 MB). Open the file and drag Sayso to Applications.
-2. **Open it, and allow it once.** Apple has not checked Sayso yet, so your Mac stops it the first time. Click Done. Then open System Settings > Privacy & Security, scroll down and click **Open Anyway**.
+2. **Open it, and allow it once.** Apple has not checked Sayso yet, so your Mac stops it the first time. Close the message with Done or Cancel, never with Move to Trash. Then open System Settings > Privacy & Security, scroll down and click **Open Anyway**.
 3. **Follow the guide.** Sayso asks for the Microphone, Accessibility and Input Monitoring, and says why it needs each. It downloads its speech model once (574 MB) and lets you try it.
 
 Now hold the **Fn** key (the Globe key), speak, and let go. To speak without holding, tap Fn, and tap again when you are done. Esc cancels.
 
-Slow or costly internet? `Sayso-offline.dmg` (about 605 MB) has everything inside. [Every step in detail](docs/install.md)
+Slow or costly internet? `Sayso-offline.dmg` (about 605 MB) has the speech model inside. [Every step in detail](docs/install.md)
 
 ## What you get
 

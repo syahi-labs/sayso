@@ -24,18 +24,20 @@ M1 या उससे नए chip वाले Mac के लिए, macOS 13 �
 
 </div>
 
-<!-- At v0.1.0: take out the next paragraph and change the version (docs/maintainers.md, "Release"). -->
-> अभी यह शुरुआती beta है, version 0.1.0.dev0। **पहला download अभी आया नहीं है।** तब तक इस button से एक खाली page खुलेगा।
+> अभी यह शुरुआती beta है, version 0.1.0.dev0।
+
+<!-- At v0.1.0: take out this comment and the next paragraph. The version line above stays (docs/maintainers.md, "Version bump"). -->
+> **पहला download अभी आया नहीं है।** तब तक इस button से एक खाली page खुलेगा।
 
 ## तीन steps में शुरू करें
 
 1. **Download और install करें।** ऊपर वाला button दबाइए। जो page खुले, उसमें Assets के नीचे `Sayso.dmg` (करीब 65 MB) पर click कीजिए। File खोलिए और Sayso को Applications में खींच लीजिए।
-2. **खोलिए, और एक बार इजाज़त दीजिए।** Apple ने Sayso को अभी जाँचा नहीं है, इसलिए पहली बार आपका Mac इसे रोकेगा। Done दबाइए। फिर System Settings > Privacy & Security खोलिए, नीचे जाइए और **Open Anyway** दबाइए।
+2. **खोलिए, और एक बार इजाज़त दीजिए।** Apple ने Sayso को अभी जाँचा नहीं है, इसलिए पहली बार आपका Mac इसे रोकेगा। Message को Done या Cancel से बंद कीजिए, Move to Trash कभी मत दबाइए। फिर System Settings > Privacy & Security खोलिए, नीचे जाइए और **Open Anyway** दबाइए।
 3. **Guide के साथ चलिए।** Sayso तीन इजाज़तें माँगता है: Microphone, Accessibility और Input Monitoring। हर एक क्यों चाहिए, यह भी बताता है। फिर वह अपना speech model एक बार download करता है (574 MB), और आप वहीं बोलकर देख सकते हैं।
 
 अब **Fn** key (Globe वाली key) दबाकर रखिए, बोलिए, और छोड़ दीजिए। Key दबाए बिना बोलना हो, तो Fn को एक बार tap कीजिए, और बात पूरी होने पर फिर से tap कीजिए। Esc से recording रद्द हो जाती है।
 
-Internet धीमा या महँगा है? `Sayso-offline.dmg` (करीब 605 MB) में सब कुछ पहले से है। [हर step विस्तार से, English में](docs/install.md)
+Internet धीमा या महँगा है? `Sayso-offline.dmg` (करीब 605 MB) में speech model पहले से है। [हर step विस्तार से, English में](docs/install.md)
 
 ## आपको क्या मिलता है
 

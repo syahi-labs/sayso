@@ -59,7 +59,7 @@ The version has one source, `version` in `pyproject.toml`. Development versions 
 uv lock
 ```
 
-Then update the version line near the top of README.md and README.hi.md, take out the note there that the first download is not out yet (0.1.0 only), and give the version its date in CHANGELOG.md. `uv.lock` records the package's own version, so `uv lock` must be run and its diff committed. The tag build fails if the tag does not equal the `pyproject.toml` version. After the release, a second PR moves `main` to the next `.dev0`.
+Then change the version in the line "Early beta, version ..." near the top of README.md and README.hi.md. At 0.1.0 only, also take out the comment and the paragraph below that line, which say that the first download is not out yet; the version line stays. `tests/test_docs.py` checks both. Give the version its date in CHANGELOG.md. `uv.lock` records the package's own version, so `uv lock` must be run and its diff committed. The tag build fails if the tag does not equal the `pyproject.toml` version. After the release, a second PR moves `main` to the next `.dev0`.
 
 ### 3. Build
 

@@ -68,10 +68,28 @@ def test_the_front_page_covers_the_basics():
     assert "Devanagari" in read("README.md")
 
 
-def test_the_front_page_says_the_version_and_the_sizes_of_the_other_pages():
+NOT_OUT_YET = {"README.md": "**The first download is not out yet.**",
+               "README.hi.md": "**पहला download अभी आया नहीं है।**"}
+
+
+@pytest.mark.parametrize("name", FRONT)
+def test_the_version_line_stays_when_the_first_release_takes_out_the_note(name):
+    """docs/maintainers.md, "Version bump": the version has a line of its own, and the note about
+    the first download is a paragraph of its own, there only until 0.1.0."""
     version = re.search(r'^version = "([^"]+)"', read("pyproject.toml"), re.M)[1]
+    paragraphs = read(name).split("\n\n")
+    line, = (p for p in paragraphs if f"version {version}" in p)
+    assert "\n" not in line and "download" not in line
+    notes = [p for p in paragraphs if NOT_OUT_YET[name] in p]
+    if version == "0.1.0.dev0":
+        note, = notes
+        assert note.startswith("<!-- At v0.1.0: take out") and "beta" not in note
+    else:
+        assert not notes and "At v0.1.0: take out" not in read(name)
+
+
+def test_the_front_page_says_the_sizes_of_the_other_pages():
     for name in FRONT:
-        assert f"version {version}" in read(name), name
         for size in ("65 MB", "605 MB", "574 MB"):
             assert size in read(name) and size in read("docs/install.md"), (name, size)
 
