@@ -68,9 +68,9 @@ from sayso.stt.whisper_local import Piece
 from sayso.stt.whispercpp import Seg
 
 BLOCK = SR // 10    # 100 ms, fed by the tests as a device would
-# The limit for a call that must not wait for a decode. The decodes it is used with stay stuck
-# until the test lets them go, so a call that does wait never comes back. It only has to leave
-# room for a machine that stops for a moment: GitHub's test machines do, for 0.15 s.
+# The limit for a call that must return at once. Where a decode is running, it stays stuck until
+# the test lets it go, so a call that waited for it would never come back. The limit only has to
+# leave room for a machine that stops for a moment: GitHub's test machines do, for 0.15 s.
 AT_ONCE_S = 0.5
 
 
@@ -900,7 +900,9 @@ def test_the_audio_callback_keeps_its_timing_while_a_background_decode_is_blocke
         streams[0].feed(more[i:i + BLOCK])
         times.append(time.perf_counter() - t0)
     assert len(times) == 300
-    assert max(times) < AT_ONCE_S and statistics.median(times) < 0.002
+    # Such a stop may hit a few of the calls. All the others are quick.
+    assert max(times) < AT_ONCE_S and sorted(times)[-6] < 0.02
+    assert statistics.median(times) < 0.002
     assert dec.busy
     # Esc while the decode is stuck: returns at once, and the decode is cut short (whisper.cpp's
     # abort callback) without the gate ever opening.
@@ -983,7 +985,7 @@ def test_finish_waits_for_the_piece_being_decoded_and_uses_it(monkeypatch):
     for i in range(fed, len(audio), BLOCK):
         streams[0].feed(audio[i:i + BLOCK])
     full = recorder.stop()
-    threading.Timer(0.15, gate.set).start()
+    threading.Timer(0.6, gate.set).start()     # long enough to still be shut when finish gets there
     got, stats = take.finish(full, SR, t, "hi")
     assert stats.wait_ms >= 100 and stats.reused >= 1 and stats.fallback == ""
     assert not stats.wait_unused

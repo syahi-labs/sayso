@@ -1640,6 +1640,8 @@ def test_a_hung_start_through_the_real_recorder_ends_idle_with_the_microphone_le
 def test_the_open_and_the_first_block_share_one_budget():
     """Validator N1: a device that opened in 2.9 s and then sent nothing held the press for
     5.9 s, a full `stall_seconds` for each. Now the wait gets what the open left."""
+    from sayso.session import FIRST_FRAME_FLOOR_S
+
     class SlowOpen(FakeRecorder):
         def start(self, abort_if=None):
             began = time.monotonic()
@@ -1654,8 +1656,9 @@ def test_the_open_and_the_first_block_share_one_budget():
     s.start_recording()
     pressed_for = time.monotonic() - began
     [waited] = rec_.ready_waits                        # the fake answers at once, so read it
-    # 1.0 less what the open took. Measured, not 0.3: a busy machine sleeps longer than asked.
-    assert 1.0 - pressed_for <= waited <= 1.0 - rec_.opened_in
+    # 1.0 less what the open took, or the floor after a very slow one. Measured, not 0.3: a busy
+    # machine sleeps longer than asked.
+    assert 1.0 - pressed_for <= waited <= max(FIRST_FRAME_FLOOR_S, 1.0 - rec_.opened_in)
     assert s.state == "IDLE" and p["history"].records[0]["status"] == "error"
 
 
@@ -1697,7 +1700,7 @@ def test_an_open_that_used_up_the_budget_still_gives_the_first_block_a_moment():
     s.cfg = load_config(None, overrides={"audio.stall_seconds": 0.5})
     s.start_recording()
     [waited] = rec_.ready_waits
-    assert waited == pytest.approx(FIRST_FRAME_FLOOR_S, abs=0.02)
+    assert 0.05 < waited <= FIRST_FRAME_FLOOR_S         # without the floor: 0.05 at the very most
 
 
 def test_an_esc_that_lands_with_the_first_block_skips_the_start_cue():
