@@ -396,6 +396,16 @@ def read_vocabulary(cfg: Config) -> Vocabulary:
     return vocabulary
 
 
+def say_ollama_removed(cfg: Config) -> None:
+    """One line for an old settings file. `run` and `doctor` say it and go on."""
+    from .factories import basic_replaces_ollama
+
+    if basic_replaces_ollama(cfg):
+        print("clean-up: Ollama was removed, so Basic runs. Set refine.backend to \"basic\" or "
+              "\"smart\", or to \"openai\" to use Ollama as a server of your own (see the README)",
+              file=sys.stderr, flush=True)
+
+
 def cmd_run(args) -> int:
     config_path = Path(args.config) if args.config else config_module.DEFAULT_CONFIG_PATH
     config_path_arg = bool(args.config)
@@ -420,6 +430,7 @@ def cmd_run(args) -> int:
     if problem:
         print(f"bad config: {problem}", file=sys.stderr)
         return 2
+    say_ollama_removed(cfg)
     if seed_vocabulary(cfg.stt.vocabulary_path):
         print(f"seeded custom vocabulary at {cfg.stt.vocabulary_path}", flush=True)
     _, _, vocab_dropped = effective_prompt(cfg)
@@ -678,7 +689,9 @@ def cmd_vocab(args) -> int:
 def cmd_doctor(args) -> int:
     from .doctor import run_checks
 
-    checks = run_checks(_cfg_from_args(args))
+    cfg = _cfg_from_args(args)
+    say_ollama_removed(cfg)
+    checks = run_checks(cfg)
     fatal = False
     for c in checks:
         mark = "ok " if c.ok else ("WARN" if not c.fix else "FAIL")

@@ -464,14 +464,13 @@ class HomeWindow:
             self.notice.setStringValue_(notice)
             _fill(self.body, self.notice)
         if self._broken():
-            self._file_problem(self._broken(), t.OPEN_SETTINGS_FOLDER, m.A_FOLDER)
+            self._file_problem(t.CONFIG_BROKEN, t.OPEN_SETTINGS_FOLDER, m.A_FOLDER)
             return
         {t.TAB_DICTIONARY: self._dictionary, t.TAB_STYLES: self._styles,
          t.TAB_SETTINGS: self._settings}[self.tab](page)
 
-    def _broken(self) -> str:
-        """Why this page cannot be used, or "" when it can."""
-        return self.home.config_broken() if self.tab in (t.TAB_STYLES, t.TAB_SETTINGS) else ""
+    def _broken(self) -> bool:
+        return self.tab in (t.TAB_STYLES, t.TAB_SETTINGS) and self.home.config_broken()
 
     @staticmethod
     def _clear(stack) -> None:

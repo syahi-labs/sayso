@@ -16,6 +16,7 @@ if AppKit.NSScreen.mainScreen() is None:
 from test_home_actions import (NOW, FakeSmart, make, paths,  # noqa: E402,F401  (fixture)
                                write_history)
 
+from sayso import config  # noqa: E402
 from sayso.app.home import model as m, text as t  # noqa: E402
 from sayso.app.home import window as w  # noqa: E402
 
@@ -103,6 +104,8 @@ def test_nothing_is_cut_at_any_width(paths, state, tab):
     from sayso.app import errors
 
     cfg = long_everything(paths)[0] if state in ("long", "newer") else None
+    if state == "ollama":
+        cfg = dataclasses.replace(config.Config(), ollama_removed=True)
     if state == "newer":
         with open(paths["vocab"], "a", encoding="utf-8") as f:
             f.write("# sayso: format 2\n")
@@ -114,8 +117,6 @@ def test_nothing_is_cut_at_any_width(paths, state, tab):
     home.refresh()
     if state == "broken":
         app.state.fail(errors.ConfigError("hotkey.mode is 'x'"))
-    elif state == "ollama":
-        app.state.fail(errors.OllamaGone("refine.backend"))
     window = build(home, app)
     window.show_tab(tab)
     if state == "long":
@@ -523,18 +524,22 @@ def test_a_broken_settings_file_shows_the_notice_and_the_folder_button_only(path
     assert t.CONFIG_BROKEN in shown and t.SHORTCUT not in shown
 
 
-def test_a_file_that_still_asks_for_ollama_says_so_in_place_of_the_settings(paths):
-    from sayso.app import errors
-
-    home, app, _, _ = make(paths)
-    app.state.fail(errors.ConfigError("hotkey.mode is 'x'"))
+@pytest.mark.parametrize("tab, line", [(t.TAB_STYLES, t.STRENGTH_OLLAMA_REMOVED),
+                                       (t.TAB_SETTINGS, t.SMART_OLLAMA_REMOVED)])
+def test_both_pages_say_that_ollama_was_removed_until_a_choice(paths, tab, line):
+    home, app, _, _ = make(paths, cfg=dataclasses.replace(config.Config(), ollama_removed=True))
     window = build(home, app)
-    window.show_tab(t.TAB_STYLES)
-    app.state.fail(errors.OllamaGone("refine.backend"))   # the next reason, on the same page
+    window.show_tab(tab)
+    settle(window)
+
+    def shown():
+        return " ".join(str(x.stringValue()) for x in labels(window.window.contentView()))
+
+    assert shown().count(line) == 1
+    app.handle("tier:basic")
     window.reload()
     settle(window)
-    shown = [str(x.stringValue()) for x in labels(window.window.contentView())]
-    assert app.state.snapshot().error.help in shown and t.CONFIG_BROKEN not in shown
+    assert "Ollama" not in shown()
 
 
 def test_a_dictionary_that_sayso_cannot_read_shows_why_and_the_folder_button_only(paths):

@@ -256,20 +256,48 @@ def test_run_rejects_a_bad_enum_value_before_building_anything(monkeypatch, tmp_
     assert expected in err and "expected one of" in err
 
 
-@pytest.mark.parametrize("command", ["run", "doctor"])
-def test_an_old_file_that_asks_for_ollama_names_the_new_settings(monkeypatch, tmp_path, capsys,
-                                                                command):
-    def must_not_build(cfg, **kw):
-        raise AssertionError("nothing else cleans up the text instead")
+OLD_FILE = '[refine]\nbackend = "ollama"\n'
 
-    monkeypatch.setattr(cli, "build_session", must_not_build)
+
+@pytest.fixture
+def old_file(monkeypatch, tmp_path):
+    """A settings file that asks for Ollama, and everything a command starts replaced."""
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    monkeypatch.setattr("sayso.doctor.run_checks", lambda cfg: [])
     path = tmp_path / "config.toml"
-    path.write_text('[refine]\nbackend = "ollama"\n', encoding="utf-8")
-    assert cli.main([command, "--config", str(path)]) == 2
+
+    def write(more=""):
+        path.write_text(OLD_FILE + more + f'[history]\npath = "{tmp_path / "history.jsonl"}"\n',
+                        encoding="utf-8")
+        return path
+
+    return write
+
+
+@pytest.mark.parametrize("command", ["run", "doctor"])
+def test_an_old_file_that_asks_for_ollama_runs_with_one_line(old_file, capsys, command):
+    path = old_file()
+    before = path.read_text(encoding="utf-8")
+    assert cli.main([command, "--config", str(path)]) == 0
     err = capsys.readouterr().err
-    assert err.startswith("config error: ") and "refine.base_url" in err
-    assert len(err.splitlines()) == 1
-    assert path.read_text(encoding="utf-8") == '[refine]\nbackend = "ollama"\n'
+    assert len(err.splitlines()) == 1 and err.startswith("clean-up: Ollama was removed")
+    assert '"basic"' in err and '"smart"' in err and '"openai"' in err
+    assert path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("command", ["run", "doctor"])
+def test_clean_up_off_in_an_old_file_stays_off_with_no_line(old_file, capsys, command):
+    assert cli.main([command, "--config", str(old_file('strength = "off"\n'))]) == 0
+    assert "Ollama" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", [["last"], ["stats"], ["wipe", "--yes"], ["vocab"], ["styles"]])
+def test_the_other_commands_say_nothing_about_an_old_file(old_file, capsys, command):
+    assert cli.main([*command, "--config", str(old_file())]) in (0, 1)   # 1: nothing saved yet
+    out = capsys.readouterr()
+    assert "ollama" not in (out.out + out.err).lower() and "config error" not in out.err
 
 
 def test_run_warns_once_when_the_refiner_never_reached_its_server(monkeypatch, tmp_path, capsys):

@@ -84,6 +84,12 @@ def refine_backend(cfg: Config) -> str:
     return "none" if cfg.refine.strength == CLEANUP_OFF else cfg.refine.backend
 
 
+def basic_replaces_ollama(cfg: Config) -> bool:
+    """Whether Basic runs only because the settings still ask for Ollama, which was removed. False
+    while clean-up is off: nothing runs in its place then."""
+    return cfg.ollama_removed and refine_backend(cfg) == "basic"
+
+
 def make_refiner(cfg: Config):
     if refine_backend(cfg) == "none":
         from .refine.none import NoneRefiner

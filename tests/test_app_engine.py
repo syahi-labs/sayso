@@ -261,11 +261,11 @@ def test_prepare_config_turns_a_typo_into_a_config_error(tmp_path):
         eng.prepare_config(broken)
 
 
-def test_prepare_config_tells_ollama_in_an_old_file_from_a_typo(tmp_path):
+def test_prepare_config_takes_an_old_file_that_asks_for_ollama(tmp_path):
     old = tmp_path / "c.toml"
     old.write_text('[refine]\nbackend = "ollama"\n', encoding="utf-8")
-    with pytest.raises(errors.OllamaGone, match="refine.base_url"):
-        eng.prepare_config(old)
+    cfg = eng.prepare_config(old)
+    assert cfg.refine.backend == "basic" and cfg.ollama_removed
 
 
 def test_stop_arms_the_hard_exit_even_before_a_session_exists(monkeypatch):

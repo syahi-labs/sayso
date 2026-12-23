@@ -590,25 +590,26 @@ def with_the_old_file(text=OLD_FILE, **kw):
     return made
 
 
-def test_an_old_file_that_asks_for_ollama_starts_nothing_and_says_why():
-    c, shell, engine, state, _ = with_the_old_file()
-    assert state.snapshot().error.kind == errors.OLLAMA_GONE and engine.starts == 0
-    assert "refine.base_url" in state.snapshot().error.help and ticked(c) == []
-    assert config.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8") == OLD_FILE
-    c.handle("retry")
-    assert state.snapshot().error.kind == errors.OLLAMA_GONE and engine.starts == 0
+def said(c):
+    return "Ollama was removed. Sayso uses Basic now." in [i.title for i in c.menu()]
 
 
-def test_choosing_basic_then_writes_it_and_starts():
+def test_an_old_file_that_asks_for_ollama_starts_with_basic_and_says_so():
     c, shell, engine, state, _ = with_the_old_file()
-    c.handle("tier:basic")
     assert state.snapshot().error is None and engine.starts == 1 and shell.events == []
-    assert c.cfg.refine.backend == "basic" and ticked(c) == ["tier:basic"]
+    assert said(c) and ticked(c) == ["tier:basic"]
+    assert config.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8") == OLD_FILE
+
+
+def test_choosing_basic_then_writes_it_and_ends_the_line():
+    c, shell, engine, *_ = with_the_old_file()
+    c.handle("tier:basic")
+    assert not said(c) and ticked(c) == ["tier:basic"] and shell.events == []
     assert config.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8") == OLD_FILE.replace(
         '"ollama"', '"basic"')
 
 
-def test_choosing_smart_then_starts_it_once_its_model_is_there():
+def test_choosing_smart_then_switches_to_it_and_ends_the_line():
     class Smart(StubSmartHook):
         def present(self):
             return True
@@ -619,25 +620,45 @@ def test_choosing_smart_then_starts_it_once_its_model_is_there():
         def claim(self):
             return True
 
-    c, _, engine, state, _ = with_the_old_file(smart=Smart())
+    c, _, engine, *_ = with_the_old_file(smart=Smart())
     c.handle("tier:smart")
-    assert state.snapshot().error is None and engine.starts == 1
-    assert c.cfg.refine.backend == "smart" and ticked(c) == ["tier:smart"]
+    assert engine.applied == ["smart"] and engine.starts == 1
+    assert not said(c) and ticked(c) == ["tier:smart"]
+    assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.backend == "smart"
 
 
-def test_choosing_a_tier_then_turns_clean_up_on_if_it_was_off():
-    c, _, engine, *_ = with_the_old_file(OLD_FILE + 'strength = "off"\n')
+def test_basic_chosen_while_smart_downloads_wins_with_an_old_file_too():
+    """Basic runs already then, so the choice is easy to take for no change."""
+    class Smart(StubSmartHook):
+        wanted, ready = False, None
+
+        def select(self, ready, say):
+            self.wanted, self.ready = True, ready
+
+        def unwant(self):
+            self.wanted = False
+
+        def claim(self):
+            return self.wanted
+
+    smart = Smart()
+    c, *_ = with_the_old_file(smart=smart)
+    c.handle("tier:smart")
+    assert said(c) and ticked(c) == ["tier:basic"]   # nothing changes before the model is there
     c.handle("tier:basic")
-    assert engine.starts == 1 and ticked(c) == ["tier:basic"]
+    smart.ready()
+    assert not said(c) and ticked(c) == ["tier:basic"]
+    assert config.load_config(config.DEFAULT_CONFIG_PATH).refine.backend == "basic"
+
+
+def test_clean_up_that_was_off_stays_off_until_a_tier_is_chosen():
+    c, _, engine, *_ = with_the_old_file(OLD_FILE + 'strength = "off"\n')
+    assert engine.starts == 1 and ticked(c) == [] and not said(c)
+    c.handle("tier:basic")
+    assert ticked(c) == ["tier:basic"] and not said(c)
     saved = config.load_config(config.DEFAULT_CONFIG_PATH)
     assert (saved.refine.backend, saved.refine.strength) == ("basic", "light")
-
-
-def test_another_mistake_in_the_old_file_is_told_after_the_choice():
-    c, _, engine, state, _ = with_the_old_file(OLD_FILE + 'mode = "wiggle"\n')
-    assert state.snapshot().error.kind == errors.OLLAMA_GONE
-    c.handle("tier:basic")
-    assert state.snapshot().error.kind == errors.BAD_CONFIG and engine.starts == 0
+    assert not saved.ollama_removed
 
 
 # ---- sound effects ------------------------------------------------------------------------------

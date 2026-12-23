@@ -48,18 +48,6 @@ recordings_days = 3
 history_days = 90
 """
 
-
-class OllamaGone(ValueError):
-    """The settings ask for clean-up with Ollama, which Sayso no longer has. Where the text goes is
-    the person's choice, so no other clean-up steps in."""
-
-    def __init__(self) -> None:
-        super().__init__('refine.backend = "ollama" is no longer there. Use "basic" or "smart", '
-                         'or, to keep using Ollama, "openai" with refine.base_url set to its address '
-                         'with /v1 at the end, such as "http://localhost:11434/v1", and '
-                         "refine.model set to your model")
-
-
 HINGLISH_PROMPT = "हाँ, तो आज का plan यह है: पहले meeting, फिर client call. Let's get started. Okay, done. ठीक है।"
 
 
@@ -348,6 +336,9 @@ class Config:
     history: HistoryCfg = field(default_factory=HistoryCfg)
     safety: SafetyCfg = field(default_factory=SafetyCfg)
     recording_bar: RecordingBarCfg = field(default_factory=RecordingBarCfg)
+    # Not a setting. True when the file still says refine.backend = "ollama", which Sayso no longer
+    # has: Basic runs, on this Mac, until the person chooses.
+    ollama_removed: bool = False
 
 
 def _type_name(ftype: Any) -> str:
@@ -397,7 +388,7 @@ def _coerce(section: Any, where: str, key: str, value: Any) -> Any:
 
 
 def _apply(cfg: Config, section_name: str, key: str, value: Any) -> Config:
-    if section_name not in {f.name for f in fields(cfg)}:
+    if section_name not in {f.name for f in fields(cfg)} - {"ollama_removed"}:
         raise ValueError(f"unknown config section: {section_name}")
     section = getattr(cfg, section_name)
     where = f"{section_name}.{key}"
@@ -438,7 +429,8 @@ def load_config(path: Path | None = None, overrides: dict[str, Any] | None = Non
         section_name, _, key = dotted.partition(".")
         cfg = _apply(cfg, section_name, key, value)
     if cfg.refine.backend == "ollama":
-        raise OllamaGone
+        return dataclasses.replace(cfg, ollama_removed=True,
+                                   refine=dataclasses.replace(cfg.refine, backend="basic"))
     if cfg.refine.backend == "openai":
         validate_base_url(cfg.refine.base_url)  # empty, wrong scheme, http off this Mac
         if not cfg.refine.model.strip():

@@ -17,7 +17,6 @@ HOTKEY_PERMISSION = "hotkey_permission"  # Accessibility or Input Monitoring is 
 MODEL_MISSING = "model_missing"
 OUT_OF_MEMORY = "out_of_memory"
 BAD_CONFIG = "bad_config"
-OLLAMA_GONE = "ollama_gone"            # refine.backend = "ollama", which Sayso no longer has
 SETTINGS_NOT_SAVED = "settings_not_saved"  # a choice that could have damaged the settings file
 SETTINGS_NOT_WRITTEN = "settings_not_written"  # the settings folder or the file in it is locked
 DICTIONARY_UNREADABLE = "dictionary_unreadable"  # Sayso runs, without the words in that file
@@ -33,10 +32,6 @@ ACTION_OPEN_DICTIONARY = "dictionary"
 
 class ConfigError(RuntimeError):
     """The settings file is unusable. The message is one sentence naming the setting."""
-
-
-class OllamaGone(ConfigError):
-    """The settings file asks for clean-up with Ollama."""
 
 
 class UnsafeSettingsChange(ValueError):
@@ -88,13 +83,6 @@ _MESSAGES = {
     BAD_CONFIG: ("Your settings file has a mistake",
                  "Open the settings folder, fix or delete config.toml, then choose Try Again.",
                  ACTION_OPEN_SETTINGS_FOLDER, "Open Settings Folder"),
-    OLLAMA_GONE: ("Clean-up with Ollama was removed",
-                  "Your settings ask for clean-up with Ollama, which Sayso no longer has. In the "
-                  "Sayso menu, choose Basic or Smart. To keep using Ollama, open the settings "
-                  "folder. In config.toml, set refine.backend to \"openai\", refine.base_url to "
-                  "Ollama's address with /v1 at the end, such as http://localhost:11434/v1, and "
-                  "refine.model to your model. Then choose Try Again.",
-                  ACTION_OPEN_SETTINGS_FOLDER, "Open Settings Folder"),
     # For an alert and the guide, which show only the second text.
     SETTINGS_NOT_SAVED: ("Your choice was not saved",
                          "Sayso could not save your choice. Your settings file may have a mistake, "
@@ -133,8 +121,6 @@ def _kind_of(name: str, text: str) -> str:
         return MIC_PERMISSION
     if name == "HotkeyPermissionError" or "hotkey never armed" in low:
         return HOTKEY_PERMISSION
-    if name == "OllamaGone":
-        return OLLAMA_GONE
     if name == "ConfigError":
         return BAD_CONFIG
     if name == "UnsafeSettingsChange":

@@ -18,7 +18,6 @@ from sayso.stt.models import ModelDownloadError
     (MemoryError("3.0 GB free, need 3.0 GB"), errors.OUT_OF_MEMORY),
     ("RuntimeError: CUDA out of memory", errors.OUT_OF_MEMORY),
     (errors.ConfigError("hotkey.mode is 'x'"), errors.BAD_CONFIG),
-    (errors.OllamaGone("refine.backend"), errors.OLLAMA_GONE),
     (errors.UnsafeSettingsChange("history.enabled"), errors.SETTINGS_NOT_SAVED),
     (errors.SettingsNotWritten("history.enabled"), errors.SETTINGS_NOT_WRITTEN),
     (ValueError("something nobody planned for"), errors.OTHER),
@@ -29,7 +28,7 @@ def test_each_problem_gets_its_kind(problem, kind):
 
 @pytest.mark.parametrize("kind", [errors.MIC_MISSING, errors.MIC_PERMISSION, errors.HOTKEY_PERMISSION,
                                   errors.MODEL_MISSING, errors.OUT_OF_MEMORY, errors.BAD_CONFIG,
-                                  errors.OLLAMA_GONE, errors.SETTINGS_NOT_SAVED, errors.SETTINGS_NOT_WRITTEN,
+                                  errors.SETTINGS_NOT_SAVED, errors.SETTINGS_NOT_WRITTEN,
                                   errors.DICTIONARY_UNREADABLE, errors.OTHER])
 def test_the_words_are_short_plain_and_free_of_dashes_and_tracebacks(kind):
     err = errors.make_error(kind, "Traceback")
@@ -55,7 +54,7 @@ def test_the_words_follow_the_wording_standard():
     titles = {k: errors.make_error(k) for k in (errors.MIC_MISSING, errors.MIC_PERMISSION,
                                                errors.HOTKEY_PERMISSION, errors.MODEL_MISSING,
                                                errors.OUT_OF_MEMORY, errors.BAD_CONFIG,
-                                               errors.OLLAMA_GONE, errors.DICTIONARY_UNREADABLE, errors.OTHER)}
+                                               errors.DICTIONARY_UNREADABLE, errors.OTHER)}
     assert titles[errors.MIC_PERMISSION].title == "No audio from the microphone"
     assert titles[errors.HOTKEY_PERMISSION].title == "Sayso cannot detect your shortcut"
     assert titles[errors.MODEL_MISSING].title == "Speech model not downloaded"

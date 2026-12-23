@@ -191,6 +191,16 @@ def _reads_as(text: str, wanted: dict) -> bool:
         return False
 
 
+def models_folder(path: Path) -> str:
+    """`stt.whispercpp_models_dir` alone, from a settings file that cannot be used because of
+    another setting. "" when it is not there or the file cannot be read at all."""
+    try:
+        folder = tomllib.loads(path.read_text(encoding="utf-8"))["stt"]["whispercpp_models_dir"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    return folder if isinstance(folder, str) else ""
+
+
 def set_config_value(path: Path, section: str, key: str, value: str | bool | int) -> None:
     """Set `key` of `[section]` in the TOML file at `path` to a string, a bool or a whole number,
     creating the file, the section or the key as needed. The setting keeps the form it was typed in

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Callable, Protocol
 
 from .. import config as config_module
-from ..config import Config
+from ..config import Config, SttCfg
 from . import bar_model, errors, menu_model as mm, report, settings
 from .download import ModelDownload, source_for
 from .engine import Engine, prepare_config
@@ -156,7 +156,9 @@ class AppController:
             cfg = self._load_cfg()
         except errors.ConfigError as exc:
             self.state.fail(errors.friendly_error(exc), engine_stopped=True)
-            return Config()
+            # Smart can be chosen now too. Its file belongs in the folder the settings name.
+            return Config(stt=SttCfg(whispercpp_models_dir=settings.models_folder(
+                config_module.DEFAULT_CONFIG_PATH)))
         from ..hotkey import describe_chord
 
         self.state.set_hotkey_words(describe_chord(cfg.hotkey.chord))
@@ -596,22 +598,13 @@ class AppController:
         backend = TIER_BACKENDS[tier]
         if tier != TIER_SMART:
             self.smart.unwant()   # a Smart download still running must not flip back at its end
-        error = self.state.snapshot().error
-        if error is not None and error.kind == errors.OLLAMA_GONE:
-            # Nothing runs, and self.cfg is not the person's file. This choice is what was missing:
-            # write it, then read the file and start.
-            settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "backend",
-                                      backend)
-            self.cfg = self._read_cfg()
-            self.cleanup_on(tier, apply=False)
-            self.retry()
-            return
-        if settings.tier_of(self.cfg.refine.backend) != tier:
+        # The file may still say Ollama while Basic runs: then choosing Basic is written too.
+        if self.cfg.ollama_removed or settings.tier_of(self.cfg.refine.backend) != tier:
             settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "backend",
                                       backend)
             # Not re-read from disk: a misspelled setting elsewhere in the file must not turn a
             # tier switch into an error while dictation is running.
-            self.cfg = dataclasses.replace(self.cfg, refine=dataclasses.replace(
+            self.cfg = dataclasses.replace(self.cfg, ollama_removed=False, refine=dataclasses.replace(
                 self.cfg.refine, backend=backend))
             self.cleanup_on(tier, apply=False)
             self.engine.apply_refine_backend(self.cfg)

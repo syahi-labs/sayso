@@ -1,8 +1,7 @@
 """The menu model: what is in the menu for each state, and what each item hands back."""
 from sayso import __version__
 from sayso.app import menu_model as mm
-from sayso.app.errors import (ACTION_OPEN_GUIDE, ACTION_RETRY, ConfigError, MIC_MISSING,
-                              MODEL_MISSING, OllamaGone, make_error)
+from sayso.app.errors import ACTION_OPEN_GUIDE, ACTION_RETRY, make_error, MIC_MISSING, MODEL_MISSING
 from sayso.app.state import AppState
 from sayso.config import Config
 import dataclasses
@@ -216,13 +215,20 @@ def test_no_line_about_a_server_while_none_does_the_clean_up():
         assert ON_YOUR_SERVER not in titles(menu(cfg=cfg_with(**refine)))
 
 
-def test_no_tier_is_ticked_while_the_settings_still_ask_for_ollama():
-    """The menu then goes by the default settings, and those say Basic. Nothing runs."""
-    st = AppState("Fn")
-    st.fail(OllamaGone("refine.backend"), engine_stopped=True)
-    assert ticks(st) == {"tier:basic": False, "tier:smart": False}
-    st.fail(ConfigError("hotkey.mode"), engine_stopped=True)
-    assert ticks(st) == {"tier:basic": True, "tier:smart": False}
+OLLAMA_REMOVED = "Ollama was removed. Sayso uses Basic now."
+
+
+def test_one_line_says_that_basic_runs_in_place_of_ollama():
+    old = dataclasses.replace(Config(), ollama_removed=True)
+    items = menu(cfg=old)
+    line = next(i for i in items if i.title == OLLAMA_REMOVED)
+    assert line.kind == mm.KIND_HEADER and not line.action
+    names = titles(items)
+    assert names.index("Clean-up") < names.index(OLLAMA_REMOVED) < names.index("Speech runs on this Mac")
+    assert ticks(cfg=old) == {"tier:basic": True, "tier:smart": False}
+    off = dataclasses.replace(old, refine=dataclasses.replace(old.refine, strength="off"))
+    assert OLLAMA_REMOVED not in titles(menu(cfg=off))   # nothing runs in its place then
+    assert OLLAMA_REMOVED not in titles(menu(cfg=Config()))
 
 
 def test_not_running_with_nothing_wrong_offers_try_again_and_ready_does_not():

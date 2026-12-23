@@ -333,8 +333,10 @@ def test_config_load_refuses_openai_without_a_usable_address():
                            "refine.base_url": "http://llm.example.com/v1"})
     # a bad address is only an error when the openai backend is the one chosen
     assert load_config(None, {"refine.base_url": "http://llm.example.com/v1"}).refine.backend == "basic"
-    with pytest.raises(ValueError, match="refine.model is empty"):
-        load_config(None, {"refine.backend": "openai", "refine.base_url": "http://localhost:1234/v1"})
+    for empty in ("", "  "):
+        with pytest.raises(ValueError, match="refine.model is empty"):
+            load_config(None, {"refine.backend": "openai", "refine.model": empty,
+                               "refine.base_url": "http://localhost:1234/v1"})
     ok = load_config(None, {"refine.backend": "openai", "refine.base_url": "http://localhost:1234/v1",
                             "refine.model": "some-model"})
     assert ok.refine.model == "some-model"

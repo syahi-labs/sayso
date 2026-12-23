@@ -132,13 +132,9 @@ class Home:
             return None
         return getattr(self.app.engine, "cfg", None)
 
-    def config_broken(self) -> str:
-        """Why the settings cannot be changed here, or "" when they can."""
+    def config_broken(self) -> bool:
         error = self.app.state.snapshot().error
-        if error is None:
-            return ""
-        return {errors.BAD_CONFIG: t.CONFIG_BROKEN,
-                errors.OLLAMA_GONE: error.help}.get(error.kind, "")
+        return error is not None and error.kind == errors.BAD_CONFIG
 
     def refresh(self) -> None:
         """Cheap, on the main thread: re-read a file only when its size or time changed. A

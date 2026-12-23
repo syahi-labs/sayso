@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from sayso.config import OllamaGone, RefineCfg, load_config, parse_overrides
+from sayso.config import RefineCfg, load_config, parse_overrides
+from sayso.doctor import remote_hosts
 
 
 def test_defaults_when_no_file(tmp_path):
@@ -73,22 +74,39 @@ ONLY_FOR_OLLAMA = ["host", "keep_alive", "num_ctx", "ollama_num_parallel",
 
 
 @pytest.mark.parametrize("ask", ["file", "override"])
-def test_ollama_in_the_settings_is_refused_with_the_settings_that_replace_it(tmp_path, ask):
-    """Nothing else steps in: where the text goes is the person's choice."""
+def test_ollama_in_the_settings_is_read_as_basic(tmp_path, ask):
+    """Nobody's dictation stops, and Basic runs on this Mac, so the text goes nowhere new."""
     p = tmp_path / "config.toml"
     p.write_text(OLD_FILE if ask == "file" else "", encoding="utf-8")
-    with pytest.raises(OllamaGone) as refused:
-        load_config(p, overrides={"refine.backend": "ollama"} if ask == "override" else None)
-    for needed in ('"basic"', '"smart"', '"openai"', "refine.base_url", "refine.model",
-                   "http://localhost:11434/v1"):
-        assert needed in str(refused.value)
-    assert "192.0.2.7" not in str(refused.value)
+    cfg = load_config(p, overrides={"refine.backend": "ollama"} if ask == "override" else None)
+    assert cfg.refine.backend == "basic" and cfg.ollama_removed
+    assert remote_hosts(cfg) == []
+    assert p.read_text(encoding="utf-8") == (OLD_FILE if ask == "file" else "")
 
 
-def test_another_backend_in_the_same_old_file_is_enough(tmp_path):
+def test_the_rest_of_an_old_file_counts_as_before(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text(OLD_FILE + 'strength = "off"\n[stt]\nlanguage = "hi"\n', encoding="utf-8")
+    cfg = load_config(p)
+    assert (cfg.refine.strength, cfg.stt.language) == ("off", "hi")
+    with pytest.raises(ValueError, match="refine.bogus"):
+        load_config(p, overrides={"refine.bogus": "1"})
+
+
+@pytest.mark.parametrize("backend", ["basic", "smart", "none"])
+def test_another_backend_in_the_same_old_file_is_enough(tmp_path, backend):
     p = tmp_path / "config.toml"
     p.write_text(OLD_FILE, encoding="utf-8")
-    assert load_config(p, overrides={"refine.backend": "basic"}).refine.backend == "basic"
+    cfg = load_config(p, overrides={"refine.backend": backend})
+    assert cfg.refine.backend == backend and not cfg.ollama_removed
+
+
+@pytest.mark.parametrize("text", ["ollama_removed = true\n", "[ollama_removed]\nx = 1\n"])
+def test_that_ollama_was_removed_is_not_a_setting(tmp_path, text):
+    p = tmp_path / "config.toml"
+    p.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="ollama_removed"):
+        load_config(p)
 
 
 @pytest.mark.parametrize("value", ["1", '"x"', "true", "-1"])

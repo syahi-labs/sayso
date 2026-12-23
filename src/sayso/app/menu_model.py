@@ -9,7 +9,6 @@ from dataclasses import dataclass
 
 from .. import __version__
 from ..config import CLEANUP_OFF, Config
-from .errors import OLLAMA_GONE
 from .settings import TIERS, tier_of, tier_title
 from .state import Snapshot
 
@@ -83,9 +82,12 @@ def speech_line(cfg: Config) -> str:
 
 
 def cleanup_line(cfg: Config) -> str:
-    """Said when neither tier in the menu runs, because the settings file names a server."""
-    from ..factories import refine_backend
+    """Said when neither tier in the menu runs, because the settings file names a server, and when
+    Basic runs because Ollama was removed."""
+    from ..factories import basic_replaces_ollama, refine_backend
 
+    if basic_replaces_ollama(cfg):
+        return "Ollama was removed. Sayso uses Basic now."
     return "Clean-up runs on your server" if refine_backend(cfg) == "openai" else ""
 
 
@@ -131,11 +133,9 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
     items.append(separator())
 
     items.append(MenuItem(KIND_HEADER, "Clean-up"))
-    # Clean-up turned off in the Sayso window: no tier runs, so none is ticked. Nor is one while the
-    # settings still ask for Ollama: nothing runs until the person chooses.
+    # Clean-up turned off in the Sayso window: no tier runs, so none is ticked.
     off = cfg.refine.strength == CLEANUP_OFF
-    asked = snap.error is not None and snap.error.kind == OLLAMA_GONE
-    current = None if off or asked else tier_of(cfg.refine.backend)
+    current = None if off else tier_of(cfg.refine.backend)
     for tier in TIERS:
         if tier == "smart" and smart_view is not None:
             # Downloading: the row shows the progress and cannot be clicked until it ends.
