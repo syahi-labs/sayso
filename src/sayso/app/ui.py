@@ -753,11 +753,13 @@ class AppKitShell:
     def open_folder(self, path: Path) -> None:
         NSWorkspace.sharedWorkspace().openURL_(NSURL.fileURLWithPath_(str(path)))
 
-    def show_home(self) -> None:
+    def show_home(self, tab: str = "") -> None:
         if self._home is None:
             from .home.window import HomeWindow
 
             self._home = HomeWindow(self.controller)
+        if tab:
+            self._home.show_tab(tab)
         self._home.show()
 
     def copy_text(self, text: str) -> None:
@@ -818,7 +820,7 @@ class _QuietShell:
     def alert(self, title, text, button=""): return False
     def open_folder(self, path): ...
     def copy_text(self, text): ...
-    def show_home(self): ...
+    def show_home(self, tab=""): ...
     def quit(self): ...
 
 

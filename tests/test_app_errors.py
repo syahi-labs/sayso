@@ -27,7 +27,8 @@ def test_each_problem_gets_its_kind(problem, kind):
 
 @pytest.mark.parametrize("kind", [errors.MIC_MISSING, errors.MIC_PERMISSION, errors.HOTKEY_PERMISSION,
                                   errors.MODEL_MISSING, errors.OUT_OF_MEMORY, errors.BAD_CONFIG,
-                                  errors.SETTINGS_NOT_SAVED, errors.OTHER])
+                                  errors.SETTINGS_NOT_SAVED, errors.DICTIONARY_UNREADABLE,
+                                  errors.OTHER])
 def test_the_words_are_short_plain_and_free_of_dashes_and_tracebacks(kind):
     err = errors.make_error(kind, "Traceback")
     for text in (err.title, err.help, err.action_label):
@@ -51,12 +52,13 @@ def test_hotkey_help_says_to_relaunch_if_input_monitoring_stays_off():
 def test_the_words_follow_the_wording_standard():
     titles = {k: errors.make_error(k) for k in (errors.MIC_MISSING, errors.MIC_PERMISSION,
                                                errors.HOTKEY_PERMISSION, errors.MODEL_MISSING,
-                                               errors.OUT_OF_MEMORY, errors.BAD_CONFIG, errors.OTHER)}
+                                               errors.OUT_OF_MEMORY, errors.BAD_CONFIG,
+                                               errors.DICTIONARY_UNREADABLE, errors.OTHER)}
     assert titles[errors.MIC_PERMISSION].title == "No audio from the microphone"
     assert titles[errors.HOTKEY_PERMISSION].title == "Sayso cannot detect your shortcut"
     assert titles[errors.MODEL_MISSING].title == "Speech model not downloaded"
     assert {e.action_label for e in titles.values()} == {
-        "Try Again", "Open Setup Guide", "Open Settings Folder", "Check Setup…"}
+        "Try Again", "Open Setup Guide", "Open Settings Folder", "Open Dictionary", "Check Setup…"}
     for err in titles.values():
         text = err.title + " " + err.help + " " + err.action_label
         assert "press Try again" not in text and "..." not in text

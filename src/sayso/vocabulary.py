@@ -20,7 +20,9 @@ parses: the rewriting lives in names.py.
 """
 from __future__ import annotations
 
+import os
 import re
+import stat
 import unicodedata
 from dataclasses import dataclass
 from datetime import date
@@ -41,8 +43,19 @@ SEED_ENTRIES: tuple[str, ...] = (
 )
 _SEED_KEYS = frozenset(unicodedata.normalize("NFC", w).casefold() for w in SEED_ENTRIES)
 
+# How a comment line of Sayso's own begins. Parsing ignores it like any comment. The Sayso window
+# writes one right above a word it adds (app/home/dictionary.py): `# sayso: added by you 2026-12-21`,
+# which `markers` reads.
+MARKER = "# sayso: "
+SOURCE_YOU, SOURCE_FIX = "you", "fix"
+MARK_WORDS = {SOURCE_YOU: "added by you", SOURCE_FIX: "added from your fix"}
+
+# Another one names the format of the file. A file without it is format 1.
+FORMAT_LINE = f"{MARKER}format 1"
+
 SEED_HEADER = (
     "# sayso custom vocabulary\n"
+    f"{FORMAT_LINE}\n"
     "# One word or phrase per line, Hindi or English. Lines starting with # are comments.\n"
     "# Entries are appended to the transcription prompt, in this order (priority order:\n"
     "# entries past the prompt cap are dropped from the end). Restart `sayso run` after\n"
@@ -50,18 +63,23 @@ SEED_HEADER = (
     "# Names that must come out in Latin letters: `@Name = alias, alias` (see the README).\n"
 )
 
-
-# The comment line the Sayso window writes right above a word it adds (app/home/dictionary.py):
-# `# sayso: added by you 2026-12-21`. Parsing ignores it like any comment; `markers` reads it.
-MARKER = "# sayso: "
-SOURCE_YOU, SOURCE_FIX = "you", "fix"
-MARK_WORDS = {SOURCE_YOU: "added by you", SOURCE_FIX: "added from your fix"}
-
 KNOWN_FLAGS = ("fuzzy", "before", "after")
 # One trailing `!flag` or `!flag(args)` on the right-hand side of an alias line.
 # The `!` must start the right-hand side or follow whitespace, so `C!ty` is an alias and not `C`.
 _FLAG = re.compile(r"(?:^|\s+)!([^\s()!]+)(?:\(([^()]*)\))?\s*$")
 _ZERO_WIDTH = "\u200c\u200d"
+
+# Why a vocabulary file cannot be read (`Vocabulary.unreadable`).
+NOT_TEXT = "not_text"          # damaged, or not saved as UTF-8 text
+CANNOT_OPEN = "cannot_open"    # not allowed, a folder, or the disk it is on is not there
+
+
+class UnreadableVocabulary(Exception):
+    """`reason` is NOT_TEXT or CANNOT_OPEN. Never carries text from the file."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 def has_devanagari(text: str) -> bool:
@@ -111,6 +129,11 @@ class Vocabulary:
     # Casefolded canonical spellings with a Sayso window marker right above them (`markers`):
     # words someone added, as opposed to the starter words Sayso wrote (SEED_ENTRIES).
     marked: frozenset[str] = frozenset()
+    # NOT_TEXT or CANNOT_OPEN when there is a file and Sayso cannot read it: it then goes on
+    # without the words, says so, and leaves the file as it is.
+    unreadable: str = ""
+    # True when the file is from a newer Sayso: its words are used and it is never written.
+    newer: bool = False
 
     def is_starter(self, entry: VocabEntry) -> bool:
         """A starter word Sayso wrote that nobody has added: a hint for the speech model, not a
@@ -278,19 +301,51 @@ def markers(lines: list[str]) -> dict[str, tuple[str, date | None]]:
     return marks
 
 
+def read_lines(path: Path) -> list[str]:
+    """The lines of the vocabulary file, [] when there is none yet. Everything that reads the file
+    reads it here, so what one part of Sayso cannot read, no other part writes over."""
+    from . import config
+
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8-sig")   # without a byte order mark
+    except UnicodeDecodeError:
+        raise UnreadableVocabulary(NOT_TEXT) from None
+    except FileNotFoundError:
+        # No file yet is fine. A link on the way to it, or a folder in the settings, that leads
+        # nowhere is not: the words are somewhere else, on a disk that is not connected, say.
+        lost = any(os.path.islink(p) and not os.path.exists(p) for p in (path, *path.parents))
+        if lost or not (path.parent.exists() or path == config.DEFAULT_VOCABULARY_PATH):
+            raise UnreadableVocabulary(CANNOT_OPEN) from None
+        return []
+    except OSError:
+        raise UnreadableVocabulary(CANNOT_OPEN) from None
+    if "\0" in text:   # UTF-16 without its mark can pass for UTF-8, but it is full of NULs
+        raise UnreadableVocabulary(NOT_TEXT)
+    return text.splitlines()
+
+
+def from_newer_sayso(lines: list[str]) -> bool:
+    """True when a line `# sayso: format N` names another format than this Sayso knows, or none that
+    can be read. The file can then hold what this Sayso would lose, so it must not write to it."""
+    known = FORMAT_LINE.split()
+    return any(words[:3] == known[:3] and words != known for words in map(str.split, lines))
+
+
 def parse_vocabulary(path: Path) -> Vocabulary:
     """Read the vocabulary file into entries: NFC-normalised, stripped, comments and blanks
     dropped. Two lines with the same canonical spelling (case-insensitive) merge: the entry
     keeps the first line's position, gains every alias, and is a name or fuzzy if any line says so.
 
     Missing file is not an error: it means no custom vocabulary yet, not a misconfiguration.
+    A file that cannot be read raises nothing either: no entries, and `unreadable` says why.
     """
-    path = Path(path)
-    if not path.exists():
-        return Vocabulary()
+    try:
+        lines = read_lines(path)
+    except UnreadableVocabulary as exc:
+        return Vocabulary(unreadable=exc.reason)
     merged: dict[str, VocabEntry] = {}
     problems: list[str] = []
-    lines = path.read_text(encoding="utf-8").splitlines()
     for number, raw_line in enumerate(lines, start=1):
         line = unicodedata.normalize("NFC", raw_line).strip()
         if not line or line.startswith("#"):
@@ -320,7 +375,8 @@ def parse_vocabulary(path: Path) -> Vocabulary:
         merged[key] = VocabEntry(prior.canonical, prior.aliases + extra,
                                  name=prior.name or entry.name, fuzzy=prior.fuzzy or entry.fuzzy,
                                  before=before, after=after)
-    return Vocabulary(tuple(merged.values()), tuple(problems), frozenset(markers(lines)))
+    return Vocabulary(tuple(merged.values()), tuple(problems), frozenset(markers(lines)),
+                      newer=from_newer_sayso(lines))
 
 
 def line_canonical(line: str) -> str | None:
@@ -363,18 +419,45 @@ def build_prompt(base: str, entries: list[str], max_chars: int = DEFAULT_MAX_PRO
 
 
 def seed_vocabulary(path: Path) -> bool:
-    """Write the seed vocabulary with a comment header, only when `path` does not exist.
+    """Write the seed vocabulary with a comment header, only when `path` does not exist. Other
+    accounts on the Mac cannot read it (mode 0600).
 
     Returns True when it wrote the file, False when one was already there (never overwritten,
-    so a user's own edits survive every future `sayso run`).
+    so a user's own edits survive every future `sayso run`) or when none could be made: the seed
+    words are only hints, so Sayso goes on without them.
     """
     path = Path(path)
-    if path.exists():
+    if os.path.lexists(path):
+        _keep_private(path)
         return False
-    path.parent.mkdir(parents=True, exist_ok=True)
     body = SEED_HEADER + "\n".join(SEED_ENTRIES) + "\n"
-    path.write_text(body, encoding="utf-8")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # "x": only a new file, and never one at the far end of a link.
+        with open(path, "x", encoding="utf-8",
+                  opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
+            f.write(body)
+    except OSError:
+        return False
     return True
+
+
+def _keep_private(path: Path) -> None:
+    """Sayso used to make this file with mode 0644, and macOS lets the other accounts on a Mac into
+    the home folder, so they could read it. That one gets mode 0600. Any other mode was chosen by
+    somebody and stays. So does the mode of a file in a folder of their own: one that the settings
+    name, or one that a link in the place of the file, of `sayso` or of `.config` leads to. A link
+    further up is about the whole home folder, not about this file."""
+    from . import config
+
+    if (path != config.DEFAULT_VOCABULARY_PATH
+            or any(os.path.islink(p) for p in (path, path.parent, path.parent.parent))):
+        return
+    try:
+        if stat.S_IMODE(path.stat().st_mode) == 0o644:
+            path.chmod(0o600)
+    except OSError:
+        pass
 
 
 def effective_prompt(cfg: "Config") -> tuple[str, int, int]:
