@@ -751,6 +751,30 @@ def test_a_failed_dictation_keeps_its_audio():
     assert rec["status"] == "error" and rec["audio_path"] == "recordings/take-1.wav"
 
 
+def test_a_dictation_whisper_cpp_fails_on_is_an_error_and_keeps_its_audio(monkeypatch, tmp_path):
+    """whisper.cpp reports such a failure only in its return code: the words it decoded before
+    it failed must not be pasted as the dictation. The person sees an error, and the recording
+    is kept, so it can be used again, as after any other error."""
+    from cpp_fakes import CppStandIn
+
+    from sayso.app.errors import OTHER, record_error
+    from sayso.stt import whispercpp
+
+    monkeypatch.setattr(whispercpp, "speech_spans", lambda a: [{"start": 0, "end": len(a)}])
+    c = CppStandIn(monkeypatch, tmp_path, script=[(2, -7)])
+    t = whispercpp.WhisperCppTranscriber("medium-q5_0", "", 1, model_factory=lambda *a: c.engine)
+    seconds = np.arange(2 * 16000, dtype=np.float32) / 16000
+    audio = (0.3 * np.sin(2 * np.pi * 440 * seconds)).astype(np.float32)
+    s, p = build(transcriber=t, recorder=FakeRecorder(audio))
+    s.toggle(); s.toggle()
+    rec = p["history"].records[0]
+    assert c.decodes == [-7] and len(c.texts[0].split()) == 2
+    assert rec["status"] == "error" and rec["audio_path"] == "recordings/take-1.wav"
+    assert rec["error"] == "WhisperCppFailed: whisper.cpp failed (code -7)"
+    assert p["injector"].texts == [] and p["injector"].copied == [] and "raw" not in rec
+    assert record_error(rec).kind == OTHER
+
+
 def test_a_cancelled_recording_is_not_saved():
     s, p = build()
     s.start_recording()

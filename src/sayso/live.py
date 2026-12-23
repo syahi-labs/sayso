@@ -34,8 +34,8 @@ How it stays the same decode:
   decoded at key-up, as today, and every guard runs on the joined text as today.
 - A background piece that is not used is said why, in `fallback` (the first reason seen):
   `setting_changed`, `boundary_moved` (its audio is not exactly the audio of a final chunk),
-  `guard`, `empty` (it came back without text: a decode that fails inside whisper.cpp is not
-  reported by pywhispercpp and leaves the piece empty), or `other_language` (key-up detected
+  `guard`, `empty` (its decode ended without text; a decode that fails raises instead, and
+  key-up decodes the rest of the recording), or `other_language` (key-up detected
   another language in the chunk than the piece was decoded in: on whisper.cpp, after a third
   language came first and the piece was decoded as Hindi, or after a language step that failed).
   Its chunk is then decoded at key-up like any other.
@@ -244,8 +244,8 @@ class PieceCache:
             elif guard_changed(piece):
                 self._set_aside(key, GUARD)
             elif not piece.text.strip():
-                # A decode that fails inside whisper.cpp is not reported by pywhispercpp: the
-                # piece comes back empty. Key-up has the chunk's audio and decodes it itself.
+                # Its decode ended without text. Key-up has the chunk's audio and decodes it
+                # itself, as it would have without the background.
                 self._set_aside(key, EMPTY)
 
     def chunk_language(self, chunk: Chunk, detect: Callable[[], str | None]) -> str | None:
