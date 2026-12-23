@@ -130,6 +130,7 @@ class Engine:
             self.apply_refine_backend(saved)
             self.apply_sounds(saved)
             self.apply_history(saved)
+            self.apply_transcribe_while_talking(saved)
         with dictionary.locked():
             dictionary.apply_to_session(session, cfg)
 
@@ -194,12 +195,11 @@ class Engine:
         """Turn transcribing while talking on or off on the running session, from its next
         recording. Only this one speech setting is taken: any other one saved since the start is
         not running yet, and `self.cfg` must keep saying so."""
-        session = self.session
-        if session is None:
-            return
-        on = cfg.stt.transcribe_while_talking
-        session.set_transcribe_while_talking(on)
-        if self.cfg is not None:
+        with self._choices_lock:
+            if self.session is None:
+                return
+            on = cfg.stt.transcribe_while_talking
+            self.session.set_transcribe_while_talking(on)
             self.cfg = dataclasses.replace(self.cfg, stt=dataclasses.replace(
                 self.cfg.stt, transcribe_while_talking=on))
 

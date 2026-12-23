@@ -45,6 +45,9 @@ class FakeSession:
     def close(self):
         self.closed += 1
 
+    def set_transcribe_while_talking(self, on):
+        self.talking = on
+
     def wait_idle(self, timeout=None):
         return True
 

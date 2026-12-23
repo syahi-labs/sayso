@@ -255,8 +255,10 @@ AFTER = "after that"
 @pytest.fixture
 def starting(monkeypatch):
     """Sayso from its start: the real window, controller, engine, session and files, with no
-    microphone and no speech model. `choose(home, app)` is one click, made on a thread of its own
-    at the moment `when`. Returns the window, the controller and the session once Sayso is ready."""
+    microphone and a made-up speech model. `choose(home, app)` is one click, made on a thread of
+    its own at the moment `when`. Returns the window, the controller and the session once Sayso is
+    ready."""
+    install_vad(monkeypatch)
     stop, looked_again, threads = threading.Event(), threading.Event(), []
 
     def thread(fn):
@@ -321,16 +323,15 @@ def starting(monkeypatch):
                 if free and engine.session is not None:
                     moment(LOCK_BACK)
 
-        class Transcriber(fakes.FakeTranscriber):
-            initial_prompt = ""
-
+        class Transcriber(PieceTranscriber):
             def warmup(self):
                 moment(AFTER)
                 return 0.0
 
         def build(cfg, on_record=None):
             sounds = cli.Sounds(lambda name: None, enabled=cfg.audio.sound_effects)
-            session, _ = fakes.build(cfg=cfg, on_record=on_record, transcriber=Transcriber(),
+            session, _ = fakes.build(cfg=cfg, on_record=on_record,
+                                     transcriber=Transcriber(odd=False),
                                      refiner=factories.make_refiner(cfg), sounds=sounds,
                                      history=cli.make_history(cfg),
                                      names=load_name_corrector(cfg.stt.vocabulary_path))
@@ -377,6 +378,15 @@ CHOICES = {
                     lambda app, s: s.cfg.refine.hindi_script, "roman"),
     "sound effects off": (lambda home, app: home.act(m.A_SOUNDS, False),
                           lambda app, s: s.sounds.enabled, False),
+    "transcribe while talking on": (lambda home, app: home.act(m.A_TALKING, True),
+                                    lambda app, s: (s.live is not None,
+                                                    app.engine.cfg.stt.transcribe_while_talking),
+                                    (True, True)),
+    "transcribe while talking off": (lambda home, app: home.act(m.A_TALKING, False),
+                                     lambda app, s: (s.live is not None,
+                                                     app.engine.cfg.stt.transcribe_while_talking),
+                                     (False, False),
+                                     "[stt]\ntranscribe_while_talking = true\n"),
     "a new word": (lambda home, app: home.act(m.A_ADD, "Koramangala"),
                    lambda app, s: "Koramangala" in s.transcriber.initial_prompt, True),
     "no Use Original shortcut": (lambda home, app: home.act(m.A_ORIGINAL_KEY, "off"),
@@ -461,3 +471,14 @@ def test_try_again_after_a_failed_dictation_only_clears_the_message(starting):
     snap = app.state.snapshot()
     assert snap.error is None and snap.phase == "ready"
     assert app.shell.events == [] and app.cfg is before and app.engine.session is session
+
+
+def test_try_again_after_an_edit_by_hand_leaves_the_talking_switch_as_sayso_runs(starting):
+    """Sayso runs in English, where the switch can do nothing. The file says Hindi now, but only
+    the next start reads it."""
+    home, app, session = starting(typed='[stt]\nlanguage = "en"\n')
+    config.DEFAULT_CONFIG_PATH.write_text('[stt]\nlanguage = "hi"\n', encoding="utf-8")
+    session.on_record({"status": "error", "error": "Error querying device -1"})
+    app.handle(mm.ACT_RETRY)
+    row = rows(home)["talking"]
+    assert row.note == t.TALKING_RULED_OUT["language"] and not row.switch.enabled

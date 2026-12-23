@@ -152,12 +152,16 @@ SERVER_BAD = ("Enter an address that starts with https://. Only a server on this
 TALKING = "Transcribe while talking"
 TALKING_DESC = ("In dictations of 20 seconds or more, the text can appear sooner after you finish, "
                 "because the earlier parts are already done. This is new and still being tested.")
-# Why it can do nothing here (live.ruled_out_by), under its description.
+# Why it can do nothing here (live.ruled_out_by), under its description. The settings file is read
+# only when Sayso starts, so a note that sends people there says what to do afterwards.
+_EDITED = "After a change there, quit and reopen Sayso."
 TALKING_RULED_OUT = {
     "server": "Works only when speech runs on this Mac.",
     "graphics": "Works only when speech uses this Mac's graphics chip.",
-    "language": "Does not work with the language settings in your settings file.",
-    "audio": "Does not work with the audio settings in your settings file.",
+    "language": "Does not work with the language settings in your settings file. " + _EDITED,
+    "audio": "Does not work with the audio settings in your settings file. " + _EDITED,
+    "length": ("Does not work when your settings file limits a dictation to 20 seconds or less. "
+               + _EDITED),
 }
 SMART = "Smart clean-up"
 SMART_DESC = "Better punctuation and fewer filler words, on this Mac. One download of {size}."

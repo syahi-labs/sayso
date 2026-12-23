@@ -296,8 +296,8 @@ def settings_rows(cfg: Config, *, running: Config | None, login_status: str,
     # it can do nothing the switch is dimmed and keeps showing the saved choice.
     rows.append(SettingRow(
         "talking", t.TALKING, t.TALKING_DESC,
-        note=t.TALKING_RULED_OUT.get(talking_ruled_out) or _restart_note(
-            cfg, running, (("stt", "backend"), ("stt", "transcribe_while_talking"))),
+        note=t.TALKING_RULED_OUT.get(talking_ruled_out)
+        or _restart_note(cfg, running, (("stt", "backend"),)),
         switch=Switch(A_TALKING, t.TALKING, cfg.stt.transcribe_while_talking,
                       enabled=not talking_ruled_out)))
 

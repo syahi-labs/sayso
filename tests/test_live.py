@@ -1538,6 +1538,88 @@ def test_turned_off_during_a_recording_it_ends_with_that_recording(monkeypatch):
     s.close()
 
 
+def test_turned_off_right_after_a_press_that_recording_still_gets_its_early_work(monkeypatch):
+    """The background thread had not looked at the new recording yet. It ended at once, and the
+    recording had to do without the early work it began with."""
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    streams = []
+    dec = _decoder(t, plan_every_s=0.01, start_after_s=0.0)
+    s, _ = _session(t, _recorder(streams), dec)
+    with dec._cv:   # the background thread cannot look before this is let go
+        s.start_recording()
+        s.set_transcribe_while_talking(False)
+    _feed_until(streams[0], dictation(17, 50), t.entered)   # a part is decoded early
+    s.cancel()
+    dec._thread.join(5.0)
+    assert not dec._thread.is_alive()
+    s.close()
+
+
+def test_turned_off_while_a_stopped_decode_still_ends_the_new_recording_keeps_its_early_work(
+        monkeypatch):
+    """Esc during a decode that cannot be cut short, then a new press: the background thread is
+    still at the old recording when the setting goes off."""
+    install_vad(monkeypatch)
+    gate = threading.Event()
+    t = PieceTranscriber(odd=False, hindi_share=1.0, gate=gate, abortable=False)
+    streams = []
+    dec = _decoder(t, plan_every_s=0.01, start_after_s=0.0)
+    s, _ = _session(t, _recorder(streams), dec)
+    s.start_recording()
+    _feed_until(streams[0], dictation(17, 50), t.entered)
+    s.cancel()
+    s.start_recording()
+    s.set_transcribe_while_talking(False)
+    assert dec.busy   # with the old recording
+    t.entered.clear()
+    gate.set()
+    _feed_until(streams[1], dictation(18, 50), t.entered)
+    s.cancel()
+    dec._thread.join(5.0)
+    assert not dec._thread.is_alive()
+    s.close()
+
+
+def test_turned_off_after_an_early_decode_failed_the_background_thread_ends_at_once(monkeypatch):
+    """There is nothing more to do for the recording under way, however long it still goes on."""
+    install_vad(monkeypatch)
+    t = PieceTranscriber(odd=False, hindi_share=1.0)
+    monkeypatch.setattr(t, "decode_piece", lambda *a, **kw: 1 / 0)
+    dec = _decoder(t, plan_every_s=0.01, start_after_s=0.0)
+    rec = GrowingRecording()
+    rec.add(dictation(17, 50))
+    take = dec.begin(rec.blocks_since, "hi")
+    _wait(lambda: take.done)
+    dec.retire()
+    dec._thread.join(5.0)
+    assert not dec._thread.is_alive() and not take.stopping
+    take.cancel()
+
+
+@pytest.mark.parametrize("quits", ["before the work starts", "before the session knows of it"])
+def test_a_press_still_under_way_as_sayso_quits_leaves_nothing_running(live_session, quits):
+    """`Session.close` looks for the background work to end and finds none: this press is still
+    starting it, on a decoder that is closed already, or that was just turned off."""
+    s, _, takes = live_session()
+    dec, begin = s.live, s.live.begin
+
+    def slow(*args):
+        take = begin(*args)
+        s.set_transcribe_while_talking(False)
+        s.close()
+        return take
+
+    if quits == "before the work starts":
+        dec._ready = lambda: s.close() is None   # `begin` has seen it open
+    else:
+        dec.begin = slow
+    s.start_recording()
+    assert s._live_take is None and takes[0].cancelled
+    dec._thread.join(5.0)
+    assert not dec._thread.is_alive()
+
+
 def test_turned_off_between_recordings_the_background_thread_ends_at_once(live_session):
     s, _, takes = live_session()
     s.start_recording()
@@ -1646,6 +1728,8 @@ def test_begin_refuses_what_cannot_pay_off():
     ({"stt.language": "en"}, "gpu", live_mod.LANGUAGE),
     ({"stt.language": "auto", "stt.chunk_language": "configured"}, "gpu", live_mod.LANGUAGE),
     ({"audio.sample_rate": 44100}, "gpu", live_mod.AUDIO),
+    ({"audio.max_seconds": 20}, "gpu", live_mod.LENGTH),   # over before it is long enough
+    ({"audio.max_seconds": 21}, "gpu", ""),
     ({}, "cpu", live_mod.GRAPHICS),
     ({}, "whole clips only", live_mod.GRAPHICS),
 ])

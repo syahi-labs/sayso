@@ -925,9 +925,9 @@ class Session:
         if take is None:
             return
         with self._lock:
-            if self.state == RECORDING and self._live_take is None:
+            if self.state == RECORDING and self._live_take is None and not self._closing:
                 self._live_take, take = take, None
-        self._cancel_take(take)   # the recording ended meanwhile: nothing to decode for
+        self._cancel_take(take)   # the recording ended, or Sayso quits: nothing to decode for
 
     def _drop_live(self) -> None:
         with self._lock:

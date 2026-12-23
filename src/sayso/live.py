@@ -102,6 +102,7 @@ OTHER_LANGUAGE = "other_language"
 SERVER = "server"
 LANGUAGE = "language"
 AUDIO = "audio"
+LENGTH = "length"
 GRAPHICS = "graphics"
 
 
@@ -597,9 +598,11 @@ class LiveDecoder:
             with self._cv:
                 self._cv.wait_for(lambda: self._closed or (
                     self._take is not None and not self._take.stopping and not self._take.done))
-                if self._closed:
-                    return
                 take = self._take
+                # A recording handed over just before `retire` still gets its early work: the thread
+                # ends when that recording does (`close` cancels it).
+                if self._closed and (take is None or take.stopping or take.done):
+                    return
             try:
                 self._serve(take)
             except Exception:  # noqa: BLE001 - background work is never worth a failure
@@ -658,9 +661,12 @@ class LiveDecoder:
 
 
 def make_live(cfg, transcriber) -> LiveDecoder | None:
-    """The session's background decoder, or None when the setting is off or the transcriber
-    cannot decode pieces on their own (the remote backend, a test double)."""
+    """The session's background decoder, or None when the setting is off, no recording gets long
+    enough to be split, or the transcriber cannot decode pieces on their own (the remote backend,
+    a test double)."""
     if not getattr(cfg.stt, "transcribe_while_talking", False):
+        return None
+    if cfg.audio.max_seconds <= CHUNK_THRESHOLD_S:
         return None
     if not decodes_pieces(transcriber):
         return None
@@ -668,10 +674,10 @@ def make_live(cfg, transcriber) -> LiveDecoder | None:
 
 
 def ruled_out_by(cfg, transcriber=None) -> str:
-    """Why the setting can do nothing here, whether it is on or off: SERVER, LANGUAGE, AUDIO or
-    GRAPHICS, or "" when it can. What `LiveDecoder.begin` would refuse, for the Settings page to
-    say beside the switch. `transcriber` is the one that runs, once its model is loaded; without
-    one only the settings are judged. Loads nothing."""
+    """Why the setting can do nothing here, whether it is on or off: SERVER, LANGUAGE, AUDIO,
+    LENGTH or GRAPHICS, or "" when it can. What `make_live` or `LiveDecoder.begin` would refuse,
+    for the Settings page to say beside the switch. `transcriber` is the one that runs, once its
+    model is loaded; without one only the settings are judged. Loads nothing."""
     stt = cfg.stt
     if stt.backend == "remote":
         return SERVER
@@ -680,6 +686,8 @@ def ruled_out_by(cfg, transcriber=None) -> str:
         return LANGUAGE   # never split at pauses, or no one language to decode a piece in
     if cfg.audio.sample_rate != WHISPER_SR:
         return AUDIO
+    if cfg.audio.max_seconds <= CHUNK_THRESHOLD_S:
+        return LENGTH
     if transcriber is not None and not (decodes_pieces(transcriber)
                                         and transcriber.live_ready(stt.language)):
         return GRAPHICS
