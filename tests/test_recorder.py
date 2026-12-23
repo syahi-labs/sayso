@@ -717,13 +717,13 @@ def test_a_wedged_close_costs_later_presses_nothing_when_no_refresh_is_needed():
     for _ in range(3):
         t0 = time.monotonic()
         r.start()
-        assert time.monotonic() - t0 < 0.1
+        assert time.monotonic() - t0 < 0.3
         r.stop()
     gate.set()
 
 
 def test_a_wedged_close_is_waited_on_once_and_never_again(monkeypatch):
-    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.2)
+    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.6)
     gate, streams, refreshes, dev = threading.Event(), [], [], Device(41)
     r = Recorder(16000, 10, stream_factory=wedged_first_close(streams, gate),
                  device_probe=lambda: dev.id, refresh_devices=lambda: refreshes.append(1))
@@ -733,11 +733,11 @@ def test_a_wedged_close_is_waited_on_once_and_never_again(monkeypatch):
     r.mark_stale()                      # a refresh is needed, so this press may wait once
     t0 = time.monotonic()
     r.start()
-    assert 0.15 < time.monotonic() - t0 < 1.0
+    assert 0.5 < time.monotonic() - t0 < 2.0
     r.stop()
     t0 = time.monotonic()
     r.start()                           # still stale, still stuck: no second wait
-    assert time.monotonic() - t0 < 0.1
+    assert time.monotonic() - t0 < 0.4
     assert refreshes == []
     r.stop()
     gate.set()

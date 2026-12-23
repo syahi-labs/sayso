@@ -1642,15 +1642,20 @@ def test_the_open_and_the_first_block_share_one_budget():
     5.9 s, a full `stall_seconds` for each. Now the wait gets what the open left."""
     class SlowOpen(FakeRecorder):
         def start(self, abort_if=None):
+            began = time.monotonic()
             time.sleep(0.3)
             super().start(abort_if)
+            self.opened_in = time.monotonic() - began
 
     rec_ = SlowOpen(np.zeros(16000, dtype=np.float32), ready=False)
     s, p = build(recorder=rec_)
     s.cfg = load_config(None, overrides={"audio.stall_seconds": 1.0})
+    began = time.monotonic()
     s.start_recording()
+    pressed_for = time.monotonic() - began
     [waited] = rec_.ready_waits                        # the fake answers at once, so read it
-    assert 0.6 <= waited <= 0.71                       # 1.0 less the 0.3 the open took
+    # 1.0 less what the open took. Measured, not 0.3: a busy machine sleeps longer than asked.
+    assert 1.0 - pressed_for <= waited <= 1.0 - rec_.opened_in
     assert s.state == "IDLE" and p["history"].records[0]["status"] == "error"
 
 
