@@ -482,9 +482,9 @@ def test_a_flagged_background_piece_is_decoded_again_on_its_own(monkeypatch, fla
 
 @pytest.mark.parametrize("text", ["", " "])
 def test_a_background_piece_without_text_is_decoded_again_at_key_up(monkeypatch, text):
-    """A decode that fails inside whisper.cpp is not reported by pywhispercpp: the piece comes
-    back empty. Used as it is, its words would be missing from the text; key-up has the chunk's
-    audio, so it decodes that chunk itself and says why."""
+    """A piece whose decode ended without text. Used as it is, any words key-up would find in
+    that chunk would be missing from the text; key-up has the chunk's audio, so it decodes that
+    chunk itself and says why."""
     install_vad(monkeypatch)
     t = PieceTranscriber(odd=False, hindi_share=1.0)
     audio = dictation(6, 60)
@@ -769,6 +769,34 @@ def test_whisper_cpp_finds_a_background_pieces_language_inside_its_decode_call(m
     background = [name for name, thread in engine.calls if thread == "sayso-live"]
     assert "top_language" in background and "transcribe" in background
     assert "language_probs" not in background
+
+
+def test_a_background_piece_whisper_cpp_fails_part_way_is_decoded_again_at_key_up(
+        monkeypatch, tmp_path):
+    """whisper.cpp reports such a failure only in its return code. Used as if the decode had
+    ended, the piece's first words would leave the rest of it out of the text. The background
+    stops there, and key-up decodes what it did not keep: the text is the whole text."""
+    from cpp_fakes import CppStandIn
+
+    install_vad(monkeypatch)
+    c = CppStandIn(monkeypatch, tmp_path)
+    t = WhisperCppTranscriber("medium-q5_0", PROMPT, 1, model_factory=lambda *a: c.engine)
+    audio = dictation(6, 60)
+    want = t.transcribe(audio, SR, "hi")                # with the setting off; nothing fails
+    assert len(get_chunks(audio, SR)) >= 4 and len(c.decodes) == len(get_chunks(audio, SR))
+    c.decodes.clear()
+    # The first piece the background decodes is whole; the second fails after two words.
+    c.script = [(None, 0), (2, -7)]
+    dec, rec, take = _manual_take(t)
+    for i in range(0, len(audio), SR // 4):
+        rec.add(audio[i:i + SR // 4])
+        while not take.done and dec._step(take):    # as the thread: a failed take is done
+            pass
+    got, stats = take.finish(audio, SR, t, "hi")
+    assert got.text == want.text
+    chunks = len(get_chunks(audio, SR))
+    assert c.decodes == [0, -7] + [0] * (chunks - 1) and stats.failed
+    assert stats.background == stats.reused == 1 and stats.decoded == chunks - 1
 
 
 def test_transcribe_uses_the_chunks_and_languages_reuse_already_knows(monkeypatch):
