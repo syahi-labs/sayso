@@ -450,8 +450,10 @@ class History:
                         pass
                     except OSError:
                         left_alone += 1
-            except OSError:
+            except FileNotFoundError:   # the folder went by itself
                 pass
+            except OSError:   # a folder that cannot be read
+                left_alone += 1
         elif self._audio_dir_exists_not_dir():
             left_alone += 1
         return entries, recordings, len(self._stale_tmp_files()), left_alone
@@ -471,9 +473,10 @@ class History:
         Returns (entries, recordings, leftover files, left_alone). Only regular files are removed.
         In the place of the history or among the recordings, symlinks, directories and any other
         file are left exactly where they are and counted in left_alone, as are files that cannot
-        be deleted. A symlinked recordings directory is not followed and is counted as one
-        left-alone item. The lock file is left in place. Raises WipeLockError, having deleted
-        nothing, when the lock cannot be taken; never raises otherwise."""
+        be deleted. A symlinked recordings directory is not followed; it is counted as one
+        left-alone item, and so is one that cannot be read. The lock file is left in place. Raises
+        WipeLockError, having deleted nothing, when the lock cannot be taken; never raises
+        otherwise."""
         data_dir_exists = os.path.isdir(self.path.parent)
         with self._locked() as held:
             if not held:
@@ -499,6 +502,7 @@ class History:
                 pass
 
             if self._is_real_audio_dir():
+                unread = False
                 try:
                     for f in self.audio_dir.iterdir():
                         if not f.name.endswith(".wav"):
@@ -514,12 +518,16 @@ class History:
                             pass
                         except OSError:
                             left_alone += 1
-                except OSError:
+                except FileNotFoundError:   # the folder went by itself
                     pass
+                except OSError:
+                    unread = True
                 try:
                     self.audio_dir.rmdir()
-                except OSError:
+                except FileNotFoundError:
                     pass
+                except OSError:
+                    left_alone += unread   # what is in it cannot be counted
             elif self._audio_dir_exists_not_dir():
                 left_alone += 1
 

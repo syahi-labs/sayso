@@ -685,6 +685,47 @@ def test_wipe_leaves_a_file_with_a_similar_name(only_a_leftover, capsys, name):
     assert mine.exists() and not leftover.exists()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.parametrize("recordings", [1, 0])
+def test_a_recordings_folder_that_cannot_be_read_is_left_alone_unless_it_is_empty(
+        tmp_path, recordings):
+    h = History(tmp_path / "history.jsonl", keep_audio_days=3)
+    for _ in range(recordings):
+        wav(h, 0, time.time())
+    h.audio_dir.mkdir(exist_ok=True)
+    h.audio_dir.chmod(0o000)
+    try:
+        assert h.count() == (0, 0, 0, 1)
+        assert h.wipe() == (0, 0, 0, recordings)
+        assert h.audio_dir.exists() == bool(recordings)
+    finally:
+        if h.audio_dir.exists():
+            h.audio_dir.chmod(0o700)
+
+
+@pytest.mark.parametrize("act, call, readable", [
+    ("count", "iterdir", True), ("wipe", "iterdir", True), ("wipe", "rmdir", True),
+    ("wipe", "rmdir", False)])
+def test_a_recordings_folder_that_goes_by_itself_is_not_left_alone(tmp_path, monkeypatch, act, call,
+                                                                   readable):
+    h = History(tmp_path / "history.jsonl")
+    h.audio_dir.mkdir()
+    real = {name: getattr(Path, name) for name in ("iterdir", "rmdir")}
+
+    def patched(name):
+        def run(self):
+            if self == h.audio_dir and name == call:
+                os.rmdir(self)   # by someone else, right before
+            elif self == h.audio_dir and name == "iterdir" and not readable:
+                raise PermissionError
+            return real[name](self)
+        return run
+
+    for name in real:
+        monkeypatch.setattr(Path, name, patched(name))
+    assert getattr(h, act)() == (0, 0, 0, 0) and not h.audio_dir.exists()
+
+
 @pytest.mark.parametrize("name", [LEFTOVER, "history.jsonl", "recordings/20260101T000000-abcdef.wav"])
 @pytest.mark.parametrize("when", ["before the stat", "before the unlink"])
 def test_a_file_that_goes_by_itself_is_neither_wiped_nor_left_alone(only_a_leftover, monkeypatch,

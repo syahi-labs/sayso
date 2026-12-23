@@ -175,7 +175,7 @@ Choosing a tier in the menu turns clean-up back on.
 
 ### Settings
 
-The shortcut key and how it works, the Use Original shortcut, where speech runs (On This Mac, or Your Server… with its address), Transcribe while talking (off by default, see [Where speech becomes text](settings.md#where-speech-becomes-text)), the Smart clean-up download (not offered while your own server does the clean-up), the recording bar and sound effects, Open at Login, how long history is kept, Delete All History… (it asks first) and Open Settings Folder.
+The shortcut key and how it works, the Use Original shortcut, where speech runs (On This Mac, or Your Server… with its address), Transcribe while talking (off by default, see [Where speech becomes text](settings.md#where-speech-becomes-text)), the Smart clean-up download (not offered while your own server does the clean-up), the recording bar and sound effects, Open at Login, how long history is kept, Delete All History… (it asks first, and says so if something stayed) and Open Settings Folder.
 
 The line at the bottom of the sidebar says where your audio and text go: it names every server in use now or after the next start, so it changes when you choose a server and keeps naming the old one until Sayso is reopened.
 

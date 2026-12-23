@@ -60,6 +60,13 @@ DELETE_ALL_TEXT = ("This deletes every saved dictation and recording on this Mac
                    "undone.")
 DELETE_ALL_BUTTON = "Delete All History"
 DELETED_ALL = "Your history is deleted."
+# When something could not be deleted, or is not a file that Sayso made.
+NOT_ALL_DELETED = ("Not everything was deleted: {stayed} stayed. To look, choose Go > Go to Folder in "
+                   "Finder, type {folder} and press Return. Recordings are in the recordings folder "
+                   "there.")
+DELETE_ALL_FAILED = ("Something went wrong, so part of your history may still be there. Try again in "
+                     "a moment. To look, choose Go > Go to Folder in Finder, type {folder} and press "
+                     "Return.")
 DELETE_ALL_BUSY = "Sayso could not delete your history right now. Try again in a moment."
 
 # Dictionary.
