@@ -90,13 +90,13 @@ LINE = script.Line("en", "Meera Iyer owes ₹1,250 since 4:30 pm, do not call Ro
     ("4:30 pm, do", "(4:30 PM). “Do", []),                  # case, and marks around a word
     ("don't", "don’t", []),
     ("Meera Iyer owes ₹1,250", "₹1,250 is what Meera Iyer owes", ["number"]),     # another order
-    ("₹1,250", "₹1,520", ["number"]),
-    ("₹1,250", "₹1250", ["number"]),
-    (".5", "5", ["number"]),
-    ("4:30", "4:20", ["time"]),
+    ("₹1,250", "₹1,520", ["number", "number added"]),
+    ("₹1,250", "₹1250", ["number", "number added"]),
+    (".5", "5", ["number", "number added"]),
+    ("4:30", "4:20", ["time", "number added"]),
     (" since 4:30 pm", "", ["time"]),
     ("do not", "do", ["no"]),
-    ("not", "never", ["no"]),
+    ("not", "never", ["no", "no added"]),
     ("Rohan", "Rohaan", ["respelled"]),
     ("Meera Iyer", "Mira Iyer", ["respelled"]),
     ("Rohan or", "", ["name"]),
@@ -105,6 +105,9 @@ LINE = script.Line("en", "Meera Iyer owes ₹1,250 since 4:30 pm, do not call Ro
     ("since", "in 2 parts since", ["number added"]),
     ("write", "write two of", ["number added"]),
     ("write", "na write", ["no added"]),
+    ("do not", "not two", ["number added"]),        # a "do" less does not make up for it
+    ("write", "write point", ["number added"]),
+    ("write", "write minus", ["number added"]),
 ])
 def test_what_is_wrong_with_a_text(old, new, wrong):
     assert old in LINE.heard
@@ -118,8 +121,12 @@ def test_hindi_is_compared_the_same_way():
     assert script.problems(line, "\u095eराह 5 बजे नहीं आएगी।मत रुकना।") == []
     assert script.problems(line, "फ़राह 5 बजे आएगी। मत रुकना।") == [("no", "नहीं")]
     assert script.problems(line, "फराह 5 बजे नहीं आएगी। मत रुकना।") == [("respelled", "फ़राह")]
-    assert script.problems(line, "फ़राह 5 बजे नहीं आएगी। न मत रुकना।") == [("no added", "नहीं न मत")]
-    assert script.problems(line, "फ़राह 5 बजे नहीं आएगी। दो मत रुकना।") == [("number added", "5 दो")]
+    assert script.problems(line, "फ़राह 5 बजे नहीं आएगी। न मत रुकना।") == [("no added", "न")]
+    assert script.problems(line, "फ़राह 5 बजे नहीं आएगी। दो मत रुकना।") == [("number added", "दो")]
+    assert script.problems(line, "फ़राह 5 बजे नहीं आएगी ना। मत रुकना।") == [("no added", "ना")]
+    for half in ("साढ़े", "साढे", "पौने", "saadhe"):   # all that is named is still there
+        assert script.problems(line, f"फ़राह {half} 5 बजे नहीं आएगी। मत रुकना।") == [
+            ("number added", unicodedata.normalize("NFC", half))]
 
 
 def test_a_name_that_is_gone_is_not_taken_for_another_spelling():

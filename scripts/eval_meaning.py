@@ -14,7 +14,8 @@ The bar, written before the first run. A release that misses it has a fault to f
 What the model itself wrote is counted as well, to see how often Sayso's checks on its answers have
 to step in. This is a first check: it does not see a changed meaning that keeps all these words,
 such as "before the meeting" where "after the meeting" was said, nor a wrong question mark. And it
-is strict: "4:30 p.m." for "4:30 pm" is a fault here, though it means the same.
+is strict: "4:30 p.m." for "4:30 pm" is a fault here, though it means the same. A number that is
+changed counts twice, as lost and as added, and so does a changed "no".
 
     uv run --extra smart python scripts/eval_meaning.py
     uv run --extra smart python scripts/eval_meaning.py --show --set stt.whispercpp_models_dir=DIR
@@ -101,6 +102,13 @@ def is_number(word: str) -> bool:
     return any(c.isdigit() for c in word)
 
 
+def says_a_number(word: str) -> bool:
+    """A number in digits, or a word that is one or changes the one beside it: two, लाख, साढ़े, point.
+    The words are the ones Sayso's own check on numbers knows, and minus."""
+    return (_is_number_token(word) or word.translate(guards._SPELLING) in guards._READ_OUT
+            or word in ("minus", "माइनस"))
+
+
 def problems(line: Line, text: str) -> list[tuple[str, str]]:
     """What is wrong with `text`, as (a key of PROBLEMS, the words): [] when all that the line names
     is there, in order, and nothing was added."""
@@ -115,9 +123,11 @@ def problems(line: Line, text: str) -> list[tuple[str, str]]:
         new = [run for run in there if run not in runs(heard, n)]
         respelled = kind == "name" and difflib.get_close_matches(" ".join(want), new, 1)
         wrong.append(("respelled" if respelled else kind, named))
-    for kind, counts in (("no added", is_no), ("number added", _is_number_token)):
-        if sum(map(counts, got)) > sum(map(counts, heard)):
-            wrong.append((kind, " ".join(filter(counts, got))))
+    # Word by word, so that one that is gone does not hide another that is new.
+    new = Counter(got) - Counter(heard)
+    for kind, counts in (("no added", is_no), ("number added", says_a_number)):
+        if added := " ".join(filter(counts, new)):
+            wrong.append((kind, added))
     return wrong
 
 
