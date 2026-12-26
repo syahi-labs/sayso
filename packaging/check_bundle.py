@@ -11,6 +11,8 @@ It is an allowlist, not a blocklist, so a renamed library cannot slip through:
   - every @rpath, @loader_path and @executable_path link of every Mach-O resolves to a file inside
     the bundle (through that file's own LC_RPATHs and the executable's), and any other link is in
     /usr/lib or /System/Library; a dylib's own install-name ID is not a link;
+  - no Mach-O file was built for a newer macOS than the oldest one Info.plist lets the app open on
+    (LSMinimumSystemVersion): on that older macOS the file may fail to load;
   - with --require-whispercpp, libwhisper, the ggml CPU, base and Metal libraries and the
     compiled pywhispercpp module must all be there;
   - with --require-llama, llama.cpp (the Smart clean-up tier, from llama-cpp-python) must be there:
@@ -117,6 +119,44 @@ def otool_rpaths(path: Path) -> list[str]:
                     found.append(m.group(1))
                     break
     return found
+
+
+def otool_minimum_macos(path: Path) -> list[str]:
+    """The oldest macOS that `path` was built for: `minos` of LC_BUILD_VERSION, or `version` of the
+    older LC_VERSION_MIN_MACOSX. A universal file can give more than one version; the files in the
+    app are all arm64 only."""
+    found, command = [], ""
+    for line in _otool("-l", str(path)).splitlines():
+        words = line.split()
+        if len(words) != 2:
+            continue
+        if words[0] == "cmd":
+            command = words[1]
+        elif (command, words[0]) in {("LC_BUILD_VERSION", "minos"),
+                                     ("LC_VERSION_MIN_MACOSX", "version")}:
+            found.append(words[1])
+    return found
+
+
+def version_key(version: str) -> tuple[int, ...]:
+    """"14.0" as (14,), so that "14" and "14.0" are the same version."""
+    parts = [int(n) for n in version.split(".")]
+    while parts and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+def declared_minimum(app: Path) -> str | None:
+    """LSMinimumSystemVersion of the app: "" when Info.plist names none (or something that is not a
+    version number), None when Info.plist cannot be read, which `icon_problems` reports."""
+    try:
+        info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
+    except (OSError, ValueError, AttributeError, xml.parsers.expat.ExpatError):
+        return None
+    if not isinstance(info, dict):
+        return None
+    version = info.get("LSMinimumSystemVersion")
+    return version if isinstance(version, str) and re.fullmatch(r"\d+(\.\d+)*", version) else ""
 
 
 SYSTEM_PREFIXES = ("/usr/lib/", "/System/Library/")
@@ -333,7 +373,8 @@ def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
              require_whispercpp: bool = False, require_llama: bool = False,
              rpaths_of: Callable[[Path], list[str]] = otool_rpaths,
              needles: Mapping[bytes, str] | None = None, repo: Path = REPO,
-             expect_archive: bool = True) -> list[str]:
+             expect_archive: bool = True,
+             minimum_of: Callable[[Path], list[str]] = otool_minimum_macos) -> list[str]:
     """Everything wrong with `app`. `expect_archive=False` is for the tests' fake apps, whose
     executables are stand-ins: a real Sayso.app's executable must carry PyInstaller's archive,
     or its packed files would go unscanned."""
@@ -343,6 +384,9 @@ def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
     needles = build_paths(repo) if needles is None else needles
     found += notice_problems(app, repo)
     found += icon_problems(app, repo)
+    oldest = declared_minimum(app)
+    if oldest == "":
+        found.append("Info.plist names no LSMinimumSystemVersion")
     stubs = 0
     exe_rpaths: list[str] = []
     for exe in sorted((app / "Contents" / "MacOS").glob("*")):
@@ -401,6 +445,10 @@ def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
             if any(not lib.startswith(SYSTEM_PREFIXES) for lib in links):
                 for lib in unresolved_links(app, path, links, rpaths_of(path), exe_rpaths):
                     found.append(f"{rel} links {lib}, which does not resolve inside the bundle")
+            newer = [v for v in minimum_of(path) if oldest and version_key(v) > version_key(oldest)]
+            if newer:
+                found.append(f"{rel} is built for macOS {newer[0]} or later, but the app says "
+                             f"{oldest} (LSMinimumSystemVersion)")
         except RuntimeError as exc:
             found.append(str(exc))
         data = path.read_bytes()
@@ -436,7 +484,7 @@ def main(argv: list[str]) -> int:
             print(f"  {line}")
         return 1
     print("bundle check ok: no PyAV, no unexpected dylib, no codec links or strings, stub av present, "
-          "app icon and licence texts present, no build path")
+          "app icon and licence texts present, no build path, no file built for a newer macOS")
     return 0
 
 

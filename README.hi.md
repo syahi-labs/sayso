@@ -20,7 +20,7 @@
 
 <a href="https://github.com/syahi-labs/sayso/releases/latest"><img src="docs/images/download.png" alt="Mac के लिए Sayso download करें" width="260"></a>
 
-M1 या उससे नए chip वाले Mac के लिए, macOS 13 या उसके बाद।
+M1 या उससे नए chip वाले Mac के लिए, macOS 14 या उसके बाद।
 
 </div>
 
@@ -31,13 +31,13 @@ M1 या उससे नए chip वाले Mac के लिए, macOS 13 �
 
 ## तीन steps में शुरू करें
 
-1. **Download और install करें।** ऊपर वाला button दबाइए। जो page खुले, उसमें Assets के नीचे `Sayso.dmg` (करीब 65 MB) पर click कीजिए। File खोलिए और Sayso को Applications में खींच लीजिए।
+1. **Download और install करें।** ऊपर वाला button दबाइए। जो page खुले, उसमें Assets के नीचे `Sayso.dmg` (करीब 72 MB) पर click कीजिए। File खोलिए और Sayso को Applications में खींच लीजिए।
 2. **खोलिए, और एक बार इजाज़त दीजिए।** Apple ने Sayso को अभी जाँचा नहीं है, इसलिए पहली बार आपका Mac इसे रोकेगा। Message को Done या Cancel से बंद कीजिए, Move to Trash कभी मत दबाइए। फिर System Settings > Privacy & Security खोलिए, नीचे जाइए और **Open Anyway** दबाइए।
 3. **Guide के साथ चलिए।** Sayso तीन इजाज़तें माँगता है: Microphone, Accessibility और Input Monitoring। हर एक क्यों चाहिए, यह भी बताता है। फिर वह अपना speech model एक बार download करता है (574 MB), और आप वहीं बोलकर देख सकते हैं।
 
 अब **Fn** key (Globe वाली key) दबाकर रखिए, बोलिए, और छोड़ दीजिए। Key दबाए बिना बोलना हो, तो Fn को एक बार tap कीजिए, और बात पूरी होने पर फिर से tap कीजिए। Esc से recording रद्द हो जाती है।
 
-Internet धीमा या महँगा है? `Sayso-offline.dmg` (करीब 605 MB) में speech model पहले से है। [हर step विस्तार से, English में](docs/install.md)
+Internet धीमा या महँगा है? `Sayso-offline.dmg` (करीब 614 MB) में speech model पहले से है। [हर step विस्तार से, English में](docs/install.md)
 
 ## आपको क्या मिलता है
 
@@ -73,7 +73,7 @@ Internet धीमा या महँगा है? `Sayso-offline.dmg` (कर
 ## क्या चाहिए
 
 - M1 या उससे नए chip वाला Mac। पुराने Intel Mac के लिए [एक धीमा तरीका है, उनके लिए जो Terminal जानते हैं](docs/install.md#intel-macs)।
-- macOS 13 या उसके बाद।
+- macOS 14 या उसके बाद।
 - एक बार internet, speech model के लिए। उसके बाद Sayso बिना internet के चलता है।
 
 ## पहले से जान लीजिए

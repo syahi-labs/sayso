@@ -127,7 +127,10 @@ app = BUNDLE(
         "CFBundleDisplayName": "Sayso",
         "CFBundleShortVersionString": PLIST_VERSION,
         "CFBundleVersion": PLIST_VERSION,
-        "LSMinimumSystemVersion": "13.0",
+        # The bundled numpy and onnxruntime are built for macOS 14. check_bundle.py fails when a
+        # file needs a newer macOS than this says. The same version is on the front pages, in
+        # docs/install.md, docs/developers.md and AGENTS.md.
+        "LSMinimumSystemVersion": "14.0",
         "LSUIElement": True,
         "LSApplicationCategoryType": "public.app-category.productivity",
         "NSHighResolutionCapable": True,

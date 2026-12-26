@@ -102,7 +102,7 @@ def test_the_version_line_stays_when_the_first_release_takes_out_the_note(name):
 
 def test_the_front_page_says_the_sizes_of_the_other_pages():
     for name in FRONT:
-        for size in ("65 MB", "605 MB", "574 MB"):
+        for size in ("72 MB", "614 MB", "574 MB"):
             assert size in read(name) and size in read("docs/install.md"), (name, size)
 
 

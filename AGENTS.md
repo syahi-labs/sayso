@@ -32,7 +32,7 @@ Users install the app from a DMG. Developers run it from source. An optional rem
 
 ## Set up
 
-You need a Mac (Apple Silicon for the GPU engine), Python 3.11 or 3.12, and [uv](https://docs.astral.sh/uv/).
+You need a Mac with macOS 14 or later (Apple Silicon for the GPU engine), Python 3.11 or 3.12, and [uv](https://docs.astral.sh/uv/).
 
     uv sync --extra whispercpp --extra smart    # on an Intel Mac: plain `uv sync`
 
