@@ -250,6 +250,9 @@ def test_the_limits():
     ("मोज़ दो पियार।", False),
     ("मोज़ दो पियार १२ ३।", False),       # digits are no words
     ("हाँ, हाँ, अच्छा, अच्छा, अच्छा।", False),  # and a word said again tells nothing new
+    ("हाँ, पाँच बच्चे।", False),            # a sign over or under a letter does not end a word
+    ("क्\u200dया, अच्\u200cछा हुआ।", False),  # nor does a joiner
+    ("\u095bरा रुको, \u091c\u093cरा सुनो।", False),  # ज़ in both its spellings: ज़रा is one word
     ("शेले मोज़ दो पियार।", True),
 ])
 def test_four_different_words_are_needed(text, retried):
@@ -324,10 +327,14 @@ def test_an_explicit_en_or_auto_request_is_left_alone(language):
     assert len(model.calls) == 1 and model.detect_calls == []
 
 
-def test_a_mixed_script_output_is_left_alone():
-    model = RetryModel([seg(" या much better.")])
+@pytest.mark.parametrize("text", [
+    "या much better.",
+    "या फिर वो much better लगा।",     # enough Hindi words: only the English ones stop it
+])
+def test_a_mixed_script_output_is_left_alone(text):
+    model = RetryModel([seg(" " + text)])
     out = make(model).transcribe(clip(2.0), SR, "hi")
-    assert out.text == "या much better."
+    assert out.text == text
     _not_retried(model, out)
     assert model.detect_calls == []
 

@@ -66,6 +66,7 @@ _LATIN = re.compile(r"[A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f]")
 # faster-whisper, 1 of 3 with whisper.cpp. It then stays in the wrong script.
 COMMON_HINDI_WORDS = frozenset(("है", "हैं", "और", "में", "एक", "के", "भी", "का", "की", "से"))
 _DEVANAGARI_WORD = re.compile(r"[\u0900-\u0963\u0971-\u097f]+")   # no danda and no digits
+_JOINERS = re.compile("[\u200c\u200d]")                              # they have no sound
 
 # Sentence-end characters that may survive from the first copy when the last copy has no mark.
 _SENTENCE_END = frozenset(".!?\u0964\u0965\u2026")
@@ -287,8 +288,10 @@ def all_devanagari(text: str) -> bool:
 
 
 def devanagari_words(text: str) -> list[str]:
-    """The Devanagari words of `text` in order, without marks and digits."""
-    return _DEVANAGARI_WORD.findall(text)
+    """The Devanagari words of `text` in order, without marks and digits.
+
+    One word has one spelling here: in NFC, and without the joiners, which would cut it in two."""
+    return _DEVANAGARI_WORD.findall(_JOINERS.sub("", unicodedata.normalize("NFC", text)))
 
 
 def has_common_hindi_word(text: str) -> bool:

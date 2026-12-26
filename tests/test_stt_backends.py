@@ -297,8 +297,8 @@ def test_short_hindi_that_detection_finds_no_hindi_in_is_not_retried(kind, probs
 
 @pytest.mark.parametrize("text", ["अच्छा।", "अच्छा, बताओ।", "नहीं, अभी नहीं।"])
 def test_an_answer_of_up_to_three_words_is_never_read_in_english(kind, text):
-    """An "अच्छा" became "A-cha-cha-cha.": detection gave English 0.95, but it hears too little in
-    so short a sound. It does not run at all here."""
+    """A spoken "अच्छा" became "A-cha-cha-cha.": detection gave English 0.95, but it hears too little
+    in so short a sound. It does not run at all here."""
     s = Script([[seg(f" {text}", 0, 1)], [seg(" A-cha-cha-cha.", 0, 1)]], probs={"hi": 0.0, "en": 0.95})
     t = build(kind, s).transcribe(tone(1.0), SR, "hi")
     assert t.text == text and not t.lang_retry and t.language == "hi"
@@ -306,12 +306,13 @@ def test_an_answer_of_up_to_three_words_is_never_read_in_english(kind, text):
 
 
 def test_a_common_hindi_word_in_the_text_settles_it_without_the_language_check(kind):
-    """"ठीक है, देखेंगे, ठीक है।" became "Um, okay, okay, okay.": detection gave English 0.94. The
-    check is one more pass over the sound as well, so it does not run at all here."""
-    s = Script([[seg(" ठीक है, देखेंगे, ठीक है।", 0, 2)], [seg(" Um, okay, okay, okay.", 0, 2)]],
-               probs={"hi": 0.0, "en": 0.94})
+    """Part of a real one, which became "We don't eat meat, we'll eat meat. We'll eat meat.":
+    detection gave English 0.91. The check is one more pass over the sound as well, so it does not
+    run at all here."""
+    s = Script([[seg(" हम वतना नहीं खाते हैं।", 0, 2)],
+                [seg(" We don't eat meat, we'll eat meat.", 0, 2)]], probs={"hi": 0.04, "en": 0.91})
     t = build(kind, s).transcribe(tone(2.0), SR, "hi")
-    assert t.text == "ठीक है, देखेंगे, ठीक है।" and not t.lang_retry and t.language == "hi"
+    assert t.text == "हम वतना नहीं खाते हैं।" and not t.lang_retry and t.language == "hi"
     assert len(s.decodes) == 1 and s.detects == 0
 
 
