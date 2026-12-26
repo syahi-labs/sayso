@@ -20,7 +20,7 @@ English · [हिन्दी](README.hi.md)
 
 <a href="https://github.com/syahi-labs/sayso/releases/latest"><img src="docs/images/download.png" alt="Download Sayso for Mac" width="260"></a>
 
-For Macs with an M1 chip or newer, macOS 13 or later.
+For Macs with an M1 chip or newer, macOS 14 or later.
 
 </div>
 
@@ -31,13 +31,13 @@ For Macs with an M1 chip or newer, macOS 13 or later.
 
 ## Start in three steps
 
-1. **Download and install.** Click the button above. On the page that opens, under Assets, click `Sayso.dmg` (about 65 MB). Open the file and drag Sayso to Applications.
+1. **Download and install.** Click the button above. On the page that opens, under Assets, click `Sayso.dmg` (about 73 MB). Open the file and drag Sayso to Applications.
 2. **Open it, and allow it once.** Apple has not checked Sayso yet, so your Mac stops it the first time. Close the message with Done or Cancel, never with Move to Trash. Then open System Settings > Privacy & Security, scroll down and click **Open Anyway**.
 3. **Follow the guide.** Sayso asks for the Microphone, Accessibility and Input Monitoring, and says why it needs each. It downloads its speech model once (574 MB) and lets you try it.
 
 Now hold the **Fn** key (the Globe key), speak, and let go. To speak without holding, tap Fn, and tap again when you are done. Esc cancels.
 
-Slow or costly internet? `Sayso-offline.dmg` (about 605 MB) has the speech model inside. [Every step in detail](docs/install.md)
+Slow or costly internet? `Sayso-offline.dmg` (about 614 MB) has the speech model inside. [Every step in detail](docs/install.md)
 
 ## What you get
 
@@ -73,7 +73,7 @@ Your voice becomes text on your Mac, and both stay there unless you set up a ser
 ## What you need
 
 - A Mac with an M1 chip or newer. For an older Intel Mac there is [a slower way, for people who know the Terminal](docs/install.md#intel-macs).
-- macOS 13 or later.
+- macOS 14 or later.
 - Internet once, for the speech model. After that Sayso works offline.
 
 ## Good to know

@@ -61,7 +61,7 @@ faster-whisper imports PyAV (`import av`) at module level in `faster_whisper/aud
 
 So the bundle contains `packaging/stubs/av/__init__.py` instead. It lets the import succeed. Any use of `av.<anything>` raises `RuntimeError: audio file decoding is not available in the Sayso app`. The spec excludes the real `av` by name and ships the stub as plain data, so the real package and its dylibs cannot be collected.
 
-`packaging/check_bundle.py` is the guard. It fails the build if the `.app` holds any file from the real PyAV (`av.libs`, `av-*.dist-info`, compiled `av` modules, an `av` folder that is not our stub) or any `libx264`, `libx265` or `libav*` library, and it checks that exactly one stub is present. Run it by hand with `uv run --group build python packaging/check_bundle.py dist/Sayso.app` (the build group brings PyInstaller, which the check uses to read the app's packed archives). It also fails if the licence texts (`LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `licenses/`) are missing from `Contents/Resources` or differ from the repository, or if any file, including those packed inside PyInstaller's archives and zips, holds the checkout path or, off GitHub Actions, the builder's home folder.
+`packaging/check_bundle.py` is the guard. It fails the build if the `.app` holds any file from the real PyAV (`av.libs`, `av-*.dist-info`, compiled `av` modules, an `av` folder that is not our stub) or any `libx264`, `libx265` or `libav*` library, and it checks that exactly one stub is present. It also fails if a file in the app is built for a newer macOS than `LSMinimumSystemVersion` in `sayso.spec` says; the front pages and `docs/install.md` name the same version. Run it by hand with `uv run --group build python packaging/check_bundle.py dist/Sayso.app` (the build group brings PyInstaller, which the check uses to read the app's packed archives). It also fails if the licence texts (`LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `licenses/`) are missing from `Contents/Resources` or differ from the repository, or if any file, including those packed inside PyInstaller's archives and zips, holds the checkout path or, off GitHub Actions, the builder's home folder.
 
 ## whisper.cpp is in the app
 
@@ -92,9 +92,9 @@ The libraries inside it (llama.cpp and ggml) are not updated by a normal depende
 
 ## Two installers
 
-`build_dmg.sh` always makes `dist/Sayso.dmg` (about 65 MB). The app inside downloads the speech model once on first run, from `models.syahi.sh`, and checks it against the pinned SHA256 of the official whisper.cpp file before using it. The offline build downloads it from the same address.
+`build_dmg.sh` always makes `dist/Sayso.dmg` (about 73 MB). The app inside downloads the speech model once on first run, from `models.syahi.sh`, and checks it against the pinned SHA256 of the official whisper.cpp file before using it. The offline build downloads it from the same address.
 
-With `OFFLINE_MODEL_DIR` set to a folder, it also makes `dist/Sayso-offline.dmg` (about 605 MB):
+With `OFFLINE_MODEL_DIR` set to a folder, it also makes `dist/Sayso-offline.dmg` (about 614 MB):
 
 ```
 OFFLINE_MODEL_DIR=$HOME/ggml-model ./packaging/build_dmg.sh

@@ -5,6 +5,7 @@ import importlib
 import importlib.util
 import os
 import plistlib
+import re
 import shutil
 import struct
 import sys
@@ -88,7 +89,8 @@ def _add_notices(app: Path) -> None:
 def _add_icon(app: Path) -> None:
     shutil.copyfile(PACKAGING / "Sayso.icns", app / "Contents" / "Resources" / "Sayso.icns")
     (app / "Contents" / "Info.plist").write_bytes(
-        plistlib.dumps({"CFBundleIdentifier": "sh.syahi.sayso", "CFBundleIconFile": "Sayso.icns"}))
+        plistlib.dumps({"CFBundleIdentifier": "sh.syahi.sayso", "CFBundleIconFile": "Sayso.icns",
+                        "LSMinimumSystemVersion": "14.0"}))
 
 
 def _make_app(tmp_path: Path, with_stub: bool = True) -> Path:
@@ -355,6 +357,61 @@ def test_otool_rpaths_reads_lc_rpath(check, monkeypatch):
         "Load command 9\n          cmd LC_RPATH\n      cmdsize 32\n"
         "         path @loader_path (offset 12)\nLoad command 10\n          cmd LC_UUID\n"))
     assert check.otool_rpaths(Path("x")) == ["@loader_path"]
+
+
+# ---- the oldest macOS the app opens on -------------------------------------------------------------
+
+def test_otool_minimum_macos_reads_both_load_commands(check, monkeypatch):
+    monkeypatch.setattr(check, "_otool", lambda *a: (
+        "Load command 8\n      cmd LC_BUILD_VERSION\n  cmdsize 32\n platform 1\n    minos 14.0\n"
+        "      sdk 15.2\n   ntools 1\n     tool 3\n  version 1115.7.3\n"
+        "Load command 9\n      cmd LC_VERSION_MIN_MACOSX\n  cmdsize 16\n  version 10.9\n"
+        "      sdk 10.15\nLoad command 10\n          cmd LC_SOURCE_VERSION\n  version 0.0\n"))
+    assert check.otool_minimum_macos(Path("x")) == ["14.0", "10.9"]
+
+
+@pytest.mark.parametrize("built_for, declared, fits", [
+    (["14.0"], "14.0", True), (["14"], "14.0", True), (["11.0"], "14.0", True),
+    (["10.9", "11.0"], "14.0", True), ([], "14.0", True), (["9.0"], "10.13", True),
+    (["14.0"], "13.0", False), (["14.2"], "14.0", False), (["15"], "14.7.1", False),
+    (["11.0", "14.0"], "13.0", False), (["10.13"], "10.9", False),
+])
+def test_a_file_built_for_a_newer_macos_than_the_app_says_fails(check, tmp_path, built_for, declared,
+                                                                fits):
+    app, lib = _macho_app(tmp_path)
+    plist = app / "Contents" / "Info.plist"
+    plist.write_bytes(plistlib.dumps({**plistlib.loads(plist.read_bytes()),
+                                      "LSMinimumSystemVersion": declared}))
+    (lib / "libllama.dylib").write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 8)
+    found = check.problems(app, linked=lambda p: [], rpaths_of=lambda p: [],
+                           minimum_of=lambda p: built_for)
+    assert (found == []) is fits
+    if not fits:
+        assert len(found) == 1 and "libllama.dylib is built for macOS" in found[0]
+        assert f"the app says {declared}" in found[0]
+
+
+@pytest.mark.parametrize("value", [None, "", "fourteen", "14.", 14.0])
+def test_an_app_that_names_no_oldest_macos_fails(check, tmp_path, value):
+    app = _make_app(tmp_path)
+    plist = app / "Contents" / "Info.plist"
+    info = plistlib.loads(plist.read_bytes())
+    del info["LSMinimumSystemVersion"]
+    if value is not None:
+        info["LSMinimumSystemVersion"] = value
+    plist.write_bytes(plistlib.dumps(info))
+    assert check.problems(app) == ["Info.plist names no LSMinimumSystemVersion"]
+
+
+def test_the_pages_name_the_macos_the_app_asks_for():
+    spec = (PACKAGING / "sayso.spec").read_text(encoding="utf-8")
+    major = re.search(r'"LSMinimumSystemVersion": "(\d+)\.0"', spec).group(1)
+    for page, line, times in (("README.md", "macOS {} or later", 2),
+                              ("README.hi.md", "macOS {} या उसके बाद", 2),
+                              ("docs/install.md", "macOS {} or later", 1)):
+        text = (ROOT / page).read_text(encoding="utf-8")
+        assert text.count(line.format(major)) == times, page
+        assert re.findall(line.format(r"(\d+)"), text) == [major] * times, page
 
 
 # ---- llama.cpp (Smart clean-up) in the bundle -------------------------------------------------------
@@ -850,6 +907,8 @@ def test_an_info_plist_that_does_not_name_the_icon_fails(check, tmp_path, plist,
     elif isinstance(plist, bytes):
         info.write_bytes(plist)
     else:
+        if isinstance(plist, dict):
+            plist = {"LSMinimumSystemVersion": "14.0", **plist}
         info.write_bytes(plistlib.dumps(plist))
     found = check.problems(app)
     assert len(found) == 1 and message in found[0]

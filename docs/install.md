@@ -14,9 +14,9 @@ This page walks you through the download, the one-time "Open Anyway" step, and s
 
 ## What you need
 
-- macOS 13 or later.
+- macOS 14 or later.
 - An Apple Silicon Mac (M1 or later). The installers run only on these Macs. See [Intel Macs](#intel-macs) if yours is older.
-- Room for the app and the speech model (574 MB). `Sayso.dmg` is about 65 MB. The offline installer is about 605 MB and needs no other download.
+- Room for the app and the speech model (574 MB). `Sayso.dmg` is about 73 MB. The offline installer is about 614 MB and needs no other download.
 - A microphone. The built-in one is fine.
 
 ## 1. Pick a download
@@ -25,8 +25,8 @@ Go to the [latest release](https://github.com/syahi-labs/sayso/releases/latest) 
 
 | File | Size | Pick it when |
 | --- | --- | --- |
-| `Sayso.dmg` | about 65 MB | You are online. Sayso downloads its speech model once during setup, and checks it against a known checksum. |
-| `Sayso-offline.dmg` | about 605 MB | You want no download during setup, or you are on a slow or metered network. The model is inside the app. |
+| `Sayso.dmg` | about 73 MB | You are online. Sayso downloads its speech model once during setup, and checks it against a known checksum. |
+| `Sayso-offline.dmg` | about 614 MB | You want no download during setup, or you are on a slow or metered network. The model is inside the app. |
 
 Both install the same app and work the same way after setup.
 
