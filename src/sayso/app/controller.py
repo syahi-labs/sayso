@@ -176,13 +176,17 @@ class AppController:
         return SmartModelHook(lambda: models_dir(self.cfg.stt.whispercpp_models_dir),
                               run_async=self._run_async)
 
+    def _make_download(self) -> ModelDownload | None:
+        """It looks at the model's file once, here."""
+        source = self._model_source(self.cfg)
+        return ModelDownload(source, on_change=lambda: self.shell.on_main(self.shell.refresh_guide)) \
+            if source is not None else None
+
     def _make_guide(self) -> Guide:
         from ..hotkey import chord_has_fn, describe_chord
 
-        source = self._model_source(self.cfg)
-        download = ModelDownload(source, on_change=lambda: self.shell.on_main(self.shell.refresh_guide)) \
-            if source is not None else None
-        return Guide(self.permissions, download, hotkey_words=describe_chord(self.cfg.hotkey.chord),
+        return Guide(self.permissions, self._make_download(),
+                     hotkey_words=describe_chord(self.cfg.hotkey.chord),
                      hotkey_mode=self.cfg.hotkey.mode, uses_fn=chord_has_fn(self.cfg.hotkey.chord),
                      engine_running=lambda: self.engine.running and self.state.snapshot().phase == "ready",
                      dictation_count=self.state.dictation_count,
@@ -598,17 +602,14 @@ class AppController:
         would not follow it, and the window would show settings that do not run."""
         if self.engine.running and self.state.snapshot().phase in (STARTING, READY):
             self.state.clear_error()
-            # A new guide, because only a new one looks at the model's file again. It starts at the
-            # first open step, and an open guide should stay where it is, on Try it for example.
-            step, self.guide = self.guide.step, self._make_guide()
-            if self.guide.setup_complete():
-                self.guide.go_to(step)
-            else:
+            self.guide.look_again(self._make_download())
+            if not self.guide.setup_complete():
                 self.shell.show_guide()
             return
         self.state.clear_error()   # the next line puts it back while the file has a mistake
         self.cfg = self._read_cfg()
-        self.guide = self._make_guide()
+        old, self.guide = self.guide, self._make_guide()   # the settings may have changed
+        self.guide.carry_on_from(old)
         if self.state.snapshot().error is not None:
             self._say_server_address()
             return   # still broken; the menu keeps saying so

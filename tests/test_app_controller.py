@@ -407,17 +407,113 @@ def test_try_again_while_sayso_runs_opens_the_guide_when_something_is_missing(mi
     assert reads == [] and engine.starts == 0
 
 
-@pytest.mark.parametrize("step", [g.TRY_IT, g.SCRIPT])
-def test_try_again_leaves_an_open_guide_on_its_page(step):
-    """After a failed dictation on Try it, the guide went back to its first open step."""
-    c, shell, engine, state, _ = make(granted())
-    engine.running = True
-    state.ready()
-    assert c.guide.current_step() == g.WELCOME
-    c.guide.go_to(step)
-    state.fail("no microphone")
+FAILED = pytest.mark.parametrize("failed", ["a dictation", "the start"])
+
+
+def try_again_after(failed, c, engine, state):
+    """A dictation that fails leaves Sayso running. After a start that fails it does not run."""
+    engine.running = failed == "a dictation"
+    state.fail(MemoryError("0.5 GB free"), engine_stopped=not engine.running)
     c.handle("retry")
-    assert c.guide.step == step and shell.events == []
+    assert engine.running and state.snapshot().error is None
+
+
+@FAILED
+@pytest.mark.parametrize("step", g.STEPS)
+@pytest.mark.parametrize("globe", [2, OSError("no such setting")])
+def test_try_again_changes_nothing_on_an_open_guide(globe, step, failed):
+    """It went back to its first open step, and a choice that was not saved yet was lost."""
+    permissions = granted()
+    permissions.globe, permissions.dictation = globe, True
+    c, shell, engine, state, _ = make(permissions)
+    engine.start()
+    c.guide.poll()   # what the window does while it is on screen
+    c.guide.go_to(step)
+    c.guide.choose_script("roman")
+    on_show = c.guide.view()
+    assert on_show.step == step != c.guide.current_step() or step == g.WELCOME
+    try_again_after(failed, c, engine, state)
+    assert c.guide.view() == on_show and shell.events == []
+    assert c.guide.script_choice == "roman" and c.cfg.refine.hindi_script == "devanagari"
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_try_again_after_a_failed_start_shows_the_script_the_settings_file_has_now(saved):
+    """A choice that is saved, or that nobody made, does not hide what the file says."""
+    in_file = ["devanagari"]
+    c, shell, engine, state, _ = make(granted(), load_cfg=lambda: Config(
+        refine=config.RefineCfg(hindi_script=in_file[0])))
+    c.guide.go_to(g.SCRIPT)
+    if saved:
+        c.save_hindi_script("roman")
+        assert c.guide.view().script_choice == "roman"
+    else:
+        in_file[0] = "roman"
+    try_again_after("the start", c, engine, state)
+    assert c.guide.view().script_choice == in_file[0]
+
+
+@FAILED
+def test_after_try_again_only_a_new_dictation_counts_as_the_try(failed):
+    c, shell, engine, state, _ = make(granted())
+    engine.start()
+    state.observe_record({"status": "ok", "refined": "Kal tak bhej dena."})
+    c.guide.go_to(g.TRY_IT)
+    try_again_after(failed, c, engine, state)
+    c.guide.poll()
+    assert c.guide.status(g.TRY_IT) == g.TODO
+    state.observe_record({"status": "ok", "refined": "Kal tak bhej dena."})
+    c.guide.poll()
+    assert c.guide.status(g.TRY_IT) == g.DONE
+
+
+@FAILED
+def test_done_right_after_try_again_closes_the_guide(failed):
+    """The Globe key setting is read by the open window once a second. Until then the step
+    counted as open, and Done went there."""
+    store = g.MemoryStore({"welcomed": True, "script_chosen": True, "tried": True})
+    c, shell, engine, state, _ = make(granted(), guide_store=store)
+    engine.start()
+    c.guide.resume()
+    assert c.guide.step == g.FINISHED
+    try_again_after(failed, c, engine, state)
+    assert c.guide.primary()
+
+
+def test_try_again_while_sayso_runs_names_the_shortcut_that_runs():
+    """One chosen in Settings works only after Sayso is opened again."""
+    def with_chord(chord):
+        return Config(hotkey=dataclasses.replace(Config().hotkey, chord=chord))
+
+    c, shell, engine, state, _ = make(granted(), cfg=with_chord("<fn>"))
+    engine.start()
+    c.guide.go_to(g.TRY_IT)
+    said = c.guide.view().message
+    assert "Hold Fn" in said
+    c.cfg = with_chord("<alt_r>")
+    try_again_after("a dictation", c, engine, state)
+    assert c.guide.view().message == said
+
+
+@FAILED
+def test_try_again_leaves_a_page_whose_step_is_gone(failed):
+    """Speech comes from a server now, so there is no model to fetch."""
+    c, shell, engine, state, _ = make(granted())
+    engine.start()
+    c.guide.go_to(g.MODEL)
+    c._model_source = lambda cfg: None
+    try_again_after(failed, c, engine, state)
+    assert c.guide.view().step == g.WELCOME
+
+
+def test_try_again_while_sayso_runs_leaves_a_download_alone():
+    c, shell, engine, state, _ = make(granted(), source_present=False)
+    engine.start()
+    under_way = c.guide.download
+    under_way._run_async = lambda work: None   # it stays under way
+    assert under_way.start()
+    try_again_after("a dictation", c, engine, state)
+    assert c.guide.download is under_way and shell.events[-1] == "guide"
 
 
 def test_try_again_sees_a_model_that_came_back():
@@ -459,8 +555,10 @@ def test_try_again_with_a_still_broken_config_keeps_the_error():
     c = ctl.AppController(shell, state=state, engine=FakeEngine(state), permissions=granted(),
                           login=FakeLogin(), load_cfg=flaky, run_async=run_now, guide_seen=lambda: True,
                           model_source=fake_model())
+    c.guide.go_to(g.TRY_IT)
     c.handle("retry")
     assert state.snapshot().error.kind == errors.BAD_CONFIG and c.engine.starts == 0
+    assert c.guide.step == g.TRY_IT and shell.events == []
 
 
 def test_a_click_that_raises_becomes_a_plain_alert():

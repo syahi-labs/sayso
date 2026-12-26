@@ -224,6 +224,7 @@ class Guide:
         self._save_script = save_script
         self.store = store or MemoryStore()
         self.script_choice = script if script in HINDI_SCRIPTS else HINDI_SCRIPT_DEVANAGARI
+        self._script_kept = self.script_choice   # the choice as the settings have it
         self._saved = self._read_store()
         self._mic = MIC_UNDETERMINED
         self._ax = self._im = False
@@ -367,10 +368,30 @@ class Guide:
         self._problem = ""
 
     def go_to(self, step: str) -> None:
-        """Show `step` if it applies on this Mac. For the window's build check and tests; the
-        person moves with the buttons."""
+        """Show `step` if it applies on this Mac. For `carry_on_from`, the window's build check
+        and tests; the person moves with the buttons."""
         if self.applies(step):
             self._go(step)
+
+    def look_again(self, download: dl.ModelDownload | None) -> None:
+        """Try Again while Sayso runs: read the permissions again, and take `download`, which has
+        just looked at the model's file. One that is under way stays. So does the page on show,
+        unless its step is gone (speech comes from a server now, so there is no model to fetch)."""
+        self.refresh()
+        if not self._downloading():
+            self.download = download
+        if not self.applies(self.step):
+            self._go(self.current_step())
+
+    def carry_on_from(self, old: Guide) -> None:
+        """Try Again after Sayso stopped made this guide from the settings as they are now. It
+        takes the place of `old`, which may be on screen: the page, a choice on the Hindi words
+        step that is not saved yet, and what the Globe key settings said."""
+        self._globe, self._globe_unreadable = old._globe, old._globe_unreadable
+        self._dictation = old._dictation
+        if old.script_choice != old._script_kept:
+            self.script_choice = old.script_choice
+        self.go_to(old.step)
 
     def resume(self) -> None:
         """Show the first step that still needs the person. Called when the window opens, so a
@@ -421,7 +442,7 @@ class Guide:
         window), saved or kept as it was: the Hindi words step is done too, with that choice on
         show."""
         if script in HINDI_SCRIPTS:
-            self.script_choice = script
+            self.script_choice = self._script_kept = script
             self._mark("script_chosen")
 
     def _downloading(self) -> bool:
