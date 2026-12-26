@@ -867,10 +867,12 @@ def test_a_mistake_in_the_settings_file_changes_nothing_on_the_guide(first_start
     permissions.grant_all()
 
     def pages():
+        """But for the two that say why Sayso does not run."""
         seen = []
         for step in filter(c.guide.applies, g.STEPS):
             c.guide.go_to(step)
-            seen.append(c.guide.view())
+            if step not in (g.TRY_IT, g.FINISHED):
+                seen.append(c.guide.view())
         return seen
 
     if not first_start:
@@ -878,7 +880,7 @@ def test_a_mistake_in_the_settings_file_changes_nothing_on_the_guide(first_start
         state.fail("low memory", engine_stopped=True)
     c.guide.refresh()
     before = pages()
-    assert len(before) == len(g.STEPS) - 2   # no model to fetch, and the Globe key is not used
+    assert len(before) == len(g.STEPS) - 4   # no model to fetch, and the Globe key is not used
     mistake.append(1)
     c.tick() if first_start else c.handle("retry")
     assert state.snapshot().error.kind == errors.BAD_CONFIG
@@ -904,6 +906,63 @@ def test_try_again_starts_a_sayso_that_ended_after_a_failed_dictation():
     assert not engine.running and state.snapshot().phase == "ready"
     c.handle("retry")
     assert engine.starts == 1 and state.snapshot().error is None
+
+
+def test_the_guide_says_why_sayso_could_not_start_and_its_button_starts_it():
+    c, shell, engine, state, _ = make(granted())
+    c.guide.go_to(g.TRY_IT)
+    state.starting()
+    assert c.guide.view().message == "Starting…"
+    state.fail(MemoryError("0.5 GB free"), engine_stopped=True)
+    assert c.guide.view().message.startswith("Your Mac is low on memory.")
+    assert not c.guide.primary()
+    assert engine.starts == 1 and c.guide.step == g.TRY_IT
+    assert c.guide.view().message.startswith("Hold ")
+    state.fail("no microphone")   # while it runs, an error is about one dictation
+    assert c.guide.view().message.startswith("Hold ")
+
+
+def test_the_guide_offers_try_again_when_sayso_stopped_with_nothing_wrong():
+    """The shortcut listener can end on its own, and a start is refused while the last run still
+    stops. The menu says "Not running" for both, and has Try Again."""
+    c, shell, engine, state, _ = make(granted())
+    c.launch()
+    c.guide.go_to(g.TRY_IT)
+    state.stopped()
+    view = c.guide.view()
+    assert view.message == "Sayso stopped. Choose Try Again to start it." and not view.secondary
+    starts, engine.start = engine.start, lambda: False   # still stopping
+    shell.events.clear()
+    c.guide.primary()
+    assert shell.events == [("alert", "Sayso", ctl.STILL_STOPPING)]
+    assert c.guide.view().primary == "Try Again" and c.guide.step == g.TRY_IT
+    engine.start = starts
+    c.guide.primary()
+    assert c.guide.view().message.startswith("Hold ")
+
+
+def test_try_again_on_the_guide_goes_to_the_speech_model_when_that_is_gone():
+    c, shell, engine, state, _ = make(granted(), guide_store=g.MemoryStore(
+        {"welcomed": True, "script_chosen": True, "tried": True}))
+    c.guide.go_to(g.FINISHED)
+    c.guide.download.source._present = False
+    state.fail("ggml model not found", engine_stopped=True)
+    assert c.guide.view().message.startswith("Speech model not downloaded.")
+    c.guide.primary()
+    assert "guide" in shell.events and state.snapshot().phase == "needs_setup"
+    c.guide.resume()                       # what the window does when it is shown
+    assert c.guide.view().step == g.MODEL and c.guide.view().primary == "Download"
+
+
+def test_the_guide_opens_the_settings_folder_when_the_settings_file_has_a_mistake():
+    def broken():
+        raise errors.ConfigError("bad")
+
+    c, shell, engine, state, _ = make(granted(), load_cfg=broken)
+    c.guide.go_to(g.TRY_IT)
+    assert c.guide.view().secondary == "Open Settings Folder"
+    c.guide.secondary()
+    assert [name for name, _ in shell.events] == ["folder"]
 
 
 def test_try_again_with_setup_missing_opens_the_guide_instead():
