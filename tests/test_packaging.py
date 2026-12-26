@@ -166,15 +166,20 @@ def test_expected_dylib_name_in_hidden_folder_passes(check, tmp_path):
 MACHO = b"\xcf\xfa\xed\xfe" + b"\0" * 12
 
 
+def no_minimum(path):
+    """In place of `otool_minimum_macos` for the stand-in files, which `otool` cannot read."""
+    return []
+
+
 def test_codec_link_in_a_macho_fails(check, tmp_path):
     app = _make_app(tmp_path)
     (app / "Contents" / "Frameworks").mkdir()
     (app / "Contents" / "Frameworks" / "thing.so").write_bytes(MACHO)
     found = check.problems(app, linked=lambda p: ["/usr/lib/libSystem.B.dylib", "@rpath/libdav1d.7.dylib"],
-                          rpaths_of=lambda p: [])
+                          rpaths_of=lambda p: [], minimum_of=no_minimum)
     assert any("libdav1d" in p for p in found)
     assert check.problems(app, linked=lambda p: ["/usr/lib/libSystem.B.dylib"],
-                          rpaths_of=lambda p: []) == []
+                          rpaths_of=lambda p: [], minimum_of=no_minimum) == []
 
 
 @pytest.mark.parametrize("needle", [b"x264", b"x265", b"avcodec_open2"])
@@ -182,7 +187,7 @@ def test_codec_bytes_in_a_macho_fail(check, tmp_path, needle):
     app = _make_app(tmp_path)
     (app / "Contents" / "Frameworks").mkdir()
     (app / "Contents" / "Frameworks" / "thing.so").write_bytes(MACHO + b"..." + needle)
-    assert check.problems(app, linked=lambda p: [], rpaths_of=lambda p: [])
+    assert check.problems(app, linked=lambda p: [], rpaths_of=lambda p: [], minimum_of=no_minimum)
 
 
 @pytest.mark.parametrize("version,expected", [
@@ -298,25 +303,28 @@ GOOD = {"libwhisper.1.dylib": ["@rpath/libggml-base.0.13.1.dylib", "/usr/lib/lib
 
 def test_the_current_layout_resolves(check, tmp_path):
     app, linked, rpaths_of = _linked_layout(tmp_path, GOOD, {"libwhisper.1.dylib": ["@loader_path"]})
-    assert check.problems(app, linked=linked, rpaths_of=rpaths_of, expect_archive=False) == []
+    assert check.problems(app, linked=linked, rpaths_of=rpaths_of, expect_archive=False,
+                          minimum_of=no_minimum) == []
 
 
 def test_a_broken_rpath_link_fails(check, tmp_path):
     app, linked, rpaths_of = _linked_layout(tmp_path, GOOD, {"libwhisper.1.dylib": ["@loader_path"]},
                                             drop="libggml-base.0.13.1.dylib")
-    found = check.problems(app, linked=linked, rpaths_of=rpaths_of)
+    found = check.problems(app, linked=linked, rpaths_of=rpaths_of, minimum_of=no_minimum)
     assert any("libggml-base.0.13.1.dylib" in p and "does not resolve" in p for p in found)
 
 
 def test_an_rpath_link_with_no_rpath_fails(check, tmp_path):
     app, linked, rpaths_of = _linked_layout(tmp_path, GOOD, {})
-    assert any("libggml-base" in p for p in check.problems(app, linked=linked, rpaths_of=rpaths_of))
+    assert any("libggml-base" in p for p in check.problems(app, linked=linked, rpaths_of=rpaths_of,
+                                                           minimum_of=no_minimum))
 
 
 def test_the_executables_rpath_counts(check, tmp_path):
     app, linked, rpaths_of = _linked_layout(
         tmp_path, GOOD, {"Sayso": ["@executable_path/../Frameworks"]})
-    assert check.problems(app, linked=linked, rpaths_of=rpaths_of, expect_archive=False) == []
+    assert check.problems(app, linked=linked, rpaths_of=rpaths_of, expect_archive=False,
+                          minimum_of=no_minimum) == []
 
 
 def test_a_link_to_a_file_outside_the_bundle_fails(check, tmp_path):
@@ -326,20 +334,22 @@ def test_a_link_to_a_file_outside_the_bundle_fails(check, tmp_path):
     app, linked, rpaths_of = _linked_layout(
         tmp_path, {"libwhisper.1.dylib": ["@rpath/libz.1.dylib"]},
         {"libwhisper.1.dylib": [str(outside)]})
-    assert any("libz.1.dylib" in p for p in check.problems(app, linked=linked, rpaths_of=rpaths_of))
+    assert any("libz.1.dylib" in p for p in check.problems(app, linked=linked, rpaths_of=rpaths_of,
+                                                           minimum_of=no_minimum))
 
 
 def test_an_absolute_link_outside_the_system_fails(check, tmp_path):
     app, linked, rpaths_of = _linked_layout(
         tmp_path, {"libwhisper.1.dylib": ["/opt/homebrew/lib/libomp.dylib"]}, {})
     assert any("/opt/homebrew/lib/libomp.dylib" in p
-               for p in check.problems(app, linked=linked, rpaths_of=rpaths_of))
+               for p in check.problems(app, linked=linked, rpaths_of=rpaths_of, minimum_of=no_minimum))
 
 
 def test_a_broken_loader_path_link_fails(check, tmp_path):
     app, linked, rpaths_of = _linked_layout(
         tmp_path, {"_pywhispercpp.so": ["@loader_path/libgone.dylib"]}, {})
-    assert any("libgone.dylib" in p for p in check.problems(app, linked=linked, rpaths_of=rpaths_of))
+    assert any("libgone.dylib" in p for p in check.problems(app, linked=linked, rpaths_of=rpaths_of,
+                                                            minimum_of=no_minimum))
 
 
 def test_otool_links_ignores_the_files_own_install_name(check, monkeypatch):
@@ -371,7 +381,8 @@ def test_otool_minimum_macos_reads_both_load_commands(check, monkeypatch):
 
 
 @pytest.mark.parametrize("built_for, declared, fits", [
-    (["14.0"], "14.0", True), (["14"], "14.0", True), (["11.0"], "14.0", True),
+    (["14.0"], "14.0", True), (["14"], "14.0", True), (["14.0"], "14", True),
+    (["11.0"], "14.0", True),
     (["10.9", "11.0"], "14.0", True), ([], "14.0", True), (["9.0"], "10.13", True),
     (["14.0"], "13.0", False), (["14.2"], "14.0", False), (["15"], "14.7.1", False),
     (["11.0", "14.0"], "13.0", False), (["10.13"], "10.9", False),
@@ -403,9 +414,27 @@ def test_an_app_that_names_no_oldest_macos_fails(check, tmp_path, value):
     assert check.problems(app) == ["Info.plist names no LSMinimumSystemVersion"]
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="reads a real library with the Mac's otool")
+def test_the_oldest_macos_is_read_from_a_real_library(check, tmp_path):
+    app, lib = _macho_app(tmp_path)
+    core = importlib.util.find_spec("numpy._core._multiarray_umath").origin
+    shutil.copy(core, lib / "libllama.dylib")
+    built_for = check.otool_minimum_macos(lib / "libllama.dylib")
+    assert len(built_for) == 1 and check.version_key(built_for[0]) > (10, 9)
+    plist = app / "Contents" / "Info.plist"
+    for declared, wrong in ((built_for[0], 0), ("10.9", 1)):
+        plist.write_bytes(plistlib.dumps({**plistlib.loads(plist.read_bytes()),
+                                          "LSMinimumSystemVersion": declared}))
+        found = check.problems(app, linked=lambda p: [], rpaths_of=lambda p: [])
+        assert len(found) == wrong, found
+        assert all("libllama.dylib is built for macOS" in p for p in found)
+
+
 def test_the_pages_name_the_macos_the_app_asks_for():
     spec = (PACKAGING / "sayso.spec").read_text(encoding="utf-8")
-    major = re.search(r'"LSMinimumSystemVersion": "(\d+)\.0"', spec).group(1)
+    named = re.search(r'"LSMinimumSystemVersion": "(\d+)\.0"', spec)
+    assert named, "sayso.spec names no LSMinimumSystemVersion such as \"14.0\""
+    major = named.group(1)
     for page, line, times in (("README.md", "macOS {} or later", 2),
                               ("README.hi.md", "macOS {} या उसके बाद", 2),
                               ("docs/install.md", "macOS {} or later", 1)):
@@ -464,7 +493,8 @@ def test_a_link_that_resolves_inside_the_bundle_passes(check, tmp_path):
     for f in lib.iterdir():
         f.write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 8)
     links = {"libllama.dylib": ["@rpath/libggml.1.dylib", "/usr/lib/libc++.1.dylib"]}
-    found = check.problems(app, linked=lambda p: links.get(p.name, []), rpaths_of=lambda p: ["@loader_path"])
+    found = check.problems(app, linked=lambda p: links.get(p.name, []), rpaths_of=lambda p: ["@loader_path"],
+                           minimum_of=no_minimum)
     assert found == []
 
 
@@ -472,7 +502,7 @@ def test_a_link_to_a_library_that_is_not_in_the_bundle_fails(check, tmp_path):
     app, lib = _macho_app(tmp_path)
     (lib / "libllama.dylib").write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 8)
     found = check.problems(app, linked=lambda p: ["@rpath/libggml-cuda.1.dylib"],
-                           rpaths_of=lambda p: ["@loader_path"])
+                           rpaths_of=lambda p: ["@loader_path"], minimum_of=no_minimum)
     assert any("libggml-cuda.1.dylib" in p and "does not resolve" in p for p in found)
 
 
@@ -480,7 +510,7 @@ def test_a_link_to_an_absolute_path_outside_the_system_fails(check, tmp_path):
     app, lib = _macho_app(tmp_path)
     (lib / "libllama.dylib").write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 8)
     found = check.problems(app, linked=lambda p: ["/opt/homebrew/lib/libggml.dylib"],
-                           rpaths_of=lambda p: [])
+                           rpaths_of=lambda p: [], minimum_of=no_minimum)
     assert any("/opt/homebrew/lib/libggml.dylib" in p for p in found)
 
 
@@ -690,7 +720,8 @@ def test_paths_inside_the_executables_pyinstaller_archive_are_found(check, tmp_p
     _pyinstaller_archive(tmp_path, exe, REPO_X + "/src/sayso/data.txt",
                          b"cache at " + HOME_X.encode() + b"/.cache/x" + b" " * 200)
     assert REPO_X.encode() not in exe.read_bytes()  # only a decompressing scan can find these
-    found = check.problems(app, needles=_needles(check), linked=lambda p: [], rpaths_of=lambda p: [])
+    found = check.problems(app, needles=_needles(check), linked=lambda p: [], rpaths_of=lambda p: [],
+                           minimum_of=no_minimum)
     assert sorted(found) == [
         "Contents/MacOS/Sayso (packed Sayso:PYZ-00.pyz:leak) contains the checkout path",
         "Contents/MacOS/Sayso (packed Sayso:data.txt) contains the builder's home folder path"]
@@ -701,7 +732,8 @@ def test_a_clean_pyinstaller_archive_passes(check, tmp_path):
     exe = app / "Contents" / "MacOS" / "Sayso"
     exe.parent.mkdir()
     _pyinstaller_archive(tmp_path, exe, "sayso/data.txt", b"nothing personal")
-    assert check.problems(app, needles=_needles(check), linked=lambda p: [], rpaths_of=lambda p: []) == []
+    assert check.problems(app, needles=_needles(check), linked=lambda p: [], rpaths_of=lambda p: [],
+                          minimum_of=no_minimum) == []
 
 
 def test_a_missing_notice_in_the_repository_is_a_problem(check, tmp_path):
@@ -1357,10 +1389,11 @@ def test_an_executable_without_a_pyinstaller_archive_fails(check, tmp_path):
     exe = app / "Contents" / "MacOS" / "Sayso"
     exe.parent.mkdir()
     exe.write_bytes(MACHO + b"no archive here")
-    found = check.problems(app, needles=_needles(check), linked=lambda p: [], rpaths_of=lambda p: [])
+    found = check.problems(app, needles=_needles(check), linked=lambda p: [], rpaths_of=lambda p: [],
+                           minimum_of=no_minimum)
     assert found == ["found no PyInstaller archive in Contents/MacOS/Sayso: packed files not scanned"]
     assert check.problems(app, needles=_needles(check), linked=lambda p: [], rpaths_of=lambda p: [],
-                          expect_archive=False) == []
+                          expect_archive=False, minimum_of=no_minimum) == []
 
 
 @pytest.mark.parametrize("name", ["base_library.zip", "thing.pyz", "x.pkg"])

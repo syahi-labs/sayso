@@ -122,8 +122,9 @@ def otool_rpaths(path: Path) -> list[str]:
 
 
 def otool_minimum_macos(path: Path) -> list[str]:
-    """The oldest macOS that `path` was built for, one version for each architecture in the file:
-    `minos` of LC_BUILD_VERSION, or `version` of the older LC_VERSION_MIN_MACOSX."""
+    """The oldest macOS that `path` was built for: `minos` of LC_BUILD_VERSION, or `version` of the
+    older LC_VERSION_MIN_MACOSX. For a universal file `otool` shows only this Mac's architecture
+    when the file has it; the files in the app are all arm64 only."""
     found, command = [], ""
     for line in _otool("-l", str(path)).splitlines():
         words = line.split()

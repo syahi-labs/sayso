@@ -92,7 +92,7 @@ The libraries inside it (llama.cpp and ggml) are not updated by a normal depende
 
 ## Two installers
 
-`build_dmg.sh` always makes `dist/Sayso.dmg` (about 73 MB). The app inside downloads the speech model once on first run, from `models.syahi.sh`, and checks it against the pinned SHA256 of the official whisper.cpp file before using it. The offline build downloads it from the same address.
+`build_dmg.sh` always makes `dist/Sayso.dmg` (about 72 MB). The app inside downloads the speech model once on first run, from `models.syahi.sh`, and checks it against the pinned SHA256 of the official whisper.cpp file before using it. The offline build downloads it from the same address.
 
 With `OFFLINE_MODEL_DIR` set to a folder, it also makes `dist/Sayso-offline.dmg` (about 614 MB):
 
@@ -124,6 +124,6 @@ Before a release is published, on an Apple Silicon Mac, from the draft release (
 - The start-up log shows no second load of `ggml-base` (no duplicate ggml backend loading).
 - Install `Sayso.dmg` on a clean account: first run downloads the model once, checks its SHA256, and dictation works.
 - The DMGs run only on Apple Silicon (built on a `macos-15` arm64 runner with arm64 Python and wheels). On an Intel Mac (if one is at hand), a source install (`uv sync`) falls back to faster-whisper with the one-line log and a `stt_fallback` warning in `doctor`.
-- Measure both DMGs from the release build and update README.md, README.hi.md, docs/install.md and packaging/README.md together (the sizes there were measured before the menu bar app and the Smart tier's llama.cpp libraries were added).
+- Measure both DMGs from the release build and update README.md, README.hi.md, docs/install.md and packaging/README.md together.
 - Draw the pictures again (`scripts/draw_pictures.py`) so they show the words of the release. Take the ones it cannot draw on a real Mac from the release build, light and dark: the menu, the dmg window, the blocked first open and Open Anyway. Their places are marked in docs/install.md.
 - The "latest release" links and the issues link in README.md, README.hi.md and docs/install.md work only once the repo is public and a release is published; check them after publishing.

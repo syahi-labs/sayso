@@ -31,7 +31,7 @@ M1 या उससे नए chip वाले Mac के लिए, macOS 14 �
 
 ## तीन steps में शुरू करें
 
-1. **Download और install करें।** ऊपर वाला button दबाइए। जो page खुले, उसमें Assets के नीचे `Sayso.dmg` (करीब 73 MB) पर click कीजिए। File खोलिए और Sayso को Applications में खींच लीजिए।
+1. **Download और install करें।** ऊपर वाला button दबाइए। जो page खुले, उसमें Assets के नीचे `Sayso.dmg` (करीब 72 MB) पर click कीजिए। File खोलिए और Sayso को Applications में खींच लीजिए।
 2. **खोलिए, और एक बार इजाज़त दीजिए।** Apple ने Sayso को अभी जाँचा नहीं है, इसलिए पहली बार आपका Mac इसे रोकेगा। Message को Done या Cancel से बंद कीजिए, Move to Trash कभी मत दबाइए। फिर System Settings > Privacy & Security खोलिए, नीचे जाइए और **Open Anyway** दबाइए।
 3. **Guide के साथ चलिए।** Sayso तीन इजाज़तें माँगता है: Microphone, Accessibility और Input Monitoring। हर एक क्यों चाहिए, यह भी बताता है। फिर वह अपना speech model एक बार download करता है (574 MB), और आप वहीं बोलकर देख सकते हैं।
 

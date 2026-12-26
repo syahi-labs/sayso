@@ -94,7 +94,7 @@ For a long clip (the network checks need a process that lives over a minute), jo
 
 | Check | How | Pass |
 | --- | --- | --- |
-| Bundle check | `uv run --group build python packaging/check_bundle.py dist/Sayso.app --require-whispercpp --require-llama`, and the same for `dist/offline/Sayso.app` | `bundle check ok`: no PyAV, no codecs, only allowed libraries, licence texts present and equal to the repository, no checkout or home path |
+| Bundle check | `uv run --group build python packaging/check_bundle.py dist/Sayso.app --require-whispercpp --require-llama`, and the same for `dist/offline/Sayso.app` | `bundle check ok`: no PyAV, no codecs, only allowed libraries, no file built for a newer macOS than the app asks for, licence texts present and equal to the repository, no checkout or home path |
 | Selftests | `HOME=$(mktemp -d) dist/Sayso.app/Contents/MacOS/Sayso selftest --expect-stub --expect-whispercpp --expect-llama`; on the offline app add `--expect-bundled-model` | `selftest ok`, onnxruntime telemetry reported off |
 | Sizes | `ls -l dist/*.dmg` | Sizes match README.md, README.hi.md, docs/install.md and packaging/README.md; update them together if not |
 | Offline | `HOME=$(mktemp -d) sandbox-exec -p '(version 1)(allow default)(deny network-outbound)' dist/offline/Sayso.app/Contents/MacOS/Sayso once --file clip.wav --print` on a few clips | Every clip transcribed, exit 0. Repeat with `Sayso.app` after its one-time model download in the same temp `HOME` |
