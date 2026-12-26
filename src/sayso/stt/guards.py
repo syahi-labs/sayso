@@ -269,14 +269,22 @@ def collapse_repeat(text: str) -> tuple[str, bool]:
 
 
 def compression_ratio(text: str) -> float:
-    """Bytes of `text` over bytes of its zlib compression: whisper's own repetition signal.
+    """How much `text` repeats itself: its length over the size of its zlib compression, with
+    every letter counted as one byte. Empty text is 0.
 
-    faster-whisper computes this inside its decode and re-decodes a window that scores over its
-    threshold (2.4, or CHUNK_COMPRESSION_RATIO_THRESHOLD for a chunk). A backend that does not
-    (whisper.cpp scores token entropy instead) calls this on the decoded text. Empty text is 0."""
-    data = text.encode("utf-8")
-    if not data:
+    It is whisper's own repetition signal, which counts UTF-8 bytes. A Devanagari letter is three
+    of them and the first two hardly change, so natural Hindi of 200 letters scores there as an
+    English loop does (over 2.2). Counted by letters, both scripts share one scale. ASCII text
+    scores as in whisper.
+
+    faster-whisper computes its signal inside its decode and re-decodes a window that scores over
+    its threshold (2.4, or CHUNK_COMPRESSION_RATIO_THRESHOLD for a chunk). A backend that does not
+    (whisper.cpp scores token entropy instead) calls this on the decoded text."""
+    if not text:
         return 0.0
+    codes: dict[str, int] = {}
+    data = bytes(ord(c) if c < "\x80" else 128 + codes.setdefault(c, len(codes)) % 128
+                 for c in text)
     return len(data) / len(zlib.compress(data))
 
 

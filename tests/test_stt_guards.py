@@ -3,6 +3,8 @@
 
 The doubled examples are made up but have the shape of a real failure: one
 segment holding the sentence twice, at high confidence."""
+import zlib
+
 import numpy as np
 import pytest
 
@@ -11,6 +13,7 @@ from sayso.stt.guards import (
     SILENCE_PHRASES,
     all_devanagari,
     collapse_repeat,
+    compression_ratio,
     drop_edge_stock_phrases,
     drop_foreign_script,
     has_latin,
@@ -802,3 +805,26 @@ def test_a_text_of_only_numbers_said_twice_is_kept_whole(line):
 def test_a_hyphenated_word_that_is_no_number_is_still_collapsed():
     text = "a one-way street, a one-way street."
     assert collapse_repeat(text) == ("a one-way street.", True)
+
+
+# ---- compression_ratio: how much a text repeats itself ------------------------------------------
+
+HINDI_SENTENCE = "कल की मीटिंग में हमने तय किया कि अगले हफ्ते तक रिपोर्ट तैयार हो जाएगी।"
+ENGLISH_SENTENCE = "In the meeting yesterday we agreed to have the report ready by next week."
+
+
+def test_ascii_text_scores_as_whisper_scores_it():
+    for text in (ENGLISH_SENTENCE, " ".join([ENGLISH_SENTENCE] * 5), "ok"):
+        data = text.encode("utf-8")
+        assert compression_ratio(text) == len(data) / len(zlib.compress(data))
+    assert compression_ratio("") == 0.0
+
+
+def test_hindi_and_english_share_one_scale():
+    once = compression_ratio(HINDI_SENTENCE), compression_ratio(ENGLISH_SENTENCE)
+    loop = tuple(compression_ratio(" ".join([t] * 6)) for t in (HINDI_SENTENCE, ENGLISH_SENTENCE))
+    assert max(once) < 1.2 and min(loop) > 3.5
+    assert loop[0] == pytest.approx(loop[1], rel=0.15)
+    # Which letters they are makes no difference, only how they repeat.
+    shifted = HINDI_SENTENCE.translate({c: c + 0x80 for c in range(0x0900, 0x0980)})
+    assert compression_ratio(shifted) == compression_ratio(HINDI_SENTENCE)

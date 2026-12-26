@@ -7,6 +7,7 @@ import math
 import random
 import sys
 import threading
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -254,6 +255,154 @@ def test_conditioning_on_the_previous_text_is_off_and_progress_is_silent():
     assert p["no_context"] is True and p["print_progress"] is False
     assert p["language"] == "hi" and p["initial_prompt"] == PROMPT
     assert p["logprob_thold"] == -1.0 and p["suppress_nst"] is True
+
+
+def test_a_reading_stops_before_whisper_cpp_would_take_it_for_a_loop():
+    # whisper.cpp's own limit is half the text context less 4, and it judges a reading a loop on
+    # its last token. 0 would leave that limit in charge.
+    whispers_text_context = 448
+    p = make(Engine())._params("hi", "p", chunk=True)
+    assert 0 < p["max_tokens"] <= whispers_text_context // 2 - 4 - 2
+
+
+# ---- a reading that fills its page ------------------------------------------------------------
+
+class Pages(Engine):
+    """An engine whose readings are (segments, whether they filled the page)."""
+
+    def __init__(self, *readings):
+        super().__init__(*(segments for segments, _ in readings))
+        self.full = [full for _, full in readings]
+        self.page_full = False
+        self.audio = []
+
+    def transcribe(self, audio, **params):
+        segments = super().transcribe(audio, **params)
+        self.audio.append(audio)
+        self.page_full = params["max_tokens"] > 0 and self.full[min(len(self.calls), len(self.full)) - 1]
+        return segments
+
+
+def ramp(seconds):
+    """A sound whose every sample tells where it is."""
+    return np.arange(int(seconds * SR), dtype=np.float32) / (100 * SR)
+
+
+def test_the_unfinished_end_of_a_full_page_is_read_again_from_its_start():
+    # The page ends in the second sentence, with a time mark behind the end of the sound.
+    e = Pages(([raw(" one", 10, 900), raw(" two is cut", 950, 2530)], True),
+              ([raw(" two is whole", 0, 600), raw(" three", 640, 1040)], False))
+    audio = ramp(20.0)
+    segs, _ = make(e)._decode(audio, language="hi", prompt=None, vad_filter=False)
+    assert [s.text for s in segs] == ["one", "two is whole", "three"]
+    assert [(s.start, s.end) for s in segs] == [(0.1, 9.0), (9.0, 15.0), (15.4, 19.4)]
+    # From where the finished sentence ends, not from the mark the unfinished one starts with.
+    assert len(e.audio) == 2 and np.array_equal(e.audio[1], audio[9 * SR:])
+    assert e.calls[0][1] == e.calls[1][1]
+
+
+def test_page_after_page_until_the_sound_is_read():
+    e = Pages(([raw(" a", 0, 600), raw(" b", 650, 900)], True),
+              ([raw(" b b", 0, 500), raw(" c", 550, 800)], True), ([raw(" c c", 0, 700)], False))
+    segs, _ = make(e)._decode(ramp(20.0), language="hi", prompt=None, vad_filter=False)
+    assert [(s.text, s.start) for s in segs] == [("a", 0.0), ("b b", 6.0), ("c c", 11.0)]
+    assert [len(a) / SR for a in e.audio] == [20.0, 14.0, 9.0]
+
+
+def test_a_full_page_of_one_sentence_is_read_in_two_halves_cut_where_it_is_quietest():
+    e = Pages(([raw(" never ends", 20, 2990)], True), ([raw(" first", 0, 480)], False),
+              ([raw(" second", 10, 600)], False))
+    audio = tone(12.0)
+    audio[int(5.0 * SR):int(5.2 * SR)] = 0.0
+    segs, _ = make(e)._decode(audio, language="hi", prompt=None, vad_filter=False)
+    assert [s.text for s in segs] == ["first", "second"]
+    whole, first, second = (len(a) / SR for a in e.audio)
+    assert whole == 12.0 and 5.0 < first < 5.2 and first + second == pytest.approx(12.0)
+    assert segs[1].start == pytest.approx(first + 0.1, abs=0.011)
+
+
+def test_a_loop_that_fills_the_page_stays_for_the_repetition_check():
+    """Reading a loop again would only give the loop again: it is kept, the sound behind it is
+    read, and the check in `_decode` asks once more as for any loop."""
+    e = Pages(([raw(LOOP, 0, 700)], True), ([raw(" behind it", 0, 200)], False),
+              ([raw(" clean", 0, 900)], False))
+    segs, _ = make(e)._decode(ramp(10.0), language="en", prompt=None, vad_filter=False)
+    assert [len(a) / SR for a in e.audio] == [10.0, 3.0, 10.0]
+    assert [c[1]["temperature"] for c in e.calls] == [0.0, 0.0, 0.4]
+    assert [s.text for s in segs] == ["clean"]
+
+
+def test_a_sound_too_short_for_a_page_of_speech_is_not_cut():
+    e = Pages(([raw(" noise noise", 0, 2900)], True))
+    segs, _ = make(e)._decode(tone(3.0), language="hi", prompt=None, vad_filter=False)
+    assert len(e.calls) == 1 and [s.text for s in segs] == ["noise noise"]
+
+
+def test_after_too_many_readings_whisper_cpp_goes_on_by_its_own_rule():
+    e = Pages(([raw(" a", 0, 90), raw(" b", 100, 2900)], True))
+    make(e)._decode(ramp(29.0), language="hi", prompt=None, vad_filter=False)
+    limits = [c[1]["max_tokens"] for c in e.calls]
+    assert limits == [whispercpp.MAX_READING_TOKENS] * whispercpp.MAX_READINGS + [0]
+
+
+def test_a_reading_told_to_stop_reads_nothing_more():
+    e = Pages(([raw(" one", 0, 900), raw(" two", 950, 2500)], True))
+    with pytest.raises(DecodeAborted):
+        make(e)._decode(ramp(20.0), language="hi", prompt=None, vad_filter=False,
+                        abort=lambda: True)
+    assert len(e.calls) == 1
+
+
+def test_an_end_mark_behind_the_sound_leaves_nothing_to_read():
+    # The words after it are the model's own: nothing was said there.
+    e = Pages(([raw(" all of it", 0, 2010), raw(" made up", 2050, 2900)], True))
+    segs, _ = make(e)._decode(ramp(20.0), language="hi", prompt=None, vad_filter=False)
+    assert len(e.calls) == 1 and [s.text for s in segs] == ["all of it"]
+
+
+@pytest.mark.parametrize("pages, read, full", [
+    ([[(9, 60)], [(9, 80)]], 2, False),                            # both pages have room left
+    ([[(9, 60)], [(5, 150), (9, 67)], [(9, 40)]], 2, True),        # the second is full: no third
+    ([[(9, 60)], [(5, 100), (7, 57), (9, 60)]], 2, True),          # the last one is full
+    ([[(5, 150), (9, 62)]], 1, False),                             # 213 with the mark: room left
+    ([[(5, 150), (9, 63)]], 1, True)])                             # 214: marks may be uncounted
+def test_whisper_cpp_stops_behind_the_first_page_it_fills(monkeypatch, tmp_path, pages, read, full):
+    """A page as (end in seconds, tokens) of its segments. A segment's tokens do not count the time
+    mark it starts with, but for the first: 150 and 67 are a page of 218."""
+    c = CppStandIn(monkeypatch, tmp_path)
+    import _pywhispercpp as pw
+
+    said, asked = [], []
+
+    def whisper_full(ctx, params, audio, n):
+        said.clear()
+        for page in pages:
+            if not asked[-1](ctx):
+                break
+            said.extend(page)
+        return 0
+
+    monkeypatch.setattr(pw, "assign_encoder_begin_callback", lambda params, f: asked.append(f))
+    monkeypatch.setattr(pw, "clear_encoder_begin_callback", lambda params: asked.append(None))
+    monkeypatch.setattr(pw, "whisper_full", whisper_full)
+    monkeypatch.setattr(pw, "whisper_full_n_segments", lambda ctx: len(said))
+    monkeypatch.setattr(pw, "whisper_full_n_tokens", lambda ctx, i: said[i][1])
+    monkeypatch.setattr(pw, "whisper_full_get_segment_t1", lambda ctx, i: said[i][0] * 100)
+    monkeypatch.setattr(pw, "whisper_full_get_segment_text", lambda ctx, i: b" x")
+    segs = c.engine.transcribe(tone(), language="hi", max_tokens=whispercpp.MAX_READING_TOKENS)
+    assert [s.t1 / 100 for s in segs] == [end for page in pages[:read] for end, _ in page]
+    assert c.engine.page_full is full and asked[-1] is None
+
+
+def test_a_decode_without_a_limit_or_without_time_marks_has_no_page_to_fill(monkeypatch, tmp_path):
+    c = CppStandIn(monkeypatch, tmp_path)
+    import _pywhispercpp as pw
+
+    monkeypatch.setattr(pw, "assign_encoder_begin_callback",
+                        lambda *a: pytest.fail("nothing to ask before a page"))
+    for params in ({}, {"max_tokens": 0}, {"max_tokens": 1, "no_timestamps": True}):
+        assert c.engine.transcribe(tone(), language="hi", **params)
+        assert c.engine.page_full is False
 
 
 def test_param_names_are_all_real_pywhispercpp_parameters():
@@ -985,15 +1134,32 @@ NATURAL_HINDI = [
 
 
 def test_long_natural_hindi_is_not_mistaken_for_a_loop():
-    from sayso.stt.guards import compression_ratio
     # 12 distinct sentences, ten seconds each: three to a 30 s window
     results = [raw(" " + text, i * 1000, i * 1000 + 900) for i, text in enumerate(NATURAL_HINDI)]
-    whole = compression_ratio(" ".join(NATURAL_HINDI))
-    assert whole > 2.4                                       # the old whole-text test would retry
     e = Engine(results, [raw(" should never be asked for")])
     audio = np.tile(tone(10.0), 12)                          # 120 s
     segs, _ = make(e)._decode(audio, language="hi", prompt=None, vad_filter=False)
     assert len(e.calls) == 1 and [s.text for s in segs] == NATURAL_HINDI
+
+
+def test_dense_natural_hindi_in_one_chunk_is_decoded_once():
+    # Five sentences in 25 s. By bytes they score over the limit, and every such chunk was decoded
+    # twice.
+    text = " ".join(NATURAL_HINDI[:5])
+    size = text.encode("utf-8")
+    assert len(size) / len(zlib.compress(size)) > 2.4
+    e = Engine([raw(" " + text, 0, 2500)], [raw(" should never be asked for")])
+    segs, _ = make(e)._decode(np.tile(tone(5.0), 5), language="hi", prompt=None, vad_filter=False,
+                              chunk=True)
+    assert len(e.calls) == 1 and [s.text for s in segs] == [text]
+
+
+def test_a_hindi_loop_is_still_decoded_again():
+    e = Engine([raw(" " + " ".join([NATURAL_HINDI[0]] * 4), 0, 2500)], [raw(" " + NATURAL_HINDI[0])])
+    segs, _ = make(e)._decode(np.tile(tone(5.0), 5), language="hi", prompt=None, vad_filter=False,
+                              chunk=True)
+    assert [c[1]["temperature"] for c in e.calls] == [0.0, 0.4]
+    assert [s.text for s in segs] == [NATURAL_HINDI[0]]
 
 
 def test_a_loop_inside_one_window_still_retries_among_long_clean_text():
