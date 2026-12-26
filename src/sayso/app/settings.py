@@ -195,10 +195,13 @@ def _reads_as(text: str, wanted: dict) -> bool:
 
 def models_folder(path: Path) -> str:
     """`stt.whispercpp_models_dir` alone, from a settings file that cannot be used because of
-    another setting. "" when it is not there or the file cannot be read at all."""
+    another setting. "" when it is not there, when it is what is wrong, or when the file cannot be
+    read at all."""
     try:
         folder = tomllib.loads(path.read_text(encoding="utf-8"))["stt"]["whispercpp_models_dir"]
-    except (OSError, ValueError, KeyError, TypeError):
+        Path(str(folder).strip()).expanduser()
+    # RuntimeError: brackets without end, and "~" with the name of a user this Mac does not have.
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
         return ""
     return folder if isinstance(folder, str) else ""
 

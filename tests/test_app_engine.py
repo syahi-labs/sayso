@@ -1,5 +1,6 @@
 """The engine thread: start-up order, failures as friendly errors, live tier switch, quit."""
 import dataclasses
+import os
 import threading
 
 import numpy as np
@@ -299,6 +300,13 @@ def test_prepare_config_turns_a_typo_into_a_config_error(tmp_path):
         eng.prepare_config(broken)
 
 
+    deep = tmp_path / "e.toml"
+    deep.write_text("[hotkey]\nmode = " + "[" * 5000, encoding="utf-8")   # a RecursionError
+    with pytest.raises(errors.ConfigError):
+        eng.prepare_config(deep)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may open every file")
 @pytest.mark.parametrize("closed", ["the file", "its folder"])
 def test_prepare_config_turns_a_file_it_cannot_open_into_a_config_error(tmp_path, closed):
     """It was a PermissionError, which stopped the app at launch without a word."""

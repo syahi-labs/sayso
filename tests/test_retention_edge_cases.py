@@ -574,6 +574,22 @@ def test_seed_config_never_follows_a_dangling_symlink(tmp_path):
     assert not target.exists() and link.is_symlink()
 
 
+def test_seed_config_leaves_no_file_it_could_not_write(monkeypatch, tmp_path):
+    """A full disk. An empty file would count as the person's own settings from then on, and those
+    keep the history forever and not for 90 days."""
+    path = tmp_path / "config.toml"
+
+    def cannot_be_written(name, flags):
+        return os.open(name, os.O_CREAT | os.O_RDONLY, 0o600)
+
+    with monkeypatch.context() as m:
+        m.setattr(config, "open_private", cannot_be_written)
+        with pytest.raises(OSError):
+            seed_config(path)
+    assert not path.exists()
+    assert seed_config(path) is True and load_config(path).history.history_days == 90
+
+
 def test_seed_config_creates_the_file_exclusively(monkeypatch, tmp_path):
     path = tmp_path / "sub" / "config.toml"
     assert seed_config(path) is True and path.read_text(encoding="utf-8") == config.SEED_CONFIG

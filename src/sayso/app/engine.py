@@ -45,7 +45,7 @@ def prepare_config(config_path: Path | None = None) -> Config:
                 cfg = load_config(path)
     except ServerAddressError as exc:   # its sentence says what to do, and holds no address
         raise errors.ServerAddress(str(exc)) from None
-    except ValueError as exc:   # includes TOMLDecodeError
+    except (ValueError, RecursionError) as exc:   # TOMLDecodeError is one; brackets without end
         raise errors.ConfigError(str(exc)) from None
     except OSError as exc:
         raise errors.SettingsUnreadable(type(exc).__name__) from None

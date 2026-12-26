@@ -345,6 +345,14 @@ def test_an_absent_model_waits_for_the_button_and_a_present_one_is_done():
     assert statuses(guide2)[g.MODEL] == "done"
 
 
+def test_the_spare_model_beside_a_speech_server_does_not_say_that_nothing_is_sent():
+    guide, _, _ = make(source="absent", on_server=True)
+    guide.go_to(g.MODEL)
+    said = guide.view().message
+    assert "Sayso uses it when your speech server does not answer." in said
+    assert "sent" not in said and "offline" not in said
+
+
 def test_the_model_button_downloads_and_the_step_finishes():
     guide, _, download = make()
     guide.go_to(g.MODEL)
