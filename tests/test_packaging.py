@@ -404,14 +404,17 @@ def test_a_file_built_for_a_newer_macos_than_the_app_says_fails(check, tmp_path,
 
 @pytest.mark.parametrize("value", [None, "", "fourteen", "14.", 14.0])
 def test_an_app_that_names_no_oldest_macos_fails(check, tmp_path, value):
-    app = _make_app(tmp_path)
+    app, lib = _macho_app(tmp_path)
+    (lib / "libllama.dylib").write_bytes(MACHO)
     plist = app / "Contents" / "Info.plist"
     info = plistlib.loads(plist.read_bytes())
     del info["LSMinimumSystemVersion"]
     if value is not None:
         info["LSMinimumSystemVersion"] = value
     plist.write_bytes(plistlib.dumps(info))
-    assert check.problems(app) == ["Info.plist names no LSMinimumSystemVersion"]
+    found = check.problems(app, linked=lambda p: [], rpaths_of=lambda p: [],
+                           minimum_of=lambda p: ["14.0"])
+    assert found == ["Info.plist names no LSMinimumSystemVersion"]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="reads a real library with the Mac's otool")
@@ -437,7 +440,9 @@ def test_the_pages_name_the_macos_the_app_asks_for():
     major = named.group(1)
     for page, line, times in (("README.md", "macOS {} or later", 2),
                               ("README.hi.md", "macOS {} या उसके बाद", 2),
-                              ("docs/install.md", "macOS {} or later", 1)):
+                              ("docs/install.md", "macOS {} or later", 1),
+                              ("docs/developers.md", "macOS {} or later", 1),
+                              ("AGENTS.md", "macOS {} or later", 1)):
         text = (ROOT / page).read_text(encoding="utf-8")
         assert text.count(line.format(major)) == times, page
         assert re.findall(line.format(r"(\d+)"), text) == [major] * times, page

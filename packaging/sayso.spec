@@ -128,8 +128,8 @@ app = BUNDLE(
         "CFBundleShortVersionString": PLIST_VERSION,
         "CFBundleVersion": PLIST_VERSION,
         # The bundled numpy and onnxruntime are built for macOS 14. check_bundle.py fails when a
-        # file needs a newer macOS than this says. The same version is on the front pages and in
-        # docs/install.md.
+        # file needs a newer macOS than this says. The same version is on the front pages, in
+        # docs/install.md, docs/developers.md and AGENTS.md.
         "LSMinimumSystemVersion": "14.0",
         "LSUIElement": True,
         "LSApplicationCategoryType": "public.app-category.productivity",
