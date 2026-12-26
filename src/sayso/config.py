@@ -115,11 +115,11 @@ class AudioCfg:
 class SttCfg:
     # auto | whispercpp | whisper | remote.
     # auto (the default): whisper.cpp on the Mac GPU through Metal on Apple Silicon, and
-    # faster-whisper on the CPU on an Intel Mac or when pywhispercpp does not import (one log
-    # line, and `sayso doctor` says why). whispercpp: whisper.cpp always (needs
-    # `uv sync --extra whispercpp` from source). whisper: faster-whisper always. remote: the Syahi
-    # API or a compatible server. The default stays local: the app is local-first and works with
-    # no account and no network.
+    # faster-whisper on the CPU elsewhere (Linux) or when pywhispercpp does not import (one log
+    # line, and `sayso doctor` says why). whispercpp: whisper.cpp always (from source, it needs the
+    # `whispercpp` extra). whisper: faster-whisper always. remote: the Syahi API or a compatible
+    # server. The default stays local: the app is local-first and works with no account and no
+    # network.
     backend: str = "auto"
     # The faster-whisper model: a name faster-whisper knows (tiny to large-v3, large-v3-turbo,
     # the distil models), or the id of a public Hugging Face repository ("org/name") that holds a

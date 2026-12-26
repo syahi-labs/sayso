@@ -4,7 +4,7 @@
 both decodings below, on each backend the setting can run on (see docs/maintainers.md). Never run
 it in the test suite: it loads the model.
 
-    uv sync --extra whispercpp
+    uv sync --extra whispercpp --extra smart
     uv run python scripts/live_parity.py --make-clips /tmp/live-clips        # made up, with `say`
     uv run python scripts/live_parity.py --join-clips UTTERANCES /tmp/live-real
     uv run python scripts/live_parity.py --join-clips UTTERANCES /tmp/live-real \\

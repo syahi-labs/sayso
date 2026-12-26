@@ -185,6 +185,15 @@ def test_the_docs_say_that_the_bar_names_the_app_and_that_the_name_is_not_kept()
     assert "not in the counts and not in any log, and it is not sent anywhere" in section
 
 
+@pytest.mark.parametrize("name", ["AGENTS.md", "docs/developers.md", "docs/settings.md",
+                                  "docs/clean-up.md"])
+def test_the_install_lines_name_both_extras(name):
+    """`uv sync` with one extra takes out the library of the other: whoever followed a line for
+    Smart alone lost whisper.cpp."""
+    lines = re.findall(r"uv sync[^`\n]*", read(name))
+    assert lines and set(lines) == {"uv sync --extra whispercpp --extra smart"}
+
+
 def test_the_docs_call_a_vocabulary_word_a_hint_and_not_a_promise():
     section = read("docs/settings.md").partition("\n## Your Dictionary file\n")[2].partition("\n## ")[0]
     assert "hint" in section and "always" not in section

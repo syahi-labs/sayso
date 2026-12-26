@@ -72,7 +72,7 @@ Your voice becomes text on your Mac, and both stay there unless you set up a ser
 
 ## What you need
 
-- A Mac with an M1 chip or newer. For an older Intel Mac there is [a slower way, for people who know the Terminal](docs/install.md#intel-macs).
+- A Mac with an M1 chip or newer. Sayso does not run on [Intel Macs](docs/install.md#intel-macs).
 - macOS 14 or later.
 - Internet once, for the speech model. After that Sayso works offline.
 

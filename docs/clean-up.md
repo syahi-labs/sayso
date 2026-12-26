@@ -15,7 +15,7 @@ Settings named here, such as `refine.backend`, live in the [settings file](setti
 ## Basic and Smart in short
 
 - **Basic** (the default). Built in, no download. It removes filler sounds like "um" and "uh", fixes spacing and punctuation, and capitalises the start of a sentence. It never adds, drops or reorders a word.
-- **Smart** (optional). Our own small model, about 400 MB, that runs on your Mac. The first time you choose Smart, Sayso downloads it once from `models.syahi.sh` and checks it against a pinned SHA256 before using it. The menu shows the progress and has a Cancel row. After that it works offline. It also removes fillers that Basic cannot tell from real words, and can add a missing question mark. It needs an Apple Silicon Mac. If it ever changes your words, Sayso pastes the Basic clean-up of what you said instead.
+- **Smart** (optional). Our own small model, about 400 MB, that runs on your Mac. The first time you choose Smart, Sayso downloads it once from `models.syahi.sh` and checks it against a pinned SHA256 before using it. The menu shows the progress and has a Cancel row. After that it works offline. It also removes fillers that Basic cannot tell from real words, and can add a missing question mark. If it ever changes your words, Sayso pastes the Basic clean-up of what you said instead.
 
 If you run a language model server yourself, the settings file can send the text there instead: see [Clean-up on your own server](#clean-up-on-your-own-server).
 
@@ -52,7 +52,7 @@ Choosing Smart for the first time downloads the model once (the menu shows the p
 
 It removes filler words that Basic cannot tell from real ones, fixes punctuation, can add a missing question mark, and goes through the same word checks as an answer from [your own server](#clean-up-on-your-own-server): if it drops, adds or reorders a word, changes a number, flips the script, or runs over `refine.timeout_s`, Sayso pastes the Basic clean-up of your words instead.
 
-It needs an Apple Silicon Mac and does `mode = clean` only. From source: `uv sync --extra smart`.
+It does `mode = clean` only. From source: `uv sync --extra whispercpp --extra smart`.
 
 Known limits of Smart: the model decides which sentence is a question, and it can be wrong both ways.
 

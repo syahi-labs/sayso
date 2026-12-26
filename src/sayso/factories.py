@@ -37,7 +37,7 @@ def make_whispercpp_transcriber(cfg: Config, prompt: str | None = None, progress
 
 def resolve_backend(cfg: Config) -> tuple[str, str]:
     """The backend that will run, and why when it is not the one the setting names. "auto" is
-    whisper.cpp on Apple Silicon and faster-whisper otherwise (Intel, or pywhispercpp does not
+    whisper.cpp on Apple Silicon and faster-whisper otherwise (Linux, or pywhispercpp does not
     import). Anything else is returned as it is."""
     if cfg.stt.backend != "auto":
         return cfg.stt.backend, ""
