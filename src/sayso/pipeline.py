@@ -10,7 +10,7 @@ from typing import Callable, Iterable
 from .config import HINDI_SCRIPT_ROMAN, RefineCfg
 from .names import NameCorrector
 from .refine.basic import BasicRefiner
-from .roman import Romanized, to_roman
+from .roman import Romanized, to_english, to_roman
 from .textnorm import fix_sentence_enders, normalize
 from .textstats import (REPETITION_LOOP_REASON, has_whole_repeat_note, is_short_and_clean,
                         trim_repetition_loops)
@@ -68,6 +68,17 @@ def roman_step(text: str, cfg: RefineCfg, names: NameCorrector | None,
     return to_roman(text, kept=kept, capitalize=capitalize)
 
 
+def english_step(text: str, cfg: RefineCfg, names: NameCorrector | None,
+                 capitalize: bool) -> str:
+    """The Roman script step's stand-in where Hindi words stay in Devanagari: a "hello" on its own
+    comes back in English, any other text as it is (see `to_english`). Not in the `hindi` mode,
+    which asks for every word in Devanagari."""
+    if cfg.mode == "hindi":
+        return text
+    kept = getattr(names, "kept_words", ()) if names is not None else ()
+    return to_english(text, kept=kept, capitalize=capitalize)
+
+
 def roman_original(original: str, kept: Iterable[str] = ()) -> str:
     """A dictation's words before clean-up as Use Original puts them back (original.py) when that
     dictation wrote its Hindi words in Roman script: through the same step as the pasted text,
@@ -109,6 +120,8 @@ def finalize(raw: str, cfg: RefineCfg, refiner,
         if roman is not None:
             text = roman.text
             fields = {"romanized": roman.words, "roman_reason": roman.reason}
+        else:
+            text = english_step(text, cfg, names, capitalize)
         return normalize(text, roman=roman is not None), corrected, fields
 
     # A hallucinated repetition loop is whisper's own failure, not the refiner's, and can

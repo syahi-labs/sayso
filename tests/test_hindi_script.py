@@ -51,6 +51,35 @@ def test_devanagari_stays_the_default_and_changes_nothing():
     assert fin.romanized == 0 and fin.roman_reason == ""
 
 
+@pytest.mark.parametrize("heard, pasted", [
+    ("हलो.", "Hello."), ("हैलो", "Hello."), ("हलो, हलो?", "Hello, hello?"),
+    ("ओके", "ओके।"), ("स्कूल", "स्कूल।"), ("हलो, कैसे हो?", "हलो, कैसे हो?"),
+])
+def test_in_devanagari_a_hello_on_its_own_is_pasted_in_english(heard, pasted):
+    """The setting is about Hindi words. Any other loan word stays as Hindi text writes it."""
+    cfg = RefineCfg(backend="basic", skip_short_words=0)
+    fin = finalize(heard, cfg, BasicRefiner.from_cfg(cfg))
+    assert fin.text == pasted and fin.raw == heard
+    assert fin.romanized == 0 and fin.roman_reason == ""
+
+
+def test_with_clean_up_off_a_hello_gets_no_capital():
+    cfg = RefineCfg(backend="none")
+    assert finalize("हलो.", cfg, NoneRefiner()).text == "hello."
+
+
+def test_the_hindi_mode_keeps_a_hello_in_devanagari():
+    cfg = RefineCfg(backend="openai", mode="hindi", skip_short_words=0)
+    assert finalize("हलो.", cfg, FakeRefiner(out="हलो।")).text == "हलो।"
+
+
+def test_a_word_the_dictionary_keeps_stays_in_devanagari(tmp_path):
+    path = vocab_file(tmp_path, "# sayso: added by you 2026-12-26\nहलो\n")
+    cfg = RefineCfg(backend="basic", skip_short_words=0)
+    fin = finalize("हलो.", cfg, BasicRefiner.from_cfg(cfg), names=NameCorrector.from_path(path))
+    assert fin.text == "हलो।"
+
+
 @pytest.mark.parametrize("backend", ["basic", "smart", "openai"])
 def test_every_clean_up_tier_writes_hindi_words_in_roman_script(backend):
     cfg = RefineCfg(backend=backend, **ROMAN)
@@ -348,6 +377,18 @@ def test_with_the_default_the_record_carries_no_roman_fields():
     s.toggle()
     assert p["injector"].texts == [REPLY]
     assert "romanized" not in p["history"].records[0]
+
+
+def test_a_hello_keeps_what_was_heard_and_offers_it_back():
+    from sayso import original as o
+
+    s, p, state = app_session(with_own_server(Config()), FakeTranscriber(text="हलो।"),
+                              NoneRefiner())
+    rec = p["history"].records[0]
+    assert p["injector"].texts == ["hello."]
+    assert rec["raw"] == "हलो।" and "romanized" not in rec     # Show Original: the words heard
+    assert state.outcome().original is True                    # and Use Original brings them back
+    assert s.use_original().outcome == o.COPIED and p["injector"].copied == ["हलो।"]
 
 
 def test_an_app_with_the_hindi_style_keeps_devanagari():

@@ -155,6 +155,8 @@ Nouns come back in their plurals too (meetings, files, OTPs), and common spellin
 
 A few words are Hindi and English at once, such as बस (bas, or bus), लेट (let, or late) and सर (sar, or sir): they always come out as the Hindi word.
 
+All of this is for Roman script. With Hindi words in Devanagari, an English word that the speech model wrote in Devanagari stays as it is, with one exception: a dictation whose only Hindi-script word is हलो is pasted as Hello. Use Original brings back the word as heard.
+
 ### With styles and Use Original
 
 An app whose [style](settings.md#a-different-style-for-each-app) is `hindi` keeps Devanagari: that style asks for every word in Devanagari, and it wins.

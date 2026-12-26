@@ -480,3 +480,20 @@ def to_roman(text: str, *, kept: Iterable[str] = (), capitalize: bool = False) -
         return Romanized("".join(p[1] for p in pieces), words, english, "")
     except Exception:  # noqa: BLE001 - a bug here must never cost a dictation its text
         return Romanized(text, 0, 0, REASON_ERROR)
+
+
+def to_english(text: str, *, kept: Iterable[str] = (), capitalize: bool = False) -> str:
+    """`text`, written in English when its only Devanagari word is a "hello", once or more often:
+    said on its own, the speech model often writes it the way it sounds (हलो). Any other text comes
+    back as it is, and so does a "hello" that the Dictionary keeps in Devanagari. `to_roman` does
+    the writing, so nothing else in the text changes."""
+    from .english import SAID_ALONE
+
+    try:
+        listed = _tables()[1]
+        heard = [seg for a, b in _words(text) for seg, deva in _segments(text[a:b]) if deva]
+        if not heard or any(listed.get(_key(seg)) not in SAID_ALONE for seg in heard):
+            return text
+        return to_roman(text, kept=kept, capitalize=capitalize).text
+    except Exception:  # noqa: BLE001 - a bug here must never cost a dictation its text
+        return text
