@@ -5,9 +5,9 @@
    Whether it happens depends on the prompt, and no prompt shape is safe. `collapse_repeat` is a
    deterministic fix on the final text, independent of the prompt.
 2. Short English as Devanagari. Under a forced `hi`, a short English clip can come out as
-   Devanagari gibberish. `all_devanagari`, `latin_only_prompt` and `retry_echoes_prompt` are the text helpers the
-   transcriber's one-shot English retry is built from (the decision itself lives in
-   `whisper_local.py`, next to the model calls).
+   Devanagari gibberish. `all_devanagari`, `has_common_hindi_word`, `latin_only_prompt` and
+   `retry_echoes_prompt` are the text helpers the transcriber's one-shot English retry is built
+   from (the decision itself lives in `whisper_local.py`, next to the model calls).
 
 3. Stock phrases on silence. On a clip with next to no speech whisper writes an outro it learned
    from subtitles ("Thank you for watching."), or an assistant-style "Sorry, I didn't catch
@@ -58,6 +58,13 @@ _DEVANAGARI = re.compile(r"[\u0900-\u097f]")
 # Latin letters: ASCII plus Latin-1 Supplement (minus the multiplication and division signs) and
 # Latin Extended-A/B.
 _LATIN = re.compile(r"[A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f]")
+
+# The ten most common words of 959 short public Hindi recordings, a quarter of all the words said
+# there. A text in which one of them stands is taken for Hindi, not for English in the wrong script.
+# 3 of 10 public English recordings in the wrong script held one, but language detection was not
+# sure of any of these three.
+COMMON_HINDI_WORDS = frozenset(("है", "हैं", "और", "में", "एक", "के", "भी", "का", "की", "से"))
+_DEVANAGARI_WORD = re.compile(r"[\u0900-\u0963\u0971-\u097f]+")   # no danda and no digits
 
 # Sentence-end characters that may survive from the first copy when the last copy has no mark.
 _SENTENCE_END = frozenset(".!?\u0964\u0965\u2026")
@@ -276,6 +283,11 @@ def all_devanagari(text: str) -> bool:
     if _LATIN.search(text):
         return False
     return any(unicodedata.category(ch)[0] in "LM" and _DEVANAGARI.match(ch) for ch in text)
+
+
+def has_common_hindi_word(text: str) -> bool:
+    """True when one of COMMON_HINDI_WORDS stands in `text`, as a word of its own."""
+    return not COMMON_HINDI_WORDS.isdisjoint(_DEVANAGARI_WORD.findall(text))
 
 
 def latin_only_prompt(prompt: str) -> str:

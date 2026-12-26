@@ -74,10 +74,10 @@ What whisper.cpp does not give us, and what stands in:
 - whisper.cpp writes "[BLANK_AUDIO]" and "(music)" style annotations; a segment that is only such an
   annotation is dropped (`is_annotation`).
 
-The chunking and English-retry rules were measured on CUDA (see chunking.py and whisper_local.py).
-They are applied here when Metal initialised, as the nearest GPU case; this is not measured on
-Metal, and `scripts/parity_whisper.py` is the way to check it. On CPU they stay off, as on CPU
-faster-whisper.
+The chunking and English-retry rules were measured on CUDA (see chunking.py and whisper_local.py),
+the English retry with whisper.cpp on a CPU too. They are applied here when Metal initialised, as
+the nearest GPU case; this is not measured on Metal, and `scripts/parity_whisper.py` is the way to
+check it. On CPU they stay off, as on CPU faster-whisper.
 """
 from __future__ import annotations
 
