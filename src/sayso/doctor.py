@@ -34,7 +34,7 @@ DICTATION_FIX = ('System Settings > Keyboard > Dictation: choose a shortcut othe
 # com.apple.HIToolbox AppleFnUsageType: what macOS does on its own when Fn (Globe) is pressed.
 # One table for doctor, Check Setup and the setup guide (see globe.py).
 GLOBE_KEY_ACTIONS = globe.ACTIONS
-WHISPERCPP_INSTALL_FIX = "uv sync --extra whispercpp (Apple Silicon, Python 3.11 or 3.12)"
+WHISPERCPP_INSTALL_FIX = "uv sync --extra whispercpp --extra smart (Python 3.11 or 3.12)"
 # The packaged app carries pywhispercpp, so a failure to import it is a damaged install, and there
 # is nothing to `uv sync` in it.
 WHISPERCPP_FROZEN_FIX = ("the Sayso app could not load its bundled whisper.cpp: install Sayso again "
@@ -382,7 +382,7 @@ def _smart_checks(cfg: Config, p: dict) -> list[Check]:
                      else f"llama-cpp-python not importable ({runtime.get('error', 'missing')})",
                      "" if ok else ("the Sayso app could not load its bundled llama.cpp: install "
                                     "Sayso again" if getattr(sys, "frozen", False)
-                                    else "uv sync --extra smart (Apple Silicon)")))
+                                    else "uv sync --extra whispercpp --extra smart")))
     return out
 
 

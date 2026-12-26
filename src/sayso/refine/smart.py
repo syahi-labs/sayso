@@ -12,7 +12,7 @@ Smart was trained for `clean` mode only. In `hindi`, `english` and `formal` mode
 (reason `mode_unsupported`) rather than guess.
 
 llama.cpp is imported only when the model is first loaded, so the Basic tier never pays for it,
-and a Mac without the library (an Intel Mac, a source install without the `smart` extra) gets a
+and a Mac without the library (a source install without the `smart` extra) gets a
 fallback with a clear reason, not a crash. One model object is shared and calls take a lock: it is
 not safe to run two generations on it at once.
 """

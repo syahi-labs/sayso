@@ -521,7 +521,8 @@ def test_a_missing_package_in_the_packaged_app_points_at_the_whisper_backend(mon
 def test_from_source_the_advice_is_the_extra(monkeypatch):
     monkeypatch.delattr("sys.frozen", raising=False)
     c = by_name(run_checks(cpp_cfg(), cpp_probes(installed=False)))["whispercpp_install"]
-    assert c.fix.startswith("uv sync --extra whispercpp")
+    # Both extras: `uv sync` with one of them takes out the library of the other.
+    assert c.fix.startswith("uv sync --extra whispercpp --extra smart")
 
 
 def test_metal_in_use_at_the_last_load():
@@ -566,6 +567,7 @@ def test_smart_checks_appear_only_for_the_smart_backend_and_say_what_is_missing(
                                        smart_runtime=lambda: {"installed": False, "error": "ImportError"})))
     assert not c["smart_model"].ok and "Smart in the Sayso menu" in c["smart_model"].fix
     assert not c["smart_runtime"].ok and "ImportError" in c["smart_runtime"].detail
+    assert c["smart_runtime"].fix == "uv sync --extra whispercpp --extra smart"
     assert "smart_model" not in by_name(run_checks(Config(), probes()))
 
 

@@ -15,7 +15,7 @@ This page walks you through the download, the one-time "Open Anyway" step, and s
 ## What you need
 
 - macOS 14 or later.
-- An Apple Silicon Mac (M1 or later). The installers run only on these Macs. See [Intel Macs](#intel-macs) if yours is older.
+- An Apple Silicon Mac (M1 or later). Sayso does not run on [Intel Macs](#intel-macs).
 - Room for the app and the speech model (574 MB). `Sayso.dmg` is about 72 MB. The offline installer is about 614 MB and needs no other download.
 - A microphone. The built-in one is fine.
 
@@ -137,7 +137,9 @@ Sayso keeps recordings for 3 days and history for 90 days on a new settings file
 
 ## Intel Macs
 
-The installers run only on Apple Silicon Macs (M1 or later): the app inside is built for Apple Silicon and does not run on an Intel Mac. If you have an Intel Mac, install from source with plain `uv sync` and run Sayso from there. It then uses the CPU speech engine (faster-whisper), which is much slower, and the Smart clean-up tier is not available. See [Install from source](developers.md#install-from-source).
+Sayso does not run on Intel Macs. The app is built for Apple Silicon (M1 or later). Installing from source does not work either: the version of onnxruntime that Sayso uses (the library that finds the speech in a recording) is not made for Intel Macs.
+
+To see which chip your Mac has, open the Apple menu and click About This Mac. If the chip's name starts with "Apple", such as "Apple M1", your Mac is Apple Silicon. If you see "Processor" and an Intel name instead, Sayso does not run on it.
 
 ## If something does not work
 

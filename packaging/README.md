@@ -65,7 +65,7 @@ So the bundle contains `packaging/stubs/av/__init__.py` instead. It lets the imp
 
 ## whisper.cpp is in the app
 
-The default speech backend (`stt.backend = "auto"`) is whisper.cpp through Metal on Apple Silicon, with faster-whisper as the fallback on an Intel Mac or when `pywhispercpp` does not import (one log line, and `Sayso doctor` explains it). So the build installs the `whispercpp` extra (`uv run --group build --extra whispercpp`) and the spec ships pywhispercpp and its libraries.
+The default speech backend (`stt.backend = "auto"`) is whisper.cpp through Metal, with faster-whisper as the fallback when `pywhispercpp` does not import (one log line, and `Sayso doctor` explains it). So the build installs the `whispercpp` extra (`uv run --group build --extra whispercpp`) and the spec ships pywhispercpp and its libraries.
 
 The pywhispercpp wheel puts its compiled module and `libwhisper`, `libggml`, `libggml-base`, `libggml-cpu`, `libggml-blas` and `libggml-metal` at the top of site-packages, not inside the package, so `collect_dynamic_libs` finds none of them. `sayso.spec` lists them from the wheel's file list instead and puts them beside each other, which is where the module looks (`@loader_path`) and where ggml looks for its Metal backend. `libggml-metal` is listed explicitly because PyInstaller's analysis does not see it (otool shows the ggml libraries link it directly). Their MIT notice is in `THIRD_PARTY_NOTICES.md`.
 
@@ -123,7 +123,8 @@ Before a release is published, on an Apple Silicon Mac, from the draft release (
 - `Sayso doctor` says `bundled in the app` for the model and Metal in use after the first dictation (`whispercpp_metal` ok).
 - The start-up log shows no second load of `ggml-base` (no duplicate ggml backend loading).
 - Install `Sayso.dmg` on a clean account: first run downloads the model once, checks its SHA256, and dictation works.
-- The DMGs run only on Apple Silicon (built on a `macos-15` arm64 runner with arm64 Python and wheels). On an Intel Mac (if one is at hand), a source install (`uv sync`) falls back to faster-whisper with the one-line log and a `stt_fallback` warning in `doctor`.
+- The DMGs run only on Apple Silicon (built on a `macos-15` arm64 runner with arm64 Python and wheels). A source install does not work on an Intel Mac either: the locked onnxruntime has no build for it.
+- A source install without the extras (`uv sync`) falls back to faster-whisper with the one-line log and a `stt_fallback` warning in `doctor`.
 - Measure both DMGs from the release build and update README.md, README.hi.md, docs/install.md and packaging/README.md together.
 - Draw the pictures again (`scripts/draw_pictures.py`) so they show the words of the release. Take the ones it cannot draw on a real Mac from the release build, light and dark: the menu, the dmg window, the blocked first open and Open Anyway. Their places are marked in docs/install.md.
 - The "latest release" links and the issues link in README.md, README.hi.md and docs/install.md work only once the repo is public and a release is published; check them after publishing.

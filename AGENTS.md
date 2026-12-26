@@ -32,11 +32,11 @@ Users install the app from a DMG. Developers run it from source. An optional rem
 
 ## Set up
 
-You need a Mac with macOS 14 or later (Apple Silicon for the GPU engine), Python 3.11 or 3.12, and [uv](https://docs.astral.sh/uv/).
+You need an Apple Silicon Mac with macOS 14 or later, Python 3.11 or 3.12, and [uv](https://docs.astral.sh/uv/).
 
-    uv sync --extra whispercpp --extra smart    # on an Intel Mac: plain `uv sync`
+    uv sync --extra whispercpp --extra smart
 
-The test suite needs no model download. Running the app does: the speech model is 574 MB from `models.syahi.sh` (an Intel Mac uses faster-whisper, which downloads its own from Hugging Face), and the optional Smart model is about 400 MB.
+The test suite needs no model download. Running the app does: the speech model is 574 MB from `models.syahi.sh`, and the optional Smart model is about 400 MB.
 
 ## Gates
 
