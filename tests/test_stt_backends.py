@@ -286,27 +286,38 @@ def test_no_retry_when_the_clip_sounds_like_hindi(kind):
     {"hi": 0.0, "en": float("nan")},
 ])
 def test_short_hindi_that_detection_finds_no_hindi_in_is_not_retried(kind, probs, capsys):
-    """As English a "भेज दिए।" would become "Thank you very much."."""
-    s = Script([[seg(" भेज दिए।", 0, 2, lp=-0.3)], [seg(" Thank you very much.", 0, 2, lp=-0.6)]],
-               probs=probs)
+    """As English it would become "Thank you very much."."""
+    s = Script([[seg(" हाँ, भेज दिए, देखेंगे।", 0, 2, lp=-0.3)],
+                [seg(" Thank you very much.", 0, 2, lp=-0.6)]], probs=probs)
     t = build(kind, s).transcribe(tone(2.0), SR, "hi")
-    assert t.text == "भेज दिए।" and not t.lang_retry and t.language == "hi"
+    assert t.text == "हाँ, भेज दिए, देखेंगे।" and not t.lang_retry and t.language == "hi"
     assert len(s.decodes) == 1 and s.detects == 1
     assert "retry failed" not in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("text", ["अच्छा।", "अच्छा, बताओ।", "नहीं, अभी नहीं।"])
+def test_an_answer_of_up_to_three_words_is_never_read_in_english(kind, text):
+    """An "अच्छा" became "A-cha-cha-cha.": detection gave English 0.95, but it hears too little in
+    so short a sound. It does not run at all here."""
+    s = Script([[seg(f" {text}", 0, 1)], [seg(" A-cha-cha-cha.", 0, 1)]], probs={"hi": 0.0, "en": 0.95})
+    t = build(kind, s).transcribe(tone(1.0), SR, "hi")
+    assert t.text == text and not t.lang_retry and t.language == "hi"
+    assert len(s.decodes) == 1 and s.detects == 0
+
+
 def test_a_common_hindi_word_in_the_text_settles_it_without_the_language_check(kind):
-    """"ठीक है।" became "A-cha-cha-cha.": detection gave English 0.95. The check is one more pass
-    over the sound as well, so it does not run at all here."""
-    s = Script([[seg(" ठीक है।", 0, 2)], [seg(" A-cha-cha-cha.", 0, 2)]], probs={"hi": 0.0, "en": 0.95})
+    """"ठीक है, देखेंगे, ठीक है।" became "Um, okay, okay, okay.": detection gave English 0.94. The
+    check is one more pass over the sound as well, so it does not run at all here."""
+    s = Script([[seg(" ठीक है, देखेंगे, ठीक है।", 0, 2)], [seg(" Um, okay, okay, okay.", 0, 2)]],
+               probs={"hi": 0.0, "en": 0.94})
     t = build(kind, s).transcribe(tone(2.0), SR, "hi")
-    assert t.text == "ठीक है।" and not t.lang_retry and t.language == "hi"
+    assert t.text == "ठीक है, देखेंगे, ठीक है।" and not t.lang_retry and t.language == "hi"
     assert len(s.decodes) == 1 and s.detects == 0
 
 
 def test_known_gap_short_english_with_a_common_hindi_word_in_it_stays_in_devanagari(kind):
-    """3 of 10 public English recordings written in Devanagari hold one of the ten words. Detection
-    was not sure of any of the three."""
+    """Some English in the wrong script holds one of the ten words: 3 of 10 public recordings with
+    faster-whisper, 1 of 3 with whisper.cpp ("or" came out as "और")."""
     s = Script([[seg(" टेक एक पिक्चर ऑफ द डोर।", 0, 2)], [seg(" Take a picture of the door.", 0, 2)]],
                probs={"hi": 0.01, "en": 0.97})
     t = build(kind, s).transcribe(tone(2.0), SR, "hi")

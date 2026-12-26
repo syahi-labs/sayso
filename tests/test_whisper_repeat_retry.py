@@ -19,6 +19,7 @@ from sayso.stt.base import Transcript
 from sayso.stt.chunking import CHUNK_THRESHOLD_S, Chunk
 from sayso.stt.whisper_local import (
     ENGLISH_RETRY_MAX_S,
+    ENGLISH_RETRY_MIN_WORDS,
     ENGLISH_RETRY_P_ENGLISH_ABOVE,
     WhisperLocalTranscriber,
 )
@@ -242,6 +243,19 @@ def test_a_doubled_retry_is_collapsed_too():
 
 def test_the_limits():
     assert ENGLISH_RETRY_P_ENGLISH_ABOVE == 0.9 and ENGLISH_RETRY_MAX_S == 20.0
+    assert ENGLISH_RETRY_MIN_WORDS == 4
+
+
+@pytest.mark.parametrize("text, retried", [
+    ("मोज़ दो पियार।", False),
+    ("मोज़ दो पियार १२ ३।", False),       # digits are no words
+    ("हाँ, हाँ, अच्छा, अच्छा, अच्छा।", False),  # and a word said again tells nothing new
+    ("शेले मोज़ दो पियार।", True),
+])
+def test_four_different_words_are_needed(text, retried):
+    model = RetryModel([seg(" " + text)])
+    assert make(model).transcribe(clip(2.0), SR, "hi").lang_retry is retried
+    assert len(model.detect_calls) == retried
 
 
 # ---- 2b. when it must not fire ---------------------------------------------------------------
@@ -255,9 +269,9 @@ def _not_retried(model, out):
 def test_a_clip_that_is_not_clearly_english_is_never_retried(p_en):
     """Being no Hindi is not enough. Whisper finds neither Hindi nor Urdu in many a short Hindi clip
     (0.76 for English was a "ठीक है"), and read as English it becomes "Okay." or "Thank you."."""
-    model = RetryModel([seg(" भेज दिए, देखेंगे।")], p_en=p_en)
+    model = RetryModel([seg(" हाँ, भेज दिए, देखेंगे।")], p_en=p_en)
     out = make(model).transcribe(clip(1.8), SR, "hi")
-    assert out.text == "भेज दिए, देखेंगे।"
+    assert out.text == "हाँ, भेज दिए, देखेंगे।"
     _not_retried(model, out)
 
 
@@ -341,9 +355,10 @@ def test_the_warmup_probe_with_vad_off_never_retries():
 
 
 def test_a_devanagari_prompt_echo_is_not_retried():
-    """The original text is a piece of the prompt, so it is blanked anyway: no detection."""
-    model = RetryModel([seg(" हाँ, तो आज")])
-    t = make(model, prompt="हाँ, तो आज")
+    """The original text is the prompt again, so it is blanked anyway: no detection. It has four
+    different words and none of the common ones, so nothing but the echo can stop the retry."""
+    model = RetryModel([seg(" हाँ, भेज दिए, भेज दो")])
+    t = make(model, prompt="हाँ, भेज दिए, भेज दो")
     out = t.transcribe(clip(2.0), SR, "hi")
     assert out.text == "" and t.last_reason == "prompt_echo"
     assert model.detect_calls == [] and len(model.calls) == 1

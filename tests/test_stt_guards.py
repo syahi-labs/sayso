@@ -275,7 +275,7 @@ def test_each_of_the_ten_common_hindi_words_counts(word):
     "",
     "123 ।",
     "शेले मोज़ दो पियार।",
-    "कैसे एकदम केला",             # से, एक and के are only parts of these words
+    "कैसे एकदम केला लड़के",       # से, एक and के are only parts of these words
     "theek hai aur",               # Hindi in Latin letters
 ])
 def test_no_common_hindi_word_otherwise(text):
