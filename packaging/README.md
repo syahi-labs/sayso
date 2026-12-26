@@ -120,6 +120,7 @@ Signing is ad hoc only (no Developer ID, no notarisation). Two consequences:
 Before a release is published, on an Apple Silicon Mac, from the draft release (not a local build):
 
 - Install `Sayso-offline.dmg` and dictate in a few apps with the network off. The model must load from inside the app with no download.
+- Speak about a minute of fluent Hindi without a long pause. No sentence comes twice, none is missing, and the text is there in seconds. Then speak a list of ten lines that end alike (`रसोई का काम पूरा हो गया है`, `छत का काम पूरा हो गया है`, ...): every line is there. (Hindi fills the speech engine's page, English does not: see `MAX_READING_TOKENS` in `src/sayso/stt/whispercpp.py`.)
 - `Sayso doctor` says `bundled in the app` for the model and Metal in use after the first dictation (`whispercpp_metal` ok).
 - The start-up log shows no second load of `ggml-base` (no duplicate ggml backend loading).
 - Install `Sayso.dmg` on a clean account: first run downloads the model once, checks its SHA256, and dictation works.

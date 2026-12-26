@@ -40,11 +40,11 @@ What whisper.cpp does not give us, and what stands in:
   backend, and `RemoteTranscriber` refuses a fallback that is not `logprob_calibrated`, so
   whisper.cpp cannot be wired in there without recalibrating first. `scripts/parity_whisper.py`
   prints the mean of each backend and their difference.
-- `compression_ratio_threshold`: whisper.cpp has no such option (its `entropy_thold` is a floor on
-  token entropy, a different test). The zlib ratio is checked here against faster-whisper's
-  thresholds (2.4, and 2.2 for a chunk), per 30 s window of segment time as faster-whisper does,
-  not over the whole text (long natural Hindi compresses past 2.4 as a whole). A decode with a
-  window over the limit is re-run once at temperature 0.4 and the less repetitive result is kept.
+- `compression_ratio_threshold`: whisper.cpp has no such option (its `entropy_thold` looks at the
+  last 32 tokens only, so it sees a loop of two or three words and no longer one). Sayso looks for
+  a loop in the text itself: a phrase that follows itself letter for letter (`_looped`). Not by the
+  zlib ratio, which takes natural Hindi and spoken lists for loops too. A decode with a loop in it
+  is re-run once at temperature 0.4, and the result with the shorter loop is kept.
 - `vad_filter`: whisper.cpp's own VAD needs a second model download. The silero VAD that ships
   inside faster-whisper (already a dependency, and what chunking uses) crops the clip to its speech
   spans before the decode, and segment times are mapped back onto the original timeline. A clip
@@ -55,6 +55,10 @@ What whisper.cpp does not give us, and what stands in:
   background thread never calls it: it asks `whisper_full` for the top language instead
   (`PyWhisperCppEngine.top_language`), which lets the GIL go as a decode does. Where the top
   language is Hindi or English, the vote between the two picks the same.
+- A reading that fills whisper.cpp's page of 220 tokens, as dense Hindi does, is not a
+  repetition loop. The sound behind its last finished sentence is read again on a page of its own
+  (`_run`, `MAX_READING_TOKENS`). When a loop did fill the page, the same sound is first read again
+  at the next step of the temperature ladder, and the next (`_read`).
 - whisper.cpp returns nothing for audio under 1 s ("input is too short"), so shorter audio is
   padded with silence to MIN_DECODE_S before it is decoded.
 - whisper.cpp reports a failure only in the code `whisper_full` returns, and pywhispercpp drops
@@ -90,8 +94,8 @@ from typing import Callable
 import numpy as np
 
 from .base import WHISPER_SR
-from .chunking import CHUNK_COMPRESSION_RATIO_THRESHOLD, CHUNK_NO_SPEECH_THRESHOLD
-from .guards import NO_SPEECH_PROB_SILENT, compression_ratio, is_mostly_silent, is_stock_phrase
+from .chunking import CHUNK_NO_SPEECH_THRESHOLD
+from .guards import NO_SPEECH_PROB_SILENT, is_mostly_silent, is_stock_phrase
 from .models import (DEFAULT_MODEL, ProgressCallback, bundled_model_path, ensure_model,
                      models_dir)
 from .whisper_local import PROBE_MAX_NEW_TOKENS, DecodeAborted, WhisperLocalTranscriber
@@ -99,12 +103,48 @@ from .whisper_local import PROBE_MAX_NEW_TOKENS, DecodeAborted, WhisperLocalTran
 BACKEND_NAME = "whispercpp"
 # whisper.cpp refuses anything under 1.0 s; this leaves a little over for the mel rounding.
 MIN_DECODE_S = 1.1
-# faster-whisper's own default for a whole-clip decode (the chunk value is chunking.py's).
-COMPRESSION_RATIO_THRESHOLD = 2.4
 # The temperature of the one repetition re-decode (faster-whisper's ladder step after 0.2).
 REPEAT_RETRY_TEMPERATURE = 0.4
 # whisper.cpp's own fallback ladder, as faster-whisper's: 0.0, 0.2, ... 1.0.
 TEMPERATURE_INC = 0.2
+# Where one reading of up to 30 s stops, in tokens. whisper.cpp itself stops at 220 (half of its
+# 448 less 4) and, when its last time mark lies in the first 15 s or there is none, takes that for
+# a repetition loop: it tries every step of the ladder, gives the text of the last one with its
+# unfinished end and reads that end once more, so a sentence comes twice. Hindi needs 10 to 18
+# tokens a second, and a full chunk gets there without any loop. Told to stop just before,
+# whisper.cpp 1.8.5 makes the model set a time mark where the page ends and goes on from there.
+# That mark is often too late, and the words up to it are lost. So Sayso drops the unfinished end
+# and reads its sound again, from the end of the last finished sentence, as OpenAI's own reader
+# and faster-whisper do (`WhisperCppTranscriber._run`). Real loops it has to find by itself then
+# (`_made_up`).
+MAX_READING_TOKENS = 218
+# How many of a page's time marks the count in `PyWhisperCppEngine.transcribe` may miss.
+UNCOUNTED_MARKS = 4
+# Readings for each 30 s of sound before whisper.cpp goes on by its own rule. The densest speech
+# needs seven.
+MAX_READINGS = 8
+# And pages for each 30 s that stay a loop, or words the model is unsure of, at every step of the
+# ladder: each further one would climb it again.
+MAX_STUCK_PAGES = 2
+# A loop of the model: a phrase of up to 100 letters that follows itself, letter for letter, three
+# times or more, over at least so many letters ("yes, yes, yes" is speech). All ten loops in 1,300
+# readings of real speech were such. A limit on the zlib ratio, whisper's own signal, finds loops as
+# well, but it takes a spoken list for one when its lines end alike ("the kitchen is done, the roof
+# is done, ..."). The list was then read again, and the text with more variety won.
+LOOP_LETTERS = 60
+_LOOP = re.compile(r"(.{1,100}?)\1{2,}", re.S)
+# The end of a page cuts a loop off anywhere in a round, so two rounds and 15 letters of the third
+# are enough there. Read from the end, that is a part of a round, the rest of it, both once more,
+# and the part again.
+_CUT_LOOP = re.compile(r"(.{15,60}?)(.{0,60}?)\1\2\1", re.S)
+# A later piece of sound of at most this length is read without the prompt. whisper.cpp does the
+# same at the end of a sound, because a prompt there makes the model repeat or invent words. A
+# dictation that is itself so short keeps its prompt.
+SHORT_REST_S = 5
+# Under this mean log probability a reading counts as unsure (whisper.cpp's `logprob_thold`).
+LOGPROB_THRESHOLD = -1.0
+# No speech fills a page in a sound shorter than this.
+MIN_CUT_S = 4.0
 # Where the last real load left its facts (Metal or not), for `sayso doctor`.
 LOAD_STATUS_FILE = "whispercpp-last-load.json"
 
@@ -137,7 +177,7 @@ _GPU_ON = re.compile(r"GPU name:\s*\S|using MTL\d* backend|found GPU device", re
 #   segment duration because whisper stretches a segment over trailing silence, so its timing
 #   is not trusted.
 STOCK_LOW_LOGPROB = -1.1
-# faster-whisper judges repetition per 30 s window; so does `_window_ratio`.
+# The sound whisper hears at a time.
 WINDOW_S = 30.0
 UTF8_BAD = "\ufffd"
 
@@ -190,6 +230,56 @@ def _logprob(probability) -> float | None:
     if math.isnan(p):
         return None
     return math.log(max(p, 1e-9))
+
+
+@dataclass(frozen=True)
+class _Moved:
+    """A segment of a reading that began later in the sound, with its times counted from the
+    start of the sound."""
+    t0: int
+    t1: int
+    text: str
+    probability: float | None
+
+
+def _moved(segment, samples: int) -> _Moved:
+    by = samples * 100 // WHISPER_SR
+    return _Moved(int(segment.t0) + by, int(segment.t1) + by, segment.text,
+                  getattr(segment, "probability", None))
+
+
+def _looped(texts, cut: bool = False) -> int:
+    """How many letters the longest loop in these pieces of text fills (`LOOP_LETTERS`), 0 when
+    there is none. `cut`: the text ends where a page did (`_CUT_LOOP`)."""
+    text = " ".join(texts).rstrip(UTF8_BAD)
+    loops = [m[0] for m in _LOOP.finditer(text + " ")]    # the space belongs to the last round
+    if cut and (end := _CUT_LOOP.match(text[::-1])):
+        loops.append(end[0])
+    longest = max(map(len, loops), default=0)
+    return longest if longest >= LOOP_LETTERS else 0
+
+
+def _made_up(raw, audio: np.ndarray) -> bool:
+    """Whether a page is full of words nobody said: they go round in a loop, or they are too many
+    for so short a sound."""
+    return (len(audio) < MIN_CUT_S * WHISPER_SR
+            or _looped((r.text.strip() for r in raw), cut=True) > 0)
+
+
+def _unsure(raw) -> bool:
+    """Whether the model was unsure of a whole reading at every step of the ladder: noise or a
+    song, more often than speech. A segment counts by its length, because whisper.cpp's own limit
+    is a mean over the tokens: one unsure word says little about a long clear sentence."""
+    known = [(p, len(r.text)) for r in raw
+             if (p := _logprob(getattr(r, "probability", None))) is not None]
+    return sum(p * n for p, n in known) < LOGPROB_THRESHOLD * sum(n for _, n in known)
+
+
+def _quietest(audio: np.ndarray) -> int:
+    """Where to cut a sound in two: inside the quietest tenth of a second of its middle third."""
+    step, third = WHISPER_SR // 10, len(audio) // 3
+    steps = np.reshape(audio[third:third + third // step * step], (-1, step))
+    return third + int(np.argmin((steps ** 2).sum(axis=1))) * step + step // 2
 
 
 def speech_spans(audio16: np.ndarray) -> list[dict]:
@@ -286,6 +376,12 @@ class PyWhisperCppEngine:
         self.log_lines = [ln.strip() for ln in log.splitlines()
                           if _DEVICE_LINE.search(ln) and "loading model from" not in ln][:12]
 
+    # Whether the last `transcribe` stopped at a page it had filled: its last segment is then
+    # unfinished, and the sound after it is not read yet. And how many segments came before its
+    # last page.
+    page_full = False
+    page_start = 0
+
     @property
     def last_code(self) -> int | None:
         """The code whisper.cpp returned for the model's last decode (`CodeKeepingModel`)."""
@@ -306,12 +402,39 @@ class PyWhisperCppEngine:
     def transcribe(self, audio: np.ndarray, **params):
         """pywhispercpp Segments (`t0`/`t1` in 10 ms, `text`, `probability`). Raises
         `WhisperCppFailed` when whisper.cpp reports a failure, unless the call's
-        `abort_callback` said stop: then the words decoded until then, as before."""
+        `abort_callback` said stop: then the words decoded until then, as before. A decode with
+        `max_tokens` and time marks ends after the first page it fills (`page_full`)."""
+        import _pywhispercpp as pw
+
+        limit = 0 if params.get("no_timestamps") else params.get("max_tokens", 0)
+        seen = 0                         # the segments of the pages before this one
+
+        def go_on(*_) -> bool:
+            # whisper.cpp asks this before each page of up to 30 s.
+            nonlocal seen
+            n = pw.whisper_full_n_segments(self.model._ctx)
+            tokens = sum(pw.whisper_full_n_tokens(self.model._ctx, i) for i in range(seen, n))
+            # The time mark a segment starts with is not among its tokens, except a first one at
+            # 0.00. A later first one is missed here: `UNCOUNTED_MARKS` leaves room for it.
+            marks = n - seen - 1
+            self.page_full = n > seen and tokens + marks >= limit - UNCOUNTED_MARKS
+            self.page_start, seen = seen, n
+            return not self.page_full    # whisper.cpp logs a "no" as "returned false - aborting"
+
+        self.page_full, self.page_start = False, 0
         self.model.last_code = None
-        segments = self.model.transcribe(np.ascontiguousarray(audio, dtype=np.float32),
-                                         extract_probability=True, **params)
+        if limit:
+            pw.assign_encoder_begin_callback(self.model._params, go_on)
+        try:
+            segments = self.model.transcribe(np.ascontiguousarray(audio, dtype=np.float32),
+                                             extract_probability=True, **params)
+        finally:
+            if limit:
+                pw.clear_encoder_begin_callback(self.model._params)
         if self._failed(params.get("abort_callback")):
             raise WhisperCppFailed(self.last_code)
+        if limit and not self.page_full:
+            go_on()                      # the last page: nothing is asked after it
         return segments
 
     def language_probs(self, audio: np.ndarray) -> dict[str, float]:
@@ -532,14 +655,14 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
             temperature=temperature,
             temperature_inc=TEMPERATURE_INC if self.fallback_ladder else 0.0,
             entropy_thold=2.4,
-            logprob_thold=-1.0,
+            logprob_thold=LOGPROB_THRESHOLD,
             no_speech_thold=CHUNK_NO_SPEECH_THRESHOLD if chunk else 0.6,
             suppress_blank=True,
             suppress_nst=True,               # faster-whisper's suppress_tokens=[-1]
             single_segment=False,
             no_timestamps=False,
             translate=False,
-            max_tokens=0,
+            max_tokens=MAX_READING_TOKENS,
             detect_language=False,           # a decode, never only a language detection
             print_progress=False,
             print_realtime=False,
@@ -560,9 +683,77 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
         # which whisper.cpp asks after the encoder pass and after each decoder step; asking takes
         # Python's GIL for the moment of the call. Only transcribe-while-talking's background
         # thread passes one; every other decode runs exactly as before.
-        extra = {"abort_callback": abort} if abort is not None else {}
+        #
+        # Nearly always one reading. When it fills its page, what is finished on the page stays,
+        # and the sound of the unfinished end gets a page of its own (`_after_full_page`).
+        windows = math.ceil(len(audio) / (WINDOW_S * WHISPER_SR))
+        parts, todo, readings, stuck = [], [(0, len(audio))], 0, 0
         with self._run_lock:
-            return engine.transcribe(self._pad(audio), **params, **extra)
+            while todo:
+                start, end = todo.pop()
+                if readings == MAX_READINGS * windows or stuck == MAX_STUCK_PAGES * windows:
+                    params = {**params, "max_tokens": 0}
+                now = params
+                if start > 0 and end - start <= SHORT_REST_S * WHISPER_SR:
+                    now = {**params, "initial_prompt": ""}
+                raw, full, same = self._read(engine, audio[start:end], now, abort)
+                readings += 1
+                stuck += same
+                if full:
+                    raw, spans = self._after_full_page(audio[start:end], raw)
+                    todo += [(start + a, start + b) for a, b in spans]
+                parts += raw if start == 0 else [_moved(r, start) for r in raw]
+                if todo and abort is not None and abort():
+                    break                # cut short: `_decode` drops the words
+        return parts
+
+    def _read(self, engine, audio: np.ndarray, params: dict,
+              abort: Callable[[], bool] | None = None) -> tuple[list, bool, bool]:
+        """One reading, whether it filled its page, and whether it is stuck there. When a loop
+        filled it, the same sound is read again at the next step of the ladder and the next, which
+        is what whisper.cpp does with a loop that it finds itself. When no step gives better words,
+        the first reading stays, stuck. Good pages before the loop are not read again: they come
+        back alone, with the first segment of the loop as their unfinished end."""
+        extra = {"abort_callback": abort} if abort is not None else {}
+        first, temperature = None, params["temperature"]
+        while True:
+            raw = engine.transcribe(self._pad(audio), **{**params, "temperature": temperature},
+                                    **extra)
+            full, before = getattr(engine, "page_full", False), getattr(engine, "page_start", 0)
+            unsure = _unsure(raw)
+            if first is None:
+                first = raw, full, True
+                if not full or unsure:             # unsure: whisper.cpp has climbed its ladder
+                    return raw, full, full
+            if not unsure:
+                if not full or not _made_up(raw[before:], audio):
+                    return raw, full, False
+                if before:
+                    return raw[:before + 1], True, False
+            temperature = round(temperature + TEMPERATURE_INC, 1)
+            if temperature > 1.0 or not self.fallback_ladder or (abort is not None and abort()):
+                return first
+
+    @staticmethod
+    def _after_full_page(audio: np.ndarray, raw) -> tuple[list, list[tuple[int, int]]]:
+        """What stays of a reading that filled its page, and the spans of `audio` to read next, the
+        later one first. The last segment is the unfinished one: it goes, and the sound is read
+        again from where the last finished one ends, whatever the page is like. When none is
+        finished, reading it again would end the same way, so the sound is cut in two at its
+        quietest point. For a model that is stuck in a loop, half the sound is a new start as well.
+        Only a page that the model is unsure of, or of a sound too short to cut, stays as it is
+        then, and the reading goes on behind it."""
+        sample = WHISPER_SR // 100       # segment times are in 10 ms
+        finished = int(raw[-2].t1) * sample if len(raw) > 1 else 0
+        if finished >= WHISPER_SR:
+            keep, behind = list(raw[:-1]), finished
+        elif _unsure(raw) or len(audio) < MIN_CUT_S * WHISPER_SR:
+            keep, behind = list(raw), max(int(raw[-1].t1) * sample, WHISPER_SR)
+        else:
+            middle = _quietest(audio)
+            return [], [(middle, len(audio)), (0, middle)]
+        # whisper.cpp leaves a rest of a tenth of a second alone too.
+        return keep, [(behind, len(audio))] if len(audio) - behind > WHISPER_SR // 10 else []
 
     @staticmethod
     def _segments(raw, restore: Callable | None) -> list[Seg]:
@@ -598,16 +789,6 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
         return out
 
     @staticmethod
-    def _window_ratio(segs: list[Seg]) -> float:
-        """The highest zlib compression ratio over the 30 s windows of segment time, which is how
-        faster-whisper judges repetition: a long, natural text as a whole compresses past the
-        limit without being a loop."""
-        windows: dict[int, list[str]] = {}
-        for seg in segs:
-            windows.setdefault(int(seg.start // WINDOW_S), []).append(seg.text)
-        return max((compression_ratio(" ".join(t)) for t in windows.values()), default=0.0)
-
-    @staticmethod
     def _flag_quiet_stock_phrases(segs: list[Seg], audio16: np.ndarray) -> list[Seg]:
         """The stand-in for the missing no_speech_prob: a stock phrase the model was unsure of,
         over audio that is mostly quiet, gets a proxy no_speech_prob so the shared guards drop
@@ -637,13 +818,13 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
             # pick is made here, on the same cropped audio, and then fixed for the decode.
             probs = self._language_probs_of(engine, audio)
             language = max(probs, key=probs.get) if probs else None
-        limit = CHUNK_COMPRESSION_RATIO_THRESHOLD if chunk else COMPRESSION_RATIO_THRESHOLD
         segs = self._segments(self._run(engine, audio, self._params(language, prompt, chunk=chunk),
                                         abort), restore)
         if abort is not None and abort():
             # Cut short: pywhispercpp hands back what was decoded so far, a fragment. No retry.
             raise DecodeAborted()
-        if self.fallback_ladder and self._window_ratio(segs) > limit:
+        looped = _looped(s.text for s in segs)
+        if looped and self.fallback_ladder:
             try:
                 again = self._segments(self._run(engine, audio, self._params(
                     language, prompt, chunk=chunk, temperature=REPEAT_RETRY_TEMPERATURE), abort),
@@ -660,7 +841,7 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
                 again = []
             if abort is not None and abort():
                 raise DecodeAborted()
-            if again and self._window_ratio(again) < self._window_ratio(segs):
+            if again and _looped(s.text for s in again) < looped:
                 segs = again
         return self._flag_quiet_stock_phrases(segs, audio16), language
 
