@@ -54,6 +54,7 @@ def test_devanagari_stays_the_default_and_changes_nothing():
 @pytest.mark.parametrize("heard, pasted", [
     ("हलो.", "Hello."), ("हैलो", "Hello."), ("हलो, हलो?", "Hello, hello?"),
     ("ओके", "ओके।"), ("स्कूल", "स्कूल।"), ("हलो, कैसे हो?", "हलो, कैसे हो?"),
+    ("हलो १२३", "Hello 123."),
 ])
 def test_in_devanagari_a_hello_on_its_own_is_pasted_in_english(heard, pasted):
     """The setting is about Hindi words. Any other loan word stays as Hindi text writes it."""
@@ -73,11 +74,36 @@ def test_the_hindi_mode_keeps_a_hello_in_devanagari():
     assert finalize("हलो.", cfg, FakeRefiner(out="हलो।")).text == "हलो।"
 
 
-def test_a_word_the_dictionary_keeps_stays_in_devanagari(tmp_path):
-    path = vocab_file(tmp_path, "# sayso: added by you 2026-12-26\nहलो\n")
+@pytest.mark.parametrize("line, heard, pasted", [
+    ("हलो", "हलो.", "हलो।"),
+    ("हैलो", "हलो.", "हलो।"),                      # a hint in another spelling
+    ("@हैलो = हलो, हालो, अलो", "हलो.", "हैलो।"),     # the spelling the person wants
+    ("@Meera = हलो", "हलो.", "Meera."),           # names come first ...
+    ("@Meera = मीरा", "हलो मीरा.", "Hello Meera."),  # ... and are Latin words by then
+])
+def test_the_dictionary_goes_before_a_hello(tmp_path, line, heard, pasted):
     cfg = RefineCfg(backend="basic", skip_short_words=0)
-    fin = finalize("हलो.", cfg, BasicRefiner.from_cfg(cfg), names=NameCorrector.from_path(path))
-    assert fin.text == "हलो।"
+    names = NameCorrector.from_path(vocab_file(tmp_path, line + "\n"))
+    assert finalize(heard, cfg, BasicRefiner.from_cfg(cfg), names=names).text == pasted
+
+
+def test_a_hello_is_written_in_english_after_a_refused_clean_up_too():
+    cfg = RefineCfg(backend="openai", skip_short_words=0)
+    fin = finalize("हलो.", cfg, FakeRefiner(fallback=True))
+    assert fin.used_fallback and fin.text == "Hello."
+
+
+@pytest.mark.parametrize("sent, kw, pasted", [
+    ("हलो।", {}, "Hello."),
+    ("हलो।", {"used_fallback": True}, "hello."),     # capitals as in Roman script, see below
+    ("हलो, कैसे हो.", {}, "हलो, कैसे हो."),             # any other text as the server finished it
+])
+def test_a_hello_from_a_speech_server_is_written_in_english_too(sent, kw, pasted):
+    s, p = build(transcriber=RemoteFinal(sent, **kw))
+    s.toggle()
+    s.toggle()
+    assert p["injector"].texts == [pasted]
+    assert "romanized" not in p["history"].records[0]
 
 
 @pytest.mark.parametrize("backend", ["basic", "smart", "openai"])

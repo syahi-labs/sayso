@@ -90,7 +90,7 @@ The settings that only Ollama read (`refine.host`, `keep_alive`, `num_ctx`, `oll
 
 ## Off
 
-`refine.backend = "none"` pastes what the speech model wrote, with only the small fixes every tier makes: names are corrected, spacing and end marks are tidied, a repetition is trimmed, a long dash becomes a comma, or a hyphen or minus sign beside a number (5-6, -5), and quotes around the whole text are removed.
+`refine.backend = "none"` pastes what the speech model wrote, with only the small fixes every tier makes: names are corrected, spacing and end marks are tidied, a repetition is trimmed, a long dash becomes a comma, or a hyphen or minus sign beside a number (5-6, -5), quotes around the whole text are removed, and a hello said on its own is written in English (हलो becomes hello, see [below](#english-words-the-speech-model-wrote-in-devanagari)).
 
 `refine.strength` (`off`, `light` or `polished`, default `light`) is the clean-up strength from the Sayso window's Styles page.
 
@@ -155,7 +155,7 @@ Nouns come back in their plurals too (meetings, files, OTPs), and common spellin
 
 A few words are Hindi and English at once, such as बस (bas, or bus), लेट (let, or late) and सर (sar, or sir): they always come out as the Hindi word.
 
-All of this is for Roman script. With Hindi words in Devanagari, an English word that the speech model wrote in Devanagari stays as it is, with one exception: a dictation whose only Hindi-script word is हलो is pasted as Hello. Use Original brings back the word as heard.
+All of this is for Roman script. With Hindi words in Devanagari, an English word that the speech model wrote in Devanagari stays as it is, with one exception: a hello. When हलो, हेलो, हैलो, हालो or अलो is the only Devanagari word in a dictation, said once or more often, it is pasted in English (हलो becomes Hello), in every clean-up tier and in the text a speech server sends back. When your Dictionary writes a hello in Devanagari, it stays in Devanagari. Use Original brings back the words as heard.
 
 ### With styles and Use Original
 
@@ -163,6 +163,6 @@ An app whose [style](settings.md#a-different-style-for-each-app) is `hindi` keep
 
 Show Original on the History page shows the words as the speech model wrote them. [Use Original](guide.md#use-original) puts them back the way that dictation wrote its Hindi words, whatever the setting is now: when it wrote them in Roman script, by the same rules, with no capital added, and a danda after a word in Roman letters becomes a full stop, as in the paste. The recording bar compares their words with the paste's in that script, so a capital at the start of a sentence is no reason for it to offer Use Original.
 
-When the original is the pasted text itself, there is nothing to put back: Use Original says the original is already in place. That is how it is with clean-up Off, unless a name was corrected, spacing or an end mark was tidied, a repetition was trimmed, a long dash became a comma or a hyphen, or quotes around the whole text were removed.
+When the original is the pasted text itself, there is nothing to put back: Use Original says the original is already in place. That is how it is with clean-up Off, unless a name was corrected, spacing or an end mark was tidied, a repetition was trimmed, a long dash became a comma or a hyphen, quotes around the whole text were removed, or a hello said on its own was written in English.
 
 `uv run python scripts/eval_hindi_script.py` measures it on the made-up lines in `tests/fixtures/hindi_script/`.

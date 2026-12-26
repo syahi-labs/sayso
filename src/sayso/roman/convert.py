@@ -35,6 +35,9 @@ letter `rules.py` does not know), the guard objects, or anything else goes wrong
 comes back exactly as it arrived, with a reason code and nothing else. Pure: no I/O, and nothing
 here logs the text or keeps it. The one thing kept between calls is the lookup form of the
 Dictionary's own Devanagari words (`kept_phrases`), built once for each version of the Dictionary.
+
+`to_english` is for a dictation that keeps its Hindi words in Devanagari: it sends one kind of text
+through `to_roman`, a "hello" said on its own, and leaves every other as it is.
 """
 from __future__ import annotations
 
@@ -482,18 +485,29 @@ def to_roman(text: str, *, kept: Iterable[str] = (), capitalize: bool = False) -
         return Romanized(text, 0, 0, REASON_ERROR)
 
 
+def _devanagari_words(text: str) -> list[str]:
+    return [seg for a, b in _words(text) for seg, deva in _segments(text[a:b]) if deva]
+
+
 def to_english(text: str, *, kept: Iterable[str] = (), capitalize: bool = False) -> str:
     """`text`, written in English when its only Devanagari word is a "hello", once or more often:
-    said on its own, the speech model often writes it the way it sounds (हलो). Any other text comes
-    back as it is, and so does a "hello" that the Dictionary keeps in Devanagari. `to_roman` does
-    the writing, so nothing else in the text changes."""
-    from .english import SAID_ALONE
-
+    said on its own, the speech model often writes it the way it sounds (हलो). `to_roman` does the
+    writing, so Devanagari digits and signs take their Roman form with it.
+    Any other text comes back as it is. So does a "hello" when `kept`, what the Dictionary writes
+    in Devanagari, has one in any spelling: then that is how this person wants the word."""
     try:
-        listed = _tables()[1]
-        heard = [seg for a, b in _words(text) for seg, deva in _segments(text[a:b]) if deva]
-        if not heard or any(listed.get(_key(seg)) not in SAID_ALONE for seg in heard):
+        heard = _devanagari_words(text)
+        if not heard:                 # most English dictations: no need to build the word lists
             return text
-        return to_roman(text, kept=kept, capitalize=capitalize).text
+        from .english import SAID_ALONE
+
+        listed = _tables()[1]
+
+        def hello(word: str) -> bool:
+            return listed.get(_key(word)) in SAID_ALONE
+
+        if not all(map(hello, heard)) or any(map(hello, _devanagari_words(" ".join(kept)))):
+            return text
+        return to_roman(text, capitalize=capitalize).text
     except Exception:  # noqa: BLE001 - a bug here must never cost a dictation its text
         return text
