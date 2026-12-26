@@ -176,22 +176,41 @@ class AppController:
         return SmartModelHook(lambda: models_dir(self.cfg.stt.whispercpp_models_dir),
                               run_async=self._run_async)
 
-    def _make_download(self) -> ModelDownload | None:
-        """It looks at the model's file once, here."""
+    def _make_download(self, now: ModelDownload | None = None) -> ModelDownload | None:
+        """For the model the settings need. It looks at the model's file once, when it is made.
+        `now`, the one the guide has, goes on when it is fetching that model."""
         source = self._model_source(self.cfg)
-        return ModelDownload(source, on_change=lambda: self.shell.on_main(self.shell.refresh_guide)) \
-            if source is not None else None
+        if source is None:
+            return None
+        if now is not None and now.under_way_for(source):
+            return now
+        return ModelDownload(source, on_change=lambda: self.shell.on_main(self.shell.refresh_guide))
 
     def _make_guide(self) -> Guide:
-        from ..hotkey import chord_has_fn, describe_chord
-
+        """The one guide of this run, which the window shows. `_read_settings_again` tells it what
+        changed."""
         return Guide(self.permissions, self._make_download(),
-                     hotkey_words=describe_chord(self.cfg.hotkey.chord),
-                     hotkey_mode=self.cfg.hotkey.mode, uses_fn=chord_has_fn(self.cfg.hotkey.chord),
                      engine_running=lambda: self.engine.running and self.state.snapshot().phase == "ready",
                      dictation_count=self.state.dictation_count,
-                     script=self.cfg.refine.hindi_script, save_script=self.save_hindi_script,
-                     store=self._guide_store)
+                     save_script=self.save_hindi_script, store=self._guide_store,
+                     **self._guide_settings())
+
+    def _guide_settings(self) -> dict:
+        """What the guide shows of the settings."""
+        from ..hotkey import chord_has_fn, describe_chord
+
+        chord = self.cfg.hotkey.chord
+        return dict(hotkey_words=describe_chord(chord), hotkey_mode=self.cfg.hotkey.mode,
+                    uses_fn=chord_has_fn(chord), script=self.cfg.refine.hindi_script)
+
+    def _read_settings_again(self) -> bool:
+        """Right before a start, which reads them too: they may have changed since the last time,
+        in Settings or in the file. True when Sayso can start with them."""
+        self.cfg = self._read_cfg()
+        if self.state.snapshot().error is not None:
+            return False   # the file is no good; the guide goes on with what it knows
+        self.guide.settings_read(self._make_download(self.guide.download), **self._guide_settings())
+        return self.guide.setup_complete()
 
     def save_hindi_script(self, script: str) -> None:
         """How Hindi words are written, from the guide's Hindi words step or the Sayso window's
@@ -241,7 +260,7 @@ class AppController:
         snap = self.state.snapshot()
         if snap.phase == NEEDS_SETUP and snap.error is None:
             self.guide.refresh()
-            if self.guide.setup_complete():
+            if self.guide.setup_complete() and self._read_settings_again():
                 self.engine.start()
         elif snap.phase == READY and self.engine.waits_for_words:
             self._look_for_words()
@@ -602,20 +621,16 @@ class AppController:
         would not follow it, and the window would show settings that do not run."""
         if self.engine.running and self.state.snapshot().phase in (STARTING, READY):
             self.state.clear_error()
-            self.guide.look_again(self._make_download())
+            self.guide.look_again(self._make_download(self.guide.download))
             if not self.guide.setup_complete():
                 self.shell.show_guide()
             return
         self.state.clear_error()   # the next line puts it back while the file has a mistake
-        self.cfg = self._read_cfg()
-        old, self.guide = self.guide, self._make_guide()   # the settings may have changed
-        self.guide.carry_on_from(old)
-        if self.state.snapshot().error is not None:
-            self._say_server_address()
-            return   # still broken; the menu keeps saying so
-        if self.guide.setup_complete():
+        if self._read_settings_again():
             if not self.engine.start():
                 self.shell.alert("Sayso", STILL_STOPPING)
+        elif self.state.snapshot().error is not None:
+            self._say_server_address()   # still broken; the menu keeps saying so
         else:
             self.state.needs_setup()
             self.shell.show_guide()

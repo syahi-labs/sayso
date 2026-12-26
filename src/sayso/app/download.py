@@ -254,6 +254,11 @@ class ModelDownload:
             except Exception:  # noqa: BLE001 - a broken UI callback must not break the download
                 pass
 
+    def under_way_for(self, source: ModelSource) -> bool:
+        """It runs, and what it fetches is what `source` names."""
+        return self.state in (DOWNLOADING, VERIFYING) and \
+            (self.source.label, self.source.folder()) == (source.label, source.folder())
+
     # ---- actions -----------------------------------------------------------------------------
 
     def start(self) -> bool:

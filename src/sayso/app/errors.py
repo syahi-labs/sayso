@@ -42,6 +42,11 @@ class ServerAddress(ConfigError):
     is shown (refine.endpoint): it never holds the address."""
 
 
+class SettingsUnreadable(ConfigError):
+    """The settings file cannot be opened, or not be made at the first launch, so nobody knows what
+    it says. The message is the class of the error macOS gave."""
+
+
 ADDRESS_TITLES = {"stt.remote_url": "Your speech server address cannot be used",
                   "refine.base_url": "Your clean-up server address cannot be used"}
 
@@ -181,6 +186,12 @@ def friendly_error(problem: BaseException | str) -> FriendlyError:
         title = ADDRESS_TITLES[said.split(" ", 1)[0]]
         return dataclasses.replace(make_error(BAD_CONFIG, ServerAddress.__name__),
                                    title=title, help=said)
+    if isinstance(problem, SettingsUnreadable):
+        return dataclasses.replace(make_error(BAD_CONFIG, str(problem)),
+                                   title="Sayso cannot open your settings file",
+                                   help="Open the settings folder, and check that you can open "
+                                        "config.toml and that the disk is not full. Then choose "
+                                        "Try Again.")
     if isinstance(problem, BaseException):
         name, text = type(problem).__name__, str(problem)
     else:
