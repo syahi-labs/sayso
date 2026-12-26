@@ -23,6 +23,7 @@ SETTINGS_NOT_WRITTEN = "settings_not_written"  # the settings folder or the file
 SETTINGS_DISK_FULL = "settings_disk_full"
 SETTINGS_NOT_READ = "settings_not_read"    # Sayso may not open the settings file
 DICTIONARY_UNREADABLE = "dictionary_unreadable"  # Sayso runs, without the words in that file
+ENDED = "ended"                        # not running, with nothing wrong
 OTHER = "other"
 
 # What the "fix" button of each kind does. The shell maps these to real actions.
@@ -79,6 +80,9 @@ class FriendlyError:
     detail: str = ""    # exception class and message, for Check Setup only
 
 
+# The setup guide leaves this sentence out: it is open already.
+OPEN_GUIDE_TO_DOWNLOAD = "Choose Open Setup Guide to download it."
+
 _MESSAGES = {
     MIC_MISSING: ("No microphone found",
                   "Connect a microphone, or choose one in System Settings > Sound > Input. "
@@ -100,7 +104,7 @@ _MESSAGES = {
                         ACTION_OPEN_GUIDE, "Open Setup Guide"),
     MODEL_MISSING: ("Speech model not downloaded",
                     "Sayso needs the speech model before it can type what you say. "
-                    "Choose Open Setup Guide to download it.",
+                    + OPEN_GUIDE_TO_DOWNLOAD,
                     ACTION_OPEN_GUIDE, "Open Setup Guide"),
     OUT_OF_MEMORY: ("Your Mac is low on memory",
                     "Close a few apps, then choose Try Again. Sayso needs a few GB of free "
@@ -137,6 +141,8 @@ _MESSAGES = {
                             "Dictation still works, but without your words. Open the Dictionary "
                             "page to see what is wrong and what to do.",
                             ACTION_OPEN_DICTIONARY, "Open Dictionary"),
+    # For the guide. The menu says "Not running" for this, with Try Again.
+    ENDED: ("Sayso stopped", "Choose Try Again to start it.", ACTION_RETRY, "Try Again"),
     OTHER: ("Something went wrong",
             "Choose Check Setup to see what Sayso found, then choose Try Again.",
             ACTION_CHECK_SETUP, "Check Setup…"),

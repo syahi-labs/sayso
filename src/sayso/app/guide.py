@@ -90,6 +90,7 @@ UNSIGNED_LINK = "https://github.com/syahi-labs/sayso/blob/main/docs/install.md#a
 LEARN_MORE = "Learn More"
 
 CONTINUE, DONE_BUTTON, SKIP, BACK, CANCEL = "Continue", "Done", "Skip", "Back", "Cancel"
+TRY_AGAIN = "Try Again"
 OPEN_SYSTEM_SETTINGS = "Open System Settings"
 OPEN_KEYBOARD_SETTINGS = "Open Keyboard Settings"
 OPEN_DICTATION_SETTINGS = "Open Dictation Settings"
@@ -123,6 +124,9 @@ DICTATION_UNREADABLE = ('Also check Keyboard settings, under Dictation: if macOS
                         'give it a shortcut other than "Press Globe key twice".')
 MODEL_OFFLINE = "After that, Sayso works offline. Nothing you say is sent."
 MODEL_BESIDE_SERVER = "Sayso uses it when your speech server does not answer."
+# In place of the heading of Try it and Ready when Sayso could not start, or ended by itself. The
+# reason stands below it.
+NOT_RUNNING = "Sayso is not running"
 # What the person can do while the speech model downloads.
 WHILE_DOWNLOADING = "You can go on to the next steps while it downloads."
 
@@ -206,6 +210,13 @@ class StepView:
     shows_try_box: bool = False                # the text box the Try it dictation lands in
 
 
+def _second_button(problem: errors.FriendlyError) -> str:
+    """The button beside Try Again, "" for none: a problem may ask for Try Again itself, or for
+    the setup guide, which is open here."""
+    return "" if problem.action in (errors.ACTION_RETRY, errors.ACTION_OPEN_GUIDE) \
+        else problem.action_label
+
+
 class Guide:
     def __init__(self, permissions: Permissions, download: dl.ModelDownload | None, *,
                  hotkey_words: str, hotkey_mode: str = "auto", uses_fn: bool = True,
@@ -215,7 +226,9 @@ class Guide:
                  save_script: Callable[[str], None] = lambda _script: None,
                  store: GuideStore | None = None,
                  script_step: bool | None = None,
-                 on_server: bool = False) -> None:
+                 on_server: bool = False,
+                 run_problem: Callable[[], errors.FriendlyError | None] = lambda: None,
+                 fix: Callable[[str], None] = lambda _action: None) -> None:
         self.permissions = permissions
         self.download = download           # None when no local model is needed
         self.hotkey_words = hotkey_words
@@ -227,6 +240,8 @@ class Guide:
         self._engine_running = engine_running
         self._dictation_count = dictation_count
         self._save_script = save_script
+        self._run_problem = run_problem     # why Sayso does not run; None while it runs or starts
+        self._fix = fix                     # does what the button of a problem says (errors.ACTION_)
         self.store = store or MemoryStore()
         self.script_choice = script if script in HINDI_SCRIPTS else HINDI_SCRIPT_DEVANAGARI
         self._script_picked = False          # the person chose, and it is not saved yet
@@ -346,11 +361,20 @@ class Guide:
                 return DONE
             return SKIPPED if TRY_IT in self._saved["skipped"] else TODO
         # FINISHED
-        return DONE if all(self.status(s) != TODO for s in STEPS if s != FINISHED) else TODO
+        return DONE if self._why_not_running() is None \
+            and all(self.status(s) != TODO for s in STEPS if s != FINISHED) else TODO
 
     def setup_complete(self) -> bool:
         """Everything the app needs before it may listen. The engine starts when this is true."""
         return all(self.status(s) in (DONE, SKIPPED) for s in REQUIRED)
+
+    def _why_not_running(self) -> errors.FriendlyError | None:
+        """The problem, when Sayso has all it needs and still does not run."""
+        return self._run_problem() if self.setup_complete() else None
+
+    def _problem_here(self) -> errors.FriendlyError | None:
+        """The same on Try it and Ready. The other steps can be done without a Sayso that runs."""
+        return self._why_not_running() if self.step in (TRY_IT, FINISHED) else None
 
     def finished(self) -> bool:
         """Every step is done or skipped: the guide has nothing left to ask."""
@@ -464,6 +488,9 @@ class Guide:
         Safe to call in any state."""
         self.refresh()
         step = self.step
+        if self._problem_here() is not None:
+            self._fix(errors.ACTION_RETRY)
+            return False
         if step == FINISHED:
             if self.finished():
                 return True
@@ -499,8 +526,12 @@ class Guide:
         return False
 
     def secondary(self) -> None:
-        """The plain second button: on the Globe key step, open the Dictation settings."""
-        if self.step == GLOBE_KEY and self._dictation is not False:
+        """The plain second button: on the Globe key step, open the Dictation settings. When Sayso
+        does not run, what helps with that."""
+        problem = self._problem_here()
+        if problem is not None and _second_button(problem):
+            self._fix(problem.action)
+        elif self.step == GLOBE_KEY and self._dictation is not False:
             self.permissions.open_pane(PANE_DICTATION)
 
     def _request(self, step: str) -> None:
@@ -553,6 +584,12 @@ class Guide:
                     heading=HEADINGS[step], status=status, can_back=self.can_back(),
                     can_skip=self.can_skip())
         done_continue = dict(primary=CONTINUE)
+        problem = self._problem_here()
+        if problem is not None:
+            words = problem.help.replace(errors.OPEN_GUIDE_TO_DOWNLOAD, "").rstrip()
+            return StepView(**{**base, "heading": NOT_RUNNING, "status": TODO},
+                            message=f"{problem.title}. {words}", primary=TRY_AGAIN,
+                            secondary=_second_button(problem), shows_try_box=step == TRY_IT)
         if step == WELCOME:
             return StepView(**base, message=INTRO, detail=PRIVACY_LINE)
         if step == MICROPHONE:
