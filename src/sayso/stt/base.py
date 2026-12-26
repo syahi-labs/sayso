@@ -28,8 +28,8 @@ class Transcript:
     # Set by WhisperLocalTranscriber. Flags only, never text: repeat_collapsed is True when
     # guards.collapse_repeat dropped a doubled block from the text (whole clip, or any chunk;
     # on the server and the Mac fallback alike), and lang_retry when the whole-clip English
-    # retry replaced an all-Devanagari output of a short clip that detection said was not
-    # Hindi (CUDA only, so never set by the Mac's CPU fallback).
+    # retry replaced an all-Devanagari output of a short clip that detection heard as English
+    # (on a GPU only: CUDA, or Metal with whisper.cpp; so never set by the Mac's CPU fallback).
     repeat_collapsed: bool = False
     lang_retry: bool = False
     # Counts, never text: stock-phrase segments ("Thank you.") dropped from the edges of real

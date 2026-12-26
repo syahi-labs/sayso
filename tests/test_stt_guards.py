@@ -13,6 +13,7 @@ from sayso.stt.guards import (
     collapse_repeat,
     drop_edge_stock_phrases,
     drop_foreign_script,
+    has_common_hindi_word,
     has_latin,
     has_voice,
     inside_prompt,
@@ -260,6 +261,25 @@ def test_all_devanagari_true_for_wrong_script_output(text):
 ])
 def test_all_devanagari_false_otherwise(text):
     assert not all_devanagari(text)
+
+
+# ---- has_common_hindi_word --------------------------------------------------------------------
+
+@pytest.mark.parametrize("word", ["है", "हैं", "और", "में", "एक", "के", "भी", "का", "की", "से"])
+def test_each_of_the_ten_common_hindi_words_counts(word):
+    for text in (word, f"{word}।", f"मोज़ {word}, पियार", f"मोज़ पियार {word}?"):
+        assert has_common_hindi_word(text)
+
+
+@pytest.mark.parametrize("text", [
+    "",
+    "123 ।",
+    "शेले मोज़ दो पियार।",
+    "कैसे एकदम केला लड़के",       # से, एक and के are only parts of these words
+    "theek hai aur",               # Hindi in Latin letters
+])
+def test_no_common_hindi_word_otherwise(text):
+    assert not has_common_hindi_word(text)
 
 
 def test_has_latin():

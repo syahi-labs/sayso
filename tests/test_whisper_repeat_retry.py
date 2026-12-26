@@ -19,7 +19,8 @@ from sayso.stt.base import Transcript
 from sayso.stt.chunking import CHUNK_THRESHOLD_S, Chunk
 from sayso.stt.whisper_local import (
     ENGLISH_RETRY_MAX_S,
-    ENGLISH_RETRY_P_HINDI_BELOW,
+    ENGLISH_RETRY_MIN_WORDS,
+    ENGLISH_RETRY_P_ENGLISH_ABOVE,
     WhisperLocalTranscriber,
 )
 
@@ -40,12 +41,12 @@ def clip(seconds):
 
 class RetryModel:
     """A faster-whisper stand-in. `transcribe` answers by the language it is asked for, and
-    `detect_language` reports `p_hi` for Hindi and `p_ur` for Urdu. Both record their calls."""
+    `detect_language` reports `p_en` for English and the rest for Hindi. Both record their calls."""
 
-    def __init__(self, hi_segs, en_segs=None, p_hi=0.05, p_ur=0.0, detect_exc=None, en_exc=None):
+    def __init__(self, hi_segs, en_segs=None, p_en=0.97, detect_exc=None, en_exc=None):
         self.hi_segs = hi_segs
         self.en_segs = en_segs if en_segs is not None else [seg(ENGLISH, avg_logprob=-0.3)]
-        self.p_hi, self.p_ur = p_hi, p_ur
+        self.p_en = p_en
         self.detect_exc, self.en_exc = detect_exc, en_exc
         self.calls = []
         self.detect_calls = []
@@ -54,7 +55,7 @@ class RetryModel:
         self.detect_calls.append({"vad_filter": vad_filter, **kw})
         if self.detect_exc:
             raise self.detect_exc
-        return "en", 0.1, [("en", 0.1), ("hi", self.p_hi), ("ur", self.p_ur)]
+        return "en", self.p_en, [("en", self.p_en), ("hi", 1 - self.p_en)]
 
     def transcribe(self, audio, **kw):
         self.calls.append(kw)
@@ -79,7 +80,7 @@ def make(model, device="cuda", prompt=PROMPT):
 
 def test_a_doubled_whole_clip_output_is_collapsed_and_flagged():
     model = RetryModel([seg(" Sure, let's pour the tea now. Sure, let's pour the tea now.",
-                            avg_logprob=-0.23)], p_hi=0.9)
+                            avg_logprob=-0.23)], p_en=0.02)
     out = make(model).transcribe(clip(4.5), SR, "hi")
     assert out.text == "Sure, let's pour the tea now."
     assert out.repeat_collapsed is True
@@ -88,21 +89,21 @@ def test_a_doubled_whole_clip_output_is_collapsed_and_flagged():
 
 def test_a_doubling_split_across_two_segments_is_collapsed_too():
     model = RetryModel([seg(" Okay, I have watered everything now."),
-                        seg(" Okay, I have watered everything now.")], p_hi=0.9)
+                        seg(" Okay, I have watered everything now.")], p_en=0.02)
     out = make(model).transcribe(clip(4.0), SR, "hi")
     assert out.text == "Okay, I have watered everything now."
     assert out.repeat_collapsed is True
 
 
 def test_a_normal_output_is_untouched_and_not_flagged():
-    model = RetryModel([seg(" मैं आज meeting में हूँ ")], p_hi=0.9)
+    model = RetryModel([seg(" मैं आज meeting में हूँ ")], p_en=0.02)
     out = make(model).transcribe(clip(3.0), SR, "hi")
     assert out.text == "मैं आज meeting में हूँ"
     assert out.repeat_collapsed is False and out.lang_retry is False
 
 
 def test_a_legitimate_repeat_is_untouched():
-    model = RetryModel([seg(" No no no, haan haan, no no no.")], p_hi=0.9)
+    model = RetryModel([seg(" No no no, haan haan, no no no.")], p_en=0.02)
     out = make(model).transcribe(clip(3.0), SR, "hi")
     assert out.text == "No no no, haan haan, no no no."
     assert out.repeat_collapsed is False
@@ -114,7 +115,7 @@ def test_transcript_flags_default_to_false():
 
 
 def test_a_collapsed_text_that_is_a_prompt_echo_is_still_blanked():
-    model = RetryModel([seg(" " + PROMPT + " " + PROMPT)], p_hi=0.9)
+    model = RetryModel([seg(" " + PROMPT + " " + PROMPT)], p_en=0.02)
     t = make(model)
     out = t.transcribe(clip(3.0), SR, "hi")
     assert out.text == "" and t.last_reason == "prompt_echo"
@@ -197,8 +198,8 @@ def test_the_chunked_path_never_runs_the_english_retry(monkeypatch):
 
 # ---- 2. the English retry: when it fires -----------------------------------------------------
 
-def test_all_devanagari_output_with_a_low_p_hi_is_retried_in_english():
-    model = RetryModel([seg(" " + GIBBERISH, avg_logprob=-0.9)], p_hi=0.02,
+def test_all_devanagari_output_of_a_clip_that_sounds_english_is_retried_in_english():
+    model = RetryModel([seg(" " + GIBBERISH, avg_logprob=-0.9)],
                        en_segs=[seg(" " + ENGLISH, avg_logprob=-0.3, no_speech_prob=0.01)])
     out = make(model).transcribe(clip(2.0), SR, "hi")
     assert out.text == ENGLISH
@@ -210,13 +211,13 @@ def test_all_devanagari_output_with_a_low_p_hi_is_retried_in_english():
 
 
 def test_the_detection_runs_with_vad_on():
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.02)
+    model = RetryModel([seg(" " + GIBBERISH)])
     make(model).transcribe(clip(2.0), SR, "hi")
     assert model.detect_calls == [{"vad_filter": True}]
 
 
 def test_the_retry_decodes_in_english_with_the_devanagari_words_stripped_from_the_prompt():
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.02)
+    model = RetryModel([seg(" " + GIBBERISH)])
     make(model).transcribe(clip(2.0), SR, "hi")
     first, retry = model.calls
     assert first["language"] == "hi" and first["initial_prompt"] == PROMPT
@@ -228,20 +229,36 @@ def test_the_retry_decodes_in_english_with_the_devanagari_words_stripped_from_th
 
 
 def test_a_caller_prompt_is_the_one_stripped_not_the_default():
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.02)
+    model = RetryModel([seg(" " + GIBBERISH)])
     make(model).transcribe(clip(2.0), SR, "hi", initial_prompt="नमस्ते Syahi, ज़ेनिथ zenith")
     assert model.calls[1]["initial_prompt"] == "Syahi, zenith"
 
 
 def test_a_doubled_retry_is_collapsed_too():
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.02,
+    model = RetryModel([seg(" " + GIBBERISH)],
                        en_segs=[seg(" We are packing now. We are packing now.")])
     out = make(model).transcribe(clip(1.6), SR, "hi")
     assert out.text == "We are packing now." and out.repeat_collapsed and out.lang_retry
 
 
-def test_the_threshold_is_half_and_strict():
-    assert ENGLISH_RETRY_P_HINDI_BELOW == 0.5 and ENGLISH_RETRY_MAX_S == 20.0
+def test_the_limits():
+    assert ENGLISH_RETRY_P_ENGLISH_ABOVE == 0.9 and ENGLISH_RETRY_MAX_S == 20.0
+    assert ENGLISH_RETRY_MIN_WORDS == 4
+
+
+@pytest.mark.parametrize("text, retried", [
+    ("मोज़ दो पियार।", False),
+    ("मोज़ दो पियार १२ ३।", False),       # digits are no words
+    ("हाँ, हाँ, अच्छा, अच्छा, अच्छा।", False),  # and a word said again tells nothing new
+    ("हाँ, पाँच बच्चे।", False),            # a sign over or under a letter does not end a word
+    ("क्\u200dया, अच्\u200cछा हुआ।", False),  # nor does a joiner
+    ("\u095bरा रुको, \u091c\u093cरा सुनो।", False),  # ज़ in both its spellings: ज़रा is one word
+    ("शेले मोज़ दो पियार।", True),
+])
+def test_four_different_words_are_needed(text, retried):
+    model = RetryModel([seg(" " + text)])
+    assert make(model).transcribe(clip(2.0), SR, "hi").lang_retry is retried
+    assert len(model.detect_calls) == retried
 
 
 # ---- 2b. when it must not fire ---------------------------------------------------------------
@@ -251,58 +268,45 @@ def _not_retried(model, out):
     assert len(model.calls) == 1
 
 
-@pytest.mark.parametrize("p_hi, p_ur", [(0.5, 0.0), (0.93, 0.0), (0.61, 0.30)])
-def test_a_clip_detection_calls_hindi_is_never_retried(p_hi, p_ur):
-    """(0.61, 0.30) is the real Hindi clip: whisper put 30% of it on Urdu."""
-    model = RetryModel([seg(" मैं आज घर जा रहा हूँ")], p_hi=p_hi, p_ur=p_ur)
-    out = make(model).transcribe(clip(3.0), SR, "hi")
-    assert out.text == "मैं आज घर जा रहा हूँ"
+@pytest.mark.parametrize("p_en", [0.0, 0.02, 0.5, 0.76, 0.9])
+def test_a_clip_that_is_not_clearly_english_is_never_retried(p_en):
+    """Being no Hindi is not enough. Whisper finds neither Hindi nor Urdu in many a short Hindi clip
+    (0.76 for English was a "ठीक है"), and read as English it becomes "Okay." or "Thank you."."""
+    model = RetryModel([seg(" हाँ, भेज दिए, देखेंगे।")], p_en=p_en)
+    out = make(model).transcribe(clip(1.8), SR, "hi")
+    assert out.text == "हाँ, भेज दिए, देखेंगे।"
     _not_retried(model, out)
 
 
-def test_hindi_and_urdu_together_over_the_threshold_are_not_retried():
-    """Whisper splits spoken Hindi between hi and ur: 0.45 + 0.40 is Hindi, not English."""
-    model = RetryModel([seg(" मैं आज घर जा रहा हूँ")], p_hi=0.45, p_ur=0.40)
-    out = make(model).transcribe(clip(3.0), SR, "hi")
-    assert out.text == "मैं आज घर जा रहा हूँ"
-    _not_retried(model, out)
-
-
-def test_the_just_below_threshold_combined_p_is_retried():
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.25, p_ur=0.24)
+def test_just_over_the_limit_is_retried():
+    model = RetryModel([seg(" " + GIBBERISH)], p_en=0.91)
     assert make(model).transcribe(clip(2.0), SR, "hi").lang_retry is True
 
 
-def test_a_quiet_clip_with_a_little_urdu_is_still_retried():
-    """English clips of this kind have p(hi) + p(ur) of 0.29 or less."""
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.23, p_ur=0.06)
-    assert make(model).transcribe(clip(2.0), SR, "hi").lang_retry is True
-
-
-# ---- 2a. CUDA only: the retry is tuned for large-v3 fp16 there ----------------------------
+# ---- 2a. CUDA only: the retry was measured there -------------------------------------------
 
 @pytest.mark.parametrize("device", ["cpu", "mps", "cuda0", ""])
 def test_a_non_cuda_model_never_retries_but_still_collapses(device):
     """The Mac's CPU fallback keeps the collapse, which is text-only, and not the retry."""
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.0)
+    model = RetryModel([seg(" " + GIBBERISH)])
     out = make(model, device=device).transcribe(clip(2.0), SR, "hi")
     assert out.text == GIBBERISH and out.lang_retry is False
     _not_retried(model, out)
     assert model.detect_calls == []
-    doubled = RetryModel([seg(" We are packing now. We are packing now.")], p_hi=0.9)
+    doubled = RetryModel([seg(" We are packing now. We are packing now.")], p_en=0.02)
     out = make(doubled, device=device).transcribe(clip(2.0), SR, "hi")
     assert out.text == "We are packing now." and out.repeat_collapsed is True
 
 
 @pytest.mark.parametrize("device", ["cuda", "cuda:0", "cuda:1"])
 def test_a_cuda_model_retries(device):
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.0)
+    model = RetryModel([seg(" " + GIBBERISH)])
     assert make(model, device=device).transcribe(clip(2.0), SR, "hi").lang_retry is True
 
 
 def test_a_clip_over_twenty_seconds_is_not_retried_and_not_even_detected(monkeypatch):
     monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: [])  # no speech to split on
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.0)
+    model = RetryModel([seg(" " + GIBBERISH)])
     out = make(model).transcribe(clip(20.5), SR, "hi")
     assert out.text == GIBBERISH
     _not_retried(model, out)
@@ -311,28 +315,32 @@ def test_a_clip_over_twenty_seconds_is_not_retried_and_not_even_detected(monkeyp
 
 def test_a_clip_of_exactly_twenty_seconds_is_still_retried(monkeypatch):
     monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: [])
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.0)
+    model = RetryModel([seg(" " + GIBBERISH)])
     assert make(model).transcribe(clip(20.0), SR, "hi").lang_retry is True
 
 
 @pytest.mark.parametrize("language", ["en", "auto"])
 def test_an_explicit_en_or_auto_request_is_left_alone(language):
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.0)
+    model = RetryModel([seg(" " + GIBBERISH)])
     out = make(model).transcribe(clip(2.0), SR, language)
     assert out.text == GIBBERISH and out.lang_retry is False
     assert len(model.calls) == 1 and model.detect_calls == []
 
 
-def test_a_mixed_script_output_is_left_alone():
-    model = RetryModel([seg(" या much better.")], p_hi=0.0)
+@pytest.mark.parametrize("text", [
+    "या much better.",
+    "या फिर वो much better लगा।",     # enough Hindi words: only the English ones stop it
+])
+def test_a_mixed_script_output_is_left_alone(text):
+    model = RetryModel([seg(" " + text)])
     out = make(model).transcribe(clip(2.0), SR, "hi")
-    assert out.text == "या much better."
+    assert out.text == text
     _not_retried(model, out)
     assert model.detect_calls == []
 
 
 def test_a_latin_output_is_left_alone():
-    model = RetryModel([seg(" " + ENGLISH)], p_hi=0.0)
+    model = RetryModel([seg(" " + ENGLISH)])
     out = make(model).transcribe(clip(2.0), SR, "hi")
     assert out.text == ENGLISH
     _not_retried(model, out)
@@ -340,13 +348,13 @@ def test_a_latin_output_is_left_alone():
 
 
 def test_an_empty_output_is_not_retried():
-    model = RetryModel([], p_hi=0.0)
+    model = RetryModel([])
     out = make(model).transcribe(clip(2.0), SR, "hi")
     assert out.text == "" and model.detect_calls == []
 
 
 def test_the_warmup_probe_with_vad_off_never_retries():
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.0)
+    model = RetryModel([seg(" " + GIBBERISH)])
     out = make(model).transcribe(clip(2.0), SR, "hi", vad_filter=False)
     assert out.text == GIBBERISH
     _not_retried(model, out)
@@ -354,9 +362,10 @@ def test_the_warmup_probe_with_vad_off_never_retries():
 
 
 def test_a_devanagari_prompt_echo_is_not_retried():
-    """The original text is a piece of the prompt, so it is blanked anyway: no detection."""
-    model = RetryModel([seg(" हाँ, तो आज का")], p_hi=0.0)
-    t = make(model, prompt="हाँ, तो आज का")
+    """The original text is the prompt again, so it is blanked anyway: no detection. It has four
+    different words and none of the common ones, so nothing but the echo can stop the retry."""
+    model = RetryModel([seg(" हाँ, भेज दिए, भेज दो")])
+    t = make(model, prompt="हाँ, भेज दिए, भेज दो")
     out = t.transcribe(clip(2.0), SR, "hi")
     assert out.text == "" and t.last_reason == "prompt_echo"
     assert model.detect_calls == [] and len(model.calls) == 1
@@ -367,7 +376,7 @@ def test_a_devanagari_prompt_echo_is_not_retried():
 @pytest.mark.parametrize("echo", ["Let's get started.", "Okay, done.", "plan meeting, client call."])
 def test_a_retry_that_is_the_prompt_handed_back_is_rejected(echo):
     """Little speech plus only the prompt for context: the decoder hands the prompt back."""
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.0, en_segs=[seg(" " + echo)])
+    model = RetryModel([seg(" " + GIBBERISH)], en_segs=[seg(" " + echo)])
     out = make(model).transcribe(clip(1.4), SR, "hi")
     assert out.text == GIBBERISH
     assert out.lang_retry is False and out.language == "hi"
@@ -377,7 +386,7 @@ def test_a_retry_that_is_the_prompt_handed_back_is_rejected(echo):
 def test_a_mixed_script_retry_that_is_a_piece_of_the_full_prompt_is_rejected():
     """The retry decode never saw the Devanagari words, so the check also runs against the
     original prompt: "plan यह है" is three words of it, in order."""
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.0, en_segs=[seg(" plan यह है")])
+    model = RetryModel([seg(" " + GIBBERISH)], en_segs=[seg(" plan यह है")])
     out = make(model).transcribe(clip(1.4), SR, "hi")
     assert out.text == GIBBERISH and out.lang_retry is False and len(model.calls) == 2
 
@@ -386,25 +395,25 @@ def test_a_mixed_script_retry_that_is_a_piece_of_the_full_prompt_is_rejected():
 def test_a_one_word_answer_that_is_in_the_vocabulary_is_accepted(word):
     """Every word of the vocabulary is in the prompt, and a one-word dictation of one is real."""
     prompt = PROMPT + " Syahi, zenith, Approve, Merged, Okay, Done."
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.0, en_segs=[seg(" " + word)])
+    model = RetryModel([seg(" " + GIBBERISH)], en_segs=[seg(" " + word)])
     out = make(model, prompt=prompt).transcribe(clip(1.4), SR, "hi")
     assert out.text == word and out.lang_retry is True and out.language == "en"
 
 
 def test_an_all_devanagari_prompt_gives_the_retry_no_prompt_at_all():
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.0)
+    model = RetryModel([seg(" " + GIBBERISH)])
     make(model, prompt="हाँ, तो आज ठीक है।").transcribe(clip(2.0), SR, "hi")
     assert model.calls[1]["initial_prompt"] is None
 
 
 def test_a_retry_with_no_latin_letters_is_rejected():
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.0, en_segs=[seg(" 1 2 3."), seg("")])
+    model = RetryModel([seg(" " + GIBBERISH)], en_segs=[seg(" 1 2 3."), seg("")])
     out = make(model).transcribe(clip(1.4), SR, "hi")
     assert out.text == GIBBERISH and out.lang_retry is False
 
 
 def test_an_empty_retry_is_rejected():
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.0, en_segs=[seg("  ")])
+    model = RetryModel([seg(" " + GIBBERISH)], en_segs=[seg("  ")])
     out = make(model).transcribe(clip(1.4), SR, "hi")
     assert out.text == GIBBERISH and out.lang_retry is False
 
@@ -423,7 +432,7 @@ def test_a_detection_error_keeps_the_original_and_logs_once_without_text(capsys)
 
 
 def test_a_decode_error_in_the_retry_keeps_the_original():
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.0, en_exc=ValueError("bad decode"))
+    model = RetryModel([seg(" " + GIBBERISH)], en_exc=ValueError("bad decode"))
     out = make(model).transcribe(clip(2.0), SR, "hi")
     assert out.text == GIBBERISH and out.lang_retry is False
 
@@ -433,7 +442,7 @@ def test_a_fatal_gpu_error_in_the_retry_is_raised_not_swallowed(where):
     """The server replaces the process on a CUDA OOM; swallowing it here would serve on from a
     poisoned context."""
     boom = RuntimeError("CUDA failed with error out of memory")
-    model = RetryModel([seg(" " + GIBBERISH)], p_hi=0.0,
+    model = RetryModel([seg(" " + GIBBERISH)],
                        detect_exc=boom if where == "detect" else None,
                        en_exc=boom if where == "decode" else None)
     with pytest.raises(RuntimeError, match="out of memory"):

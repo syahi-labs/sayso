@@ -266,7 +266,7 @@ def devanagari_then_english():
 
 
 def test_short_english_written_as_devanagari_is_retried_in_english(kind):
-    s = Script(devanagari_then_english(), probs={"hi": 0.05, "ur": 0.02, "en": 0.4})
+    s = Script(devanagari_then_english(), probs={"hi": 0.01, "en": 0.97})
     t = build(kind, s).transcribe(tone(2.0), SR, "hi")
     assert t.text == "Shall I merge the PR?" and t.lang_retry is True and t.language == "en"
     assert s.decodes[1][0] == "en"
@@ -274,20 +274,72 @@ def test_short_english_written_as_devanagari_is_retried_in_english(kind):
 
 
 def test_no_retry_when_the_clip_sounds_like_hindi(kind):
-    s = Script(devanagari_then_english(), probs={"hi": 0.9, "ur": 0.02})
+    s = Script(devanagari_then_english(), probs={"hi": 0.9, "ur": 0.02, "en": 0.05})
     t = build(kind, s).transcribe(tone(2.0), SR, "hi")
     assert t.text == "शेले मोज़ दो पियार।" and not t.lang_retry and len(s.decodes) == 1
 
 
+@pytest.mark.parametrize("probs", [
+    {"hi": 0.0, "ur": 0.0, "en": 0.61, "id": 0.2},
+    {"id": 0.9},                      # no figure for English is no failure either
+    {"hi": 0.0, "en": 0.0},           # what whisper.cpp reports when its language check failed
+    {"hi": 0.0, "en": float("nan")},
+])
+def test_short_hindi_that_detection_finds_no_hindi_in_is_not_retried(kind, probs, capsys):
+    """As English it would become "Thank you very much."."""
+    s = Script([[seg(" हाँ, भेज दिए, देखेंगे।", 0, 2, lp=-0.3)],
+                [seg(" Thank you very much.", 0, 2, lp=-0.6)]], probs=probs)
+    t = build(kind, s).transcribe(tone(2.0), SR, "hi")
+    assert t.text == "हाँ, भेज दिए, देखेंगे।" and not t.lang_retry and t.language == "hi"
+    assert len(s.decodes) == 1 and s.detects == 1
+    assert "retry failed" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("text", ["अच्छा।", "अच्छा, बताओ।", "नहीं, अभी नहीं।"])
+def test_an_answer_of_up_to_three_words_is_never_read_in_english(kind, text):
+    """A spoken "अच्छा" became "A-cha-cha-cha.": detection gave English 0.95, but it hears too little
+    in so short a sound. It does not run at all here."""
+    s = Script([[seg(f" {text}", 0, 1)], [seg(" A-cha-cha-cha.", 0, 1)]], probs={"hi": 0.0, "en": 0.95})
+    t = build(kind, s).transcribe(tone(1.0), SR, "hi")
+    assert t.text == text and not t.lang_retry and t.language == "hi"
+    assert len(s.decodes) == 1 and s.detects == 0
+
+
+def test_a_common_hindi_word_in_the_text_settles_it_without_the_language_check(kind):
+    """Part of a real one, which became "We don't eat meat, we'll eat meat. We'll eat meat.":
+    detection gave English 0.91. The check is one more pass over the sound as well, so it does not
+    run at all here."""
+    s = Script([[seg(" हम वतना नहीं खाते हैं।", 0, 2)],
+                [seg(" We don't eat meat, we'll eat meat.", 0, 2)]], probs={"hi": 0.04, "en": 0.91})
+    t = build(kind, s).transcribe(tone(2.0), SR, "hi")
+    assert t.text == "हम वतना नहीं खाते हैं।" and not t.lang_retry and t.language == "hi"
+    assert len(s.decodes) == 1 and s.detects == 0
+
+
+def test_known_gap_short_english_with_a_common_hindi_word_in_it_stays_in_devanagari(kind):
+    """Some English in the wrong script holds one of the ten words: 3 of 10 public recordings with
+    faster-whisper, 1 of 3 with whisper.cpp ("or" came out as "और")."""
+    s = Script([[seg(" टेक एक पिक्चर ऑफ द डोर।", 0, 2)], [seg(" Take a picture of the door.", 0, 2)]],
+               probs={"hi": 0.01, "en": 0.97})
+    t = build(kind, s).transcribe(tone(2.0), SR, "hi")
+    assert t.text == "टेक एक पिक्चर ऑफ द डोर।" and not t.lang_retry
+
+
+def test_known_gap_short_english_that_detection_cannot_place_stays_in_devanagari(kind):
+    s = Script(devanagari_then_english(), probs={"cy": 0.6, "hi": 0.04, "en": 0.05})
+    t = build(kind, s).transcribe(tone(2.0), SR, "hi")
+    assert t.text == "शेले मोज़ दो पियार।" and not t.lang_retry
+
+
 def test_no_retry_off_the_gpu(kind):
-    s = Script(devanagari_then_english(), probs={"hi": 0.05, "ur": 0.02})
+    s = Script(devanagari_then_english(), probs={"hi": 0.01, "en": 0.97})
     t = build(kind, s, gpu=False).transcribe(tone(2.0), SR, "hi")
     assert not t.lang_retry and len(s.decodes) == 1
 
 
 def test_a_retry_that_only_echoes_the_prompt_is_refused(kind):
     s = Script([[seg(" शेले मोज़ दो पियार।", 0, 2)], [seg(" Let's get started.", 0, 2)]],
-               probs={"hi": 0.05, "ur": 0.02})
+               probs={"hi": 0.01, "en": 0.97})
     t = build(kind, s).transcribe(tone(2.0), SR, "hi")
     assert t.text == "शेले मोज़ दो पियार।" and not t.lang_retry
 

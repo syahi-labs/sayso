@@ -24,9 +24,10 @@ from .chunking import (
     majority_language,
     should_chunk,
 )
-from .guards import (all_devanagari, collapse_repeat, drop_edge_stock_phrases,
-                     drop_foreign_script, has_latin, is_silence_hallucination,
-                     keeps_dictated_phrase, latin_only_prompt, retry_echoes_prompt)
+from .guards import (all_devanagari, collapse_repeat, devanagari_words, drop_edge_stock_phrases,
+                     drop_foreign_script, has_common_hindi_word, has_latin,
+                     is_silence_hallucination, keeps_dictated_phrase, latin_only_prompt,
+                     retry_echoes_prompt)
 
 CHUNK_LANGUAGE_MODES = ("auto", "configured")
 
@@ -81,14 +82,17 @@ FASTER_WHISPER_SIZES = {
     "mobiuslabsgmbh/faster-whisper-large-v3-turbo": 1_620_000_000,
 }
 
-# The one-shot English retry (see WhisperLocalTranscriber._english_retry). Measured on
-# a set of clips under 20 s, on large-v3 fp16 on CUDA: for every clip that came out
-# all-Devanagari, p(hi) + p(ur) was 0.29 or less on the English clips and 0.91 and 0.94 on
-# the Hindi ones. Urdu counts with Hindi because whisper splits spoken Hindi between
-# the two (a 0.61 Hindi clip has p(ur) 0.30, so p(hi) alone left a thin margin). 0.5 sits in
-# the middle of that gap.
+# The one-shot English retry (see WhisperLocalTranscriber._english_retry). Whether a clip is worth
+# one is judged by its text, then by p(en). Not by a low p(hi) + p(ur), as before: 115 of 493 short
+# public Hindi recordings that large-v3-turbo wrote all in Devanagari are under 0.5 there, and an
+# English reading of them is mostly made up ("ठीक है, ठीक है।" became "Thank you. Thank you very
+# much."). Only 25 of the 493 have four different words and none of guards.COMMON_HINDI_WORDS, and
+# none of the 25 is over 0.9 for English. Of the 10 short English recordings (of 596) that came out
+# all in Devanagari, 4 are. Without the four words 3 Hindi ones would be over it as well: a single
+# "अच्छा" tells detection too little, and a word said again tells it nothing new.
 ENGLISH_RETRY_MAX_S = 20.0
-ENGLISH_RETRY_P_HINDI_BELOW = 0.5
+ENGLISH_RETRY_MIN_WORDS = 4         # different ones
+ENGLISH_RETRY_P_ENGLISH_ABOVE = 0.9
 
 # Cap on the decoder tokens of `WhisperLocalTranscriber.probe`. The old probe went through the
 # request path: on noise whisper hallucinates ~220 tokens, and the temperature fallback ladder
@@ -477,18 +481,22 @@ class WhisperLocalTranscriber:
 
         Under a forced `hi`, short English ("Shall I merge the PR?") is sometimes written in
         Devanagari ("शेले मोज़ दो पियार।"), and the Devanagari words in the prompt make it more
-        likely. Language detection cannot choose the language up front (on these clips both
-        p(hi) and p(en) are tiny and within 0.02 of each other), but it can tell a clip that is
-        clearly NOT Hindi from one that is: so this is a retry, not a selector.
+        likely. Language detection cannot choose the language up front: it often finds neither
+        Hindi nor English in a short clip. So this is a retry, not a selector, and only for a clip
+        that detection is clear about. Short English that it cannot place stays in Devanagari: on
+        the first clips of this kind, read with large-v3, p(en) was as low as p(hi). But that is
+        what much short Hindi looks like to it as well.
 
-        Only when all of these hold: the model runs on CUDA (the rule was measured on
-        large-v3 fp16 there; the Mac's CPU fallback keeps the collapse but not the retry), the
+        Only when all of these hold: the model runs on CUDA (the rule was measured
+        there; the Mac's CPU fallback keeps the collapse but not the retry), the
         caller forced `hi` (an explicit `en` or `auto` is left alone), the clip is at most
         ENGLISH_RETRY_MAX_S long, the text is all-Devanagari (a mixed-script output such as
         "या much better." is left alone: extending the trigger to it also flipped a deliberate
-        Hinglish clip), and VAD-filtered detection puts p(hi) + p(ur) below
-        ENGLISH_RETRY_P_HINDI_BELOW. The decode then runs once with `language="en"` and the
-        prompt with its Devanagari words removed. The caller only reaches this with the VAD on.
+        Hinglish clip) with at least ENGLISH_RETRY_MIN_WORDS different words and none of the most
+        common Hindi ones, and VAD-filtered detection puts p(en) above
+        ENGLISH_RETRY_P_ENGLISH_ABOVE. The text settles most clips without detection, which is one
+        more pass over the sound. The decode then runs once with `language="en"` and the prompt
+        with its Devanagari words removed. The caller only reaches this with the VAD on.
 
         Returns `(segments, text, repeat_collapsed)` for an accepted retry, else None, in which
         case the caller keeps the original. A retry is refused when it is empty, has no Latin
@@ -500,12 +508,13 @@ class WhisperLocalTranscriber:
             return None
         if language != "hi" or duration > ENGLISH_RETRY_MAX_S:
             return None
-        if not all_devanagari(text) or is_prompt_echo(prompt, text):
+        if (not all_devanagari(text) or len(set(devanagari_words(text))) < ENGLISH_RETRY_MIN_WORDS
+                or has_common_hindi_word(text) or is_prompt_echo(prompt, text)):
             return None
         retry_prompt = latin_only_prompt(prompt)
         try:
             probs = self._language_probs(audio16, vad_filter=True)
-            if float(probs.get("hi", 0.0)) + float(probs.get("ur", 0.0)) >= ENGLISH_RETRY_P_HINDI_BELOW:
+            if not float(probs.get("en", 0.0)) > ENGLISH_RETRY_P_ENGLISH_ABOVE:   # nan is no English
                 return None
             segs, _ = self._decode(
                 audio16,
