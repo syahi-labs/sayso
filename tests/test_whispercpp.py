@@ -4,10 +4,8 @@ loaded, no GPU is touched, no network."""
 import inspect
 import json
 import math
-import random
 import sys
 import threading
-import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,7 +15,7 @@ import pytest
 from cpp_fakes import CppStandIn, phrase_for
 
 from sayso.stt import whispercpp
-from sayso.stt.guards import NO_SPEECH_PROB_SILENT, compression_ratio
+from sayso.stt.guards import NO_SPEECH_PROB_SILENT
 from sayso.stt.whisper_local import DecodeAborted
 from sayso.stt.whispercpp import (MIN_DECODE_S, WhisperCppTranscriber, is_annotation, parse_gpu,
                                   read_load_status, write_load_status)
@@ -210,21 +208,6 @@ def test_an_ordinary_decode_is_run_once():
     assert len(e.calls) == 1
 
 
-def test_a_chunk_uses_the_tighter_ratio():
-    from sayso.stt.chunking import CHUNK_COMPRESSION_RATIO_THRESHOLD
-    # a text whose ratio sits between the chunk limit and the whole-clip limit
-    rng = random.Random(1)
-    words = ["".join(rng.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(rng.randint(3, 8)))
-             for _ in range(20)]
-    text = " ".join([" ".join(words)] * 2)
-    assert CHUNK_COMPRESSION_RATIO_THRESHOLD < compression_ratio(text) <= 2.4
-    whole = Engine([raw(text)])
-    make(whole)._decode(tone(), language="en", prompt=None, vad_filter=False, chunk=False)
-    chunk = Engine([raw(text)])
-    make(chunk)._decode(tone(), language="en", prompt=None, vad_filter=False, chunk=True)
-    assert len(whole.calls) == 1 and len(chunk.calls) == 2
-
-
 def test_the_ladder_can_be_switched_off_for_timing():
     e = Engine([raw(LOOP)])
     make(e, fallback_ladder=False).transcribe(tone(), SR, "en")
@@ -267,18 +250,20 @@ def test_a_reading_stops_before_whisper_cpp_would_take_it_for_a_loop():
 # ---- a reading that fills its page ------------------------------------------------------------
 
 class Pages(Engine):
-    """An engine whose readings are (segments, whether they filled the page)."""
+    """An engine whose readings are (segments, whether they filled the page, how many segments came
+    before their last page: 0 when left out)."""
 
     def __init__(self, *readings):
-        super().__init__(*(segments for segments, _ in readings))
-        self.full = [full for _, full in readings]
-        self.page_full = False
+        super().__init__(*(reading[0] for reading in readings))
+        self.pages = [(reading[1], sum(reading[2:])) for reading in readings]
+        self.page_full, self.page_start = False, 0
         self.audio = []
 
     def transcribe(self, audio, **params):
         segments = super().transcribe(audio, **params)
         self.audio.append(audio)
-        self.page_full = params["max_tokens"] > 0 and self.full[min(len(self.calls), len(self.full)) - 1]
+        full, self.page_start = self.pages[min(len(self.calls), len(self.pages)) - 1]
+        self.page_full = params["max_tokens"] > 0 and full
         return segments
 
 
@@ -338,28 +323,119 @@ def test_a_loop_that_fills_the_page_is_read_again_step_by_step():
     assert {c[1]["initial_prompt"] for c in e.calls} == {PROMPT}
 
 
-def test_a_loop_at_every_step_stays_for_the_repetition_check():
-    """The sound behind it is read, and the check in `_decode` asks once more as for any loop."""
-    e = Pages(*[([raw(LOOP, 0, 700)], True)] * 6, ([raw(" behind it", 0, 200)], False),
+def test_a_loop_at_every_step_and_no_finished_sentence_the_sound_is_cut_in_two():
+    """A list of rooms, read as "room ten" five times over at every step: the lines behind it were
+    lost. Half the sound is a new start for the model."""
+    e = Pages(*[([raw(LOOP, 0, 2990)], True)] * 6, ([raw(" first", 0, 480)], False),
+              ([raw(" second", 10, 600)], False))
+    audio = tone(12.0)
+    audio[int(5.0 * SR):int(5.2 * SR)] = 0.0
+    segs, _ = make(e)._decode(audio, language="en", prompt=PROMPT, vad_filter=False)
+    assert [s.text for s in segs] == ["first", "second"] and temperatures(e) == LADDER + [0.0, 0.0]
+    first, second = (len(a) / SR for a in e.audio[6:])
+    assert 5.0 < first < 5.2 and first + second == pytest.approx(12.0)
+    assert {c[1]["initial_prompt"] for c in e.calls} == {PROMPT}
+
+
+def test_a_loop_that_stays_is_left_to_the_repetition_check():
+    """The first half is too short to cut again. The check in `_decode` asks once more, as for any
+    loop."""
+    e = Pages(*[([raw(LOOP, 0, 700)], True)] * 12, ([raw(" behind it", 0, 200)], False),
               ([raw(" clean", 0, 900)], False))
     segs, _ = make(e)._decode(ramp(10.0), language="en", prompt=None, vad_filter=False)
-    assert [len(a) / SR for a in e.audio] == [10.0] * 6 + [3.0, 10.0]
-    assert temperatures(e) == LADDER + [0.0, 0.4] and [s.text for s in segs] == ["clean"]
+    assert temperatures(e) == LADDER * 2 + [0.0, 0.4] and [s.text for s in segs] == ["clean"]
+    assert all(3.0 < len(a) / SR < 4.0 for a in e.audio[6:12]) and len(e.audio[13]) == 10 * SR
+
+
+def test_the_second_look_at_a_loop_begins_at_its_own_step():
+    # The whole sound and its first half are stuck, so whisper.cpp reads the rest by its own rule.
+    e = Pages(([raw(LOOP, 0, 1000)], True))
+    make(e)._decode(ramp(10.0), language="en", prompt=None, vad_filter=False)
+    assert temperatures(e) == LADDER * 2 + [0.0] + LADDER[2:] * 2 + [0.4]
+
+
+def test_every_ordinary_decode_leaves_whisper_cpp_its_ladder():
+    assert make(Engine())._params("hi", "p", chunk=True)["temperature_inc"] == 0.2
+
+
+DONE = [f"{room} का काम पूरा हो गया है।" for room in "रसोई छत बिजली पानी दीवार".split()]
+
+
+def test_a_page_of_a_spoken_list_is_read_once():
+    """Its lines end alike, and it is no loop: reading it again could only bring worse words. The
+    line at the end of the page gets a page of its own, as after any other page."""
+    page = [raw(t, i * 300, i * 300 + 280) for i, t in enumerate(DONE[:4])]
+    e = Pages((page + [raw("दीवार का काम", 1200, 2000)], True), ([raw(DONE[4], 0, 280)], False))
+    segs, _ = make(e)._decode(ramp(20.0), language="hi", prompt=None, vad_filter=False, chunk=True)
+    assert [s.text for s in segs] == DONE and temperatures(e) == [0.0, 0.0]
+    assert len(e.audio[1]) / SR == pytest.approx(20.0 - 11.8)
+
+
+def test_words_said_again_and_again_keep_their_unfinished_end():
+    """A slogan goes round as a loop does, and every step of the ladder gives the same words. What
+    is finished stays, and the sound of the last round is read again."""
+    page = [raw("भारत माता की जय,", i * 300, i * 300 + 280) for i in range(5)]
+    e = Pages(*[(page + [raw("भारत माता", 1500, 2000)], True)] * 6,
+              ([raw("भारत माता की जय।", 0, 280)], False))
+    raws = WhisperCppTranscriber._run(make(e), e, ramp(20.0), make(e)._params("hi", "", chunk=True))
+    assert [r.text for r in raws] == ["भारत माता की जय,"] * 5 + ["भारत माता की जय।"]
+    assert temperatures(e) == LADDER + [0.0]
+
+
+def test_only_the_page_of_a_loop_is_read_again():
+    # A sound read whole has several pages. The good ones before the loop stay as they are.
+    good = [raw(f" sentence {i}", i * 500, i * 500 + 480) for i in range(6)]
+    e = Pages((good + [raw(LOOP, 3000, 5900)], True, 6), ([raw(LOOP, 0, 2900)], True),
+              ([raw(" clean", 0, 2900)], False))
+    raws = WhisperCppTranscriber._run(make(e), e, ramp(59.0), make(e)._params("en", "", chunk=False))
+    assert [r.text for r in raws] == [r.text for r in good] + [" clean"]
+    assert temperatures(e) == [0.0, 0.0, 0.2]
+    assert [len(a) / SR for a in e.audio] == pytest.approx([59.0, 59.0 - 29.8, 59.0 - 29.8])
+
+
+def test_good_pages_before_a_loop_do_not_count_as_stuck():
+    # One loop that no step repairs is one stuck page, so its two halves are read as any other.
+    e = Pages(([raw(" one", 0, 1400), raw(LOOP, 1400, 2800)], True, 1),
+              *[([raw(LOOP, 0, 300)], True)] * 6,
+              ([raw(" two", 0, 300), raw(" thr", 310, 500)], True), ([raw(" three", 0, 200)], False),
+              ([raw(" four", 0, 400)], False))
+    raws = WhisperCppTranscriber._run(make(e), e, ramp(29.0), make(e)._params("en", "", chunk=False))
+    assert [r.text for r in raws] == [" one", " two", " three", " four"]
+    assert {c[1]["max_tokens"] for c in e.calls} == {218}
+
+
+def test_good_pages_before_a_loop_stay_at_a_later_step_too():
+    # At 0.2 the first page is fine, and the second one ends in the loop.
+    good = [raw(" one", 0, 1400), raw(" two", 1420, 2900)]
+    e = Pages(([raw(LOOP, 0, 2900)], True), (good + [raw(LOOP, 2900, 5800)], True, 2),
+              ([raw(" three", 0, 2900)], False))
+    raws = WhisperCppTranscriber._run(make(e), e, ramp(59.0), make(e)._params("en", "", chunk=False))
+    assert [r.text for r in raws] == [" one", " two", " three"] and temperatures(e) == [0.0, 0.2, 0.0]
+
+
+def test_a_loop_on_an_earlier_page_does_not_send_a_good_one_up_the_ladder():
+    # whisper.cpp went on behind it by itself. The check in `_decode` sees it.
+    e = Pages(([raw(LOOP, 0, 2900), raw(" one", 2900, 5000), raw(" tw", 5010, 5800)], True, 1),
+              ([raw(" two", 0, 900)], False))
+    raws = WhisperCppTranscriber._run(make(e), e, ramp(59.0), make(e)._params("en", "", chunk=False))
+    assert [r.text for r in raws] == [LOOP, " one", " two"] and temperatures(e) == [0.0, 0.0]
 
 
 def test_words_the_model_is_unsure_of_do_not_take_the_place_of_a_loop():
-    # High up the ladder it makes words up. Those say less than the loop, which later checks trim.
+    # High up the ladder it makes words up. Those are no answer: the sound is cut in two instead.
     made_up = [([raw(" made up words", 0, 900, p=0.2)], full) for full in (True, False)]
-    e = Pages(([raw(LOOP, 0, 1000)], True), *made_up, *made_up, made_up[0])
+    e = Pages(([raw(LOOP, 0, 1000)], True), *made_up, *made_up, made_up[0],
+              ([raw(" first", 0, 300)], False), ([raw(" second", 0, 600)], False))
     params = make(e)._params("en", "", chunk=False)
     raws = WhisperCppTranscriber._run(make(e), e, ramp(10.0), params)
-    assert temperatures(e) == LADDER and [r.text for r in raws] == [LOOP]
+    assert temperatures(e) == LADDER + [0.0, 0.0]
+    assert [r.text for r in raws] == [" first", " second"]
 
 
-def test_without_the_ladder_a_loop_is_read_once():
+def test_without_the_ladder_a_loop_is_only_cut_in_two():
     e = Pages(([raw(LOOP, 0, 1000)], True))
     make(e, fallback_ladder=False)._decode(ramp(10.0), language="en", prompt=None, vad_filter=False)
-    assert temperatures(e) == [0.0]
+    assert temperatures(e) == [0.0] * 3 and len(e.audio[1]) + len(e.audio[2]) == 10 * SR
 
 
 def test_a_loop_page_among_ordinary_sentences_is_read_again():
@@ -383,47 +459,97 @@ def test_a_loop_with_time_marks_behind_an_ordinary_sentence_is_read_again():
 
 
 @pytest.mark.parametrize("words", [1, 2, 4, 8, 12])
-def test_the_end_of_a_page_tells_a_loop(words):
+def test_a_page_that_ends_in_a_loop_is_made_up(words):
     phrase = " ".join(" ".join(NATURAL_HINDI[2:4]).split()[:words])
     page = [raw(NATURAL_HINDI[0], 0, 400), raw(" ".join([phrase] * (40 // words + 1)), 420, 2000)]
     assert whispercpp._made_up(page, ramp(20.0))
 
 
-@pytest.mark.parametrize("first", range(8))
-def test_the_end_of_a_page_of_ordinary_speech_is_no_loop(first):
-    page = [raw(t, i * 400, i * 400 + 380) for i, t in enumerate(NATURAL_HINDI[first:first + 4])]
-    assert not whispercpp._made_up(page, ramp(20.0))
+def test_five_seconds_are_enough_for_a_page_of_words():
+    # Fast speech, or a pause that was cut out.
+    assert not whispercpp._made_up([raw(t) for t in NATURAL_HINDI[:2]], ramp(5.0))
 
 
-def test_a_loop_without_a_time_of_its_own_moves_the_reading_on_by_a_second():
-    e = Pages(*[([raw(LOOP, 0, 0)], True)] * 6, ([raw(" behind it", 0, 200)], False))
+def test_a_page_without_a_time_of_its_own_moves_the_reading_on_by_a_second():
+    e = Pages(([raw(" noise", 0, 0, p=0.2)], True), ([raw(" behind it", 0, 200)], False))
     WhisperCppTranscriber._run(make(e), e, ramp(10.0), make(e)._params("en", "", chunk=False))
-    assert [len(a) / SR for a in e.audio] == [10.0] * 6 + [9.0]
+    assert [len(a) / SR for a in e.audio] == [10.0, 9.0]
 
 
-def test_a_page_the_model_is_unsure_of_is_kept_and_not_read_again():
-    # Noise or a song: another reading of the same sound would climb the whole ladder again.
-    e = Pages(([raw(" one", 0, 900, p=0.3), raw(" two", 950, 1400, p=0.2)], True),
-              ([raw(" three", 0, 500)], False))
+def test_a_page_the_model_is_unsure_of_is_not_sent_up_the_ladder():
+    # Noise or a song: whisper.cpp has climbed the whole ladder already.
+    e = Pages(([raw(" one", 0, 900, p=0.3), raw(" tw", 950, 1400, p=0.2)], True),
+              ([raw(" two", 0, 500)], False))
     segs, _ = make(e)._decode(ramp(20.0), language="hi", prompt=None, vad_filter=False)
-    assert [s.text for s in segs] == ["one", "two", "three"]
+    assert [s.text for s in segs] == ["one", "two"] and temperatures(e) == [0.0, 0.0]
+    assert [len(a) / SR for a in e.audio] == [20.0, 11.0]
+
+
+def test_an_unsure_page_without_a_finished_sentence_is_kept_and_not_read_again():
+    e = Pages(([raw(" one", 0, 1400, p=0.2)], True), ([raw(" two", 0, 500)], False))
+    segs, _ = make(e)._decode(ramp(20.0), language="hi", prompt=None, vad_filter=False)
+    assert [s.text for s in segs] == ["one", "two"]
     assert [len(a) / SR for a in e.audio] == [20.0, 6.0]
 
 
-def test_one_unsure_word_at_the_end_of_a_page_is_still_read_again():
-    e = Pages(([raw(" one", 0, 900), raw(" tw", 950, 2000, p=0.2)], True),
-              ([raw(" two", 0, 500)], False))
+@pytest.mark.parametrize("p", [0.2, 0.1, 0.01])
+def test_one_unsure_word_at_the_end_of_a_page_is_still_read_again(p):
+    # A word counts for less than the clear sentences before it.
+    e = Pages(([raw(NATURAL_HINDI[0], 0, 900), raw(" और", 950, 2000, p=p)], True),
+              ([raw(" और भी", 0, 500)], False))
     segs, _ = make(e)._decode(ramp(20.0), language="hi", prompt=None, vad_filter=False)
-    assert [s.text for s in segs] == ["one", "two"]
+    assert [s.text for s in segs] == [NATURAL_HINDI[0], "और भी"]
 
 
+def test_an_unsure_word_does_not_make_a_clear_page_a_stuck_one():
+    # Three such pages: after two stuck ones whisper.cpp would go on by its own rule.
+    e = Pages(*[([raw(NATURAL_HINDI[i], 0, 600), raw(" और", 610, 900, p=0.1)], True)
+                for i in range(3)], ([raw(" और भी", 0, 100)], False))
+    segs, _ = make(e)._decode(ramp(24.0), language="hi", prompt=None, vad_filter=False)
+    assert [s.text for s in segs] == NATURAL_HINDI[:3] + ["और भी"]
+    assert {c[1]["max_tokens"] for c in e.calls} == {218}
+
+
+@pytest.mark.parametrize("seconds, windows", [(20.0, 1), (59.0, 2)])
 @pytest.mark.parametrize("page, readings", [(raw(LOOP, 0, 200), 6),
                                             (raw(" noise", 0, 200, p=0.2), 1)])
-def test_after_two_pages_kept_whole_whisper_cpp_goes_on_by_its_own_rule(page, readings):
+def test_after_two_stuck_pages_whisper_cpp_goes_on_by_its_own_rule(page, readings, seconds, windows):
+    # Two for each 30 s: two bad moments do not decide over the rest of a long recording.
     e = Pages(([page], True))
-    WhisperCppTranscriber._run(make(e), e, ramp(20.0), make(e)._params("en", "", chunk=False))
+    WhisperCppTranscriber._run(make(e), e, ramp(seconds), make(e)._params("en", "", chunk=False))
+    limits, stuck = [c[1]["max_tokens"] for c in e.calls], whispercpp.MAX_STUCK_PAGES * windows
+    assert limits[:readings * stuck] == [218] * readings * stuck
+    assert set(limits[readings * stuck:]) == {0} and len(limits) <= readings * stuck + 1 + stuck
+
+
+def test_a_page_is_unsure_by_its_mean():
+    assert whispercpp._unsure([raw("a", 0, 100, p=p) for p in (0.5, 0.2, 0.2)])
+    assert not whispercpp._unsure([raw("a", 0, 100, p=p) for p in (0.5, 0.5, 0.2)])
+    assert not whispercpp._unsure([raw("a", 0, 100, p=None)])
+
+
+def test_twelve_words_that_go_round_behind_ordinary_sentences_are_a_loop():
+    phrase = " ".join(NATURAL_HINDI[11].split()[:12])
+    page = [raw(" ".join(NATURAL_HINDI[:4]), 0, 900), raw(" ".join([phrase] * 3), 900, 2000)]
+    assert whispercpp._made_up(page, ramp(20.0))
+    assert whispercpp._looped([phrase] * 3) and not whispercpp._looped([phrase] * 2)
+
+
+@pytest.mark.parametrize("part, loop", [("", False), ("रसोई का", False), ("रसोई का काम पूरा हो", True),
+                                        ("रसोई का काम पूरा ह\ufffd", True), ("छत का काम पूरा हो", False)])
+def test_a_loop_that_the_end_of_the_page_cuts_off_in_its_third_round(part, loop):
+    text = f"{NATURAL_HINDI[0]} {DONE[0]} {DONE[0]} {part}"
+    assert whispercpp._made_up([raw(text, 0, 2000)], ramp(20.0)) is loop
+    assert not whispercpp._looped([text])        # not where a dictation ends: that was said
+
+
+def test_a_loop_with_time_marks_is_not_climbed_again_and_again():
+    # Each reading ends in a finished sentence, so none is kept whole. They count as stuck.
+    page = [raw(t, i * 100, i * 100 + 90) for i, t in enumerate([DONE[0]] * 6)]
+    e = Pages((page, True))
+    WhisperCppTranscriber._run(make(e), e, ramp(24.0), make(e)._params("hi", "", chunk=True))
     limits = [c[1]["max_tokens"] for c in e.calls]
-    assert limits == [218] * readings * whispercpp.MAX_WHOLE_PAGES + [0]
+    assert limits == [218] * 6 * whispercpp.MAX_STUCK_PAGES + [0]
 
 
 @pytest.mark.parametrize("rest, prompt", [(4.0, ""), (5.0, ""), (6.0, PROMPT)])
@@ -499,6 +625,19 @@ def test_a_reading_told_to_stop_reads_nothing_more():
     assert len(e.calls) == 1
 
 
+def test_a_first_sentence_of_under_a_second_is_not_worth_a_page():
+    # Going on behind it would bring nearly the same page again, so the sound is cut in two.
+    e = Pages(([raw(" a", 0, 90), raw(" b", 100, 2900)], True), ([raw(" a b", 0, 900)], False))
+    make(e)._decode(ramp(20.0), language="hi", prompt=None, vad_filter=False)
+    assert len(e.audio) == 3 and all(len(a) < 14 * SR for a in e.audio[1:])
+
+
+def test_a_word_in_the_last_quarter_of_a_second_is_read():
+    e = Pages(([raw(" one", 0, 1975), raw(" y", 1980, 2000)], True), ([raw(" yes", 0, 20)], False))
+    segs, _ = make(e)._decode(ramp(20.0), language="hi", prompt=None, vad_filter=False)
+    assert [s.text for s in segs] == ["one", "yes"]
+
+
 def test_an_end_mark_behind_the_sound_leaves_nothing_to_read():
     # The words after it are the model's own: nothing was said there.
     e = Pages(([raw(" all of it", 0, 2010), raw(" made up", 2050, 2900)], True))
@@ -546,6 +685,7 @@ def test_whisper_cpp_stops_behind_the_first_page_it_fills(monkeypatch, tmp_path,
     segs = c.engine.transcribe(tone(), language="hi", max_tokens=whispercpp.MAX_READING_TOKENS)
     assert [s.t1 / 100 for s in segs] == [end for page in pages[:read] for end, _ in page]
     assert c.engine.page_full is full and asked[-1] is None
+    assert c.engine.page_start == sum(map(len, pages[:read - 1]))
 
 
 def test_a_decode_without_a_limit_or_without_time_marks_has_no_page_to_fill(monkeypatch, tmp_path):
@@ -555,9 +695,9 @@ def test_a_decode_without_a_limit_or_without_time_marks_has_no_page_to_fill(monk
     monkeypatch.setattr(pw, "assign_encoder_begin_callback",
                         lambda *a: pytest.fail("nothing to ask before a page"))
     for params in ({}, {"max_tokens": 0}, {"max_tokens": 1, "no_timestamps": True}):
-        c.engine.page_full = True                    # what the call before may have left
+        c.engine.page_full, c.engine.page_start = True, 3    # what the call before may have left
         assert c.engine.transcribe(tone(), language="hi", **params)
-        assert c.engine.page_full is False
+        assert (c.engine.page_full, c.engine.page_start) == (False, 0)
 
 
 def test_the_question_before_each_page_is_taken_back_when_a_decode_raises(monkeypatch, tmp_path):
@@ -851,7 +991,7 @@ def test_a_repetition_retry_whisper_cpp_fails_on_keeps_the_whole_first_decode_at
     the setting off gives."""
     c = CppStandIn(monkeypatch, tmp_path, script=[(None, 0), (words, -7)] * 2)
     tr = make(c.engine)
-    monkeypatch.setattr(tr, "_window_ratio", lambda segs: 9.0)   # every decode looks repetitive
+    monkeypatch.setattr(whispercpp, "_looped", lambda texts: 99)   # every decode has a loop
     segs, _ = tr._decode(tone(), language="hi", prompt=None, vad_filter=False)
     assert [s.text for s in segs] == [phrase_for(tone())] and c.decodes == [0, -7]
     err = capsys.readouterr().err
@@ -1289,7 +1429,7 @@ def test_the_avg_logprob_floor_gate_still_names_only_the_faster_whisper_fallback
     assert "FALLBACK_NAME and transcript.avg_logprob is not None" in src
 
 
-# ---- repetition is judged per 30 s window ------------------------------------------------------
+# ---- what is a loop, and what is speech ---------------------------------------------------------
 
 NATURAL_HINDI = [
     "कल की मीटिंग में हमने तय किया कि अगले हफ्ते तक रिपोर्ट तैयार हो जाएगी।",
@@ -1316,11 +1456,9 @@ def test_long_natural_hindi_is_not_mistaken_for_a_loop():
 
 
 def test_dense_natural_hindi_in_one_chunk_is_decoded_once():
-    # Five sentences in 25 s. By bytes they score over the limit, and every such chunk was decoded
+    # Five sentences in 25 s. By their zlib ratio they were a loop, and every such chunk was decoded
     # twice.
     text = " ".join(NATURAL_HINDI[:5])
-    size = text.encode("utf-8")
-    assert len(size) / len(zlib.compress(size)) > 2.4
     e = Engine([raw(" " + text, 0, 2500)], [raw(" should never be asked for")])
     segs, _ = make(e)._decode(np.tile(tone(5.0), 5), language="hi", prompt=None, vad_filter=False,
                               chunk=True)
@@ -1343,14 +1481,49 @@ def test_a_loop_inside_one_window_still_retries_among_long_clean_text():
     assert [c[1]["temperature"] for c in e.calls] == [0.0, 0.4]
 
 
-@pytest.mark.parametrize("words, times", [("उसे दो दिन और चाहिए", 6), ("और दो पुराने वाले", 6),
-                                          ("send it to the whole team", 5)])
-def test_a_short_loop_beside_ordinary_sentences_is_found(words, times):
+@pytest.mark.parametrize("words, times", [
+    ("उसे दो दिन और चाहिए", 4), ("और दो पुराने वाले", 5), ("send it to the whole team", 3),
+    ("हाँ", 16), ("ठीक है,", 9), (" ".join(NATURAL_HINDI[8].split()[:9]), 3),
+    (NATURAL_HINDI[7], 3)])
+def test_a_loop_beside_ordinary_sentences_is_found(words, times):
     loop = " ".join([words] * times)
     for texts in (NATURAL_HINDI[:4] + [loop], [loop] + NATURAL_HINDI[:4],
-                  NATURAL_HINDI[:2] + [loop] + NATURAL_HINDI[2:4]):
-        segs = [whispercpp.Seg(t, i * 5.0, i * 5.0 + 4.9) for i, t in enumerate(texts)]
-        assert compression_ratio(" ".join(texts)) < 2.2 < WhisperCppTranscriber._window_ratio(segs)
+                  NATURAL_HINDI[:2] + [words] * times + NATURAL_HINDI[2:4]):
+        assert len(loop) - 1 <= whispercpp._looped(texts) <= len(loop) + 1
+
+
+@pytest.mark.parametrize("text", [
+    "हाँ, हाँ, हाँ, ठीक है, ठीक है, ठीक है।", "नहीं नहीं नहीं नहीं नहीं, ऐसा नहीं है।", "wait... wait... wait...",
+    "Yes, yes, yes, yes, yes, I will do it.", "मैं कल नहीं आऊँगा। मैं कल नहीं आऊँगा। मैं कल नहीं आऊँगा।",
+    " ".join(NATURAL_HINDI[:1] * 2 + ["यही बात है।"]), "", "-" * 59])
+def test_words_people_say_again_are_no_loop(text):
+    assert whispercpp._looped([text]) == 0
+
+
+def each(line, items):
+    return [line.replace("_", item) for item in items.split("|")]
+
+
+SPOKEN_LISTS = {
+    "rooms": each("_ का काम पूरा हो गया है।", "रसोई|छत|बिजली|पानी|दीवार|फर्श|बाथरूम|बालकनी|सीढ़ी"),
+    "calls": each("_ को call करना है।", "राहुल|नेहा|अमित|पूजा|संजय|कविता|विकास|अंजलि|मनोज|दीपा"),
+    "shopping": each("एक किलो _,", "आलू|प्याज|टमाटर|गोभी|गाजर|मटर|बैंगन|भिंडी|पालक|मूली|खीरा|कद्दू"),
+    "prices": each("_ रुपये किलो,", "आलू 30|प्याज 40|टमाटर 60|गोभी 35|गाजर 50|मटर 80|भिंडी 70"),
+    "numbers": each("कमरा नंबर _ साफ हो गया है।", "1|2|3|4|5|6|7|8|9|10|11|12"),
+    "days": each("_ को team के साथ meeting है।", "सोमवार|मंगलवार|बुधवार|गुरुवार|शुक्रवार|शनिवार"),
+    "status": each("The _ page is done.", "home|login|search|payment|profile|help|contact|sign up"),
+    "expenses": each("_ रुपये,", "चाय के बीस|समोसे के तीस|ऑटो के पचास|दूध के साठ|फल के अस्सी|दवाई के तीन सौ"),
+    "invoices": each("Invoice _ is paid,", "101|102|103|104|105|106|107|108|109|110|111|112")}
+
+
+@pytest.mark.parametrize("name", SPOKEN_LISTS)
+def test_a_spoken_list_whose_lines_end_alike_is_no_loop(name):
+    # By its zlib ratio every one of them was, and it was decoded twice.
+    lines = SPOKEN_LISTS[name]
+    e = Engine([raw(" " + t, i * 200, i * 200 + 190) for i, t in enumerate(lines)],
+               [raw(" should never be asked for")])
+    segs, _ = make(e)._decode(tone(24.0), language="hi", prompt=None, vad_filter=False, chunk=True)
+    assert len(e.calls) == 1 and [s.text for s in segs] == lines
 
 
 ORDINARY = {
@@ -1368,18 +1541,9 @@ ORDINARY = {
 
 
 @pytest.mark.parametrize("kind", ORDINARY)
-def test_ordinary_sentences_are_no_loop_in_pieces_either(kind):
+def test_ordinary_sentences_are_no_loop(kind):
     for first in range(len(ORDINARY[kind])):
-        texts = (ORDINARY[kind] * 2)[first:first + 5]
-        segs = [whispercpp.Seg(t, i * 5.0, i * 5.0 + 4.9) for i, t in enumerate(texts)]
-        assert WhisperCppTranscriber._window_ratio(segs) < 2.0
-
-
-def test_window_ratio_groups_by_thirty_seconds_of_segment_time():
-    segs = [whispercpp.Seg("a b c", 0.0, 1.0), whispercpp.Seg("a b c", 29.9, 31.0),
-            whispercpp.Seg("x y z", 30.1, 32.0)]
-    assert WhisperCppTranscriber._window_ratio([]) == 0.0
-    assert WhisperCppTranscriber._window_ratio(segs) > 0
+        assert whispercpp._looped((ORDINARY[kind] * 2)[first:first + 5]) == 0
 
 
 # ---- one whisper.cpp context: one call at a time -----------------------------------------------

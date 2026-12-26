@@ -3,8 +3,6 @@
 
 The doubled examples are made up but have the shape of a real failure: one
 segment holding the sentence twice, at high confidence."""
-import zlib
-
 import numpy as np
 import pytest
 
@@ -13,7 +11,6 @@ from sayso.stt.guards import (
     SILENCE_PHRASES,
     all_devanagari,
     collapse_repeat,
-    compression_ratio,
     drop_edge_stock_phrases,
     drop_foreign_script,
     has_latin,
@@ -805,40 +802,3 @@ def test_a_text_of_only_numbers_said_twice_is_kept_whole(line):
 def test_a_hyphenated_word_that_is_no_number_is_still_collapsed():
     text = "a one-way street, a one-way street."
     assert collapse_repeat(text) == ("a one-way street.", True)
-
-
-# ---- compression_ratio: how much a text repeats itself ------------------------------------------
-
-HINDI_SENTENCE = "कल की मीटिंग में हमने तय किया कि अगले हफ्ते तक रिपोर्ट तैयार हो जाएगी।"
-ENGLISH_SENTENCE = "In the meeting yesterday we agreed to have the report ready by next week."
-
-
-def test_ascii_text_scores_as_whisper_scores_it():
-    for text in (ENGLISH_SENTENCE, " ".join([ENGLISH_SENTENCE] * 5), "ok"):
-        data = text.encode("utf-8")
-        assert compression_ratio(text) == len(data) / len(zlib.compress(data))
-    assert compression_ratio("") == 0.0
-
-
-def test_hindi_and_english_share_one_scale():
-    once = compression_ratio(HINDI_SENTENCE), compression_ratio(ENGLISH_SENTENCE)
-    loop = tuple(compression_ratio(" ".join([t] * 6)) for t in (HINDI_SENTENCE, ENGLISH_SENTENCE))
-    assert max(once) < 1.2 and min(loop) > 3.5
-    assert loop[0] == pytest.approx(loop[1], rel=0.15)
-    # Which letters they are makes no difference, only how they repeat.
-    shifted = HINDI_SENTENCE.translate({c: c + 0x80 for c in range(0x0900, 0x0980)})
-    assert compression_ratio(shifted) == compression_ratio(HINDI_SENTENCE)
-
-
-def test_a_page_of_ordinary_hindi_keeps_its_letters_apart():
-    # Few bytes for many letters would make different words look alike.
-    text = " ".join(["आप चाहें तो मैं पूरा प्लान एक बार फिर से समझा देता हूँ, ताकि कोई भ्रम न रहे।",
-                     "टीम के बाकी लोग भी इस काम में हाथ बँटाएँगे, लेकिन ज़िम्मेदारी मेरी ही रहेगी।",
-                     "सबसे पहले हमें पुराने आँकड़े जाँचने होंगे, फिर नए आँकड़ों से उनका मिलान करना होगा।",
-                     "अगर कहीं कोई गड़बड़ी दिखे तो तुरंत बता देना, क्योंकि समय बहुत कम बचा है।",
-                     "मौसम आज सुबह से ही खराब था, इसलिए दफ़्तर पहुँचने में काफ़ी देर हो गई।"])
-    assert compression_ratio(text) < 1.6
-
-
-def test_a_text_of_very_many_different_letters_has_a_ratio():
-    assert compression_ratio("".join(map(chr, range(0x4E00, 0x4E00 + 300)))) > 0
