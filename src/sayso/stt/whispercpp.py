@@ -40,11 +40,12 @@ What whisper.cpp does not give us, and what stands in:
   backend, and `RemoteTranscriber` refuses a fallback that is not `logprob_calibrated`, so
   whisper.cpp cannot be wired in there without recalibrating first. `scripts/parity_whisper.py`
   prints the mean of each backend and their difference.
-- `compression_ratio_threshold`: whisper.cpp has no such option (its `entropy_thold` looks at the
-  last 32 tokens only, so it sees a loop of two or three words and no longer one). Sayso looks for
-  a loop in the text itself: a phrase that follows itself letter for letter (`_looped`). Not by the
-  zlib ratio, which takes natural Hindi and spoken lists for loops too. A decode with a loop in it
-  is re-run once at temperature 0.4, and the result with the shorter loop is kept.
+- `compression_ratio_threshold`: whisper.cpp has no such option. Its `entropy_thold` looks at the
+  last 32 tokens only: in Hindi it sees a loop of two or three words and no longer one, in English
+  one of up to nine words, and a list whose lines end alike as well. Sayso looks for a loop in the
+  text itself: a phrase that follows itself letter for letter (`_looped`). Not by the zlib ratio,
+  which takes natural Hindi and spoken lists for loops too. A decode with a loop in it is re-run
+  once at temperature 0.4, and the result with the shorter loop is kept.
 - `vad_filter`: whisper.cpp's own VAD needs a second model download. The silero VAD that ships
   inside faster-whisper (already a dependency, and what chunking uses) crops the clip to its speech
   spans before the decode, and segment times are mapped back onto the original timeline. A clip
@@ -126,17 +127,18 @@ MAX_READINGS = 8
 # And pages for each 30 s that stay a loop, or words the model is unsure of, at every step of the
 # ladder: each further one would climb it again.
 MAX_STUCK_PAGES = 2
-# A loop of the model: a phrase of up to 100 letters that follows itself, letter for letter, three
-# times or more, over at least so many letters ("yes, yes, yes" is speech). All ten loops in 1,300
-# readings of real speech were such. A limit on the zlib ratio, whisper's own signal, finds loops as
-# well, but it takes a spoken list for one when its lines end alike ("the kitchen is done, the roof
-# is done, ..."). The list was then read again, and the text with more variety won.
+# A loop of the model: a phrase of up to 300 letters that follows itself, letter for letter, three
+# times or more, over at least so many letters ("yes, yes, yes" is speech). Of 1,666 readings of
+# public recordings and spoken lists 21 hold one, with a phrase of at most 32 letters. A limit on
+# the zlib ratio, whisper's own signal, finds loops as well, but it takes a spoken list for one
+# when its lines end alike ("the kitchen is done, the roof is done, ..."). The list was then read
+# again, and the text with more variety won.
 LOOP_LETTERS = 60
-_LOOP = re.compile(r"(.{1,100}?)\1{2,}", re.S)
+_LOOP = re.compile(r"(.{1,300}?)\1{2,}", re.S)
 # The end of a page cuts a loop off anywhere in a round, so two rounds and 15 letters of the third
-# are enough there. Read from the end, that is a part of a round, the rest of it, both once more,
-# and the part again.
-_CUT_LOOP = re.compile(r"(.{15,60}?)(.{0,60}?)\1\2\1", re.S)
+# are enough there. Read from the end, that is those 15 letters, the rest of the round, both once
+# more, and the 15 letters again.
+_CUT_LOOP = re.compile(r"(.{15})(.{0,285}?)\1\2\1", re.S)
 # A later piece of sound of at most this length is read without the prompt. whisper.cpp does the
 # same at the end of a sound, because a prompt there makes the model repeat or invent words. A
 # dictation that is itself so short keeps its prompt.

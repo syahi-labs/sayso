@@ -202,6 +202,13 @@ def test_the_less_repetitive_of_two_decodes_is_kept():
     assert segs[0].text == LOOP.strip()
 
 
+@pytest.mark.parametrize("again", [[], [raw(LOOP + " and so on", 0, 900)]])
+def test_nothing_or_just_as_long_a_loop_does_not_take_the_place_of_the_first(again):
+    e = Engine([raw(LOOP, 0, 900)], again)
+    segs, _ = make(e)._decode(tone(), language="en", prompt=None, vad_filter=False)
+    assert [s.text for s in segs] == [LOOP.strip()] and len(e.calls) == 2
+
+
 def test_an_ordinary_decode_is_run_once():
     e = Engine([raw(" an ordinary sentence of a few different words")])
     make(e).transcribe(tone(), SR, "en")
@@ -393,6 +400,14 @@ def test_only_the_page_of_a_loop_is_read_again():
     assert [len(a) / SR for a in e.audio] == pytest.approx([59.0, 59.0 - 29.8, 59.0 - 29.8])
 
 
+def test_a_loop_of_several_segments_goes_as_a_whole():
+    good = [raw(f" sentence {i}", i * 500, i * 500 + 480) for i in range(6)]
+    loop = [raw(" same words again and again", 3000 + 100 * i, 3100 + 100 * i) for i in range(8)]
+    e = Pages((good + loop, True, 6), (loop, True), ([raw(" clean", 0, 2900)], False))
+    raws = WhisperCppTranscriber._run(make(e), e, ramp(59.0), make(e)._params("en", "", chunk=False))
+    assert [r.text for r in raws] == [r.text for r in good] + [" clean"]
+
+
 def test_good_pages_before_a_loop_do_not_count_as_stuck():
     # One loop that no step repairs is one stuck page, so its two halves are read as any other.
     e = Pages(([raw(" one", 0, 1400), raw(LOOP, 1400, 2800)], True, 1),
@@ -533,6 +548,42 @@ def test_twelve_words_that_go_round_behind_ordinary_sentences_are_a_loop():
     page = [raw(" ".join(NATURAL_HINDI[:4]), 0, 900), raw(" ".join([phrase] * 3), 900, 2000)]
     assert whispercpp._made_up(page, ramp(20.0))
     assert whispercpp._looped([phrase] * 3) and not whispercpp._looped([phrase] * 2)
+
+
+# 115 and 211 letters.
+LONG_PHRASES = ["I think we should go ahead and finish the report by the end of the week so that everyone "
+                "has time to read it first.",
+                "We looked at the numbers for the last quarter, and they are better than most of us had "
+                "thought, so the plan stays as it is, and I will write to the team tomorrow morning and "
+                "tell them what we have decided to do."]
+
+
+@pytest.mark.parametrize("phrase", LONG_PHRASES)
+def test_a_long_sentence_that_goes_round_is_a_loop(phrase):
+    assert whispercpp._looped([phrase] * 3) == 3 * len(phrase) + 3
+    assert not whispercpp._looped([phrase] * 2)
+
+
+@pytest.mark.parametrize("phrase", [DONE[0], *LONG_PHRASES])
+def test_fifteen_letters_of_the_third_round_are_enough_for_a_phrase_of_any_length(phrase):
+    page = f"{phrase} {phrase} "
+    assert whispercpp._looped([page + phrase[:15]], cut=True)
+    assert not whispercpp._looped([page + phrase[:14]], cut=True)
+    # Said twice in the middle of a page: speech.
+    assert not whispercpp._looped([page + phrase[:15] + "or on Monday, when the team is back"], cut=True)
+
+
+@pytest.mark.parametrize("letters, loop", [(300, True), (301, False)])     # with the space behind it
+def test_the_longest_phrase_that_counts_as_a_loop(letters, loop):
+    """Without a limit the search takes as long as the square of the text."""
+    phrase = " ".join(LONG_PHRASES)[:letters - 1] + " "
+    assert bool(whispercpp._looped([phrase * 3])) is loop
+    assert bool(whispercpp._looped([phrase * 2 + phrase[:40]], cut=True)) is loop
+
+
+def test_the_longest_loop_counts():
+    assert whispercpp._looped(["no no no no", "then we go on", "I will call you back. " * 5]) >= 100
+    assert not whispercpp._looped(["हाँ " * 8 + "और " + "नहीं " * 7])      # two short ones are none
 
 
 @pytest.mark.parametrize("part, loop", [("", False), ("रसोई का", False), ("रसोई का काम पूरा हो", True),
