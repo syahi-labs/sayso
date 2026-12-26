@@ -273,7 +273,7 @@ def compression_ratio(text: str) -> float:
     every letter counted as one byte. Empty text is 0.
 
     It is whisper's own repetition signal, which counts UTF-8 bytes. A Devanagari letter is three
-    of them and the first two hardly change, so natural Hindi of 200 letters scores there as an
+    of them and the first two hardly change, so natural Hindi of 300 letters scores there as an
     English loop does (over 2.2). Counted by letters, both scripts share one scale. ASCII text
     scores as in whisper.
 
