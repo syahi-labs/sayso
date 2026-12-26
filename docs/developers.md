@@ -12,11 +12,11 @@ Start with [AGENTS.md](../AGENTS.md) for a short orientation and the layout of t
 
 ## Install from source
 
-You need a Mac with macOS 14 or later, Python 3.11 or 3.12, and [uv](https://docs.astral.sh/uv/).
+You need an Apple Silicon Mac with macOS 14 or later, Python 3.11 or 3.12, and [uv](https://docs.astral.sh/uv/).
 
     git clone https://github.com/syahi-labs/sayso.git
     cd sayso
-    uv sync --extra whispercpp --extra smart    # on an Intel Mac: plain `uv sync`
+    uv sync --extra whispercpp --extra smart
     uv run sayso doctor      # checks permissions and models, and prints a fix for anything missing
     uv run sayso run
 
@@ -24,7 +24,7 @@ To start the menu bar app from the terminal, use `uv run sayso app`.
 
 Open System Settings > Privacy & Security. Under Microphone, Accessibility and Input Monitoring, add the terminal app you run Sayso from. Then restart that terminal app.
 
-On an Apple Silicon Mac with the `whispercpp` extra, the first run downloads the speech model from `models.syahi.sh`. An install from source on an Intel Mac uses faster-whisper, which downloads its model from Hugging Face; so does an Apple Silicon install without that extra. After that download, dictation works with the network off, apart from two cases with faster-whisper that [PRIVACY.md](../PRIVACY.md#local-mode-the-default) describes. The `whispercpp` extra is the fast engine on the Mac GPU and the `smart` extra is the Smart clean-up tier; both need Apple Silicon.
+With the `whispercpp` extra, the first run downloads the speech model from `models.syahi.sh`. An install without that extra uses faster-whisper, which downloads its model from Hugging Face. After that download, dictation works with the network off, apart from two cases with faster-whisper that [PRIVACY.md](../PRIVACY.md#local-mode-the-default) describes. The `whispercpp` extra is the fast engine on the Mac GPU and the `smart` extra is the Smart clean-up tier.
 
 The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-licensed FFmpeg codecs. Sayso never calls PyAV for decoding, and the Sayso app does not include it.
 

@@ -72,7 +72,7 @@ Internet धीमा या महँगा है? `Sayso-offline.dmg` (कर
 
 ## क्या चाहिए
 
-- M1 या उससे नए chip वाला Mac। पुराने Intel Mac के लिए [एक धीमा तरीका है, उनके लिए जो Terminal जानते हैं](docs/install.md#intel-macs)।
+- M1 या उससे नए chip वाला Mac। [Intel Mac](docs/install.md#intel-macs) पर Sayso नहीं चलता।
 - macOS 14 या उसके बाद।
 - एक बार internet, speech model के लिए। उसके बाद Sayso बिना internet के चलता है।
 

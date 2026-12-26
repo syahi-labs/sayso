@@ -78,11 +78,11 @@ A new file says `# sayso: format 1` at its top; any other format there means tha
 
 ## Where speech becomes text
 
-On Apple Silicon, Sayso runs whisper.cpp on the Mac GPU through Metal, which is fast. The app includes it. On an Intel Mac, or from source without the `whispercpp` extra, it falls back to faster-whisper on the CPU, which is much slower. `sayso doctor` says which engine is in use and why.
+Sayso runs whisper.cpp on the Mac GPU through Metal, which is fast. The app includes it. From source without the `whispercpp` extra, it falls back to faster-whisper on the CPU, which is much slower. `sayso doctor` says which engine is in use and why.
 
 `stt.backend` picks the way.
 
-- **Automatic (the default).** `stt.backend = "auto"`. whisper.cpp on the Mac GPU on Apple Silicon, and faster-whisper on the CPU on an Intel Mac or when pywhispercpp does not import. The fallback is logged once and `sayso doctor` explains it. Your audio stays on this Mac either way.
+- **Automatic (the default).** `stt.backend = "auto"`. whisper.cpp on the Mac GPU, and faster-whisper on the CPU when pywhispercpp does not import. The fallback is logged once and `sayso doctor` explains it. Your audio stays on this Mac either way.
 - **Local on the CPU.** `stt.backend = "whisper"`. faster-whisper always. Your audio stays on this Mac.
 - **Local on the Mac GPU.** `stt.backend = "whispercpp"`. whisper.cpp always, through Metal on Apple Silicon, and its default model is 574 MB. Your audio stays on this Mac. The Sayso app already includes it; from source, install the extra first:
 

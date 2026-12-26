@@ -119,7 +119,7 @@ Model weights are not part of this repository. They are downloaded by the user o
 
 | Model | Used for | Licence | Copyright |
 |---|---|---|---|
-| Whisper medium, as the CTranslate2 conversion Systran/faster-whisper-medium | Speech recognition on an Intel Mac, or when whisper.cpp cannot load (the fallback backend) | MIT (conversion); original openai/whisper-medium is Apache-2.0 on its Hugging Face card and MIT in the openai/whisper GitHub repository | OpenAI; conversion by SYSTRAN |
+| Whisper medium, as the CTranslate2 conversion Systran/faster-whisper-medium | Speech recognition when whisper.cpp cannot load (the fallback backend) | MIT (conversion); original openai/whisper-medium is Apache-2.0 on its Hugging Face card and MIT in the openai/whisper GitHub repository | OpenAI; conversion by SYSTRAN |
 | Whisper large-v3, as the CTranslate2 conversion Systran/faster-whisper-large-v3 | Optional speech recognition model, chosen in config | MIT (conversion); original openai/whisper-large-v3 is Apache-2.0 on its Hugging Face card and MIT in the openai/whisper GitHub repository | OpenAI; conversion by SYSTRAN |
 | Whisper large-v3-turbo, 5-bit quantised, as ggml-large-v3-turbo-q5_0.bin from ggerganov/whisper.cpp | Speech recognition with the whisper.cpp backend (the default on Apple Silicon; bundled in `Sayso-offline.dmg`) | MIT (the repository card says MIT); original openai/whisper-large-v3-turbo is MIT | OpenAI; ggml conversion by the whisper.cpp project |
 | Whisper large-v3-turbo (16-bit, `ggml-large-v3-turbo.bin`) and Whisper medium (5-bit, `ggml-medium-q5_0.bin`), from ggerganov/whisper.cpp | Optional whisper.cpp models, chosen in config | MIT (the repository card says MIT) | OpenAI; ggml conversion by the whisper.cpp project |
