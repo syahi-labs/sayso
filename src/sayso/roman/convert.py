@@ -494,7 +494,7 @@ def to_english(text: str, *, kept: Iterable[str] = (), capitalize: bool = False)
     said on its own, the speech model often writes it the way it sounds (हलो). `to_roman` does the
     writing, so Devanagari digits and signs take their Roman form with it.
     Any other text comes back as it is. So does a "hello" when `kept`, what the Dictionary writes
-    in Devanagari, has one in any spelling: then that is how this person wants the word."""
+    in Devanagari, has one in any listed spelling: then that is how this person wants the word."""
     try:
         heard = _devanagari_words(text)
         if not heard:                 # most English dictations: no need to build the word lists

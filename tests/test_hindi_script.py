@@ -77,8 +77,10 @@ def test_the_hindi_mode_keeps_a_hello_in_devanagari():
 @pytest.mark.parametrize("line, heard, pasted", [
     ("हलो", "हलो.", "हलो।"),
     ("हैलो", "हलो.", "हलो।"),                      # a hint in another spelling
+    ("सत्संग\nहैलो", "हलो.", "हलो।"),               # on any line
     ("@हैलो = हलो, हालो, अलो", "हलो.", "हैलो।"),     # the spelling the person wants
     ("@Meera = हलो", "हलो.", "Meera."),           # names come first ...
+    ("@Meera = हलो", "हैलो.", "Hello."),          # ... (what counts is what a line writes) ...
     ("@Meera = मीरा", "हलो मीरा.", "Hello Meera."),  # ... and are Latin words by then
 ])
 def test_the_dictionary_goes_before_a_hello(tmp_path, line, heard, pasted):
@@ -104,6 +106,15 @@ def test_a_hello_from_a_speech_server_is_written_in_english_too(sent, kw, pasted
     s.toggle()
     assert p["injector"].texts == [pasted]
     assert "romanized" not in p["history"].records[0]
+
+
+def test_a_hello_from_a_speech_server_stays_in_an_app_with_the_hindi_style():
+    styles = StyleResolver((("com.example.notes", "hindi"),), default=Config().refine.mode,
+                           provider=lambda: "com.example.notes")
+    s, p = build(styles=styles, transcriber=RemoteFinal("हलो।"))
+    s.toggle()
+    s.toggle()
+    assert p["injector"].texts == ["हलो।"]
 
 
 @pytest.mark.parametrize("backend", ["basic", "smart", "openai"])

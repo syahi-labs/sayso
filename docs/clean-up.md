@@ -155,7 +155,7 @@ Nouns come back in their plurals too (meetings, files, OTPs), and common spellin
 
 A few words are Hindi and English at once, such as बस (bas, or bus), लेट (let, or late) and सर (sar, or sir): they always come out as the Hindi word.
 
-All of this is for Roman script. With Hindi words in Devanagari, an English word that the speech model wrote in Devanagari stays as it is, with one exception: a hello. When हलो, हेलो, हैलो, हालो or अलो is the only Devanagari word in a dictation, said once or more often, it is pasted in English (हलो becomes Hello), in every clean-up tier and in the text a speech server sends back. When your Dictionary writes a hello in Devanagari, it stays in Devanagari. Use Original brings back the words as heard.
+All of this is for Roman script. With Hindi words in Devanagari, an English word that the speech model wrote in Devanagari stays as it is, with one exception: a hello. When हलो, हेलो, हैलो, हालो or अलो is the only Devanagari word in a dictation, said once or more often, it is pasted in English (हलो becomes Hello, or hello with clean-up Off), in every clean-up tier and in the text a speech server sends back. When your Dictionary writes one of these spellings, alone or inside a phrase, every hello stays in Devanagari. Use Original brings back the words as heard.
 
 ### With styles and Use Original
 

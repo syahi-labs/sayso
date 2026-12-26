@@ -839,7 +839,8 @@ def test_any_other_text_stays_as_it_is(text):
 
 @pytest.mark.parametrize("kept", ["हलो", "हैलो", "हलो टीचर"])
 def test_a_hello_stays_when_the_dictionary_writes_one_in_devanagari(kept):
-    """In any spelling, also inside a phrase, and for every hello of the text: never two scripts."""
+    """In any listed spelling, also inside a phrase, and for every hello of the text: never two
+    scripts."""
     assert to_english("हलो, हैलो.", kept=("सत्संग", kept)) == "हलो, हैलो."
 
 
