@@ -6,7 +6,7 @@ import pytest
 
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from sayso import config
-from sayso.app import controller as ctl, errors, menu_model as mm, report
+from sayso.app import controller as ctl, errors, guide as g, menu_model as mm, report
 from sayso.app.engine import Engine, prepare_config
 from sayso.app.permissions import LoginResult, MIC_GRANTED
 from sayso.app.settings import StubSmartHook
@@ -109,8 +109,6 @@ def test_launch_with_everything_granted_starts_listening_and_shows_nothing():
 def test_a_first_launch_with_everything_granted_still_shows_the_guide_once_and_listens():
     """A reinstall where macOS kept the permissions: the guide still offers the Hindi words
     choice and Try it, once, and the engine starts anyway."""
-    from sayso.app import guide as g
-
     c, shell, engine, state, marks = make(granted(), guide_store=g.MemoryStore())
     c.launch()
     assert engine.starts == 1 and shell.events == ["guide"] and marks == [1]
@@ -118,8 +116,6 @@ def test_a_first_launch_with_everything_granted_still_shows_the_guide_once_and_l
 
 
 def test_a_first_launch_with_a_finished_guide_shows_nothing():
-    from sayso.app import guide as g
-
     # The Globe key is not read at start-up, so a finished guide is one with it skipped.
     store = g.MemoryStore({"welcomed": True, "script_chosen": True, "tried": True,
                            "skipped": ["globe_key"]})
@@ -409,6 +405,30 @@ def test_try_again_while_sayso_runs_opens_the_guide_when_something_is_missing(mi
     assert shell.events == ["guide"] and not c.guide.setup_complete()
     assert snap.error is None and snap.phase == "ready"   # it still runs
     assert reads == [] and engine.starts == 0
+
+
+@pytest.mark.parametrize("step", [g.TRY_IT, g.SCRIPT])
+def test_try_again_leaves_an_open_guide_on_its_page(step):
+    """After a failed dictation on Try it, the guide went back to its first open step."""
+    c, shell, engine, state, _ = make(granted())
+    engine.running = True
+    state.ready()
+    assert c.guide.current_step() == g.WELCOME
+    c.guide.go_to(step)
+    state.fail("no microphone")
+    c.handle("retry")
+    assert c.guide.step == step and shell.events == []
+
+
+def test_try_again_sees_a_model_that_came_back():
+    """A guide looks at the model's file once, when it is made."""
+    c, shell, engine, state, _ = make(granted(), source_present=False)
+    engine.running = True
+    state.ready()
+    assert not c.guide.setup_complete()
+    c._model_source = fake_model(present=True)
+    c.handle("retry")
+    assert c.guide.setup_complete() and shell.events == []
 
 
 def test_try_again_starts_a_sayso_that_ended_after_a_failed_dictation():
@@ -1234,8 +1254,6 @@ def test_copy_with_nothing_to_copy_says_so(tmp_path):
 # ---- the setup guide's wiring ------------------------------------------------------------------
 
 def test_the_guides_hindi_words_choice_is_written_to_the_settings_file():
-    from sayso.app import guide as g
-
     c, *_ = make(granted(), load_cfg=lambda: config.load_config(config.DEFAULT_CONFIG_PATH),
                  guide_store=g.MemoryStore())
     c.guide.script_step = True   # off as shipped; the wiring is ready for when it is on
@@ -1248,8 +1266,6 @@ def test_the_guides_hindi_words_choice_is_written_to_the_settings_file():
 
 
 def test_the_guide_gets_the_shortcut_mode_fn_and_the_dictation_count_from_the_app():
-    from sayso.app import guide as g
-
     cfg = dataclasses.replace(Config(), hotkey=dataclasses.replace(
         Config().hotkey, chord="<ctrl>+<shift>+<space>", mode="toggle"))
     c, _, _, state, _ = make(granted(), cfg=cfg, guide_store=g.MemoryStore())
@@ -1265,7 +1281,7 @@ def test_the_guide_gets_the_shortcut_mode_fn_and_the_dictation_count_from_the_ap
 
 
 def test_the_guide_keeps_its_progress_in_application_support():
-    from sayso.app import guide as g, settings
+    from sayso.app import settings
 
     c, *_ = make()
     assert isinstance(c.guide.store, g.FileStore)

@@ -598,8 +598,12 @@ class AppController:
         would not follow it, and the window would show settings that do not run."""
         if self.engine.running and self.state.snapshot().phase in (STARTING, READY):
             self.state.clear_error()
-            self.guide = self._make_guide()
-            if not self.guide.setup_complete():
+            # A new guide, because only a new one looks at the model's file again. It starts at the
+            # first open step, and an open guide should stay where it is, on Try it for example.
+            step, self.guide = self.guide.step, self._make_guide()
+            if self.guide.setup_complete():
+                self.guide.go_to(step)
+            else:
                 self.shell.show_guide()
             return
         self.state.clear_error()   # the next line puts it back while the file has a mistake
