@@ -1,12 +1,13 @@
 """The controller: what each click does, when the engine starts, and that nothing prompts."""
 import dataclasses
 import os
+from pathlib import Path
 
 import pytest
 
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from sayso import config
-from sayso.app import controller as ctl, errors, menu_model as mm, report
+from sayso.app import controller as ctl, errors, guide as g, menu_model as mm, report
 from sayso.app.engine import Engine, prepare_config
 from sayso.app.permissions import LoginResult, MIC_GRANTED
 from sayso.app.settings import StubSmartHook
@@ -109,8 +110,6 @@ def test_launch_with_everything_granted_starts_listening_and_shows_nothing():
 def test_a_first_launch_with_everything_granted_still_shows_the_guide_once_and_listens():
     """A reinstall where macOS kept the permissions: the guide still offers the Hindi words
     choice and Try it, once, and the engine starts anyway."""
-    from sayso.app import guide as g
-
     c, shell, engine, state, marks = make(granted(), guide_store=g.MemoryStore())
     c.launch()
     assert engine.starts == 1 and shell.events == ["guide"] and marks == [1]
@@ -118,8 +117,6 @@ def test_a_first_launch_with_everything_granted_still_shows_the_guide_once_and_l
 
 
 def test_a_first_launch_with_a_finished_guide_shows_nothing():
-    from sayso.app import guide as g
-
     # The Globe key is not read at start-up, so a finished guide is one with it skipped.
     store = g.MemoryStore({"welcomed": True, "script_chosen": True, "tried": True,
                            "skipped": ["globe_key"]})
@@ -147,6 +144,99 @@ def test_launch_makes_no_permission_request():
     c.menu()
     c.tick()
     assert perms.calls == []
+
+
+def in_settings(c, section, **choice):
+    """What a click in Settings does with the settings the app holds."""
+    c.cfg = dataclasses.replace(c.cfg, **{
+        section: dataclasses.replace(getattr(c.cfg, section), **choice)})
+
+
+@pytest.mark.parametrize("choice,said", [(dict(chord="<alt_r>"), "Hold right Option and"),
+                                         (dict(mode="hold"), "Press Esc to cancel.")])
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_the_guide_names_the_shortcut_sayso_starts_with(by_hand, choice, said):
+    """The guide was made at launch. The shortcut may have changed before the setup was over, in
+    Settings or in the file, and the start reads the file again."""
+    permissions, in_file = FakePermissions(), [Config()]
+    c, shell, engine, state, _ = make(permissions, load_cfg=lambda: in_file[0])
+    c.launch()
+    c.guide.go_to(g.INPUT_MONITORING)
+    in_file[0] = dataclasses.replace(in_file[0], hotkey=dataclasses.replace(in_file[0].hotkey,
+                                                                            **choice))
+    if not by_hand:
+        in_settings(c, "hotkey", **choice)
+    permissions.grant_all()
+    c.tick()
+    assert engine.starts == 1 and c.cfg == in_file[0]
+    assert c.guide.step == g.INPUT_MONITORING and shell.events == ["guide"]   # at launch
+    c.guide.go_to(g.TRY_IT)
+    view = c.guide.view()
+    assert view.message.startswith(said) or view.detail == said
+    assert c.guide.applies(g.GLOBE_KEY) == ("chord" not in choice)
+
+
+def test_the_settings_file_is_read_again_only_when_the_setup_is_over():
+    """The timer asks five times a second."""
+    permissions, reads = FakePermissions(), []
+    c, shell, engine, state, _ = make(permissions, load_cfg=lambda: reads.append(1) or Config())
+    c.launch()
+    reads.clear()
+    for _ in range(5):
+        c.tick()
+    assert reads == []
+    permissions.grant_all()
+    for _ in range(5):
+        c.tick()
+    assert reads == [1] and engine.starts == 1
+
+
+def test_sayso_does_not_start_without_the_model_the_settings_need_by_then():
+    """A speech server was chosen in Settings before the setup was over, and the model for the
+    times when it does not answer is not there."""
+    permissions, spare = FakePermissions(), FakeSource(present=False)
+    c, shell, engine, state, _ = make(permissions)
+    c.launch()
+    c._model_source = lambda cfg: spare
+    permissions.grant_all()
+    c.tick()
+    c.tick()
+    assert engine.starts == 0 and state.snapshot().phase == "needs_setup"
+    assert spare.fetches == 0 and c.guide.status(g.MODEL) == g.TODO
+    c.guide.go_to(g.MODEL)
+    c.guide.download._run_async = run_now
+    c.guide.primary()                    # Download
+    c.tick()
+    assert engine.starts == 1 and spare.fetches == 1
+
+
+@pytest.mark.parametrize("when", ["at launch", "during the setup"])
+@pytest.mark.parametrize("wrong,title", [
+    (errors.ConfigError("bad"), "Your settings file has a mistake"),
+    (errors.SettingsUnreadable("PermissionError"), "Sayso cannot open your settings file")])
+def test_a_settings_file_that_is_no_good_is_said_and_can_be_put_right(wrong, title, when):
+    permissions, problems = FakePermissions(), [wrong] if when == "at launch" else []
+
+    def load():
+        if problems:
+            raise problems[0]
+        return Config()
+
+    c, shell, engine, state, _ = make(permissions, load_cfg=load)
+    c.launch()
+    problems[:] = [wrong]
+    permissions.grant_all()
+    c.tick()
+    c.tick()
+    c.handle("retry")
+    error = state.snapshot().error
+    assert engine.starts == 0 and error.title == title
+    assert error.kind == errors.BAD_CONFIG   # the Styles and Settings pages offer no choices
+    assert error.action == errors.ACTION_OPEN_SETTINGS_FOLDER
+    assert [e for e in shell.events if e != "guide"] == []   # no alert on top
+    problems.clear()
+    c.handle("retry")
+    assert engine.starts == 1 and state.snapshot().error is None
 
 
 def test_when_the_guide_finishes_the_engine_starts_on_the_next_tick():
@@ -411,6 +501,242 @@ def test_try_again_while_sayso_runs_opens_the_guide_when_something_is_missing(mi
     assert reads == [] and engine.starts == 0
 
 
+FAILED = pytest.mark.parametrize("failed", ["a dictation", "the start"])
+
+
+def try_again_after(failed, c, engine, state):
+    """A dictation that fails leaves Sayso running. After a start that fails it does not run."""
+    engine.running = failed == "a dictation"
+    state.fail(MemoryError("0.5 GB free"), engine_stopped=not engine.running)
+    c.handle("retry")
+    assert engine.running and state.snapshot().error is None
+
+
+@FAILED
+@pytest.mark.parametrize("step", g.STEPS)
+@pytest.mark.parametrize("globe", [2, OSError("no such setting")])
+def test_try_again_changes_nothing_on_an_open_guide(globe, step, failed):
+    """It went back to its first open step, and a choice that was not saved yet was lost."""
+    permissions = granted()
+    permissions.globe, permissions.dictation = globe, True
+    c, shell, engine, state, _ = make(permissions)
+    engine.start()
+    c.guide.poll()   # what the window does while it is on screen
+    c.guide.go_to(step)
+    c.guide.choose_script("roman")
+    on_show = c.guide.view()
+    assert on_show.step == step != c.guide.current_step() or step == g.WELCOME
+    try_again_after(failed, c, engine, state)
+    assert c.guide.view() == on_show and shell.events == []
+    assert c.guide.script_choice == "roman" and c.cfg.refine.hindi_script == "devanagari"
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_try_again_after_a_failed_start_shows_the_script_the_settings_file_has_now(saved):
+    """A choice that is saved, or that nobody made, does not hide what the file says."""
+    in_file = ["devanagari"]
+    c, shell, engine, state, _ = make(granted(), load_cfg=lambda: Config(
+        refine=config.RefineCfg(hindi_script=in_file[0])))
+    c.guide.go_to(g.SCRIPT)
+    if saved:
+        c.guide.choose_script("roman")
+        c.guide.primary()               # Continue saves it. The file is changed by hand after that
+        assert c.guide.script_choice == c.cfg.refine.hindi_script == "roman"
+    else:
+        in_file[0] = "roman"
+    try_again_after("the start", c, engine, state)
+    assert c.guide.script_choice == in_file[0]
+
+
+def test_try_again_after_a_failed_start_takes_an_old_message_off_the_page(monkeypatch):
+    """The file is in order by then, or Sayso would say so itself."""
+    c, shell, engine, state, _ = make(granted())
+    c.guide.go_to(g.SCRIPT)
+    as_it_was = c.guide.view()
+    with monkeypatch.context() as m:
+        m.setattr(c.guide, "_save_script", lambda script: 1 / 0)
+        c.guide.primary()
+    assert c.guide.view() != as_it_was and c.guide.step == g.SCRIPT
+    try_again_after("the start", c, engine, state)
+    assert c.guide.view() == as_it_was
+
+
+@FAILED
+def test_after_try_again_only_a_new_dictation_counts_as_the_try(failed):
+    c, shell, engine, state, _ = make(granted())
+    engine.start()
+    state.observe_record({"status": "ok", "refined": "Kal tak bhej dena."})
+    c.guide.go_to(g.TRY_IT)
+    try_again_after(failed, c, engine, state)
+    c.guide.poll()
+    assert c.guide.status(g.TRY_IT) == g.TODO
+    state.observe_record({"status": "ok", "refined": "Kal tak bhej dena."})
+    c.guide.poll()
+    assert c.guide.status(g.TRY_IT) == g.DONE
+
+
+@FAILED
+def test_done_right_after_try_again_closes_the_guide(failed):
+    """The Globe key setting is read by the open window once a second. Until then the step
+    counted as open, and Done went there."""
+    store = g.MemoryStore({"welcomed": True, "script_chosen": True, "tried": True})
+    c, shell, engine, state, _ = make(granted(), guide_store=store)
+    engine.start()
+    c.guide.resume()
+    assert c.guide.step == g.FINISHED
+    try_again_after(failed, c, engine, state)
+    assert c.guide.primary()
+
+
+def test_try_again_while_sayso_runs_names_the_shortcut_that_runs():
+    """One chosen in Settings meanwhile works only after Sayso is opened again."""
+    def with_chord(chord):
+        return Config(hotkey=dataclasses.replace(Config().hotkey, chord=chord))
+
+    c, shell, engine, state, _ = make(granted(), cfg=with_chord("<fn>"))
+    engine.start()
+    c.guide.go_to(g.TRY_IT)
+    said = c.guide.view().message
+    assert "Hold Fn" in said
+    c.cfg = with_chord("<alt_r>")
+    try_again_after("a dictation", c, engine, state)
+    assert c.guide.view().message == said
+
+
+@FAILED
+def test_try_again_leaves_a_page_whose_step_is_gone(failed):
+    """Speech comes from a server now, so there is no model to fetch. The first open step is on
+    show, and not one that is done."""
+    c, shell, engine, state, _ = make(granted(), guide_store=g.MemoryStore(
+        {"welcomed": True, "script_chosen": True}))
+    engine.start()
+    c.guide.resume()
+    c.guide.go_to(g.MODEL)
+    c._model_source = lambda cfg: None
+    try_again_after(failed, c, engine, state)
+    assert c.guide.view().step == g.TRY_IT
+
+
+def downloading(c):
+    """The guide's download, which stays under way."""
+    c.guide.download._run_async = lambda work: None
+    assert c.guide.download.start()
+    return c.guide.download
+
+
+@pytest.mark.parametrize("phase", ["download", "verify"])
+@pytest.mark.parametrize("running", [True, False])
+def test_try_again_leaves_a_download_alone(running, phase):
+    c, shell, engine, state, _ = make(granted(), source_present=False)
+    under_way, engine.running = downloading(c), running
+    under_way._report(phase, 1, 2)
+    if running:
+        state.ready()
+    state.fail("it failed", engine_stopped=not running)
+    c.handle("retry")
+    assert c.guide.download is under_way and shell.events[-1] == "guide" and engine.starts == 0
+
+
+@pytest.mark.parametrize("change", [dict(label="Another model"), dict(directory=Path("/elsewhere"))])
+def test_a_download_of_what_the_settings_no_longer_need_is_not_the_guides(change):
+    c, shell, engine, state, _ = make(granted(), source_present=False)
+    under_way, needed = downloading(c), FakeSource(present=False)
+    vars(needed).update(change)
+    c._model_source = lambda cfg: needed
+    state.fail("bad config", engine_stopped=True)
+    c.handle("retry")
+    assert c.guide.download is not under_way and c.guide.download.source is needed
+
+
+def test_after_try_again_the_guide_knows_which_prompts_were_shown():
+    """macOS shows each one only once. After that the button opens System Settings."""
+    permissions = granted()
+    permissions.im = False
+    c, shell, engine, state, _ = make(permissions)
+    c.guide.go_to(g.INPUT_MONITORING)
+    c.guide.primary()
+    state.fail("bad config", engine_stopped=True)
+    c.handle("retry")
+    c.guide.go_to(g.INPUT_MONITORING)
+    assert c.guide.view().primary == g.OPEN_SYSTEM_SETTINGS
+
+
+@pytest.mark.parametrize("in_file,picked", [("devanagari", "roman"), ("roman", "devanagari")])
+def test_a_choice_that_is_not_saved_outlives_every_try_again(in_file, picked):
+    """However many there are, and whatever is in the way meanwhile."""
+    permissions, mistake = granted(), []
+
+    def load():
+        if mistake:
+            raise errors.ConfigError("bad")
+        return Config(refine=config.RefineCfg(hindi_script=in_file))
+
+    c, shell, engine, state, _ = make(permissions, load_cfg=load)
+    c.guide.go_to(g.SCRIPT)
+
+    def try_again_with(in_the_way):
+        mistake[:] = [1] if in_the_way == "a mistake in the file" else []
+        permissions.ax = in_the_way != "a permission"
+        engine.running = False
+        state.fail("low memory", engine_stopped=True)
+        c.handle("retry")
+        assert engine.running == (in_the_way is None)
+        return c.guide.script_choice
+
+    ways = ["a mistake in the file", "a permission", None, None]
+    assert [try_again_with(w) for w in ways] == [in_file] * 4   # nobody chose
+    c.guide.choose_script(picked)
+    assert [try_again_with(w) for w in ways] == [picked] * 4
+
+
+@pytest.mark.parametrize("first_start", [True, False])
+def test_a_mistake_in_the_settings_file_changes_nothing_on_the_guide(first_start):
+    """The defaults that stand in for the file are not what it says."""
+    permissions, mistake = FakePermissions() if first_start else granted(), []
+
+    def load():
+        if mistake:
+            raise errors.ConfigError("bad")
+        return Config(hotkey=config.HotkeyCfg(chord="<alt_r>", mode="hold"),
+                      stt=config.SttCfg(backend="remote"),
+                      refine=config.RefineCfg(hindi_script="roman"))
+
+    c, shell, engine, state, _ = make(permissions, load_cfg=load)
+    c._model_source = lambda cfg: None if cfg.stt.backend == "remote" else FakeSource(present=True)
+    c.guide = c._make_guide()
+    c.launch()
+    permissions.grant_all()
+
+    def pages():
+        seen = []
+        for step in filter(c.guide.applies, g.STEPS):
+            c.guide.go_to(step)
+            seen.append(c.guide.view())
+        return seen
+
+    if not first_start:
+        engine.running = False
+        state.fail("low memory", engine_stopped=True)
+    c.guide.refresh()
+    before = pages()
+    assert len(before) == len(g.STEPS) - 2   # no model to fetch, and the Globe key is not used
+    mistake.append(1)
+    c.tick() if first_start else c.handle("retry")
+    assert state.snapshot().error.kind == errors.BAD_CONFIG
+    assert pages() == before
+
+
+def test_try_again_sees_a_model_that_came_back():
+    """A guide looks at the model's file once, when it is made."""
+    c, shell, engine, state, _ = make(granted(), source_present=False)
+    engine.running = True
+    state.ready()
+    assert not c.guide.setup_complete()
+    c._model_source = fake_model(present=True)
+    c.handle("retry")
+    assert c.guide.setup_complete() and shell.events == []
+
+
 def test_try_again_starts_a_sayso_that_ended_after_a_failed_dictation():
     """Whatever the phase says, a Sayso that does not run is started."""
     c, shell, engine, state, _ = make(granted())
@@ -422,10 +748,16 @@ def test_try_again_starts_a_sayso_that_ended_after_a_failed_dictation():
 
 
 def test_try_again_with_setup_missing_opens_the_guide_instead():
-    c, shell, engine, state, _ = make(FakePermissions())
+    """And Sayso starts by itself once nothing is missing."""
+    permissions = FakePermissions()
+    c, shell, engine, state, _ = make(permissions)
     state.fail("boom", engine_stopped=True)
     c.handle("fix:retry")
+    c.tick()
     assert engine.starts == 0 and shell.events == ["guide"]
+    permissions.grant_all()
+    c.tick()
+    assert engine.starts == 1
 
 
 def test_try_again_with_a_still_broken_config_keeps_the_error():
@@ -439,8 +771,10 @@ def test_try_again_with_a_still_broken_config_keeps_the_error():
     c = ctl.AppController(shell, state=state, engine=FakeEngine(state), permissions=granted(),
                           login=FakeLogin(), load_cfg=flaky, run_async=run_now, guide_seen=lambda: True,
                           model_source=fake_model())
+    c.guide.go_to(g.TRY_IT)
     c.handle("retry")
     assert state.snapshot().error.kind == errors.BAD_CONFIG and c.engine.starts == 0
+    assert c.guide.step == g.TRY_IT and shell.events == []
 
 
 def test_a_click_that_raises_becomes_a_plain_alert():
@@ -1234,8 +1568,6 @@ def test_copy_with_nothing_to_copy_says_so(tmp_path):
 # ---- the setup guide's wiring ------------------------------------------------------------------
 
 def test_the_guides_hindi_words_choice_is_written_to_the_settings_file():
-    from sayso.app import guide as g
-
     c, *_ = make(granted(), load_cfg=lambda: config.load_config(config.DEFAULT_CONFIG_PATH),
                  guide_store=g.MemoryStore())
     c.guide.script_step = True   # off as shipped; the wiring is ready for when it is on
@@ -1248,8 +1580,6 @@ def test_the_guides_hindi_words_choice_is_written_to_the_settings_file():
 
 
 def test_the_guide_gets_the_shortcut_mode_fn_and_the_dictation_count_from_the_app():
-    from sayso.app import guide as g
-
     cfg = dataclasses.replace(Config(), hotkey=dataclasses.replace(
         Config().hotkey, chord="<ctrl>+<shift>+<space>", mode="toggle"))
     c, _, _, state, _ = make(granted(), cfg=cfg, guide_store=g.MemoryStore())
@@ -1265,7 +1595,7 @@ def test_the_guide_gets_the_shortcut_mode_fn_and_the_dictation_count_from_the_ap
 
 
 def test_the_guide_keeps_its_progress_in_application_support():
-    from sayso.app import guide as g, settings
+    from sayso.app import settings
 
     c, *_ = make()
     assert isinstance(c.guide.store, g.FileStore)

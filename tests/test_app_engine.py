@@ -299,6 +299,36 @@ def test_prepare_config_turns_a_typo_into_a_config_error(tmp_path):
         eng.prepare_config(broken)
 
 
+@pytest.mark.parametrize("closed", ["the file", "its folder"])
+def test_prepare_config_turns_a_file_it_cannot_open_into_a_config_error(tmp_path, closed):
+    """It was a PermissionError, which stopped the app at launch without a word."""
+    folder = tmp_path / "sayso"
+    folder.mkdir()
+    path = folder / "config.toml"
+    path.write_text('[hotkey]\nmode = "hold"\n', encoding="utf-8")
+    shut = path if closed == "the file" else folder
+    shut.chmod(0)
+    try:
+        with pytest.raises(errors.ConfigError) as raised:
+            eng.prepare_config(path)
+    finally:
+        shut.chmod(0o700)
+    said = errors.friendly_error(raised.value)
+    assert said.title == "Sayso cannot open your settings file" and "config.toml" in said.help
+    assert said.detail == "PermissionError" and str(tmp_path) not in said.help
+    assert eng.prepare_config(path).hotkey.mode == "hold"
+
+
+def test_prepare_config_turns_a_full_disk_at_the_first_launch_into_a_config_error(monkeypatch):
+    def full(path):
+        raise OSError(28, "No space left on device", str(path))
+
+    monkeypatch.setattr(eng, "seed_config", full)
+    with pytest.raises(errors.ConfigError) as raised:
+        eng.prepare_config()
+    assert "the disk is not full" in errors.friendly_error(raised.value).help
+
+
 def test_prepare_config_takes_an_old_file_that_asks_for_ollama(tmp_path):
     old = tmp_path / "c.toml"
     old.write_text('[refine]\nbackend = "ollama"\n', encoding="utf-8")

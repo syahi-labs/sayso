@@ -224,6 +224,7 @@ class Guide:
         self._save_script = save_script
         self.store = store or MemoryStore()
         self.script_choice = script if script in HINDI_SCRIPTS else HINDI_SCRIPT_DEVANAGARI
+        self._script_picked = False          # the person chose, and it is not saved yet
         self._saved = self._read_store()
         self._mic = MIC_UNDETERMINED
         self._ax = self._im = False
@@ -372,6 +373,25 @@ class Guide:
         if self.applies(step):
             self._go(step)
 
+    def look_again(self, download: dl.ModelDownload | None) -> None:
+        """Read the permissions again, and take `download`, which knows whether the model's file is
+        there now. The page on show stays, unless its step is gone (speech comes from a server now,
+        so there is no model to fetch)."""
+        self.refresh()
+        self.download = download
+        if not self.applies(self.step):
+            self._go(self.current_step())
+
+    def settings_read(self, download: dl.ModelDownload | None, *, hotkey_words: str,
+                      hotkey_mode: str, uses_fn: bool, script: str) -> None:
+        """The settings were read again, because Sayso is about to start: go on with what they
+        say now. A choice on the Hindi words step that is not saved yet stays."""
+        self.hotkey_words, self.hotkey_mode, self.uses_fn = hotkey_words, hotkey_mode, uses_fn
+        if not self._script_picked:
+            self.script_choice = script
+        self._problem = ""
+        self.look_again(download)
+
     def resume(self) -> None:
         """Show the first step that still needs the person. Called when the window opens, so a
         guide closed halfway, or opened again from Check Setup, carries on from there."""
@@ -414,14 +434,14 @@ class Guide:
 
     def choose_script(self, script: str) -> None:
         if script in HINDI_SCRIPTS:
-            self.script_choice = script
+            self.script_choice, self._script_picked = script, True
 
     def script_saved(self, script: str) -> None:
         """How Hindi words are written was chosen somewhere else (the Styles page of the Sayso
         window), saved or kept as it was: the Hindi words step is done too, with that choice on
         show."""
         if script in HINDI_SCRIPTS:
-            self.script_choice = script
+            self.script_choice, self._script_picked = script, False
             self._mark("script_chosen")
 
     def _downloading(self) -> bool:
