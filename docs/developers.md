@@ -46,7 +46,7 @@ Options for a single run, such as `--set hotkey.mode=hold`, and every setting ar
 
 ## Tests and checks
 
-    uv sync
+    uv sync --extra whispercpp --extra smart
     HOME=$(mktemp -d) uv run pytest -q
     uv run python scripts/check_emdash.py
     uv run python scripts/check_private.py

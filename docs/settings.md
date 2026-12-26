@@ -84,9 +84,9 @@ Sayso runs whisper.cpp on the Mac GPU through Metal, which is fast. The app incl
 
 - **Automatic (the default).** `stt.backend = "auto"`. whisper.cpp on the Mac GPU, and faster-whisper on the CPU when pywhispercpp does not import. The fallback is logged once and `sayso doctor` explains it. Your audio stays on this Mac either way.
 - **Local on the CPU.** `stt.backend = "whisper"`. faster-whisper always. Your audio stays on this Mac.
-- **Local on the Mac GPU.** `stt.backend = "whispercpp"`. whisper.cpp always, through Metal on Apple Silicon, and its default model is 574 MB. Your audio stays on this Mac. The Sayso app already includes it; from source, install the extra first:
+- **Local on the Mac GPU.** `stt.backend = "whispercpp"`. whisper.cpp always, through Metal, and its default model is 574 MB. Your audio stays on this Mac. The Sayso app already includes it; from source, install it first:
 
-      uv sync --extra whispercpp
+      uv sync --extra whispercpp --extra smart
       uv run sayso run --set stt.backend=whispercpp
 
 - **Syahi API.** `stt.backend = "remote"`. Audio goes to a server you name in `stt.remote_url`, which must use `https://` unless it is on this Mac. Sayso ships with no server address built in. If you choose this backend and leave the address empty, Sayso refuses to start and tells you why. The Syahi API is invite-only for now.
@@ -101,7 +101,7 @@ Models are kept in `~/Library/Application Support/Sayso/models`; change that wit
 
 `sayso doctor` says whether the model is there and whether Metal was in use the last time it loaded.
 
-It needs Apple Silicon and, from source, Python 3.11 or 3.12.
+From source, it needs Python 3.11 or 3.12.
 
 The offline installer carries the default model inside the app, and the app uses that file before it downloads anything.
 

@@ -137,9 +137,9 @@ Sayso keeps recordings for 3 days and history for 90 days on a new settings file
 
 ## Intel Macs
 
-Sayso does not run on Intel Macs. The app is built for Apple Silicon (M1 or later), and an install from source stops too: onnxruntime, the library that finds the speech in a recording, no longer has a version for Intel Macs.
+Sayso does not run on Intel Macs. The app is built for Apple Silicon (M1 or later). Installing from source does not work either: the version of onnxruntime that Sayso uses (the library that finds the speech in a recording) is not made for Intel Macs.
 
-To see which chip your Mac has, open the Apple menu and click About This Mac. "Apple M1" or a later M chip is Apple Silicon.
+To see which chip your Mac has, open the Apple menu and click About This Mac. If the chip's name starts with "Apple", such as "Apple M1", your Mac is Apple Silicon. If you see "Processor" and an Intel name instead, Sayso does not run on it.
 
 ## If something does not work
 
