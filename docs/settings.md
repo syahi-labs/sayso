@@ -101,8 +101,6 @@ Models are kept in `~/Library/Application Support/Sayso/models`; change that wit
 
 `sayso doctor` says whether the model is there and whether Metal was in use the last time it loaded.
 
-From source, it needs Python 3.11 or 3.12.
-
 The offline installer carries the default model inside the app, and the app uses that file before it downloads anything.
 
 All the same guards run on both local backends.

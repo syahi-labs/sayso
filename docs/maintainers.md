@@ -189,7 +189,7 @@ So `scripts/live_parity.py` runs twice on each backend the setting can run on (w
 On an Apple Silicon Mac that is otherwise quiet (whisper.cpp on Metal):
 
 ```
-uv sync --extra whispercpp
+uv sync --extra whispercpp --extra smart
 uv run python scripts/live_parity.py --make-clips /tmp/live-clips
 uv run python scripts/live_parity.py --join-clips ~/parity-utterances /tmp/live-real
 uv run python scripts/live_parity.py --join-clips ~/parity-utterances /tmp/live-real --english-first ~/parity-utterances-en

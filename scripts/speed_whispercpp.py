@@ -7,7 +7,7 @@ the macOS `say` command, so no recording of a real person is involved, at 5, 15 
 English and Hindi. The decode goes through Sayso's own WhisperCppTranscriber, with the temperature
 fallback ladder off so a retry cannot inflate a timing.
 
-    uv sync --extra whispercpp
+    uv sync --extra whispercpp --extra smart
     python scripts/speed_whispercpp.py --models large-v3-turbo-q5_0 --out summary.md
 
 GitHub's macOS runners are virtual machines and may not expose Metal. The report says which it was.
