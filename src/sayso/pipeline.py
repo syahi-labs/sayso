@@ -10,7 +10,7 @@ from typing import Callable, Iterable
 from .config import HINDI_SCRIPT_ROMAN, RefineCfg
 from .names import NameCorrector
 from .refine.basic import BasicRefiner
-from .roman import Romanized, to_roman
+from .roman import Romanized, to_english, to_roman
 from .textnorm import fix_sentence_enders, normalize
 from .textstats import (REPETITION_LOOP_REASON, has_whole_repeat_note, is_short_and_clean,
                         trim_repetition_loops)
@@ -55,17 +55,22 @@ def wants_roman(cfg: RefineCfg) -> bool:
     return getattr(cfg, "hindi_script", "") == HINDI_SCRIPT_ROMAN and cfg.mode != "hindi"
 
 
-def roman_step(text: str, cfg: RefineCfg, names: NameCorrector | None,
-               capitalize: bool) -> Romanized | None:
-    """The Roman script step (see `wants_roman`), or None when this dictation does not take it.
+def script_step(text: str, cfg: RefineCfg, names: NameCorrector | None,
+                capitalize: bool) -> tuple[str, Romanized | None]:
+    """The words in the script this dictation asks for, and what the Roman script step did: None
+    when the dictation does not take that step (see `wants_roman`).
     Runs after names.py, so a name it wrote in Latin letters is already Latin and stays exactly
     as it is, and before `normalize`, so a sentence whose last word is now Latin ends in ".".
     The Dictionary's own Devanagari words go in as they are written; `to_roman` folds them
-    inside its guard, once for each version of the Dictionary."""
-    if not wants_roman(cfg):
-        return None
-    kept = getattr(names, "kept_words", ()) if names is not None else ()
-    return to_roman(text, kept=kept, capitalize=capitalize)
+    inside its guard, once for each version of the Dictionary.
+    Where Hindi words stay in Devanagari, a "hello" on its own comes back in English all the same
+    (see `to_english`). Not in the `hindi` mode, which asks for every word in Devanagari."""
+    if wants_roman(cfg):
+        roman = to_roman(text, kept=getattr(names, "kept_words", ()), capitalize=capitalize)
+        return roman.text, roman
+    if cfg.mode != "hindi":
+        text = to_english(text, kept=getattr(names, "devanagari_words", ()), capitalize=capitalize)
+    return text, None
 
 
 def roman_original(original: str, kept: Iterable[str] = ()) -> str:
@@ -98,17 +103,14 @@ def finalize(raw: str, cfg: RefineCfg, refiner,
         return names.correct(text) if names else (text, 0)
 
     def finish(text: str, capitalize: bool) -> tuple[str, int, dict]:
-        # Names, then the Roman script step, then normalize: the same order on every path, and
+        # Names, then the script step, then normalize: the same order on every path, and
         # never on the text the refiner is asked about (its guards compare scripts). Capitals
         # only where a clean-up tier had the text, as that tier capitalises a Latin word: after
         # a clean-up, and on the short-clean skip, where the tier judged the line already clean.
         # Returns the text, the names count and the Finalized fields of the Roman script step.
         text, corrected = named(text)
-        roman = roman_step(text, cfg, names, capitalize)
-        fields = {}
-        if roman is not None:
-            text = roman.text
-            fields = {"romanized": roman.words, "roman_reason": roman.reason}
+        text, roman = script_step(text, cfg, names, capitalize)
+        fields = {} if roman is None else {"romanized": roman.words, "roman_reason": roman.reason}
         return normalize(text, roman=roman is not None), corrected, fields
 
     # A hallucinated repetition loop is whisper's own failure, not the refiner's, and can

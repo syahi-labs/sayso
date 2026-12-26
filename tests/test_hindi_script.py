@@ -51,6 +51,72 @@ def test_devanagari_stays_the_default_and_changes_nothing():
     assert fin.romanized == 0 and fin.roman_reason == ""
 
 
+@pytest.mark.parametrize("heard, pasted", [
+    ("हलो.", "Hello."), ("हैलो", "Hello."), ("हलो, हलो?", "Hello, hello?"),
+    ("ओके", "ओके।"), ("स्कूल", "स्कूल।"), ("हलो, कैसे हो?", "हलो, कैसे हो?"),
+    ("हलो १२३", "Hello 123."),
+])
+def test_in_devanagari_a_hello_on_its_own_is_pasted_in_english(heard, pasted):
+    """The setting is about Hindi words. Any other loan word stays as Hindi text writes it."""
+    cfg = RefineCfg(backend="basic", skip_short_words=0)
+    fin = finalize(heard, cfg, BasicRefiner.from_cfg(cfg))
+    assert fin.text == pasted and fin.raw == heard
+    assert fin.romanized == 0 and fin.roman_reason == ""
+
+
+def test_with_clean_up_off_a_hello_gets_no_capital():
+    cfg = RefineCfg(backend="none")
+    assert finalize("हलो.", cfg, NoneRefiner()).text == "hello."
+
+
+def test_the_hindi_mode_keeps_a_hello_in_devanagari():
+    cfg = RefineCfg(backend="openai", mode="hindi", skip_short_words=0)
+    assert finalize("हलो.", cfg, FakeRefiner(out="हलो।")).text == "हलो।"
+
+
+@pytest.mark.parametrize("line, heard, pasted", [
+    ("हलो", "हलो.", "हलो।"),
+    ("हैलो", "हलो.", "हलो।"),                      # a hint in another spelling
+    ("सत्संग\nहैलो", "हलो.", "हलो।"),               # on any line
+    ("@हैलो = हलो, हालो, अलो", "हलो.", "हैलो।"),     # the spelling the person wants
+    ("@Meera = हलो", "हलो.", "Meera."),           # names come first ...
+    ("@Meera = हलो", "हैलो.", "Hello."),          # ... (what counts is what a line writes) ...
+    ("@Meera = मीरा", "हलो मीरा.", "Hello Meera."),  # ... and are Latin words by then
+])
+def test_the_dictionary_goes_before_a_hello(tmp_path, line, heard, pasted):
+    cfg = RefineCfg(backend="basic", skip_short_words=0)
+    names = NameCorrector.from_path(vocab_file(tmp_path, line + "\n"))
+    assert finalize(heard, cfg, BasicRefiner.from_cfg(cfg), names=names).text == pasted
+
+
+def test_a_hello_is_written_in_english_after_a_refused_clean_up_too():
+    cfg = RefineCfg(backend="openai", skip_short_words=0)
+    fin = finalize("हलो.", cfg, FakeRefiner(fallback=True))
+    assert fin.used_fallback and fin.text == "Hello."
+
+
+@pytest.mark.parametrize("sent, kw, pasted", [
+    ("हलो।", {}, "Hello."),
+    ("हलो।", {"used_fallback": True}, "hello."),     # capitals as in Roman script, see below
+    ("हलो, कैसे हो.", {}, "हलो, कैसे हो."),             # any other text as the server finished it
+])
+def test_a_hello_from_a_speech_server_is_written_in_english_too(sent, kw, pasted):
+    s, p = build(transcriber=RemoteFinal(sent, **kw))
+    s.toggle()
+    s.toggle()
+    assert p["injector"].texts == [pasted]
+    assert "romanized" not in p["history"].records[0]
+
+
+def test_a_hello_from_a_speech_server_stays_in_an_app_with_the_hindi_style():
+    styles = StyleResolver((("com.example.notes", "hindi"),), default=Config().refine.mode,
+                           provider=lambda: "com.example.notes")
+    s, p = build(styles=styles, transcriber=RemoteFinal("हलो।"))
+    s.toggle()
+    s.toggle()
+    assert p["injector"].texts == ["हलो।"]
+
+
 @pytest.mark.parametrize("backend", ["basic", "smart", "openai"])
 def test_every_clean_up_tier_writes_hindi_words_in_roman_script(backend):
     cfg = RefineCfg(backend=backend, **ROMAN)
@@ -348,6 +414,18 @@ def test_with_the_default_the_record_carries_no_roman_fields():
     s.toggle()
     assert p["injector"].texts == [REPLY]
     assert "romanized" not in p["history"].records[0]
+
+
+def test_a_hello_keeps_what_was_heard_and_offers_it_back():
+    from sayso import original as o
+
+    s, p, state = app_session(with_own_server(Config()), FakeTranscriber(text="हलो।"),
+                              NoneRefiner())
+    rec = p["history"].records[0]
+    assert p["injector"].texts == ["hello."]
+    assert rec["raw"] == "हलो।" and "romanized" not in rec     # Show Original: the words heard
+    assert state.outcome().original is True                    # and Use Original brings them back
+    assert s.use_original().outcome == o.COPIED and p["injector"].copied == ["हलो।"]
 
 
 def test_an_app_with_the_hindi_style_keeps_devanagari():

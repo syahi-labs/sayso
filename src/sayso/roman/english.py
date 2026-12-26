@@ -456,7 +456,7 @@ breakfast ब्रेकफास्ट
 snacks स्नैक्स
 party+ पार्टी
 # people and greetings
-hello हेलो हैलो
+hello हेलो हैलो हलो हालो अलो
 bye बाय
 thanks थैंक्स
 thank थैंक
@@ -1353,6 +1353,12 @@ will विल
 # line gives it a capital. A test holds every line here to its decision.
 EVERYDAY_SENSE = ("coke", "python", "zoom")
 NAME_SENSE = ("Android", "Chrome", "Excel", "Google", "IndiGo", "Telegram", "Twitter")
+
+# English words that the speech model often writes the way they sound when somebody says nothing
+# else: a dictation whose only Devanagari word is one of these is an English one, also where Hindi
+# words stay in Devanagari (`convert.to_english`). Words of the list above, and only words that
+# were seen in real recordings: a loan word on its own (स्कूल) is Hindi text as well.
+SAID_ALONE = frozenset({"hello"})
 
 # Acronyms said letter by letter. Their Devanagari spellings are built from the letter names in
 # _LETTER_NAMES, so OTP is looked up as ओटीपी. Only acronyms of two letters or more; a + marks one

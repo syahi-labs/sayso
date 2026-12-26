@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from sayso.roman import (REASON_ERROR, REASON_GUARD, REASON_UNKNOWN, convert, english, rules,
-                         to_roman, words)
+                         to_english, to_roman, words)
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "hindi_script"
@@ -154,6 +154,12 @@ def test_english_words_written_in_devanagari_come_back_in_english():
     assert roman("मंडे को मिलते हैं") == "Monday ko milte hain"   # written in its own case
     assert roman("दिसंबर में ओटीपी आया") == "December mein OTP aaya"
     assert roman("क्\u200dषमा करो") == roman("क्\u200cषमा करो") == "kshama karo"   # joiners
+
+
+@pytest.mark.parametrize("heard", ["हलो", "हालो"])
+def test_the_hello_the_speech_model_writes_comes_back_in_english(heard):
+    """Said on its own, the word came out this way in 11 of 40 public recordings."""
+    assert roman(f"{heard}, मैं घर पर हूँ") == "hello, main ghar par hoon"
 
 
 def test_the_everyday_words_the_reviews_found_missing_come_back_in_english():
@@ -797,3 +803,87 @@ def test_an_english_a_in_a_word_that_is_not_listed_leaves_the_text_as_it_came(wo
     """By the rules alone it would be a made-up word: "esid" for acid."""
     line = f"कल {word} लाना"
     assert to_roman(line) == convert.Romanized(line, 0, 0, REASON_UNKNOWN)
+
+
+# ---- a "hello" on its own ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("heard, english", [
+    ("हलो.", "hello."),
+    ("हेलो, हैलो?", "hello, hello?"),
+    ("हालो!", "hello!"),
+    ("अलो?", "hello?"),
+    ("ह\u200dलो", "hello"),            # a joiner is no part of a spelling
+    ("हलो sir.", "hello sir."),        # beside words that are in English already
+    ("हलो १ २ ३.", "hello 1 2 3."),    # digits take their Roman form too, as in Roman script
+])
+def test_a_hello_on_its_own_is_written_in_english(heard, english):
+    assert to_english(heard) == english
+
+
+@pytest.mark.parametrize("text", [
+    "",
+    "Hello.",                    # nothing in Devanagari
+    "१२:३०",                     # signs, no word
+    "हलो, कैसे हो?",               # a Hindi word
+    "हलो सर",                     # सर is the Hindi word for a head as well
+    "ओके",                       # an English word of the list, but Hindi text writes it so too
+    "स्कूल",
+    "दिल्ली",
+    "झालो",                      # on no list
+    "आलो",                       # "I came" in Marathi, one letter away from a spelling of hello
+    "हलो www.हिंदी.com",          # an address stays as it is, and so does the text
+])
+def test_any_other_text_stays_as_it_is(text):
+    assert to_english(text) == text
+
+
+@pytest.mark.parametrize("kept", ["हलो", "हैलो", "हलो टीचर"])
+def test_a_hello_stays_when_the_dictionary_writes_one_in_devanagari(kept):
+    """In any listed spelling, also inside a phrase, and for every hello of the text: never two
+    scripts."""
+    assert to_english("हलो, हैलो.", kept=("सत्संग", kept)) == "हलो, हैलो."
+
+
+def test_the_other_words_of_the_dictionary_do_not_keep_a_hello():
+    assert to_english("हलो", kept=("सत्संग", "मीरा")) == "hello"
+
+
+def test_with_capitalize_a_hello_starts_with_a_capital():
+    assert to_english("हलो. हलो.", capitalize=True) == "Hello. Hello."
+
+
+def test_words_said_alone_are_words_of_the_english_list():
+    """So their Devanagari spellings are the list's, and a typing fault here cannot hide."""
+    assert english.SAID_ALONE <= set(english.english_table(convert.fold).values())
+
+
+@pytest.mark.parametrize("part", ["_segments", "_key", "to_roman"])
+def test_a_bug_writing_a_hello_leaves_the_text_as_it_is(monkeypatch, part):
+    def broken(*args, **kwargs):
+        raise RuntimeError("made up")
+
+    monkeypatch.setattr(convert, part, broken)
+    assert to_english("हलो") == "हलो"
+
+
+def test_a_broken_word_list_leaves_the_text_as_it_is(monkeypatch):
+    monkeypatch.delattr(english, "SAID_ALONE")
+    assert to_english("हलो") == "हलो"
+
+
+def test_english_text_does_not_wait_for_the_word_lists(monkeypatch):
+    """Building them takes about 20 ms, on the first text that needs them."""
+    built = []
+    monkeypatch.setattr(convert, "_tables", lambda: built.append(1))
+    assert to_english("See you tomorrow.") == "See you tomorrow." and built == []
+
+
+def test_a_hello_the_guard_rejects_stays_as_it_is(monkeypatch):
+    monkeypatch.setattr(convert, "_guard", lambda text, pieces: False)
+    assert to_english("हलो") == "हलो"
+
+
+def test_no_made_up_line_is_taken_for_a_hello():
+    lines = [deva for path in sorted(FIXTURES.glob("*.tsv")) for _, deva, _ in ev.read_set(path)]
+    assert len(lines) >= 150
+    assert [line for line in lines if to_english(line) != line] == []

@@ -175,8 +175,12 @@ class NameCorrector:
         self._entries = tuple(entries)
         # The Dictionary's own Devanagari words (Vocabulary.kept_in_devanagari). This module never
         # changes them; with Hindi words in Roman script the Roman script step leaves them as
-        # listed too (pipeline.roman_step), reading them once for each version of the Dictionary.
+        # listed too (pipeline.script_step), reading them once for each version of the Dictionary.
         self.kept_words: tuple[str, ...] = tuple(kept)
+        # Every word the Dictionary writes in Devanagari, those with "heard as" spellings too: a
+        # "hello" among them is not written in English (pipeline.script_step again).
+        self.devanagari_words: tuple[str, ...] = tuple(
+            e.canonical for e in self._entries if has_devanagari(e.canonical))
         self.problems: tuple[str, ...] = ()
         self._exact: dict[tuple[str, ...], _Alias] = {}
         self._loose: dict[tuple[str, ...], _Alias] = {}
