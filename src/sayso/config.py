@@ -240,7 +240,7 @@ class RefineCfg:
     # ("kal milte hain"), on this Mac, after the clean-up, in every tier (see roman/ and
     # pipeline.py).
     # The `hindi` mode, which asks for every word in Devanagari, wins over it. Set by the setup
-    # guide's Hindi words step and the Styles page.
+    # guide's Language display step and the Styles page.
     hindi_script: str = HINDI_SCRIPT_DEVANAGARI
     # Basic tier only. Extra standalone filler tokens to remove, on top of the built-in list
     # (um, uh, hmm, अं, हम्म ...). Whole tokens only, case-insensitive, one word each.

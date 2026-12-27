@@ -785,6 +785,20 @@ def test_a_problem_outside_a_dictation_shows_even_before_the_engine_is_ready():
     assert m.update(inp(ready=False, error=None), 2).state == bm.HIDDEN   # fixed meanwhile
 
 
+@pytest.mark.parametrize("late", ["error", "cancelled"])
+def test_the_reason_why_sayso_ended_stays_when_the_last_dictation_comes_to_nothing(late):
+    """Sayso ends by itself while a dictation is being written. That one fails a moment later, and
+    the reason in the menu stays. So does the one in the bar."""
+    m = bm.BarModel()
+    m.update(inp(P), 0)
+    why = Problem("Sayso cannot detect your shortcut", "guide")
+    assert m.update(inp(ready=False, error=why), 1).state == bm.ATTENTION
+    gone = inp(ready=False, error=why, outcome=out(late, False))
+    assert m.update(gone, 3).label == "Sayso cannot detect your shortcut"
+    assert m.update(gone, 0.9 + bm.ATTENTION_HOLD_S).state == bm.ATTENTION
+    assert m.update(gone, 1 + bm.ATTENTION_HOLD_S).state == bm.HIDDEN      # its own time, no more
+
+
 def test_a_fixed_problem_leaves_attention_at_once():
     m = bm.BarModel()
     m.update(inp(error=Problem()), 0)

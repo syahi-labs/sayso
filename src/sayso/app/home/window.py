@@ -637,7 +637,7 @@ class HomeWindow:
                 cards.append(card)
             row = _stack(cards, vertical=False, spacing=12)
             row.setDistribution_(1)
-            section = _stack([_label(t.HINDI_WORDS_IN, 14, WEIGHT_SEMIBOLD)], spacing=10)
+            section = _stack([_label(t.LANGUAGE_DISPLAY, 14, WEIGHT_SEMIBOLD)], spacing=10)
             _fill(section, row)
             section.addArrangedSubview_(_label(t.SCRIPT_APPLIES, 12, secondary=True))
             _fill(self.body, section)
