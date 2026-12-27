@@ -318,15 +318,27 @@ def test_the_notices_name_every_library_the_app_may_carry(check):
         assert check.ALLOWED_DYLIB.match(f"lib{plain}.1.dylib"), name
 
 
-@pytest.mark.parametrize("name", ["fsspec", "httpcore", "httpx", "idna", "jinja2", "psutil",
-                                  "requests"])
-def test_the_app_carries_the_licence_files_that_must_go_along(name):
+def test_the_app_carries_the_licence_text_of_every_bsd_package():
+    """The text is in the package's metadata, which PyInstaller leaves out unless it is told.
+    requests is Apache-2.0, but it brings a NOTICE file that has to go along as well."""
     spec = (PACKAGING / "sayso.spec").read_text(encoding="utf-8")
-    listed, = re.findall(r'^for pkg in (\("fsspec".*?\)):\n    datas \+= copy_metadata\(pkg\)$', spec,
+    listed, = re.findall(r"^for _pkg in (\(.*?\)):\n    datas \+= copy_metadata\(_pkg\)$", spec,
                          re.M | re.S)
-    assert name in ast.literal_eval(listed)
-    files = [str(f) for f in importlib.metadata.files(name) or []]
-    assert any("dist-info" in f and "LICENSE" in f.upper() for f in files), files
+    copied = set(ast.literal_eval(listed)) | set(re.findall(r'copy_metadata\("([\w-]+)"\)', spec))
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    needed = set(re.findall(r"^\| ([\w.-]+)[^|]*\| [^|]*\| (?:all|macOS) \| [^|]*BSD-[23]-Clause",
+                            notices, re.M))
+    needed = needed - {"av"} | {"requests"}   # the app holds a small stand-in instead of PyAV
+    assert {"jinja2", "numpy", "psutil"} <= needed <= copied, needed - copied
+    # what comes with an extra is copied where that extra is, so a build without it still works
+    extras = set(re.findall(r"^\| ([\w.-]+) \(extra", notices, re.M))
+    assert "jinja2" in extras and not extras & set(ast.literal_eval(listed))
+    for name in needed:
+        try:
+            files = [str(file).upper() for file in importlib.metadata.files(name)]
+        except importlib.metadata.PackageNotFoundError:
+            continue                          # it comes with an extra that is not installed here
+        assert any("DIST-INFO" in file and "LICENSE" in file for file in files), name
 
 
 def test_a_release_is_built_with_the_python_that_the_notices_describe():

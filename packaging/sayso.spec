@@ -49,6 +49,7 @@ try:
         if len(_f.parts) == 1 and (_f.name.startswith("_pywhispercpp") or _f.name.endswith(".dylib")):
             binaries.append((str(_f.locate()), "."))
     datas += copy_metadata("pywhispercpp")
+    datas += copy_metadata("requests")   # it brings a NOTICE file (Apache-2.0, section 4)
     hiddenimports += ["pywhispercpp", "pywhispercpp.model", "pywhispercpp.constants", "_pywhispercpp"]
     datas += collect_data_files("pywhispercpp")
 except metadata.PackageNotFoundError:
@@ -67,16 +68,18 @@ try:
                 and _f.name.count(".") <= 2):
             binaries.append((str(_f.locate()), "llama_cpp/lib"))
     datas += copy_metadata("llama-cpp-python")
+    datas += copy_metadata("jinja2") + copy_metadata("markupsafe")   # BSD licences, see below
     hiddenimports += ["llama_cpp", "llama_cpp.llama", "llama_cpp._ctypes_extensions"]
 except metadata.PackageNotFoundError:
     pass
 # the app reads its own version from installed metadata (sayso.__version__)
 datas += copy_metadata("syahi-sayso")
 
-# These ask that their own licence text goes along with a packed copy too (BSD-3-Clause), and
-# requests brings a NOTICE file (Apache-2.0, section 4). The text is in the package's metadata.
-for pkg in ("fsspec", "httpcore", "httpx", "idna", "jinja2", "psutil", "requests"):
-    datas += copy_metadata(pkg)
+# BSD licences ask that their text goes along with a packed copy too. It is in the metadata of each
+# package. (Those of the two extras are copied above: without the extra they are not in the app.)
+for _pkg in ("click", "fsspec", "httpcore", "httpx", "idna", "numpy", "packaging", "protobuf",
+             "psutil", "pycparser"):
+    datas += copy_metadata(_pkg)
 # The licence texts a binary-only download must carry: Sayso's own LICENSE and NOTICE, the
 # third-party notices, and the standard texts they point to (licenses/), for the packages and the
 # whisper.cpp, llama.cpp and ggml libraries that ship no text of their own. They land in
