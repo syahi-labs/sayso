@@ -93,17 +93,19 @@ The two under MPL-2.0 are used unmodified. Their source code is at https://crate
 
 ### Rust itself
 
-Rust's standard library is compiled into both as well, and the lists in the wheels leave it out. It is offered under MIT or Apache-2.0, Copyright (c) The Rust Project Contributors. It brings addr2line 0.25.1, gimli 0.32.3, hashbrown 0.16.1, object 0.37.3 and rustc-demangle 0.1.27, offered under the same two, and compiler-builtins, which is under MIT and Apache-2.0 with the LLVM exception. The Unicode tables in it are under Unicode-3.0, Copyright © 1991-2024 Unicode, Inc.
+Rust's standard library is compiled into both as well, and the lists in the wheels leave it out. It is offered under MIT or Apache-2.0, Copyright (c) The Rust Project Contributors. It brings addr2line 0.25.1, gimli 0.32.3, hashbrown 0.16.1, object 0.37.3 and rustc-demangle 0.1.27, offered under the same two, and compiler-builtins, which is under MIT and Apache-2.0 with the LLVM exception, Copyright (c) 2009-2016 by the contributors listed in CREDITS.TXT (https://github.com/llvm/llvm-project/blob/main/compiler-rt/CREDITS.TXT). The Unicode tables in it are under Unicode-3.0, Copyright © 1991-2024 Unicode, Inc.
 
 ### Files with a licence of their own
 
-Some of the libraries above have a file by somebody else in them, with a licence of its own. These were found by looking through every source file of these libraries for such a line. Files that these wheels do not compile in, such as code for browsers, are left out.
+Some of the libraries above have files by somebody else in them, with a licence of their own. These were found by looking through every source file of these libraries for copyright lines, and by holding each line against the licence file of the library itself. Files that these wheels do not compile in, such as code for browsers, are left out.
 
 | Library | In | File | Licence | Copyright |
 |---|---|---|---|---|
+| aws-lc-rs 1.16.2 | hf-xet | the files taken from ring, such as `src/aead.rs` | ISC | Copyright 2015-2022 Brian Smith; Copyright 2018 Trent Clarke; Portions Copyright (c) 2016, Google Inc. |
 | futures-channel 0.3.32 | both | `src/mpsc/queue.rs` | BSD-2-Clause | Copyright (c) 2010-2011 Dmitry Vyukov. All rights reserved. |
 | redb 3.1.1 | hf-xet | `src/tree_store/page_store/xxh3.rs` | MIT | Copyright (c) 2022 Christopher Berner |
 | regex-syntax 0.8.10 | both | the tables in `src/unicode_tables` | Unicode, Inc. License Agreement | Copyright © 1991-2018 Unicode, Inc. All rights reserved. |
+| rustls-webpki 0.103.13 | hf-xet | `src/crl/mod.rs`, `src/subject_name/mod.rs` | ISC | Copyright 2023 Daniel McCarney; Copyright 2022 Rafael Fernández López |
 | statrs 0.18.0 | hf-xet | `src/function/beta.rs` | MIT | Copyright 2014–2019 The special Developers |
 | tower 0.5.3 | hf-xet | `src/load/peak_ewma.rs`, after Finagle | Apache-2.0 | Copyright 2017, Twitter Inc. |
 | tracing-subscriber 0.3.23 | hf-xet | `src/fmt/time/datetime.rs`, from musl | MIT | Copyright © 2005-2020 Rich Felker, et al. |
