@@ -937,10 +937,10 @@ def test_the_autouse_fixture_keeps_run_tests_from_arming_a_real_hard_exit(monkey
 def test_a_stalled_microphone_prints_as_an_error_line():
     rec = {"status": "error",
            "error": "no audio from the microphone in 5.0s: "
-                    "System Settings > Privacy & Security > Microphone, add your terminal app"}
+                    "System Settings > Privacy & Security > Microphone, allow your terminal app"}
     assert cli.format_record(rec) == (
         "[error] no audio from the microphone in 5.0s: "
-        "System Settings > Privacy & Security > Microphone, add your terminal app")
+        "System Settings > Privacy & Security > Microphone, allow your terminal app")
 
 
 def test_format_record_lines():

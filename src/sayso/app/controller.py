@@ -242,18 +242,30 @@ class AppController:
 
     def launch(self) -> None:
         """Called once when the app is up. Starts listening when setup is done, and shows the
-        guide on the first launch until it is finished."""
+        guide while there is something left to do in it."""
         keylayout.keep()   # before the engine starts: its threads may not ask for the layout
         self._say_server_address()
-        if self.state.snapshot().error is None and self.guide.setup_complete():
+        # With a mistake in the settings nothing can start: the menu says so, and the guide could
+        # only wait. Read before the engine starts, whose own failure must not hide the guide.
+        usable = self.state.snapshot().error is None
+        if usable and self.guide.setup_complete():
             self.engine.start()
-        elif self.state.snapshot().error is None:
+        elif usable:
             self.state.needs_setup()
-        # Once, on the first launch, even when macOS kept every permission (a reinstall): the
-        # guide still has the Hindi words question and Try it to offer.
-        if not self._guide_seen() and not self.guide.finished():
-            self._mark_guide_seen()
+        # Until the person closes it, even when macOS kept every permission (a reinstall): the
+        # guide still has the Hindi words question and Try it to offer. After that only when Sayso
+        # cannot listen. A restart belongs to the setup (macOS offers one after Input Monitoring),
+        # and without the guide only the small icon in the menu bar would say how to go on.
+        waiting = self.state.snapshot().phase == NEEDS_SETUP
+        if usable and not self.guide.finished() and (waiting or not self._guide_seen()):
             self.shell.show_guide()
+
+    def guide_closed(self) -> None:
+        """The person closed the guide, clicked its last button or saw its last page with every
+        step done. Quitting Sayso before that is none of these, so the guide opens again at the
+        next start."""
+        if not self._guide_seen():
+            self._mark_guide_seen()
 
     def _server_address_error(self):
         """The error for a server address Sayso will not use, or None."""

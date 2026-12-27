@@ -735,3 +735,12 @@ def test_guide_marker_round_trip():
     settings.mark_guide_seen()
     assert settings.guide_seen()
     assert settings.guide_marker().parent.name == "Sayso" or "sayso" in str(settings.guide_marker())
+
+
+def test_a_folder_sayso_may_not_open_neither_stops_the_app_nor_keeps_the_guide_open(
+        locked_folder, monkeypatch):
+    """The start asks for the marker, and so does the red button of the guide."""
+    monkeypatch.setattr(settings, "app_support_dir", lambda: locked_folder / "Sayso")
+    assert settings.guide_seen() is False
+    settings.mark_guide_seen()
+    assert settings.guide_seen() is False

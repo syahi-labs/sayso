@@ -70,7 +70,7 @@ def guide_state_path() -> Path:
 
 
 def guide_seen() -> bool:
-    return guide_marker().exists()
+    return os.path.exists(guide_marker())   # no, too, when Sayso may not look into the folder
 
 
 def mark_guide_seen() -> None:

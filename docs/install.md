@@ -26,7 +26,7 @@ Go to the [latest release](https://github.com/syahi-labs/sayso/releases/latest) 
 | File | Size | Pick it when |
 | --- | --- | --- |
 | `Sayso.dmg` | about 72 MB | You are online. Sayso downloads its speech model once during setup, and checks it against a known checksum. |
-| `Sayso-offline.dmg` | about 614 MB | You want no download during setup, or you are on a slow or metered network. The model is inside the app. |
+| `Sayso-offline.dmg` | about 614 MB | The Mac has no internet, or you want no download during setup. The model is inside the app. |
 
 Both install the same app and work the same way after setup.
 
@@ -43,7 +43,7 @@ Both install the same app and work the same way after setup.
 Sayso is signed ad hoc. Apple has not checked it (it is not "notarised", which needs a paid developer account). So macOS blocks the first open. This is expected.
 
 1. Open `Sayso` from Applications (double-click it).
-2. macOS shows a message that Sayso cannot be verified or opened. Close the message with Done or Cancel; the name of the button depends on your macOS. Never choose Move to Trash.
+2. macOS shows a message. In recent versions its title is **“Sayso.app” Not Opened**, and it says: "Apple could not verify “Sayso.app” is free of malware that may harm your Mac or compromise your privacy." Every app that Apple has not checked gets this message. It does not mean that something was found. Close it with Done or Cancel; the name of the button depends on your macOS. Never choose Move to Trash.
 
 <!-- screenshot: the Gatekeeper dialog shown on first open of Sayso, with its buttons -->
 
@@ -54,27 +54,29 @@ This is Apple's own way to open an app from a developer it does not know. Apple 
 1. Open System Settings from the Apple menu.
 2. Click Privacy & Security in the sidebar, then scroll down to the Security section.
 3. Next to the message about Sayso, click `Open Anyway`.
-4. Enter your login password and confirm. If macOS asks once more, click `Open`.
+4. macOS asks once more. Click `Open Anyway` again (in some versions the button is `Open`), and confirm that it is you. The two can come in either order. If macOS asks for Touch ID, use your finger and not the button Use Password (see the note below). A Mac without Touch ID asks for your login password right away.
 
 <!-- screenshot: System Settings > Privacy & Security > Security section with the Sayso message and the Open Anyway button -->
-<!-- screenshot: the final confirmation dialog with the Open button -->
+<!-- screenshot: the last question, with its Open Anyway button -->
 
 Notes:
 
 - The `Open Anyway` button only shows up after you have tried to open the app once. Apple says it stays for about an hour. If it is gone, open Sayso again to bring it back.
 - On macOS 15 (Sequoia) and later, Control-click then Open no longer works for this. Use `Open Anyway`.
 - After you do this once, you can open Sayso by double-clicking it as normal.
+- **If macOS says that Sayso is "not responding" at this step,** it is its own check of the app that is stuck. On macOS 27 a click on Use Password in the Touch ID window can do that: macOS then loses its own question and waits for an answer that never comes. Restart your Mac, open Sayso again, and use your finger.
+- If your account is not an administrator of this Mac, macOS asks for the name and password of one, here and again for Accessibility and Input Monitoring.
 
 ## 5. The setup guide
 
 Sayso has no Dock icon. A small microphone appears in the menu bar, and a window called Set Up Sayso opens the first time.
 
-The guide shows one step at a time. The list on the left gets a green check for each step that is done. Each step has one blue button: press Return or click it. Back goes to the step before. You can close the window at any point; it opens again where you stopped.
+The guide shows one step at a time. The list on the left gets a green check for each step that is done. Each step has one blue button: press Return or click it. Back goes to the step before. You can close the window at any point. While Sayso still needs something, the guide opens again where you stopped the next time you start Sayso.
 
 1. **Welcome.** What Sayso does, with an example. Click Continue.
-2. **Microphone.** So Sayso can hear you. Click Allow Microphone, then Allow in the macOS prompt. The microphone is open only while you dictate, so between dictations nothing is captured and the macOS microphone indicator is off.
+2. **Microphone.** So Sayso can hear you. Click Allow Microphone, then Allow in the macOS prompt. The microphone is open only while you dictate or test it, so between dictations nothing is captured and the macOS microphone indicator is off.
 3. **Accessibility.** So Sayso can paste your words where your cursor is. Click Allow Accessibility. In the list, turn on Sayso.
-4. **Input Monitoring.** So Sayso can tell when you press your shortcut. Sayso never records or keeps what you type. Turn on Sayso in the list. If it still shows as off, quit and reopen Sayso.
+4. **Input Monitoring.** So Sayso can tell when you press your shortcut. Sayso never records or keeps what you type. Turn on Sayso in the list. Your Mac may ask to quit and reopen Sayso. That is fine: the guide opens again when Sayso still needs something. If Sayso still shows as off, quit and reopen it yourself.
 5. **Speech model.** With `Sayso.dmg`, click Download. The window shows the progress and has a Cancel button, and Try Again if it fails. While it downloads you can click Continue and answer the next steps; Try it waits for the download. With `Sayso-offline.dmg` this step is already done: the model is inside. That also helps where an office network does not let the download through.
 6. **Globe key.** macOS can use the Fn (Globe) key for its own emoji picker, input source or Dictation. If yours does, click Open Keyboard Settings and set "Press Globe key to" (on some keyboards "Press fn key to") to "Do Nothing". If macOS Dictation is on, the step also says so and has an Open Dictation Settings button: give Dictation a shortcut other than "Press Globe key twice", or two taps of Fn start macOS Dictation as well. Sayso only reads these settings and never changes them for you. The step ticks itself when "Press Globe key to" is right. You can skip it, but then the Fn (Globe) key may open emoji when you start a dictation. This step is left out if your shortcut does not use Fn.
 7. **Hindi words.** How Hindi words should look: Devanagari, or Roman script, like you text. Choose one and click Continue. You can change it later on the Styles page of the Sayso window.
@@ -97,16 +99,16 @@ You can open the guide again at any time from the menu bar icon, under Setup Gui
 
 There is no update check: Sayso does not look for new versions by itself. For a newer version, choose Open Download Page in the Sayso menu. It opens the [latest release](https://github.com/syahi-labs/sayso/releases/latest) in your browser. Download the new file, quit Sayso from its menu, drag the new Sayso to Applications and choose Replace. Your settings, Dictionary and history stay.
 
-Sayso is not signed with a paid Apple developer certificate yet. macOS ties each permission to the app's signature, and an unsigned app gets a new signature with every build. So after you install an update, macOS may treat Sayso as a different app and forget what you allowed.
+Sayso is not signed with a paid Apple developer certificate yet. macOS ties each permission to the app's signature, and an unsigned app gets a new signature with every build. So after you install an update, macOS may treat Sayso as a different app and forget what you allowed. The setup guide then opens again and shows what is missing.
 
-If dictation stops after an update, open System Settings > Privacy & Security:
+To allow Sayso again, open System Settings > Privacy & Security:
 
 1. Microphone: turn Sayso off and on again in the list, or run `tccutil reset Microphone sh.syahi.sayso` in Terminal.
 2. Accessibility: remove Sayso with the minus button and add it again with the plus button.
 3. Input Monitoring: the same, with the minus and the plus button.
-4. Choose Setup Guide from the Sayso menu to check each step.
+4. Look at the setup guide: every step with a green check is done. It is in the Sayso menu too.
 
-macOS may also block the first open of the new version. [Open Anyway](#4-open-anyway) works as before.
+macOS also blocks the first open of the new version, because to macOS it is a new app. Use [Open Anyway](#4-open-anyway) once more.
 
 ## Where Sayso keeps things
 

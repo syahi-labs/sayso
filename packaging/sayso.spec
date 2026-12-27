@@ -143,8 +143,8 @@ app = BUNDLE(
         # tests/test_app_guide.py. "By default", because a speech server the person names gets
         # the audio instead.
         "NSMicrophoneUsageDescription": (
-            "Sayso uses the microphone only while you dictate. By default, your speech is turned "
-            "into text on this Mac."
+            "Sayso uses the microphone only while you dictate or test it. By default, your speech "
+            "is turned into text on this Mac."
         ),
     },
 )

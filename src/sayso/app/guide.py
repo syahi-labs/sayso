@@ -15,7 +15,8 @@ False hides the step and the Styles row.
 The permission, model and Globe key steps finish by themselves when macOS or the disk says so.
 `refresh()` re-reads the three permissions and is cheap enough for the app's own timer. The Globe
 key settings are read only by `resume()` (the window opening) and `poll()` (the visible window,
-about once a second), which also looks for the Try it dictation; never at app start. Nothing here
+about once a second), which also looks for the Try it dictation; never at a start without the
+guide. Nothing here
 prompts until the user presses that step's button, the model never downloads until its button is
 pressed, and the Globe key settings are only read, never changed: the buttons open Keyboard
 settings and the person changes them there.
@@ -100,8 +101,8 @@ SCRIPT_LABELS = {HINDI_SCRIPT_DEVANAGARI: "Devanagari",
                  HINDI_SCRIPT_ROMAN: "Roman script, like you text"}
 SCRIPT_EXAMPLES = {HINDI_SCRIPT_DEVANAGARI: "कल मिलते हैं",
                    HINDI_SCRIPT_ROMAN: "kal milte hain"}
-SCRIPT_MESSAGE = ("Choose how Sayso writes the Hindi words you say. English words stay in English "
-                  "letters. Your choice applies to new dictations.")
+SCRIPT_MESSAGE = ("Choose how Sayso writes the Hindi words you say. English words usually stay in "
+                  "English letters. Your choice applies to new dictations.")
 SCRIPT_NOT_SAVED = ("Sayso could not save your choice. Check that your settings folder and the "
                     "file config.toml in it can be written to and are not locked, then click "
                     "Continue again.")
@@ -559,8 +560,8 @@ class Guide:
                 return StepView(**base, message="Allowed.", **done_continue)
             message, button = {
                 MIC_UNDETERMINED: ("So Sayso can hear you. Sayso opens the microphone only while "
-                                   "you dictate, so macOS shows its microphone indicator only "
-                                   "then. Between dictations nothing is captured.",
+                                   "you dictate or test it, so macOS shows its microphone "
+                                   "indicator only then. Between dictations nothing is captured.",
                                    "Allow Microphone"),
                 MIC_DENIED: ("Microphone access is off for Sayso. Turn it on in System Settings, "
                              "then come back here.", OPEN_SYSTEM_SETTINGS),
@@ -587,8 +588,10 @@ class Guide:
             return StepView(**base, message="So Sayso can tell when you press your shortcut. "
                                             "Sayso never records or keeps what you type. Turn on "
                                             "Sayso in the list.",
-                            detail="If it still shows as off, quit and reopen Sayso.",
-                            primary=button)
+                            detail="Your Mac may ask to quit and reopen Sayso. That is fine: "
+                                   "the guide opens again when Sayso still needs something. If "
+                                   "Sayso still shows as off, quit and reopen it yourself.",
+                            link=(LEARN_MORE, UNSIGNED_LINK), primary=button)
         if step == MODEL:
             view = self.download.view()
             if view.state == dl.DONE:

@@ -70,7 +70,7 @@ import numpy as np
 # The press heard nothing and macOS has not (or not yet) allowed the microphone, or the grant
 # could not be read. Kept word for word: `app/errors.py` recognises it as a permission problem.
 MIC_STALL_HINT = ("no audio from the microphone in {seconds}s: "
-                  "System Settings > Privacy & Security > Microphone, add your terminal app")
+                  "System Settings > Privacy & Security > Microphone, allow your terminal app")
 # The press heard nothing although macOS says the microphone is allowed. Honest about what is
 # known: the device opened and stayed silent, which is what a Bluetooth headset that is still
 # waking up, a muted or unplugged input, or a device held by another app looks like. Deliberately

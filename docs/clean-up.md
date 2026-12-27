@@ -15,7 +15,7 @@ Settings named here, such as `refine.backend`, live in the [settings file](setti
 ## Basic and Smart in short
 
 - **Basic** (the default). Built in, no download. It removes filler sounds like "um" and "uh", fixes spacing and punctuation, and capitalises the start of a sentence. It never adds, drops or reorders a word.
-- **Smart** (optional). Our own small model, about 400 MB, that runs on your Mac. The first time you choose Smart, Sayso downloads it once from `models.syahi.sh` and checks it against a pinned SHA256 before using it. The menu shows the progress and has a Cancel row. After that it works offline. It also removes fillers that Basic cannot tell from real words, and can add a missing question mark. If it ever changes your words, Sayso pastes the Basic clean-up of what you said instead.
+- **Smart** (optional). A small model, about 400 MB, that runs on your Mac: Qwen3-0.6B, which we trained further for this. The first time you choose Smart, Sayso downloads it once from `models.syahi.sh` and checks it against a pinned SHA256 before using it. The menu shows the progress and has a Cancel row. After that it works offline. It also removes fillers that Basic cannot tell from real words, and can add a missing question mark. If it ever changes your words, Sayso pastes the Basic clean-up of what you said instead.
 
 If you run a language model server yourself, the settings file can send the text there instead: see [Clean-up on your own server](#clean-up-on-your-own-server).
 
@@ -46,7 +46,7 @@ Known limits of Basic: a brand typed in lower case (git, iphone) gets a capital 
 
 ## Smart in detail
 
-`refine.backend = "smart"`, or choose Smart in the menu. Our own small model (Qwen3-0.6B, about 400 MB), run on this Mac with llama.cpp and the GPU, so it works offline.
+`refine.backend = "smart"`, or choose Smart in the menu. A small model (Qwen3-0.6B by Alibaba's Qwen team, trained further by us, about 400 MB), run on this Mac with llama.cpp and the GPU, so it works offline.
 
 Choosing Smart for the first time downloads the model once (the menu shows the progress and has a Cancel row); after that nothing is downloaded.
 
@@ -106,7 +106,7 @@ In every tier, a full stop after a sentence that ends in Devanagari becomes a da
 
 ## Hindi words: Devanagari or Roman script
 
-`refine.hindi_script` says how the Hindi words of a dictation are written. English words stay in Latin letters either way.
+`refine.hindi_script` says how the Hindi words of a dictation are written. English words usually come out in English letters either way.
 
     [refine]
     hindi_script = "roman"    # devanagari (the default) | roman

@@ -43,7 +43,7 @@ CHOICE_KEYS = {("refine", "fallback"): ("basic", "raw"),
 
 SEED_CONFIG = """# sayso starter config, privacy retention defaults.
 # 0 for either value below keeps everything forever.
-# `sayso run` prunes at start-up and every hour while it is up.
+# Sayso deletes what is older once it is ready to dictate, and then every hour.
 # See PRIVACY.md for what is kept and where it goes.
 [history]
 recordings_days = 3
@@ -225,7 +225,7 @@ class SttCfg:
 
 @dataclass(frozen=True)
 class RefineCfg:
-    # basic (built in, rules only, the default) | smart (our own small model, run on this Mac)
+    # basic (built in, rules only, the default) | smart (a small model, run on this Mac)
     # | openai (a server of the person's own that speaks POST {base_url}/chat/completions:
     # Ollama, LM Studio, llama.cpp, vLLM, a hosted API) | none (passthrough)
     backend: str = "basic"
@@ -234,9 +234,10 @@ class RefineCfg:
     # transcript, "raw" pastes it as it arrived. Not used by the basic and none backends.
     # (smart uses `timeout_s` and `strict_word_guard` too, and only does `mode = clean`.)
     fallback: str = "basic"
-    # devanagari | roman. How the Hindi words of a dictation are written; English words stay in
-    # Latin letters either way. roman writes them the way people type Hinglish in chat ("kal
-    # milte hain"), on this Mac, after the clean-up, in every tier (see roman/ and pipeline.py).
+    # devanagari | roman. How the Hindi words of a dictation are written; English words usually
+    # stay in English letters either way. roman writes them the way people type Hinglish in chat
+    # ("kal milte hain"), on this Mac, after the clean-up, in every tier (see roman/ and
+    # pipeline.py).
     # The `hindi` mode, which asks for every word in Devanagari, wins over it. Set by the setup
     # guide's Hindi words step and the Styles page.
     hindi_script: str = HINDI_SCRIPT_DEVANAGARI
