@@ -1557,13 +1557,18 @@ def test_the_build_tries_the_app_as_on_a_mac_without_developer_tools():
 
 # ---- the first run of every build ------------------------------------------------------------------
 
-def test_a_release_waits_for_the_first_run_on_every_system():
+def test_a_release_waits_for_the_first_run_and_a_person_looks_at_macos_27():
+    """GitHub has few Macs with macOS 27, so a draft doesn't wait for one. Its steps are the same."""
     flow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
-    job = flow.split("\n  first-run:\n")[1].split("\n  release:\n")
-    assert "    needs: build\n" in job[0] and "os: [macos-15, macos-26, xcode-27]\n" in job[0]
-    assert "    runs-on: ${{ matrix.os }}\n" in job[0]
-    assert "packaging/first_run.py /Applications/Sayso.app" in job[0]
-    assert "    needs: [build, first-run]\n" in job[1]
+    both, rest = flow.split("\n  first-run:\n")[1].split("\n  first-run-27:\n")
+    newest, release = rest.split("\n  release:\n")
+    assert "    needs: build\n" in both and "os: [macos-15, macos-26]\n" in both
+    assert "    runs-on: ${{ matrix.os }}\n    timeout-minutes: 15\n    steps: &first-run\n" in both
+    assert "packaging/first_run.py /Applications/Sayso.app" in both
+    assert "    needs: build\n    runs-on: xcode-27\n" in newest and "    steps: *first-run\n" in newest
+    assert "    needs: [build, first-run]\n" in release
+    page = (ROOT / "docs" / "maintainers.md").read_text(encoding="utf-8")
+    assert "`first-run-27`" in page.split("### 6. Publish\n")[1].split("\n3. With the founder's OK")[0]
 
 
 def test_the_first_run_looks_for_words_that_the_app_says():

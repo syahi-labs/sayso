@@ -136,16 +136,15 @@ jobs:
           if-no-files-found: error
 
   first-run:
-    # A person's first minutes with this very disk image, on every system that GitHub has. Its Mac
-    # with macOS 27 is called xcode-27.
+    # A person's first minutes with this very disk image.
     needs: build
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26, xcode-27]
+        os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    steps:
+    steps: &first-run
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -168,6 +167,14 @@ jobs:
         if: failure()
         # macOS writes a report some seconds after the end.
         run: sleep 15; cat ~/Library/Logs/DiagnosticReports/Sayso* || true
+
+  first-run-27:
+    # The same on macOS 27. GitHub calls that Mac xcode-27 and has few of them, so the draft of a
+    # release doesn't wait for one: docs/maintainers.md looks at this job before Publish.
+    needs: build
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps: *first-run
 
   release:
     # Tags only. Creates a DRAFT release; nothing is ever published from here.

@@ -121,11 +121,11 @@ git push origin v<version>
 
 Naming the commit means no checkout is needed, so this also works in a worktree while `main` is checked out elsewhere (where `git checkout main` would fail). Check first that the sha is on `origin/main` (`git branch -r --contains <sha>`).
 
-The tag is annotated, so its tagger is the repo-local Syahi Labs identity. The push starts `build.yml`: it checks both model files on their host, builds both DMGs fresh (no caches), runs the bundle check and the selftests, takes `Sayso.dmg` through a first run on macOS 15, 26 and 27, checks that the tag equals the `pyproject.toml` version, and creates a draft release with both DMGs. When a first run fails for a reason outside Sayso, such as a connection that keeps dropping or a Mac that GitHub never had free, "Re-run failed jobs" on the page of the run is enough: it takes the same disk image.
+The tag is annotated, so its tagger is the repo-local Syahi Labs identity. The push starts `build.yml`: it checks both model files on their host, builds both DMGs fresh (no caches), runs the bundle check and the selftests, takes `Sayso.dmg` through a first run on macOS 15 and 26, checks that the tag equals the `pyproject.toml` version, and creates a draft release with both DMGs. The first run on macOS 27 is a job of its own, `first-run-27`. The draft does not wait for it, because GitHub has few such Macs. When a first run fails for a reason outside Sayso, such as a connection that keeps dropping or a Mac that GitHub never had free, "Re-run failed jobs" on the page of the run is enough: it takes the same disk image.
 
 ### 6. Publish
 
-1. Download both DMGs from the draft release and run the real-Mac and fresh-Mac checks on them.
+1. Download both DMGs from the draft release and run the real-Mac and fresh-Mac checks on them. On the page of the run, `first-run-27` has to be green too. If GitHub has no such Mac, somebody goes through the first run on a Mac with macOS 27.
 2. Write the release notes: what is new, known limits, the first-launch "Open Anyway" step (the app is not notarised), and the SHA256 of each DMG (`shasum -a 256 *.dmg`). No personal names, no internal hosts.
 3. With the founder's OK, publish the draft.
 4. Check the "latest release" links in README.md, README.hi.md and docs/install.md, Open Download Page in the menu, and the issues link, now that they resolve.
