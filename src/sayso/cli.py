@@ -379,7 +379,12 @@ def _cfg_from_args(args) -> Config:
     overrides = parse_overrides(args.set or [])
     if getattr(args, "no_history", False):
         overrides["history.enabled"] = False
-    return load_config(Path(args.config) if args.config else None, overrides)
+    path = Path(args.config) if args.config else config_module.DEFAULT_CONFIG_PATH
+    try:
+        return load_config(path, overrides)
+    except OSError as exc:   # said like a mistake in the file: one line, and exit code 2
+        raise ValueError(f"{path} cannot be opened ({exc.strerror}). Check that it is a file and "
+                         f"that you may read it") from None
 
 
 def read_vocabulary(cfg: Config) -> Vocabulary:

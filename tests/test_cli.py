@@ -380,14 +380,37 @@ def test_a_broken_config_file_is_one_line_not_a_traceback(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("text", ["[hotkey]\nmode = " + "[" * 5000 + "\n",
-                                  "[stt]\nlanguage" + ".a" * 5000 + " = 1\n"],
-                         ids=["brackets", "dots"])
+                                  "[stt]\nlanguage" + ".a" * 5000 + " = 1\n",
+                                  "[stt]\nlanguage" + ".a" * 50 + " = 1\n",
+                                  "[stt]\nlanguage = " + "[" * 50 + "]" * 50 + "\n"],
+                         ids=["brackets", "dots", "fifty dots", "fifty brackets"])
 @pytest.mark.parametrize("command", ["run", "stats", "init"])
 def test_brackets_or_dots_without_end_are_one_line_not_a_traceback(tmp_path, capsys, command, text):
     bad = tmp_path / "config.toml"
     bad.write_text(text, encoding="utf-8")
     assert cli.main([command, "--config", str(bad)]) == 2
     assert capsys.readouterr().err == "config error: too many brackets or dots inside each other\n"
+
+
+@pytest.mark.parametrize("command", ["run", "stats", "init"])
+@pytest.mark.parametrize("what", ["no right to read it", "a folder in its place", "a locked folder"])
+def test_a_config_file_that_cannot_be_opened_is_one_line_not_a_traceback(
+        tmp_path, capsys, command, what):
+    folder = tmp_path / "settings"
+    path = folder / "config.toml"
+    if what == "a folder in its place":
+        path.mkdir(parents=True)
+    else:
+        folder.mkdir()
+        path.write_text("[stt]\n", encoding="utf-8")
+        (path if what == "no right to read it" else folder).chmod(0)
+    try:
+        assert cli.main([command, "--config", str(path)]) == 2
+    finally:
+        folder.chmod(0o700)
+    said = capsys.readouterr().err
+    assert said.startswith(f"config error: {path} cannot be opened (") and said.count("\n") == 1
+    assert "Check that it is a file and that you may read it" in said
 
 
 def test_an_unknown_config_key_is_one_line_not_a_traceback(tmp_path, capsys):
