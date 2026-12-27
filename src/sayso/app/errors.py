@@ -196,10 +196,11 @@ def friendly_error(problem: BaseException | str) -> FriendlyError:
     if isinstance(problem, SettingsUnreadable):
         return dataclasses.replace(make_error(BAD_CONFIG, str(problem)),
                                    title="Sayso cannot open your settings file",
-                                   help="Open the settings folder, and check that you can open "
-                                        "config.toml and that the disk is not full. If you keep it "
-                                        "in another place, check that it is still there and that "
-                                        "its disk is connected. Then choose Try Again.")
+                                   help="Open the settings folder, and check that it can be written "
+                                        "to, that you can open config.toml if it is there, and that "
+                                        "the disk is not full. If you keep config.toml in another "
+                                        "place, check that it is still there and that its disk is "
+                                        "connected. Then choose Try Again.")
     if isinstance(problem, BaseException):
         name, text = type(problem).__name__, str(problem)
     else:

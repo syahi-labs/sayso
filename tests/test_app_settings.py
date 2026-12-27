@@ -632,7 +632,7 @@ def test_a_link_that_leads_nowhere_is_not_a_mac_without_settings(tmp_path, monke
             set_config_value(path, "history", "enabled", True, only_check=only_check)
     said = errors.friendly_error(errors.SettingsUnreadable("x"))
     assert said.title == "Sayso cannot open your settings file"
-    assert "If you keep it in another place, check that it is still there" in said.help
+    assert "If you keep config.toml in another place, check that it is still there" in said.help
     assert sorted(str(p) for p in tmp_path.rglob("*")) == before and link.is_symlink()
     link.unlink()
     assert prepare_config().history.enabled      # no link and no file: a Mac without settings

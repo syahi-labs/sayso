@@ -71,7 +71,7 @@ Notes:
 
 Sayso has no Dock icon. A small microphone appears in the menu bar, and a window called Set Up Sayso opens the first time.
 
-The guide shows one step at a time. The list on the left gets a green check for each step that is done. Each step has one blue button: press Return or click it. Back goes to the step before. You can close the window at any point. While Sayso still needs something, the guide opens again where you stopped the next time you start Sayso. Once Sayso runs, the guide stays closed after you close it. If you closed it earlier, during the download for example, it stays closed as soon as a dictation has worked. If Sayso can't read your settings file, the guide says so before anything else, and Try Again goes on with it.
+The guide shows one step at a time. The list on the left gets a green check for each step that is done. Each step has one blue button: press Return or click it. Back goes to the step before. You can close the window at any point. While Sayso still needs something, the guide opens again where you stopped the next time you start Sayso. Once Sayso runs, the guide stays closed after you close it. If you closed it earlier, during the download for example, it stays closed as soon as a dictation has worked, except when you have not chosen yet how Sayso writes Hindi words. If Sayso can't read your settings file, the guide says so before anything else, and Try Again goes on with it.
 
 1. **Welcome.** What Sayso does, with an example. Click Continue.
 2. **Microphone.** So Sayso can hear you. Click Allow Microphone, then Allow in the macOS prompt. The microphone is open only while you dictate or test it, so between dictations nothing is captured and the macOS microphone indicator is off.

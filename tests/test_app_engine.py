@@ -336,7 +336,9 @@ def test_prepare_config_turns_a_full_disk_at_the_first_launch_into_a_config_erro
     monkeypatch.setattr(config, "seed_config", full)
     with pytest.raises(errors.ConfigError) as raised:
         eng.prepare_config()
-    assert "the disk is not full" in errors.friendly_error(raised.value).help
+    said = errors.friendly_error(raised.value).help
+    assert "the settings folder, and check that it can be written to" in said   # there is no file yet
+    assert "config.toml if it is there" in said and "the disk is not full" in said
 
 
 def test_prepare_config_takes_an_old_file_that_asks_for_ollama(tmp_path):

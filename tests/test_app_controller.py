@@ -165,6 +165,7 @@ def test_a_mistake_in_the_settings_stands_on_the_first_page_until_they_can_be_re
         c.guide.skip(), c.guide.back()
         assert c.guide.primary() is False    # Try Again, and nothing is better yet
         assert c.guide.view() == view and store.data == {}
+        assert shell.events == ["guide"]     # no alert on top of the page that says it already
         c.guide.secondary()
         assert ("folder", ctl.settings.settings_dir()) in shell.events
         c.guide_closed()
@@ -204,7 +205,10 @@ def test_a_guide_opened_by_hand_says_the_same_of_a_mistake_in_the_settings(done)
     c, shell, engine, *_ = make(granted(), seen=True, load_cfg=broken,
                                 guide_store=g.MemoryStore(done))
     c.launch()
-    assert shell.events == [("alert", "Sayso", c.state.snapshot().error.help)]
+    alert = ("alert", "Sayso", c.state.snapshot().error.help)
+    assert shell.events == [alert]
+    c.handle("retry")                        # the one in the menu
+    assert shell.events == [alert, alert]
     for step in filter(c.guide.applies, g.STEPS):
         c.guide.go_to(step)
         view = c.guide.view()
@@ -277,7 +281,7 @@ def test_a_guide_closed_during_the_download_stays_closed_once_a_dictation_worked
     """Its page says that the next steps can be done meanwhile. Then only waiting is left, so
     people close it. Sayso starts by itself and they dictate for days: at the next start it was
     back, at Try it."""
-    store, marks = g.MemoryStore(), []
+    store, marks = g.MemoryStore({"script_chosen": True}), []
     c, shell, engine, state, _ = make(granted(), source_present=False, guide_store=store,
                                       marks=marks)
     c.launch()
@@ -299,14 +303,41 @@ def test_a_guide_closed_during_the_download_stays_closed_once_a_dictation_worked
     assert marks == [1]
 
 
-def test_an_early_closing_is_forgotten_when_the_guide_opens_again():
-    """The person came back to it, and quits Sayso while it is open: that is no closing."""
-    perms, marks = granted(), []
-    perms.ax = False
-    c, shell, engine, state, _ = make(perms, guide_store=g.MemoryStore(), marks=marks)
+def test_a_guide_closed_before_its_question_about_hindi_words_asks_once_more():
+    """Closed right on the page of the download, or of a permission. Nobody was asked then how
+    Hindi words should look, and whoever dictated after it never was."""
+    marks = []
+    c, shell, engine, state, _ = make(granted(), source_present=False,
+                                      guide_store=g.MemoryStore(), marks=marks)
     c.launch()
     c.guide_closed()
-    c.handle("guide")
+    c.guide.download.source._present = True
+    c.guide.download.look_again()
+    c.tick()
+    state.observe_record({"status": "ok", "refined": "Theek hai"})
+    c.tick(), c.tick()
+    assert engine.starts == 1 and marks == []
+    c.save_hindi_script("roman")              # answered on the Styles page: nothing left to ask
+    c.tick()
+    assert marks == [1]
+
+
+@pytest.mark.parametrize("again", ["guide", "retry", "retry while Sayso runs"])
+def test_an_early_closing_is_forgotten_when_the_guide_opens_again(again):
+    """The person came back to it, and quits Sayso while it is open: that is no closing. Try Again
+    opens it too, when a permission is missing."""
+    perms, marks = granted(), []
+    perms.ax = False
+    c, shell, engine, state, _ = make(perms, guide_store=g.MemoryStore({"script_chosen": True}),
+                                      marks=marks)
+    c.launch()
+    c.guide_closed()
+    if again == "retry while Sayso runs":
+        perms.ax = True
+        c.tick()
+        perms.ax = False
+    c.handle(again.partition(" ")[0])
+    assert shell.events == ["guide", "guide"]
     perms.ax = True
     c.tick()
     state.observe_record({"status": "ok", "refined": "Theek hai"})   # into the Try it box
@@ -318,7 +349,8 @@ def test_closing_the_guide_of_a_sayso_that_does_not_run_does_not_count():
     """It could not start, or ended. The last steps still wait for a day on which it runs, and a
     dictation of before the closing does not stand for one after it."""
     marks = []
-    c, shell, engine, state, _ = make(granted(), guide_store=g.MemoryStore(), marks=marks)
+    c, shell, engine, state, _ = make(granted(), marks=marks,
+                                      guide_store=g.MemoryStore({"script_chosen": True}))
     c.launch()
     state.observe_record({"status": "ok", "refined": "Theek hai"})
     engine.running = False
