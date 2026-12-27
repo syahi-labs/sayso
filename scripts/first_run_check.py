@@ -29,6 +29,7 @@ from AppKit import NSEvent
 
 TEXT = "Meeting kal subah gyarah baje hai."
 GUIDE, WINDOW_TITLE = "Set Up Sayso", "Sayso"
+CAPS_LOCK, SPECIAL = 4, {"volume up": 0, "mute": 7, "play": 16, "brightness up": 2}
 STARTED = time.monotonic()
 SAID = Path(tempfile.mkdtemp()) / "said.txt"
 
@@ -105,13 +106,28 @@ def press_escape() -> None:
     time.sleep(0.4)
 
 
-def press_caps_lock() -> None:
-    """The system event that the Mac sends beside the key itself, down and up."""
+def press_special(number: int) -> None:
+    """A key that the Mac reports as a system event, down and up. Numbers: Apple's ev_keymap.h."""
     make = NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_
     for state in (0xA00, 0xB00):
-        event = make(14, (0, 0), state, 0, 0, None, 8, 4 << 16 | state, -1)
+        event = make(14, (0, 0), state, 0, 0, None, 8, number << 16 | state, -1)
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, event.CGEvent())
-        time.sleep(0.2)
+        time.sleep(0.03)
+
+
+def hold_right_option(seconds: float, meanwhile: int | None = None) -> None:
+    for down in (True, False):
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateKeyboardEvent(None, 61, down))
+        if down:
+            if meanwhile is not None:
+                time.sleep(0.03)
+                press_special(meanwhile)
+            time.sleep(seconds)
+
+
+def status() -> str:
+    """The first line of Sayso's menu. Closing the menu presses Escape, which also ends a dictation."""
+    return wait_for("the menu", menu, 10)
 
 
 def menu(title: str = "") -> str:
@@ -190,9 +206,30 @@ wait_for("Settings in the menu", lambda: menu("Settings…"), 20)
 click(next(e for e in all_of(wait_for("the Sayso window", lambda: window(WINDOW_TITLE), 20),
                              "AXStaticText")))
 time.sleep(1)
-press_caps_lock()
+press_special(CAPS_LOCK)   # beside the key itself, which says nothing new here
 time.sleep(1)
 note("pressed Caps Lock with the Sayso window in front")
+usual = status()
+hold_right_option(0.12)
+time.sleep(0.5)
+said_now = status()
+note(f"right Option, short: {said_now!r}, before it {usual!r}")
+if "Listening" not in said_now:
+    stop("right Option did not start a dictation, so the next step would show nothing")
+wait_for("the end of that dictation", lambda: status() == usual, 20)
+wrong = []
+for name, number in SPECIAL.items():
+    for seconds in (0.12, 0.7):
+        hold_right_option(seconds, number)
+        time.sleep(0.3)
+        said_now = status()
+        note(f"right Option for {seconds} s with {name}: {said_now!r}")
+        if said_now != usual:
+            wrong.append(f"{name}, {seconds} s: {said_now!r}")
+            wait_for("the end of that dictation", lambda: status() == usual, 30)
+if wrong:
+    stop("counted as a dictation: " + "; ".join(wrong))
+note("a volume, mute, play or brightness key under right Option is no dictation")
 for turn in (1, 2, 3):
     subprocess.run(["open", "-a", "TextEdit", str(paper)], check=True)   # in front again
     time.sleep(3 if turn == 1 else 1.5)
@@ -202,4 +239,4 @@ for turn in (1, 2, 3):
 if app.poll() is not None:
     stop(f"Sayso ended after the pastes: exit code {app.returncode}")
 app.terminate()
-note("first run ok: the guide to its end, the speech model, listening, and three pastes")
+note("first run ok: the guide to its end, the speech model, listening, the keys, and three pastes")
