@@ -1,0 +1,52 @@
+name: macOS 27
+
+# A trial. GitHub's image "xcode-27" is a Mac with macOS 27.
+on:
+  push:
+    branches: ["trial/macos-27"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  first-run:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - run: uv sync --locked --python 3.11
+      - name: The app of the build of 27 December
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sw_vers
+          gh run download 52129754069 -R syahi-labs/sayso -n Sayso.dmg -D dmg
+          hdiutil attach dmg/Sayso.dmg -mountpoint "$PWD/vol" -nobrowse -quiet
+          ditto vol/Sayso.app /Applications/Sayso.app
+      - name: A first run
+        run: uv run python packaging/first_run.py /Applications/Sayso.app
+      - name: Crash reports
+        if: failure()
+        run: sleep 15; cat ~/Library/Logs/DiagnosticReports/Sayso* | head -c 6000 || true
+
+  hover:
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [before, now]
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - run: uv sync --locked --python 3.11
+      - name: The small bar under a moving pointer
+        run: |
+          sw_vers
+          uv run python scripts/hover_check.py ${{ matrix.what }}
