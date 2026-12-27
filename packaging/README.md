@@ -19,6 +19,13 @@ HOME=$(mktemp -d) dist/Sayso.app/Contents/MacOS/Sayso doctor
 
 `doctor` may report a missing model or permissions on a fresh machine. That is expected. Do not start the app on a machine where you do not want it to listen to the microphone.
 
+A machine that builds Sayso has a Python and other tools that most Macs do not have, and an app that quietly uses them works there and nowhere else. `plain_mac.sb` hides them from the app. CI runs all its smoke tests that way, and one more, which lets the app fetch the first megabyte of its speech model:
+
+```
+sandbox-exec -f packaging/plain_mac.sb dist/Sayso.app/Contents/MacOS/Sayso --help
+./packaging/smoke_download.sh dist/Sayso.app
+```
+
 To check the menu bar app's objects without showing anything or asking for any permission:
 
 ```

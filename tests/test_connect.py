@@ -12,10 +12,12 @@ import socket
 import ssl
 import sys
 import threading
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import certifi
 import pytest
 
 from sayso import connect, doctor
@@ -257,6 +259,20 @@ def test_the_recording_is_never_sent_on_to_a_second_address(code, sends_on, no_t
 redirects = pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
 
 
+def the_check_about(name, settings):
+    """doctor's check of that name, with its real question to the server, and the line that Check
+    Setup makes of it."""
+    cfg = load_config(None, settings)
+    real = {probe: doctor.DEFAULT_PROBES[probe]
+            for probe in ("openai_models", "remote_health", "paste_keycode")}
+    probes = {**dict.fromkeys(doctor.DEFAULT_PROBES, lambda *args: None), **real,
+              "free_ram_gb": lambda: 8.0, "input_devices": lambda: ["Made-up Microphone"],
+              "backend_choice": lambda cfg: (cfg.stt.backend, "")}
+    check = next(c for c in doctor.run_checks(cfg, probes) if c.name == name)
+    [line] = report.format_report([check], cfg)
+    return check, (line.status, line.text)
+
+
 @redirects
 @pytest.mark.parametrize("settings,name,fix,in_check_setup", [
     ({"refine.backend": "openai", "refine.base_url": "http://127.0.0.1:PORT/v1",
@@ -269,18 +285,11 @@ redirects = pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
 ])
 def test_doctor_and_check_setup_name_a_redirect(settings, name, fix, in_check_setup, code, sends_on):
     sends_on.code, sends_on.to = code, "http://server.example.com/there"
-    cfg = load_config(None, {key: value.replace("PORT", str(sends_on.port))
-                             for key, value in settings.items()})
-    real = {probe: doctor.DEFAULT_PROBES[probe]
-            for probe in ("openai_models", "remote_health", "paste_keycode")}
-    probes = {**dict.fromkeys(doctor.DEFAULT_PROBES, lambda *args: None), **real,
-              "free_ram_gb": lambda: 8.0, "input_devices": lambda: ["Made-up Microphone"],
-              "backend_choice": lambda cfg: (cfg.stt.backend, "")}
-    check = next(c for c in doctor.run_checks(cfg, probes) if c.name == name)
+    check, line = the_check_about(name, {key: value.replace("PORT", str(sends_on.port))
+                                         for key, value in settings.items()})
     assert not check.ok and check.detail.endswith(": redirects to another address")
     assert check.fix == fix
-    [line] = report.format_report([check], cfg)
-    assert (line.status, line.text) == (report.ATTENTION, in_check_setup)
+    assert line == (report.ATTENTION, in_check_setup)
 
 
 @redirects
@@ -293,6 +302,73 @@ def test_the_warm_up_names_a_redirect(client, code, sends_on):
     client = client(f"http://127.0.0.1:{sends_on.port}")
     client.warmup()
     assert client.last_warmup_error == "redirects to another address"
+
+
+# ---- so is one whose certificate cannot be verified -----------------------------------------
+
+@pytest.fixture
+def untrusted(server_nobody_vouches_for, no_proxy_set, monkeypatch):
+    """That server, and `vouch_for` makes this Mac trust it."""
+    server = server_nobody_vouches_for
+    server.answer = b'{"ok": true, "ready": true, "data": [{"id": "m"}]}'
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    monkeypatch.setenv("SSL_CERT_FILE", certifi.where())
+    server.vouch_for = lambda: monkeypatch.setenv("SSL_CERT_FILE", server.certificate)
+    return server
+
+
+@pytest.mark.parametrize("settings,name,in_check_setup", [
+    ({"refine.backend": "openai", "refine.base_url": "SERVER/v1", "refine.model": "m"},
+     "refiner_server",
+     "The certificate of your server could not be verified, so Sayso sends it nothing. It needs a "
+     "valid certificate for this address from a public authority."),
+    ({"stt.backend": "remote", "stt.remote_url": "SERVER"}, "remote_stt",
+     "The certificate of your speech server could not be verified, so Sayso sends it nothing. It "
+     "needs a valid certificate for this address from a public authority."),
+])
+def test_doctor_and_check_setup_name_a_certificate_that_cannot_be_verified(
+        settings, name, in_check_setup, untrusted):
+    settings = {key: value.replace("SERVER", untrusted.address) for key, value in settings.items()}
+    check, line = the_check_about(name, settings)
+    assert not check.ok
+    assert check.detail.endswith(": the certificate of the server could not be verified")
+    assert check.fix == ("the server needs a valid certificate for this address from a public "
+                         "authority; in the terminal, SSL_CERT_FILE can name a list with your own "
+                         "authority in it (it replaces the usual list, so keep the others)")
+    assert line == (report.ATTENTION, in_check_setup)
+    untrusted.vouch_for()
+    assert the_check_about(name, settings)[0].ok
+
+
+@pytest.mark.parametrize("client", [
+    lambda server: OpenAIRefiner("m", f"{server}/v1", LIMIT_S),
+    lambda server: RemoteTranscriber(server, LIMIT_S, "", 1),
+])
+def test_the_warm_up_names_a_certificate_that_cannot_be_verified(client, untrusted):
+    client = client(untrusted.address)
+    client.warmup()
+    assert client.last_warmup_error == "the certificate of the server could not be verified"
+    untrusted.vouch_for()
+    client.warmup()
+    assert client.last_warmup_error == ""
+
+
+@pytest.mark.parametrize("error", [
+    ConnectionRefusedError(), urllib.error.HTTPError("https://server.example.com", 404, "", {}, None),
+    urllib.error.URLError(ssl.SSLError("another version of TLS")),
+])
+def test_every_other_failure_keeps_its_name(error):
+    assert connect.why_failed(error, type(error).__name__) == type(error).__name__
+
+
+@pytest.mark.parametrize("client,name", [
+    (lambda server: OpenAIRefiner("m", f"{server}/v1", LIMIT_S), "unreachable"),
+    (lambda server: RemoteTranscriber(server, LIMIT_S, "", 1), "URLError"),
+])
+def test_a_server_that_speaks_only_http_is_not_called_a_certificate_fault(client, name, sends_on):
+    client = client(f"https://127.0.0.1:{sends_on.port}")
+    client.warmup()
+    assert client.last_warmup_error == name
 
 
 # ---- doctor says "only to this Mac" for exactly the addresses that no proxy sees ------------

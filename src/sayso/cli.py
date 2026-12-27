@@ -15,7 +15,7 @@ import numpy as np
 
 from . import __version__, config as config_module, fixcounts
 from .config import Config, load_config, parse_overrides, seed_config
-from .connect import REDIRECTS
+from .connect import REDIRECTS, UNVERIFIED
 from .factories import make_local_transcriber, make_refiner, make_transcriber  # noqa: F401  (re-exported: tests and doctor patch them here)
 from .history import History, WipeLockError, start_prune_loop, retention_warning
 from .hotkey import (HOTKEY_MODES, HotkeyPermissionError, chord_problem, describe_chord,
@@ -493,8 +493,10 @@ def cmd_run(args) -> int:
         if stt_warmup_error:
             # warmup() already warmed the local model instead, so this is a notice, not a
             # refusal: the first dictation will be slower than the GPU but not cold.
+            until = {REDIRECTS: "stt.remote_url has that address",
+                     UNVERIFIED: "it can be"}.get(stt_warmup_error, "it is back")
             tail = ("; using local whisper" if cfg.stt.remote_fallback
-                    else "; dictation will fail until it is back")
+                    else f"; dictation will fail until {until}")
             print(f"transcriber remote unreachable ({stt_warmup_error}){tail}",
                   file=sys.stderr, flush=True)
         warmup_error = getattr(session.refiner, "last_warmup_error", "")
@@ -503,8 +505,8 @@ def cmd_run(args) -> int:
                 print(f"smart clean-up unavailable ({warmup_error}); using the fallback until it "
                       f"is", file=sys.stderr, flush=True)
             else:
-                until = ("refine.base_url has that address" if warmup_error == REDIRECTS
-                         else "the refiner server is up")
+                until = {REDIRECTS: "refine.base_url has that address",
+                         UNVERIFIED: "it can be"}.get(warmup_error, "the refiner server is up")
                 pasted = "the Basic clean-up" if cfg.refine.fallback == "basic" else "raw text"
                 print(f"refiner unreachable ({warmup_error}); pasting {pasted} until {until}",
                       file=sys.stderr, flush=True)
