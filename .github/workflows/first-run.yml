@@ -10,14 +10,15 @@ permissions:
 
 jobs:
   first-run:
-    # Builds that had the faults, to see the check notice them.
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
-          - {os: macos-15, build: "51967020229", had: "no download without developer tools"}
-          - {os: macos-15, build: "52063311076", had: "ended at Caps Lock"}
-          - {os: macos-15, build: "52066000592", had: "a volume key counted as a dictation"}
+          - {os: macos-26, build: "52063311076", image: Sayso.dmg, about: "a build that ends at Caps Lock"}
+          - {os: macos-26, build: "52091211050", image: Sayso.dmg, about: "healthy"}
+          - {os: macos-15, build: "52091211050", image: Sayso.dmg, about: "healthy, the connection drops at first", drops: "yes"}
+          - {os: macos-26, build: "52091211050", image: Sayso-offline.dmg, about: "healthy, with the model inside"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -30,8 +31,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download ${{ matrix.build }} -R syahi-labs/sayso -n Sayso.dmg -D dmg
-          hdiutil attach dmg/Sayso.dmg -mountpoint "$PWD/vol" -nobrowse -quiet
+          gh run download ${{ matrix.build }} -R syahi-labs/sayso -n ${{ matrix.image }} -D dmg
+          hdiutil attach dmg/${{ matrix.image }} -mountpoint "$PWD/vol" -nobrowse -quiet
           ditto vol/Sayso.app /Applications/Sayso.app
       - name: A first run
-        run: uv run python packaging/first_run.py /Applications/Sayso.app
+        run: |
+          if [ "${{ matrix.drops }}" = yes ]; then
+            echo "127.0.0.1 models.syahi.sh" | sudo tee -a /etc/hosts
+            (sleep 32; sudo sed -i '' '/models.syahi.sh/d' /etc/hosts; sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder; echo "the connection is back") &
+          fi
+          uv run python packaging/first_run.py /Applications/Sayso.app
+      - name: Crash reports
+        if: failure()
+        run: sleep 15; cat ~/Library/Logs/DiagnosticReports/Sayso* | head -c 1500 || true
