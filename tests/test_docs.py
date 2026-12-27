@@ -150,7 +150,8 @@ def test_the_code_inside_compiled_packages_is_the_one_that_the_wheels_name():
     locked = {(p["name"], p["version"]) for p in tomllib.loads(read("uv.lock"))["package"]}
     headings = re.findall(r"^## (.+)", page, re.M)
     named = [m for line in headings for m in re.findall(r"([a-z][a-z0-9-]+) (\d+(?:\.\d+)+)", line)]
-    assert len(named) == 6 and set(named) <= locked
+    assert len(named) == 7 and set(named) <= locked
+    assert "`licenses/compiled-parts.md` names them" in read("THIRD_PARTY_NOTICES.md")
 
     rust = page.split("\n## ")[1].split("\n### C and C++ ")[0]
     apache, rest = rust.split("\n### MIT\n")
@@ -174,6 +175,12 @@ def test_the_code_inside_compiled_packages_is_the_one_that_the_wheels_name():
         for part in parts.split(", "):
             assert part in (page.split("used unmodified")[-1].replace("/", " ")
                             if licence == "MPL-2.0" else texts), part
+    files = page.split("\n### Files with a licence of their own\n")[1].split("\n## ")[0]
+    rows = re.findall(r"^\| (?!Library|-)(.+?) \| (.+?) \| .+? \| (.+?) \| .+ \|$", files, re.M)
+    assert len(rows) == 6
+    for part, where, licence in rows:   # a new version of a library: look at the file again
+        assert all(part in said[package] for package in (said if where == "both" else [where])), part
+        assert licence in ("MIT", "Apache-2.0") or f"\n{part}: " in texts, part
 
     if (sys.platform, platform.machine()) != ("darwin", "arm64"):
         return   # the wheels for other computers hold other parts

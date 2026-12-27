@@ -35,7 +35,7 @@ aho-corasick, jiff and memchr are offered under the Unlicense as well.
 | hyper 1.8.1 | hf-xet | Copyright (c) 2014-2025 Sean McArthur |
 | hyper-util 0.1.20 | hf-xet | Copyright (c) 2023-2025 Sean McArthur |
 | jiff 0.2.24 | tokenizers | Copyright (c) 2015 Andrew Gallant |
-| lz4_flex 0.13.0 | hf-xet | Copyright (c) 2020 Pascal Seitz; COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER |
+| lz4_flex 0.13.0 | hf-xet | Copyright (c) 2020 Pascal Seitz |
 | matchers 0.2.0, sharded-slab 0.1.7 | hf-xet | Copyright (c) 2019 Eliza Weisman |
 | mio 1.1.1 | hf-xet | Copyright (c) 2014 Carl Lerche and other MIO contributors |
 | mio 1.2.0 | tokenizers | Copyright (c) 2014 Carl Lerche and other MIO contributors |
@@ -91,6 +91,23 @@ The two under MPL-2.0 are used unmodified. Their source code is at https://crate
 | AWS-LC (in aws-lc-sys), with code from BoringSSL and OpenSSL | hf-xet | see aws-lc-sys | in its text |
 | code from BoringSSL and fiat-crypto (in ring) | hf-xet | see ring | in its text |
 
+### Rust itself
+
+Rust's standard library is compiled into both as well, and the lists in the wheels leave it out. It is offered under MIT or Apache-2.0, Copyright (c) The Rust Project Contributors. It brings addr2line 0.25.1, gimli 0.32.3, hashbrown 0.16.1, object 0.37.3 and rustc-demangle 0.1.27, offered under the same two, and compiler-builtins, which is under MIT and Apache-2.0 with the LLVM exception.
+
+### Files with a licence of their own
+
+Some of the libraries above have a file by somebody else in them, with a licence of its own. These were found by looking through every source file of these libraries for such a line. Files that these wheels do not compile in, such as code for browsers, are left out.
+
+| Library | In | File | Licence | Copyright |
+|---|---|---|---|---|
+| futures-channel 0.3.32 | both | `src/mpsc/queue.rs` | BSD-2-Clause | Copyright (c) 2010-2011 Dmitry Vyukov. All rights reserved. |
+| redb 3.1.1 | hf-xet | `src/tree_store/page_store/xxh3.rs` | MIT | Copyright (c) 2022 Christopher Berner |
+| regex-syntax 0.8.10 | both | the tables in `src/unicode_tables` | Unicode, Inc. License Agreement | Copyright © 1991-2018 Unicode, Inc. All rights reserved. |
+| statrs 0.18.0 | hf-xet | `src/function/beta.rs` | MIT | Copyright 2014–2019 The special Developers |
+| tower 0.5.3 | hf-xet | `src/load/peak_ewma.rs`, after Finagle | Apache-2.0 | Copyright 2017, Twitter Inc. |
+| tracing-subscriber 0.3.23 | hf-xet | `src/fmt/time/datetime.rs`, from musl | MIT | Copyright © 2005-2020 Rich Felker, et al. |
+
 ## ctranslate2 4.8.2
 
 | Library | Licence | Copyright |
@@ -102,15 +119,22 @@ The two under MPL-2.0 are used unmodified. Their source code is at https://crate
 | JSON for Modern C++ 3.11.2 | MIT | Copyright (c) 2013-2022 Niels Lohmann |
 | half 2.2.0 | MIT | Copyright (c) 2012-2021 Christian Rau |
 | BS::thread_pool 5.1.0 | MIT | Copyright (c) 2021-2026 Barak Shoshany |
+| neon_mathfun | Zlib | Copyright (C) 2011 Julien Pommier |
 | pybind11 | BSD-3-Clause | Copyright (c) 2016 Wenzel Jakob, All rights reserved. |
 
-## pywhispercpp 1.5.1, llama-cpp-python 0.3.38 and pyyaml 6.0.3
+## pywhispercpp 1.5.1, llama-cpp-python 0.3.38, pyyaml 6.0.3 and protobuf 7.36.1
 
 | Library | In | Licence | Copyright |
 |---|---|---|---|
 | pybind11 | pywhispercpp | BSD-3-Clause | Copyright (c) 2016 Wenzel Jakob, All rights reserved. |
 | the matrix code of llamafile (in ggml) | pywhispercpp and llama-cpp-python | MIT | Copyright 2024 Mozilla Foundation |
+| the YaRN code (in ggml) | pywhispercpp and llama-cpp-python | MIT | Copyright (c) 2023 Jeffrey Quesnelle and Bowen Peng |
 | stb_image | llama-cpp-python | MIT or public domain | Copyright (c) 2017 Sean Barrett |
+| miniaudio | llama-cpp-python | MIT-0 or public domain | Copyright 2026 David Reid |
+| subprocess.h | llama-cpp-python | public domain | none |
+| SHA-256 by Igor Pavlov | llama-cpp-python | public domain | none |
+| rotate-bits (in that SHA-256) | llama-cpp-python | MIT | Copyright (c) 2021 William Casarin |
 | LibYAML | pyyaml | MIT | Copyright (c) 2017-2020 Ingy döt Net; Copyright (c) 2006-2016 Kirill Simonov |
+| utf8_range | protobuf | MIT | Copyright (c) 2019 Yibo Cai; Copyright 2022 Google LLC |
 
 onnxruntime and numpy bring the list of the code inside them themselves, and the app carries it: `onnxruntime/ThirdPartyNotices.txt` and `numpy-2.4.6.dist-info/licenses`.
