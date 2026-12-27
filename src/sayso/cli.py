@@ -44,6 +44,8 @@ from .vocabulary import (CHECK_WARN_CHARS, DEFAULT_MAX_PROMPT_CHARS, NOT_TEXT, V
 STT_LANGUAGES = ("hi", "en", "auto")
 CHUNK_LANGUAGES = ("auto", "configured")
 FORCE_EXIT_SECONDS = 3.0
+# How long `run` may take to close before Ctrl+C ends it at once: twice the wait of Recorder.close.
+SECOND_CTRL_C_S = 1.0
 # Fallback only, for a caller with no config to derive from (see max_grace_s below for the
 # real, per-run value cmd_run actually uses).
 FORCE_EXIT_MAX_GRACE_S = 30.0
@@ -289,6 +291,16 @@ def shutdown(session) -> None:
         pass
 
 
+def exit_now(code: int) -> None:
+    """End the process at once. What was printed still comes out, and no exit handler runs."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:  # noqa: BLE001 - a closed stream must not stop the exit
+            pass
+    os._exit(code)
+
+
 def force_exit_after(seconds: float, code: int, still_working: Callable[[], bool] | None = None,
                      max_grace_s: float = FORCE_EXIT_MAX_GRACE_S,
                      sleep: Callable[[float], None] = time.sleep,
@@ -320,12 +332,7 @@ def force_exit_after(seconds: float, code: int, still_working: Callable[[], bool
             deadline = now() + max_grace_s
             while still_working() and now() < deadline:
                 sleep(FORCE_EXIT_POLL_S)
-        for stream in (sys.stdout, sys.stderr):
-            try:
-                stream.flush()
-            except Exception:  # noqa: BLE001 - a closed stream must not stop the exit
-                pass
-        os._exit(code)
+        exit_now(code)
 
     t = threading.Thread(target=bail, name="sayso-force-exit", daemon=True)
     t.start()
@@ -549,10 +556,13 @@ def cmd_run(args) -> int:
         # thread -- that is what the wait_idle call below is for.
         force_exit_after(FORCE_EXIT_SECONDS, code, max_grace_s=grace_s,
                          still_working=lambda: getattr(session, "state", None) == PROCESSING)
-        # Every way out, including an exception on its way up: the mic must be handed back. Without
-        # a second Ctrl+C in between: it would cut short the wait for a stream that is still closing,
-        # and the process would end beside it, with an abort. The force exit above bounds this.
-        ctrl_c = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        # Every way out, including an exception on its way up: the mic must be handed back. A second
+        # Ctrl+C right after the first is ignored: it would cut short the wait for a stream that is
+        # still closing, and the process would end beside it, with an abort. A later one means that
+        # something hangs, such as a paste into an app that does not answer, and ends the process.
+        began = time.monotonic()
+        ctrl_c = signal.signal(signal.SIGINT, lambda *_: (
+            exit_now(code) if time.monotonic() - began > SECOND_CTRL_C_S else None))
         try:
             shutdown(session)
         finally:

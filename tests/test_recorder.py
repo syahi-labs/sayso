@@ -4,6 +4,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 
 import numpy as np
 import pytest
@@ -527,6 +528,34 @@ def test_close_waits_for_a_stream_that_is_still_opening(given_up):
     assert [s.closed for s in streams] == [True]
 
 
+def test_close_looks_at_an_open_that_an_earlier_press_gave_up_on(monkeypatch):
+    """Esc while the microphone opens, a short dictation after it, and the end: the first open is
+    still under way, and the last close is over."""
+    from sayso.recorder import MicOpenAborted
+
+    taken_out, audio = [], types.ModuleType("sounddevice")
+    audio._exit_handler = object()
+    monkeypatch.setitem(sys.modules, "sounddevice", audio)
+    monkeypatch.setattr("sayso.recorder.atexit.unregister", taken_out.append)
+    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.2)
+    gate, inside = threading.Event(), threading.Event()
+
+    def factory(sample_rate, callback):
+        if not inside.is_set():
+            inside.set()
+            gate.wait(10)
+        return FakeStream(callback)
+
+    r = Recorder(16000, 10, stream_factory=factory, open_timeout=5.0)
+    with pytest.raises(MicOpenAborted):
+        r.start(abort_if=inside.is_set)
+    r.start()
+    r.stop()
+    r.close()
+    gate.set()
+    assert taken_out == [audio._exit_handler]
+
+
 STAND_IN = """
 import atexit, sys, threading, time, types
 audio = types.ModuleType("sounddevice")
@@ -534,23 +563,26 @@ audio._exit_handler = lambda: print("the exit handler ran")
 atexit.register(audio._exit_handler)
 sys.modules["sounddevice"] = audio
 from sayso.recorder import Recorder
+takes = {takes}
 class Stream:
     start = close = lambda self: None
     def stop(self):
-        {stop}
+        time.sleep(takes.pop())
 r = Recorder(16000, 10, stream_factory=lambda rate, callback: Stream())
-r.start()
-r.stop()
+for _ in list(takes):
+    r.start()
+    r.stop()
 r.close()
 """
 
 
-@pytest.mark.parametrize("stop, said", [("time.sleep(0.1)", "the exit handler ran\n"),
-                                        ("time.sleep(30)", "")])
-def test_a_program_ends_without_portaudio_while_a_stream_is_stuck(stop, said):
+@pytest.mark.parametrize("takes, said", [([0.1], "the exit handler ran\n"), ([30], ""),
+                                         ([0.1, 30], "")])
+def test_a_program_ends_without_portaudio_while_a_stream_is_stuck(takes, said):
     """The exit handler beside a thread that is still inside PortAudio aborts the process, so it
-    may only run when none is. macOS takes the device back with the process either way."""
-    done = subprocess.run([sys.executable, "-c", STAND_IN.format(stop=stop)], capture_output=True,
+    may only run when none is, also when another stream was closed in time. macOS takes the device
+    back with the process either way."""
+    done = subprocess.run([sys.executable, "-c", STAND_IN.format(takes=takes)], capture_output=True,
                           text=True, timeout=30)
     assert (done.returncode, done.stdout, done.stderr) == (0, said, "")
 
