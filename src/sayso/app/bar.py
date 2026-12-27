@@ -60,6 +60,7 @@ BEHAVIOUR = (NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBeha
              | NSWindowCollectionBehaviorIgnoresCycle | NSWindowCollectionBehaviorFullScreenNone)
 # One below the Dock: over ordinary and floating windows, under a Dock that slides in.
 BAR_LEVEL = NSDockWindowLevel - 1
+LOST_AFTER_TICKS = 3   # see RecordingBar._end_a_lost_press
 
 
 def _rgba(r: float, g: float, b: float, a: float = 1.0) -> "NSColor":
@@ -362,6 +363,7 @@ class RecordingBar:
         self.guarded(self._tick)
 
     def _tick(self) -> None:
+        self._end_a_lost_press()
         self.look_for_pointer()
         now = time.monotonic()
         inp = bm.read_input(self.controller)
@@ -635,10 +637,9 @@ class RecordingBar:
         pointer itself decides: while the bar changes its size, macOS says "gone" and "over it" in
         turn under a pointer that has not moved, and the bar flickered.
 
-        Not while the bar is in the hand: then it is not where it last went. The button says whether
-        it is, for with a press whose end got lost the bar would stay large for good."""
-        in_hand = self._drag is not None and NSEvent.pressedMouseButtons() & 1
-        if self.model.hover and not in_hand and self._frame is not None:
+        Not during a press: while the bar is dragged it is not where it last went, and a click has to
+        find the button it was aimed at."""
+        if self.model.hover and self._drag is None and self._frame is not None:
             at = NSEvent.mouseLocation()
             if not bm.over(self._frame, (at.x, at.y)):
                 self.set_hover(False)
@@ -646,7 +647,8 @@ class RecordingBar:
     def mouse_down(self) -> None:
         start = NSEvent.mouseLocation()
         origin = self.panel.frame().origin
-        self._drag = {"start": (start.x, start.y), "origin": (origin.x, origin.y), "moved": False}
+        self._drag = {"start": (start.x, start.y), "origin": (origin.x, origin.y), "moved": False,
+                      "up": 0}
 
     def mouse_dragged(self) -> None:
         d = self._drag
@@ -667,6 +669,20 @@ class RecordingBar:
             self._drop()
         else:
             self._click(x, y)
+
+    def _end_a_lost_press(self) -> None:
+        """macOS says when a press ends (`mouse_up`). Were that ever lost, the bar would stay as it is
+        for good. So a press is over once the button has been up in three ticks in a row; before that
+        the message can still be on its way. A bar that was dragged is dropped where it is. Nothing
+        counts as a click."""
+        d = self._drag
+        if d is None:
+            return
+        d["up"] = 0 if NSEvent.pressedMouseButtons() & 1 else d["up"] + 1
+        if d["up"] == LOST_AFTER_TICKS:
+            self._drag = None
+            if d["moved"] and self._shown:
+                self._drop()
 
     def _drop(self) -> None:
         """A drag ended: snap to the centre, or the left or right side, of the bottom of the

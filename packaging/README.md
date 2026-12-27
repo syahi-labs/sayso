@@ -122,7 +122,7 @@ Before a release is published, on an Apple Silicon Mac, from the draft release (
 - Install `Sayso-offline.dmg` and dictate in a few apps with the network off. The model must load from inside the app with no download.
 - Speak about a minute of fluent Hindi without a long pause. No sentence comes twice, none is missing, and the text is there in seconds. Then speak a list of ten lines that end alike (`रसोई का काम पूरा हो गया है`, `छत का काम पूरा हो गया है`, ...): every line is there. (Hindi fills the speech engine's page, English does not: see `MAX_READING_TOKENS` in `src/sayso/stt/whispercpp.py`.)
 - `Sayso doctor` says `bundled in the app` for the model and Metal in use after the first dictation (`whispercpp_metal` ok).
-- Rest the mouse on the small bar at the bottom of the screen: it grows once, stays still, and is small again when the mouse has left. The same while Sayso listens, where the Cancel button comes and goes with the mouse. Then drag the bar to one side of the screen and look once more.
+- With Reduce Motion off, rest the mouse on the small bar at the bottom of the screen: it grows once, stays still, and is small again when the mouse has left. The same while Sayso listens, where the Cancel button comes and goes with the mouse. Then drag the bar to one side of the screen and look once more.
 - The start-up log shows no second load of `ggml-base` (no duplicate ggml backend loading).
 - Install `Sayso.dmg` on a clean account: first run downloads the model once, checks its SHA256, and dictation works.
 - The DMGs run only on Apple Silicon (built on a `macos-15` arm64 runner with arm64 Python and wheels). A source install does not work on an Intel Mac either: the locked onnxruntime has no build for it.
