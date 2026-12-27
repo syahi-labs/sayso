@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import shlex
@@ -13,7 +14,7 @@ import pytest
 
 from fakes import with_own_server
 
-from sayso import cli, config, hotkey
+from sayso import cli, config, doctor, hotkey
 from sayso.cli import force_exit_after as real_force_exit_after  # bound before conftest
 from sayso.recorder import RELEASE_JOIN_SECONDS
 from sayso.refine.base import RefineResult
@@ -884,8 +885,46 @@ def test_a_later_ctrl_c_ends_a_closing_that_hangs(monkeypatch, tmp_path, hangs):
     assert seen == [[2]]
 
 
+def test_a_closing_that_nobody_reads_goes_on(monkeypatch, tmp_path):
+    """`sayso run 2>&1 | tee log`: one Ctrl+C ends tee as well, so the line about the dictation in
+    flight can't be printed. It decided over the closing: the microphone was not handed back, and
+    nobody waited for the dictation."""
+    class NobodyReads(io.StringIO):
+        def write(self, text):
+            raise BrokenPipeError
+
+    session, seen = StubSession(), []
+    session.state = "PROCESSING"
+    session.close = lambda: seen.append("closed")
+    session.wait_idle = lambda timeout: seen.append("in the history")
+    code, _ = run_with_ctrl_c(session, monkeypatch, tmp_path,
+                              lambda chord, mode, s: monkeypatch.setattr(sys, "stderr", NobodyReads()))
+    assert (code, seen) == (0, ["closed", "in the history"])
+
+
+def test_a_second_ctrl_c_before_the_closing_has_begun_is_ignored_too(monkeypatch, tmp_path):
+    """No person presses twice within a few thousandths of a second. A program that ends Sayso may."""
+    session, seen, exits = StubSession(), [], []
+    session.state = "PROCESSING"
+    session.close = lambda: seen.append("closed")
+    session.wait_idle = lambda timeout: seen.append("in the history")
+
+    def press(*args, **kwargs):
+        signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(cli, "max_grace_s", lambda cfg: press() or 1.0)
+    monkeypatch.setattr(cli, "force_exit_after", press)
+    monkeypatch.setattr(cli.os, "_exit", exits.append)
+    assert run_with_ctrl_c(session, monkeypatch, tmp_path) == (0, signal.default_int_handler)
+    assert (seen, exits) == (["closed", "in the history"], [])
+
+
 def test_ctrl_c_counts_again_after_a_healthy_closing_and_before_the_forced_end():
     assert RELEASE_JOIN_SECONDS < cli.SECOND_CTRL_C_S < cli.FORCE_EXIT_SECONDS
+
+
+def test_nobody_waits_longer_for_the_microphone_check_after_ctrl_c_than_for_the_closing():
+    assert 0 < doctor.CTRL_C_WAIT_S <= cli.SECOND_CTRL_C_S
 
 
 def test_run_derives_the_same_grace_for_force_exit_and_wait_idle_from_config(monkeypatch,
