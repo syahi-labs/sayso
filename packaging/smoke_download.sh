@@ -13,7 +13,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN="$1/Contents/MacOS/Sayso"
 WORK="$(mktemp -d)"
 pid=""
-trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+finish() {
+  if [ -n "$pid" ]; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true   # it may still be writing into the folder that goes away now
+  fi
+  rm -rf "$WORK"
+}
+trap finish EXIT
 
 python3 - "$WORK/quiet.wav" <<'PY'
 import sys, wave
@@ -22,10 +29,10 @@ with wave.open(sys.argv[1], "wb") as out:
     out.writeframes(bytes(32000))
 PY
 
-models="$WORK/home/Library/Application Support/Sayso/models"
-mkdir "$WORK/home"
+mkdir "$WORK/empty"
+models="$WORK/empty/Library/Application Support/Sayso/models"
 # `once` handles one recording, and fetches the model first when there is none.
-env -u SSL_CERT_FILE -u SSL_CERT_DIR HOME="$WORK/home" \
+env -u SSL_CERT_FILE -u SSL_CERT_DIR HOME="$WORK/empty" \
   sandbox-exec -f "$HERE/plain_mac.sb" "$BIN" once --file "$WORK/quiet.wav" > "$WORK/said.txt" 2>&1 &
 pid=$!
 for _ in $(seq 60); do
