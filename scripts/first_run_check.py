@@ -1,66 +1,97 @@
-"""Go through Sayso's first run and its first pastes on a Mac that nobody is using.
+"""Take a built Sayso.app through its first run on a real desktop, and through its first pastes.
 
-It starts the app as somebody would, clicks through the setup guide with the pointer, lets it
-download the speech model, waits until Sayso listens, and pastes into TextEdit from the menu. It
-says what it sees, and how Sayso ended if it did.
+    uv run python packaging/first_run.py dist/Sayso.app
 
-    uv run python scripts/first_run_check.py /Applications/Sayso.app
+Only for a Mac that nobody is using, such as a build machine: it moves the pointer, clicks, and
+opens TextEdit. It clicks through the setup guide as a person does, lets Sayso download its speech
+model, waits until Sayso listens and pastes the last dictation into the guide's own Try it box. Then
+it opens the Sayso window, presses Caps Lock there, and pastes three times into TextEdit. It ends with
+1 and says why when Sayso ends, or when a step does not come.
+
+No other test runs the whole app with a window in front. macOS is stricter from that moment on: a
+question for the keyboard layout from a background thread ended Sayso there, at the end of the setup
+guide of every new Mac, and 7000 tests had not noticed. Not covered: speech, because such a machine
+has no voice to record.
 """
 from __future__ import annotations
 
 import json
 import os
-import pathlib
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
-import ApplicationServices as AX
+import ApplicationServices as ax
 import Quartz
+from AppKit import NSEvent
 
-T0 = time.monotonic()
-HOME = pathlib.Path(tempfile.mkdtemp())
 TEXT = "Meeting kal subah gyarah baje hai."
+GUIDE, WINDOW_TITLE = "Set Up Sayso", "Sayso"
+STARTED = time.monotonic()
+SAID = Path(tempfile.mkdtemp()) / "said.txt"
 
 
 def note(what: str) -> None:
-    print(f"{time.monotonic() - T0:7.1f} {what}", flush=True)
+    print(f"{time.monotonic() - STARTED:6.1f} s  {what}", flush=True)
 
 
-def get(element, name):
-    error, value = AX.AXUIElementCopyAttributeValue(element, name, None)
+def stop(why: str) -> None:
+    note(why)
+    text = SAID.read_text(encoding="utf-8", errors="replace").strip() if SAID.exists() else ""
+    if text:
+        print("Sayso said:\n" + text[-3000:])
+    if app.poll() is None:
+        app.kill()
+    sys.exit(1)
+
+
+def wait_for(what: str, look, seconds: float):
+    """The first true answer of `look`. Sayso must live all the time."""
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        if app.poll() is not None:
+            stop(f"Sayso ended while waiting for {what}: exit code {app.returncode}")
+        found = look()
+        if found:
+            return found
+        time.sleep(0.5)
+    stop(f"{what} did not come within {seconds:.0f} seconds")
+
+
+# ---- reading windows and menus, and clicking, through macOS's accessibility -----------------------
+
+def get(element, name: str):
+    error, value = ax.AXUIElementCopyAttributeValue(element, name, None)
     return value if error == 0 else None
 
 
-def everything(element, depth=0):
+def inside(element, depth: int = 0):
     yield element
     if depth < 14:
         for child in get(element, "AXChildren") or []:
-            yield from everything(child, depth + 1)
+            yield from inside(child, depth + 1)
 
 
 def label(element) -> str:
-    for name in ("AXTitle", "AXValue", "AXDescription"):
-        value = get(element, name)
-        if isinstance(value, str) and value.strip():
-            return " ".join(value.split())
-    return ""
+    texts = (get(element, name) for name in ("AXTitle", "AXValue", "AXDescription"))
+    return next((" ".join(t.split()) for t in texts if isinstance(t, str) and t.strip()), "")
 
 
-def find(root, role: str, *names: str):
-    for element in everything(root):
-        if get(element, "AXRole") == role and label(element) in names:
-            return element
-    return None
+def all_of(root, role: str) -> list:
+    return [e for e in inside(root) if get(e, "AXRole") == role]
+
+
+def window(title: str):
+    return next((w for w in get(sayso, "AXWindows") or [] if get(w, "AXTitle") == title), None)
 
 
 def click(element) -> None:
-    """With the real pointer, as a person does: the first click also brings the window in front."""
-    place, size = get(element, "AXPosition"), get(element, "AXSize")
-    _, at = AX.AXValueGetValue(place, AX.kAXValueCGPointType, None)
-    _, wide = AX.AXValueGetValue(size, AX.kAXValueCGSizeType, None)
-    point = Quartz.CGPoint(at.x + wide.width / 2, at.y + wide.height / 2)
+    """With the pointer. The first click on a window also brings it in front."""
+    _, at = ax.AXValueGetValue(get(element, "AXPosition"), ax.kAXValueCGPointType, None)
+    _, size = ax.AXValueGetValue(get(element, "AXSize"), ax.kAXValueCGSizeType, None)
+    point = Quartz.CGPoint(at.x + size.width / 2, at.y + size.height / 2)
     for kind in (Quartz.kCGEventMouseMoved, Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp):
         event = Quartz.CGEventCreateMouseEvent(None, kind, point, Quartz.kCGMouseButtonLeft)
         Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, 1)
@@ -68,114 +99,107 @@ def click(element) -> None:
         time.sleep(0.05)
 
 
-def front() -> str:
-    from AppKit import NSWorkspace
-
-    app = NSWorkspace.sharedWorkspace().frontmostApplication()
-    return str(app.localizedName()) if app else "nobody"
-
-
-def ended(when: str) -> None:
-    if app.poll() is not None:
-        note(f"SAYSO ENDED {when}: exit code {app.returncode}")
-        note(open("said.txt", encoding="utf-8", errors="replace").read()[-1500:])
-        sys.exit(1)
+def press_escape() -> None:
+    for down in (True, False):
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateKeyboardEvent(None, 53, down))
+    time.sleep(0.4)
 
 
-def guide():
-    for window in get(ui, "AXWindows") or []:
-        if get(window, "AXTitle") == "Set Up Sayso":
-            return window
-    return None
+def press_caps_lock() -> None:
+    """The system event that the Mac sends beside the key itself, down and up."""
+    make = NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_
+    for state in (0xA00, 0xB00):
+        event = make(14, (0, 0), state, 0, 0, None, 8, 4 << 16 | state, -1)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, event.CGEvent())
+        time.sleep(0.2)
 
 
-def page(window) -> list[str]:
-    return [label(e) for e in everything(window) if get(e, "AXRole") == "AXStaticText" and label(e)]
-
-
-def menu(title: str) -> bool:
-    """Choose `title` in Sayso's menu in the menu bar."""
-    bar = get(ui, "AXExtrasMenuBar")
-    items = get(bar, "AXChildren") if bar is not None else None
-    if not items:
-        note("no menu bar icon found")
-        return False
-    AX.AXUIElementPerformAction(items[0], "AXPress")
+def menu(title: str = "") -> str:
+    """Open Sayso's menu and choose `title`. Returns the first line of the menu, the status."""
+    icon = (get(get(sayso, "AXExtrasMenuBar"), "AXChildren") or [None])[0]
+    if icon is None:
+        return ""
+    ax.AXUIElementPerformAction(icon, "AXPress")
     time.sleep(0.6)
-    rows = [e for e in everything(items[0]) if get(e, "AXRole") == "AXMenuItem"]
-    said = [(label(e), bool(get(e, "AXEnabled"))) for e in rows if label(e)]
-    for row in rows:
-        if label(row) == title and get(row, "AXEnabled"):
-            AX.AXUIElementPerformAction(row, "AXPress")
-            return True
-    note(f"menu without a usable '{title}': {said[:8]}")
-    AX.AXUIElementPerformAction(items[0], "AXCancel")
+    rows = all_of(icon, "AXMenuItem")
+    status = label(rows[0]) if rows else ""
+    row = next((r for r in rows if label(r) == title and get(r, "AXEnabled")), None)
+    if row is not None:
+        ax.AXUIElementPerformAction(row, "AXPress")
+        return status
+    press_escape()
+    return "" if title else status
+
+
+# ---- the first run -------------------------------------------------------------------------------
+
+def through_the_guide() -> bool:
+    """One look at the guide, and one click on its blue button. True on the Try it page once Sayso
+    listens."""
+    guide = window(GUIDE)
+    if guide is None:
+        return False
+    page = " | ".join(label(e)[:80] for e in all_of(guide, "AXStaticText")[-4:] if label(e))
+    if page != through_the_guide.last:
+        through_the_guide.last = page
+        note(page)
+    if try_box(guide) is not None:
+        return "Hold " in page
+    buttons = {label(b): b for b in all_of(guide, "AXButton") if get(b, "AXEnabled")}
+    # Skip where the blue button would leave the guide (Globe key).
+    wanted = next((n for n in ("Download", "Skip", "Continue") if n in buttons), None)
+    if wanted:
+        click(buttons[wanted])
     return False
 
 
-history = HOME / ".local/share/sayso/history.jsonl"
+def try_box(guide):
+    return next((e for e in inside(guide) if get(e, "AXDescription") == "Try it box"), None)
+
+
+def on_the_paper() -> int:
+    found = subprocess.run(["pgrep", "-x", "TextEdit"], capture_output=True, text=True).stdout.split()
+    if not found:
+        return 0
+    edit = ax.AXUIElementCreateApplication(int(found[0]))
+    return sum(str(get(e, "AXValue") or "").count(TEXT) for e in all_of(edit, "AXTextArea"))
+
+
+through_the_guide.last = ""
+home = Path(tempfile.mkdtemp())
+history = home / ".local/share/sayso/history.jsonl"   # a last dictation, for Paste Last Transcript
 history.parent.mkdir(parents=True)
 history.write_text(json.dumps({"status": "ok", "raw": TEXT, "refined": TEXT}) + "\n", encoding="utf-8")
-note(f"may this program click and read windows: {AX.AXIsProcessTrusted()}")
-env = {**os.environ, "HOME": str(HOME), "SSL_CERT_FILE": "/etc/ssl/cert.pem"}
-app = subprocess.Popen([sys.argv[1] + "/Contents/MacOS/Sayso"], env=env, stdout=open("said.txt", "w"),
-                       stderr=subprocess.STDOUT)
-ui = AX.AXUIElementCreateApplication(app.pid)
-
-# The guide, up to the page where the first dictation is tried.
-last, since = None, time.monotonic()
-while time.monotonic() - T0 < 420:
-    time.sleep(1)
-    ended("in the setup guide")
-    window = guide()
-    if window is None:
-        if time.monotonic() - T0 > 60:
-            note("no guide after a minute")
-            break
-        continue
-    texts = page(window)
-    if texts != last:
-        last, since = texts, time.monotonic()
-        note(f"front: {front()} | " + " | ".join(t[:90] for t in texts[-6:]))
-    if any("Hold " in t and "say something" in t.lower() for t in texts) or find(window, "AXButton", "Skip"):
-        buttons = [label(e) for e in everything(window) if get(e, "AXRole") == "AXButton" and label(e)]
-        note(f"buttons: {buttons}")
-    button = find(window, "AXButton", "Continue", "Download", "Skip")
-    if button is not None and get(button, "AXEnabled"):
-        if "Try it" in " ".join(texts[:3]) and label(button) == "Skip":
-            break
-        click(button)
-    if history.stat().st_size and (HOME / "Library/Application Support/Sayso/models").exists():
-        done = [p for p in (HOME / "Library/Application Support/Sayso/models").iterdir()
-                if p.suffix == ".bin"]
-        if done and time.monotonic() - since > 45:
-            break
-note("the guide is through, or nothing changes any more")
-ended("after the setup guide")
-
-# Into another app, five times, with Sayso's own window in front in between.
-paper = HOME / "paper.txt"
+paper = home / "paper.txt"
 paper.write_text("", encoding="utf-8")
-subprocess.run(["open", "-a", "TextEdit", str(paper)], check=False)
-time.sleep(6)
-note(f"front: {front()}")
-for turn in range(1, 6):
-    subprocess.run(["open", "-a", "TextEdit", str(paper)], check=False)
-    time.sleep(1.5)
-    chosen = menu("Paste Last Transcript")
-    time.sleep(2.5)
-    ended(f"at paste {turn}")
-    pid = subprocess.run(["pgrep", "-x", "TextEdit"], capture_output=True, text=True).stdout.split()
-    text = ""
-    if pid:
-        edit = AX.AXUIElementCreateApplication(int(pid[0]))
-        text = " ".join(str(get(e, "AXValue") or "") for e in everything(edit)
-                        if get(e, "AXRole") == "AXTextArea")
-    note(f"paste {turn}: chosen {chosen}, front {front()}, times on the paper: {text.count(TEXT)}")
-    if turn == 2:
-        note(f"Sayso's own window: {menu('Settings…')}")
-        time.sleep(3)
-        ended("with its own window open")
-        note(f"front: {front()}")
-note("SAYSO LIVES")
+
+with open(SAID, "wb") as said:
+    app = subprocess.Popen([*sys.argv[2:], str(Path(sys.argv[1]).resolve() / "Contents/MacOS/Sayso")],
+                           env={**os.environ, "HOME": str(home)}, stdout=said, stderr=said)
+sayso = ax.AXUIElementCreateApplication(app.pid)
+if not ax.AXIsProcessTrusted():
+    stop("this program may not click and read windows here (Accessibility)")
+
+wait_for("the Try it page, with Sayso listening", through_the_guide, 400)
+click(try_box(window(GUIDE)))
+wait_for("Paste Last Transcript in the menu", lambda: menu("Paste Last Transcript"), 20)
+wait_for("the text in the Try it box",
+         lambda: TEXT in str(get(try_box(window(GUIDE)), "AXValue") or ""), 15)
+note("pasted into the Try it box")
+wait_for("Settings in the menu", lambda: menu("Settings…"), 20)
+click(next(e for e in all_of(wait_for("the Sayso window", lambda: window(WINDOW_TITLE), 20),
+                             "AXStaticText")))
+time.sleep(1)
+press_caps_lock()
+time.sleep(1)
+note("pressed Caps Lock with the Sayso window in front")
+for turn in (1, 2, 3):
+    subprocess.run(["open", "-a", "TextEdit", str(paper)], check=True)   # in front again
+    time.sleep(3 if turn == 1 else 1.5)
+    wait_for("Paste Last Transcript in the menu", lambda: menu("Paste Last Transcript"), 20)
+    wait_for(f"paste {turn} in TextEdit", lambda: on_the_paper() == turn, 15)
+    note(f"pasted {turn}")
+if app.poll() is not None:
+    stop(f"Sayso ended after the pastes: exit code {app.returncode}")
 app.terminate()
+note("first run ok: the guide to its end, the speech model, listening, and three pastes")

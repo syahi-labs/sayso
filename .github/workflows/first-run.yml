@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26]
-        build: ["51967020229", "52063311076"]
+        build: ["52063311076"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -37,5 +37,5 @@ jobs:
       - name: Pictures and crash reports
         if: always()
         run: |
-          head -c 6000 said.txt || true
+          true
           for f in ~/Library/Logs/DiagnosticReports/Sayso*; do echo "$f"; head -c 5000 "$f"; done || true
