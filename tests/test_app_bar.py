@@ -3,6 +3,7 @@ No AppKit, no window, no microphone: the AppKit side is built offscreen by `self
 import itertools
 import math
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -313,8 +314,6 @@ def test_the_bar_on_screen_asks_macos_for_the_name_and_measures_it(monkeypatch):
     AppKit = pytest.importorskip("AppKit")
     if AppKit.NSScreen.mainScreen() is None:
         pytest.skip("no window server")
-    from types import SimpleNamespace
-
     from sayso import pasted_in
     from sayso.app import bar
 
@@ -326,6 +325,114 @@ def test_the_bar_on_screen_asks_macos_for_the_name_and_measures_it(monkeypatch):
     assert dictate(b.model, outcome=out(words=9, app=7)).label == "Pasted in Kavya Mail"
     assert dictate(b.model, outcome=out(words=9, app=8)).label == "Pasted"
     b.close()
+
+
+# ---- the pointer over the bar at rest ------------------------------------------------------------
+
+@pytest.fixture()
+def resting(monkeypatch):
+    """The bar at rest, made and never shown: nothing on this Mac's screen changes. `at` is where the
+    pointer is, `went` the size of every change the bar makes."""
+    AppKit = pytest.importorskip("AppKit")
+    if AppKit.NSScreen.mainScreen() is None:
+        pytest.skip("no window server")
+    from sayso.app import bar
+
+    pointer = SimpleNamespace(x=0.0, y=0.0)
+    monkeypatch.setattr(bar, "NSEvent", SimpleNamespace(mouseLocation=lambda: pointer))
+    monkeypatch.setattr(bm, "read_input", lambda controller: inp())
+    b = bar.RecordingBar(make_controller()[0])
+    went = []
+    b._animate = lambda duration, change, done: went.append(b._frame[2:])
+    b._shown, b._visible = True, (0.0, 0.0, 1440.0, 900.0)
+    b.tick()
+    x, y, w, h = b._frame
+    assert (w, h) == (bm.SLIVER_W, bm.SLIVER_H + bm.SLIVER_PAD_TOP) and not b.panel.isVisible()
+    went.clear()
+
+    def at(px, py):
+        pointer.x, pointer.y = px, py
+
+    yield SimpleNamespace(bar=b, at=at, went=went, middle=(x + w / 2, y + h / 2))
+    assert not b.panel.isVisible()
+    b.close()
+
+
+def large(size):
+    return size[1] == bm.CAPSULE_H
+
+
+def test_the_bar_believes_the_pointer_and_not_a_wrong_message(resting):
+    """macOS said "gone" at every step of the growing, under a pointer that rested on the bar, and
+    the bar went to and fro several times a second."""
+    b = resting.bar
+    resting.at(*resting.middle)
+    b.view.mouseEntered_(None)
+    for _ in range(5):
+        b.view.mouseExited_(None)
+        b.view.mouseEntered_(None)
+        b.tick()
+    assert [large(size) for size in resting.went] == [True]      # it grew once
+    resting.at(resting.middle[0], resting.middle[1] + 300)
+    b.view.mouseExited_(None)
+    b.view.mouseExited_(None)
+    assert [large(size) for size in resting.went] == [True, False]
+
+
+def test_a_pointer_that_left_without_a_message_is_noticed_by_the_next_tick(resting):
+    b = resting.bar
+    resting.at(*resting.middle)
+    b.view.mouseEntered_(None)
+    b.tick()
+    assert b.model.hover
+    resting.at(5.0, 5.0)
+    b.tick()
+    assert not b.model.hover and [large(size) for size in resting.went] == [True, False]
+
+
+def test_a_bar_in_the_hand_does_not_shrink(resting):
+    """During a drag the bar follows the pointer and is not where it last went."""
+    b = resting.bar
+    resting.at(*resting.middle)
+    b.view.mouseEntered_(None)
+    b.mouse_down()
+    resting.at(20.0, 700.0)
+    b.view.mouseExited_(None)
+    b.tick()
+    assert b.model.hover and [large(size) for size in resting.went] == [True]
+
+
+def test_the_view_has_one_sensor_for_the_pointer_however_often_it_changes_its_size(resting):
+    from AppKit import NSTrackingInVisibleRect
+
+    view = resting.bar.view
+    view.updateTrackingAreas()
+    first = view.trackingAreas()[0]
+    for w in range(60, 300, 40):
+        view.setFrameSize_((w, 44))
+        view.updateTrackingAreas()
+    areas = view.trackingAreas()
+    assert len(areas) == 1 and areas[0] is first
+    assert first.options() & NSTrackingInVisibleRect   # macOS keeps it as large as the view
+
+
+def test_over_counts_the_outermost_rows_and_one_point_more():
+    frame = (100.0, 50.0, 52.0, 18.0)
+    for point in ((100, 50), (152, 68), (99, 60), (153, 60), (126, 49), (126, 69)):
+        assert bm.over(frame, point), point
+    for point in ((98.9, 60), (153.1, 60), (126, 48.9), (126, 69.1), (0, 0)):
+        assert not bm.over(frame, point), point
+
+
+@pytest.mark.parametrize("edge", bm.EDGES)
+def test_a_pointer_on_the_small_bar_is_also_on_the_hint_that_grows_out_of_it(edge):
+    """Else the bar would shrink away from the pointer, grow again, and never come to rest."""
+    small = bm.bar_frame(edge, VISIBLE, bm.layout(bm.BarView(bm.RESTING, "sliver"), measure))
+    hint = bm.bar_frame(edge, VISIBLE, bm.layout(
+        bm.BarView(bm.RESTING, "capsule", label="Hold Fn to talk", meta=bm.HOVER_META), measure))
+    x, y, w, h = small
+    for px, py in itertools.product((x, x + w / 2, x + w), (y, y + h / 2, y + h)):
+        assert bm.over(hint, (px, py))
 
 
 def test_a_bar_that_has_faded_away_keeps_nothing_of_what_it_said():
