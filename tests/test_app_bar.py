@@ -577,6 +577,9 @@ def test_a_lost_drag_of_a_bar_that_is_gone_drops_nothing(resting):
     for _ in range(3):
         b._end_a_lost_press()
     assert places == [] and b._drag is None
+    b._shown, b.do = True, places.append     # back again before macOS tells the end
+    b.mouse_up(3.0, 3.0)
+    assert places == []
 
 
 def test_a_click_that_is_told_late_is_still_a_click(resting):

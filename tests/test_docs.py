@@ -105,6 +105,37 @@ def test_the_front_page_says_the_sizes_of_the_other_pages():
     for name in FRONT:
         for size in ("68 MB", "609 MB", "574 MB"):
             assert size in read(name) and size in read("docs/install.md"), (name, size)
+    builder = read("packaging/README.md")
+    assert "`dist/Sayso.dmg` (about 68 MB)" in builder
+    assert "`dist/Sayso-offline.dmg` (about 609 MB)" in builder
+
+
+def test_github_runs_the_tests_with_every_python_the_page_offers():
+    offered, = re.findall(r"Python (3\.\d+) or (3\.\d+)", read("docs/developers.md"))
+    workflow = read(".github/workflows/tests.yml")
+    assert re.findall(r"uv sync --locked --python (\S+)", workflow) == list(offered)
+
+
+def test_the_notices_name_the_versions_of_the_lock_file():
+    """In the headings and in the table of packages. An update changes the lock file, and nobody
+    thinks of this page."""
+    locked: dict[str, set[str]] = {}
+    for package in tomllib.loads(read("uv.lock"))["package"]:
+        locked.setdefault(package["name"], set()).add(package["version"])
+    notices = read("THIRD_PARTY_NOTICES.md")
+    number = r"\d+(?:\.\d+)+"
+    named = re.findall(rf"^### .*?\(?([A-Za-z-]+)\)? ({number})\b", notices, re.M)
+    table = notices.split("\n## Python packages (runtime)\n")[1].split("\n## ")[0]
+    for names, versions in re.findall(r"^\| (?!Package|-)([^|]+) \| ([^|]+) \|", table, re.M):
+        for name in re.sub(r"\(.*?\)", "", names).split(","):
+            named += [(name.strip(), v) for v in re.findall(number, re.sub(r"\(.*?\)", "", versions))]
+    named = [(name.lower(), version) for name, version in named if name != "Python"]
+    said: dict[str, set[str]] = {}
+    for name, version in named:
+        said.setdefault(name, set()).add(version)
+    assert {"pynput", "av", "pywhispercpp", "llama-cpp-python", "pyinstaller", "sounddevice", "numpy",
+            "pyobjc-core", "tqdm"} <= set(said) and len(said) >= 50
+    assert {name: versions for name, versions in said.items() if versions != locked.get(name)} == {}
 
 
 def test_the_front_page_numbers_are_the_defaults():
