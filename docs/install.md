@@ -54,7 +54,7 @@ This is Apple's own way to open an app from a developer it does not know. Apple 
 1. Open System Settings from the Apple menu.
 2. Click Privacy & Security in the sidebar, then scroll down to the Security section.
 3. Next to the message about Sayso, click `Open Anyway`.
-4. macOS asks once more. Click `Open Anyway` again (in some versions the button is `Open`), and confirm with your fingerprint or your login password. The two can come in either order.
+4. macOS asks once more. Click `Open Anyway` again (in some versions the button is `Open`), and confirm that it is you. The two can come in either order. If macOS asks for Touch ID, use your finger and not the button Use Password (see the note below). A Mac without Touch ID asks for your login password right away.
 
 <!-- screenshot: System Settings > Privacy & Security > Security section with the Sayso message and the Open Anyway button -->
 <!-- screenshot: the last question, with its Open Anyway button -->
@@ -64,7 +64,7 @@ Notes:
 - The `Open Anyway` button only shows up after you have tried to open the app once. Apple says it stays for about an hour. If it is gone, open Sayso again to bring it back.
 - On macOS 15 (Sequoia) and later, Control-click then Open no longer works for this. Use `Open Anyway`.
 - After you do this once, you can open Sayso by double-clicking it as normal.
-- **If macOS says that Sayso is "not responding" at this step,** it is its own check of the app that is stuck. Restart your Mac and open Sayso again.
+- **If macOS says that Sayso is "not responding" at this step,** it is its own check of the app that is stuck. On macOS 27 a click on Use Password in the Touch ID window can do that: macOS then loses its own question and waits for an answer that never comes. Restart your Mac, open Sayso again, and use your finger.
 - If your account is not an administrator of this Mac, macOS asks for the name and password of one, here and again for Accessibility and Input Monitoring.
 
 ## 5. The setup guide
