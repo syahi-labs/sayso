@@ -82,6 +82,18 @@ def test_a_dictation_that_ends_after_sayso_did_leaves_the_reason_alone(record):
     assert (snap.phase, snap.error, snap.error_stopped) == ("stopped", reason, True)
 
 
+@pytest.mark.parametrize("phase", ["needs_setup", "starting"])
+def test_a_late_dictation_that_fails_does_not_hold_up_the_setup_or_a_start(phase):
+    """Sayso had ended with the dictation still under way, and the person had clicked the reason
+    already. The guide waited for a permission then, and Sayso took the message for a reason not
+    to start once it was back. Check Setup has it all the same."""
+    st = AppState("Fn")
+    getattr(st, phase)()
+    st.observe_record({"status": "error", "error": "boom"})
+    snap = st.snapshot()
+    assert (snap.phase, snap.error) == (phase, None) and snap.last_problem
+
+
 def test_a_dictation_that_fails_after_sayso_ended_by_itself_is_not_why():
     st = AppState("Fn")
     st.ready()
