@@ -363,8 +363,8 @@ def large(size):
 
 
 def test_the_bar_believes_the_pointer_and_not_a_wrong_message(resting):
-    """macOS said "gone" at every step of the growing, under a pointer that rested on the bar, and
-    the bar went to and fro several times a second."""
+    """While the bar grew, macOS said "gone" and "over it" in turn under a pointer that rested on it,
+    and the bar went to and fro several times a second."""
     b = resting.bar
     resting.at(*resting.middle)
     b.view.mouseEntered_(None)
@@ -400,20 +400,6 @@ def test_a_bar_in_the_hand_does_not_shrink(resting):
     b.view.mouseExited_(None)
     b.tick()
     assert b.model.hover and [large(size) for size in resting.went] == [True]
-
-
-def test_the_view_has_one_sensor_for_the_pointer_however_often_it_changes_its_size(resting):
-    from AppKit import NSTrackingInVisibleRect
-
-    view = resting.bar.view
-    view.updateTrackingAreas()
-    first = view.trackingAreas()[0]
-    for w in range(60, 300, 40):
-        view.setFrameSize_((w, 44))
-        view.updateTrackingAreas()
-    areas = view.trackingAreas()
-    assert len(areas) == 1 and areas[0] is first
-    assert first.options() & NSTrackingInVisibleRect   # macOS keeps it as large as the view
 
 
 def test_over_counts_the_outermost_rows_and_one_point_more():

@@ -137,14 +137,12 @@ class _BarView(NSView):
         return True   # the first click acts; Sayso is never the active app
 
     def updateTrackingAreas(self):
-        # Made once: with InVisibleRect macOS keeps it as large as the view. A new one at every step
-        # of the growing let macOS say "gone" under a pointer that had not moved, and the bar
-        # flickered.
-        if self.area is None:
-            self.area = NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
-                self.bounds(), NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways
-                | NSTrackingInVisibleRect, self, None)
-            self.addTrackingArea_(self.area)
+        if self.area is not None:
+            self.removeTrackingArea_(self.area)
+        self.area = NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
+            self.bounds(), NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways
+            | NSTrackingInVisibleRect, self, None)
+        self.addTrackingArea_(self.area)
         objc.super(_BarView, self).updateTrackingAreas()
 
     def mouseEntered_(self, event):
@@ -633,8 +631,9 @@ class RecordingBar:
             self._render(self.model.view(time.monotonic()))
 
     def look_for_pointer(self) -> None:
-        """The pointer may have left the bar: when macOS says so, and with every tick, because macOS
-        can miss it while the bar moves. The pointer itself decides, not the message."""
+        """The pointer may have left the bar. Asked when macOS says so and with every tick, and the
+        pointer itself decides: while the bar changes its size, macOS says "gone" and "over it" in
+        turn under a pointer that has not moved, and the bar flickered."""
         if self.model.hover and self._drag is None and self._frame is not None:
             at = NSEvent.mouseLocation()
             if not bm.over(self._frame, (at.x, at.y)):
