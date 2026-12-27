@@ -121,7 +121,7 @@ git push origin v<version>
 
 Naming the commit means no checkout is needed, so this also works in a worktree while `main` is checked out elsewhere (where `git checkout main` would fail). Check first that the sha is on `origin/main` (`git branch -r --contains <sha>`).
 
-The tag is annotated, so its tagger is the repo-local Syahi Labs identity. The push starts `build.yml`: it checks both model files on their host, builds both DMGs fresh (no caches), runs the bundle check and the selftests, checks that the tag equals the `pyproject.toml` version, and creates a draft release with both DMGs.
+The tag is annotated, so its tagger is the repo-local Syahi Labs identity. The push starts `build.yml`: it checks both model files on their host, builds both DMGs fresh (no caches), runs the bundle check and the selftests, takes `Sayso.dmg` through a first run on macOS 15 and macOS 26, checks that the tag equals the `pyproject.toml` version, and creates a draft release with both DMGs.
 
 ### 6. Publish
 

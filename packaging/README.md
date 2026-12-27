@@ -35,6 +35,8 @@ HOME=$(mktemp -d) dist/Sayso.app/Contents/MacOS/Sayso selftest --ui
 
 It builds the menu, the five icons, the setup guide window and the Check Setup window, reads (never requests) the permission statuses, and confirms the PyObjC frameworks (AppKit, AVFoundation, ServiceManagement, ApplicationServices, Quartz) are inside the bundle. CI runs it after the build. It cannot tell you how the windows look or whether a permission prompt works: that needs a person at a Mac.
 
+After a build, CI takes the finished disk image through a person's first minutes, on macOS 15 and on macOS 26: `first_run.py` clicks through the setup guide, lets the app download its speech model, presses the shortcut and the keys that once were a problem, and pastes. It is meant for GitHub's Macs, because it moves the pointer, presses keys and lets Sayso listen for a moment. A draft release is made only when it passes.
+
 ## Your own version of pynput
 
 pynput is under the LGPL, so you may put a changed version of it into Sayso. `uv run` puts the locked version back unless you tell it not to. In a copy of this repository, run the `uv sync` command from [Build locally](#build-locally). Without the app, `uv sync --extra whispercpp --extra smart` is enough. Then install your version:

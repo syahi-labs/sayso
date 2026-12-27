@@ -11,6 +11,7 @@ import plistlib
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import textwrap
 import types
@@ -343,7 +344,7 @@ def test_the_app_carries_the_licence_text_of_every_bsd_package():
 
 def test_a_release_is_built_with_the_python_that_the_notices_describe():
     flow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
-    sync, = re.findall(r"^        run: uv sync .*$", flow, re.M)
+    sync, = re.findall(r"^        run: uv sync .*$", flow.split("\n  first-run:\n")[0], re.M)
     assert " --python /Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11 " in sync
 
 
@@ -1547,6 +1548,40 @@ def test_the_build_tries_the_app_as_on_a_mac_without_developer_tools():
     started = [line.strip() for line in ci.splitlines() if "/Contents/MacOS/Sayso" in line]
     assert len(started) == 2 and all("sandbox-exec -f packaging/plain_mac.sb" in line
                                      for line in started)
+
+
+# ---- the first run of every build ------------------------------------------------------------------
+
+def test_a_release_waits_for_the_first_run_on_both_systems():
+    flow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    job = flow.split("\n  first-run:\n")[1].split("\n  release:\n")
+    assert "    needs: build\n" in job[0] and "os: [macos-15, macos-26]" in job[0]
+    assert "packaging/first_run.py /Applications/Sayso.app" in job[0]
+    assert "    needs: [build, first-run]\n" in job[1]
+
+
+def test_the_first_run_looks_for_words_that_the_app_says():
+    """Else a new word in the app would show in a build, after half an hour, and not here."""
+    check = (PACKAGING / "first_run.py").read_text(encoding="utf-8")
+    app = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "src/sayso/app").glob("*.py"))
+    for words in ("Set Up Sayso", "Try it box", "Download", "Skip", "Continue", "Settings…",
+                  "Paste Last Transcript"):
+        assert f'"{words}"' in check and f'"{words}"' in app, words
+    assert '"Listening" not in' in check and 'LINE_LISTENING = "Listening…"' in app
+
+
+def test_the_first_run_starts_nothing_on_a_persons_own_mac(tmp_path):
+    """It would press keys there and open the microphone."""
+    env = {**os.environ, "HOME": str(tmp_path)}
+    env.pop("GITHUB_ACTIONS", None)
+    app = tmp_path / "Sayso.app/Contents/MacOS/Sayso"
+    app.parent.mkdir(parents=True)
+    app.write_text(f"#!/bin/sh\ntouch '{tmp_path}/started'\n", encoding="utf-8")
+    app.chmod(0o755)
+    done = subprocess.run([sys.executable, str(PACKAGING / "first_run.py"), str(tmp_path / "Sayso.app")],
+                          env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 1 and "--on-this-mac" in done.stderr
+    assert not (tmp_path / "started").exists()
 
 
 # ---- huggingface_hub: telemetry and a saved token --------------------------------------------------
