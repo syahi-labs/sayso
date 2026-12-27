@@ -1,0 +1,82 @@
+name: mic trial
+
+on:
+  push:
+    branches: ["trial/doctor"]
+
+permissions:
+  contents: read
+
+jobs:
+  before-and-after:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Both versions
+        run: |
+          sw_vers
+          git worktree add -q ../before 3b82bf9ac0787afd78d17c9f55d57e374621bcdc
+          git worktree add -q ../after "$(git rev-parse origin/fix/microphone-closes-first)"
+          for t in before after; do (cd ../$t && git log --oneline -1 && uv sync -q --locked --python 3.11 --extra whispercpp); done
+      - name: How long a healthy close takes
+        run: |
+          cat > "$RUNNER_TEMP/close.py" <<'PY'
+          import time
+          from sayso.recorder import Recorder, _default_stream_factory
+          took = []
+          class Timed:
+              def __init__(self, sr, cb): self.s = _default_stream_factory(sr, cb)
+              def start(self): self.s.start()
+              def stop(self): self.t = time.monotonic(); self.s.stop()
+              def close(self): self.s.close(); took.append(time.monotonic() - self.t)
+          for _ in range(40):
+              r = Recorder(16000, 5, stream_factory=Timed)
+              r.start(); r.wait_ready(3); time.sleep(0.2); r.stop()
+              while len(took) <= _: time.sleep(0.01)
+          took.sort(); print("stop and close, ms: median %.0f, longest %.0f" % (took[20] * 1000, took[-1] * 1000))
+          PY
+          cd ../before && uv run --no-sync python "$RUNNER_TEMP/close.py"
+      - name: doctor, a hundred times each in turn
+        run: |
+          for t in before after; do echo 0 > "$RUNNER_TEMP/$t"; done
+          for i in $(seq 1 100); do
+            for t in before after; do
+              set +e
+              (cd ../$t && HOME="$(mktemp -d)" .venv/bin/sayso doctor > "$RUNNER_TEMP/out.txt" 2>&1); code=$?
+              set -e
+              if [ "$code" -gt 1 ]; then echo "$i $t: exit $code"; echo $(($(cat "$RUNNER_TEMP/$t") + 1)) > "$RUNNER_TEMP/$t"; fi
+            done
+          done
+          grep -E "mic_rms|microphone" "$RUNNER_TEMP/out.txt" || true
+          for t in before after; do echo "doctor $t: crashed $(cat "$RUNNER_TEMP/$t") of 100"; done
+      - name: Recording ended by the end of the program, a hundred times each
+        run: |
+          cat > "$RUNNER_TEMP/end.py" <<'PY'
+          import time
+          from sayso import cli
+          from sayso.recorder import Recorder
+          from sayso.session import RECORDING
+          class S:   # what `sayso run` has in its hands when Ctrl+C ends a recording
+              state = RECORDING; recorder = Recorder(16000, 5)
+              def cancel(self): self.recorder.stop()
+              def close(self): self.recorder.close()
+          s = S(); s.recorder.start(); s.recorder.wait_ready(3); time.sleep(0.1)
+          cli.shutdown(s)
+          PY
+          for t in before after; do
+            bad=0
+            for i in $(seq 1 100); do
+              set +e; (cd ../$t && .venv/bin/python "$RUNNER_TEMP/end.py" > "$RUNNER_TEMP/out.txt" 2>&1); code=$?; set -e
+              if [ "$code" -ne 0 ]; then bad=$((bad + 1)); last=$code; fi
+            done
+            echo "end $t: crashed $bad of 100 (last code ${last:-none})"; tail -n 2 "$RUNNER_TEMP/out.txt"
+          done
