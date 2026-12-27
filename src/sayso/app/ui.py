@@ -218,7 +218,7 @@ class GuideWindow:
         self._keep: list = []
         self._step_rows: dict[str, tuple] = {}
         self._shown_step: str | None = None
-        self._shown_words: tuple[str, str, bool] | None = None
+        self._shown_words: tuple[str, str, str] | None = None
         self.window = _window("Set Up Sayso", GUIDE_WIDTH, GUIDE_HEIGHT)
         self._delegate = _GuideDelegate.alloc().init()   # the window keeps it weakly
         self._delegate.controller = controller
@@ -364,11 +364,16 @@ class GuideWindow:
     # ---- clicks ------------------------------------------------------------------------------
 
     def _primary(self) -> None:
-        if self.controller.guide.primary():
+        guide = self.controller.guide
+        before = guide.view()
+        if guide.primary():
             self.controller.guide_closed()   # the last button: nobody asks about this closing
             self.window.close()
             return
         self.reload()
+        after = guide.view()
+        if after == before and after.heading == guide_mod.NOT_RUNNING:
+            self._step_changed(after, animate=True)   # Try Again looked, and it is still the same
 
     def _back(self) -> None:
         self.controller.guide.back()

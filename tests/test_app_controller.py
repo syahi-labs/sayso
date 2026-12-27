@@ -990,6 +990,22 @@ def test_a_permission_that_comes_back_starts_sayso_with_no_window_open():
     assert engine.starts == before + 1 and state.snapshot().error is None
 
 
+def test_a_dictation_that_fails_late_does_not_keep_sayso_from_starting_again():
+    """Accessibility goes while a dictation is being written. The person clicks the reason in the
+    menu, then the dictation fails, and then the permission is given back."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    c.launch()
+    c.permissions.ax = engine.running = False
+    state.fail(HotkeyPermissionError("accessibility"), engine_stopped=True)
+    c.handle(mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_GUIDE)
+    state.observe_record({"status": "error", "error": "boom"})
+    c.tick()
+    assert engine.starts == 1 and state.snapshot().phase == "needs_setup"
+    c.permissions.ax = True
+    c.tick()
+    assert engine.starts == 2 and c.guide.view().heading != g.NOT_RUNNING
+
+
 @pytest.mark.parametrize("when", ["during the setup", "after a start that failed"])
 def test_waiting_for_a_permission_asks_macos_only_now_and_then(when, monkeypatch):
     """At every tick, two of the three questions kept macOS's own service for them busy all day, on

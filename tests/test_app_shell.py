@@ -401,6 +401,34 @@ def test_voiceover_hears_the_page_once_when_the_guide_opens(monkeypatch, on_scre
     assert len(heard) == 1
 
 
+def test_a_try_again_that_finds_the_same_shows_that_it_looked():
+    """The settings file is still wrong, so the page stays as it is, and the button seemed dead."""
+    pytest.importorskip("AppKit")
+    from sayso.app import guide as g, ui
+
+    def page(message, heading=g.NOT_RUNNING):
+        return g.StepView(step=g.WELCOME, number=1, total=9, heading=heading, status=g.TODO,
+                          message=message)
+
+    def click(before, after):
+        views, shown = iter([before, after]), []
+        window = types.SimpleNamespace(
+            controller=types.SimpleNamespace(guide=types.SimpleNamespace(
+                primary=lambda: False, view=lambda: next(views))),
+            reload=lambda: shown.append("drawn"),
+            _step_changed=lambda view, animate: shown.append((view.message, animate)))
+        ui.GuideWindow._primary(window)
+        return shown
+
+    wrong = "Your settings file has a mistake."
+    assert click(page(wrong), page(wrong)) == ["drawn", (wrong, True)]
+    # Another reason, or none any more: drawing the page says so already.
+    assert click(page(wrong), page("Your Mac is low on memory.")) == ["drawn"]
+    assert click(page(wrong), page("What Sayso does.", "Welcome")) == ["drawn"]
+    # A page that only waits, for the prompt of macOS say.
+    assert click(page("Allow it.", "Microphone"), page("Allow it.", "Microphone")) == ["drawn"]
+
+
 def test_the_last_button_of_the_guide_counts_as_closing_it():
     """The program closes the window then, and macOS asks nobody."""
     pytest.importorskip("AppKit")
@@ -409,7 +437,8 @@ def test_the_last_button_of_the_guide_counts_as_closing_it():
     done, happened = [False], []
     window = types.SimpleNamespace(
         controller=types.SimpleNamespace(
-            guide=types.SimpleNamespace(primary=lambda: done[0]),
+            guide=types.SimpleNamespace(primary=lambda: done[0], view=lambda: types.SimpleNamespace(
+                heading="You are ready")),
             guide_closed=lambda: happened.append("seen")),
         window=types.SimpleNamespace(close=lambda: happened.append("closed")),
         reload=lambda: happened.append("drawn"))
