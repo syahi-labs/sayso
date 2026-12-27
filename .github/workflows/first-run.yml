@@ -14,9 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-15, build: "52071934156"}
-          - {os: macos-26, build: "52071934156"}
-          - {os: macos-15, build: "52066000592"}
+          - {os: macos-15, build: "52085341148"}
+          - {os: macos-26, build: "52085341148"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
