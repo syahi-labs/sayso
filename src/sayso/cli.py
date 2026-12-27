@@ -493,8 +493,10 @@ def cmd_run(args) -> int:
         if stt_warmup_error:
             # warmup() already warmed the local model instead, so this is a notice, not a
             # refusal: the first dictation will be slower than the GPU but not cold.
+            until = {REDIRECTS: "stt.remote_url has that address",
+                     UNVERIFIED: "it can be"}.get(stt_warmup_error, "it is back")
             tail = ("; using local whisper" if cfg.stt.remote_fallback
-                    else "; dictation will fail until it is back")
+                    else f"; dictation will fail until {until}")
             print(f"transcriber remote unreachable ({stt_warmup_error}){tail}",
                   file=sys.stderr, flush=True)
         warmup_error = getattr(session.refiner, "last_warmup_error", "")

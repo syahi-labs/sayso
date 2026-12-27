@@ -1128,6 +1128,24 @@ def test_run_warns_once_when_server_is_unreachable(monkeypatch, tmp_path, capsys
         "transcriber remote unreachable (URLError); using local whisper")
 
 
+@pytest.mark.parametrize("why,until", [
+    ("URLError", "it is back"),
+    ("redirects to another address", "stt.remote_url has that address"),
+    ("the certificate of the server could not be verified", "it can be"),
+])
+def test_run_says_until_when_dictation_fails_without_the_local_model(why, until, monkeypatch,
+                                                                     tmp_path, capsys):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session",
+                        lambda cfg, **kw: StubSession(transcriber=FakeRemoteT(why)))
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml"),
+                     "--set", "stt.backend=remote", "--set", "stt.remote_fallback=false",
+                     "--set", "stt.remote_url=https://api.example.com"]) == 0
+    assert capsys.readouterr().err.strip() == (
+        f"transcriber remote unreachable ({why}); dictation will fail until {until}")
+
+
 def test_the_warning_says_so_when_there_is_no_fallback_to_fall_back_to(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
     monkeypatch.setattr(cli, "build_session",

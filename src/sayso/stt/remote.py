@@ -22,7 +22,7 @@ from typing import Callable
 
 import numpy as np
 
-from ..connect import open_url, why_failed
+from ..connect import is_unverified, open_url, why_failed
 from ..refine.endpoint import validate_remote_url
 from .base import WHISPER_SR, Transcript, is_prompt_echo, to_16k
 
@@ -283,8 +283,8 @@ class RemoteTranscriber:
                     return self._fall_back(audio, sample_rate, language,
                                            f"{REMOTE_ERROR}:{e.code}", e)
             except Exception as e:  # noqa: BLE001 - the box or the network; the sentence must still land
-                return self._fall_back(audio, sample_rate, language,
-                                       f"{UNREACHABLE}:{type(e).__name__}", e)
+                name = "certificate" if is_unverified(e) else type(e).__name__
+                return self._fall_back(audio, sample_rate, language, f"{UNREACHABLE}:{name}", e)
 
         extra = data.get("syahi") or {}
         raw = str(extra.get("raw") if extra.get("raw") is not None else data.get("text") or "")

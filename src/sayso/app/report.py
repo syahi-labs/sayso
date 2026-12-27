@@ -156,7 +156,7 @@ def _bad_text(c: Check, cfg: Config) -> str:
     if c.detail.endswith(UNVERIFIED):
         server = "speech server" if c.name == "remote_stt" else "server"
         return (f"The certificate of your {server} could not be verified, so Sayso sends it nothing. "
-                "It needs a valid certificate from a public authority.")
+                "It needs a valid certificate for this address from a public authority.")
     if c.name == "refiner_server" and not c.detail.startswith("unreachable"):
         return "The server address in your settings is not valid."
     if c.name == "stt_fallback":

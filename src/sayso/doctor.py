@@ -49,7 +49,8 @@ REMOTE_STT_FIX = ("check that the server is running and reachable "
 REMOTE_STT_REDIRECTS_FIX = ("let the server answer at /health itself, or put its new address into "
                             "stt.remote_url")
 CERTIFICATE_FIX = ("the server needs a valid certificate for this address from a public authority; "
-                   "SSL_CERT_FILE can name a file with another authority")
+                   "in the terminal, SSL_CERT_FILE can name a list with your own authority in it "
+                   "(it replaces the usual list, so keep the others)")
 REMOTE_STT_TIMEOUT_S = 3.0
 MIC_RMS_FLOOR = 1e-4
 # The probe's own join: the stall allowance below (open plus first block, counted from before

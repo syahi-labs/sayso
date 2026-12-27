@@ -321,10 +321,10 @@ def untrusted(server_nobody_vouches_for, no_proxy_set, monkeypatch):
     ({"refine.backend": "openai", "refine.base_url": "SERVER/v1", "refine.model": "m"},
      "refiner_server",
      "The certificate of your server could not be verified, so Sayso sends it nothing. It needs a "
-     "valid certificate from a public authority."),
+     "valid certificate for this address from a public authority."),
     ({"stt.backend": "remote", "stt.remote_url": "SERVER"}, "remote_stt",
      "The certificate of your speech server could not be verified, so Sayso sends it nothing. It "
-     "needs a valid certificate from a public authority."),
+     "needs a valid certificate for this address from a public authority."),
 ])
 def test_doctor_and_check_setup_name_a_certificate_that_cannot_be_verified(
         settings, name, in_check_setup, untrusted):
@@ -333,7 +333,8 @@ def test_doctor_and_check_setup_name_a_certificate_that_cannot_be_verified(
     assert not check.ok
     assert check.detail.endswith(": the certificate of the server could not be verified")
     assert check.fix == ("the server needs a valid certificate for this address from a public "
-                         "authority; SSL_CERT_FILE can name a file with another authority")
+                         "authority; in the terminal, SSL_CERT_FILE can name a list with your own "
+                         "authority in it (it replaces the usual list, so keep the others)")
     assert line == (report.ATTENTION, in_check_setup)
     untrusted.vouch_for()
     assert the_check_about(name, settings)[0].ok
@@ -358,6 +359,16 @@ def test_the_warm_up_names_a_certificate_that_cannot_be_verified(client, untrust
 ])
 def test_every_other_failure_keeps_its_name(error):
     assert connect.why_failed(error, type(error).__name__) == type(error).__name__
+
+
+@pytest.mark.parametrize("client,name", [
+    (lambda server: OpenAIRefiner("m", f"{server}/v1", LIMIT_S), "unreachable"),
+    (lambda server: RemoteTranscriber(server, LIMIT_S, "", 1), "URLError"),
+])
+def test_a_server_that_speaks_only_http_is_not_called_a_certificate_fault(client, name, sends_on):
+    client = client(f"https://127.0.0.1:{sends_on.port}")
+    client.warmup()
+    assert client.last_warmup_error == name
 
 
 # ---- doctor says "only to this Mac" for exactly the addresses that no proxy sees ------------
