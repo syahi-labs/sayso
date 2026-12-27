@@ -516,7 +516,7 @@ def test_a_certificate_that_could_not_be_verified_is_not_called_a_dropped_connec
                              "verified); run again")
     text = dl.friendly_download_error(exc, FakeSource())
     assert "make sure that it reached the right server" in text and "date and time" in text
-    assert "dropped" not in text
+    assert "stopped the download" in text and "dropped" not in text
 
 
 @pytest.mark.parametrize("why", ["a connection that is not https", "another host"])

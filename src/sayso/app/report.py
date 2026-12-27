@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..config import Config
-from ..connect import REDIRECTS
+from ..connect import REDIRECTS, UNVERIFIED
 from ..doctor import GLOBE_KEY_ACTIONS, MIC_PROBE_TIMEOUT, Check, remote_hosts, run_checks, uses_a_server
 from ..history import describe_retention
 
@@ -153,6 +153,10 @@ def _bad_text(c: Check, cfg: Config) -> str:
                     "whether it is ready. If the server has moved, enter its new address in "
                     "Settings.")
         return "Your server sends Sayso on to another address. Put that address in your settings."
+    if c.detail.endswith(UNVERIFIED):
+        server = "speech server" if c.name == "remote_stt" else "server"
+        return (f"The certificate of your {server} could not be verified, so Sayso sends it nothing. "
+                "It needs a valid certificate from a public authority.")
     if c.name == "refiner_server" and not c.detail.startswith("unreachable"):
         return "The server address in your settings is not valid."
     if c.name == "stt_fallback":
