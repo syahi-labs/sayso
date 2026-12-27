@@ -1,3 +1,6 @@
+import time
+
+import numpy as np
 import pytest
 
 from sayso.config import Config, load_config
@@ -603,6 +606,33 @@ def test_the_mic_probe_names_a_hung_open_as_the_stall_hint(monkeypatch):
     assert str(info.value) == MIC_STALL_HINT.format(seconds=doctor.MIC_PROBE_STALL_S)
     assert made[0]["open_timeout"] == doctor.MIC_PROBE_STALL_S
     assert doctor.MIC_PROBE_TIMEOUT_S > doctor.MIC_PROBE_STALL_S + 2.0
+
+
+def test_the_mic_probe_is_over_only_when_the_microphone_is_closed(monkeypatch):
+    """`sayso doctor` ends soon after it. A stream that was still closing then was closed a second
+    time by sounddevice's exit handler, and one run in eight ended with "Abort trap: 6"."""
+    from sayso import doctor, recorder
+
+    closed = []
+
+    class SlowToClose:
+        def __init__(self, sample_rate, callback):
+            self.callback = callback
+
+        def start(self):
+            self.callback(np.full((8000, 1), 0.5, dtype=np.float32), 8000, None, None)
+
+        def stop(self):
+            time.sleep(0.1)
+
+        def close(self):
+            closed.append(self)
+
+    monkeypatch.setattr(recorder, "_default_stream_factory", SlowToClose)
+    monkeypatch.setattr(recorder, "_default_audio_init", lambda: None)
+    monkeypatch.setattr(recorder, "_default_input_device", lambda: 41)
+    monkeypatch.setattr(recorder, "_refresh_portaudio_devices", lambda: None)
+    assert doctor._mic_rms() == pytest.approx(0.5) and len(closed) == 1
 
 
 @pytest.mark.parametrize("backend", ["openai", "smart"])
