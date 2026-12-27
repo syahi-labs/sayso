@@ -794,6 +794,43 @@ def test_sayso_starts_once_the_guide_brought_what_was_missing(what, way):
     assert engine.starts == before + 1 and state.snapshot().error is None
 
 
+def test_a_permission_that_comes_back_starts_sayso_with_no_window_open():
+    """Somebody gives it back in System Settings. Sayso only started when the menu was opened."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    c.launch()
+    c.permissions.ax = engine.running = False
+    state.fail(HotkeyPermissionError("accessibility"), engine_stopped=True)
+    c.tick()
+    before = engine.starts
+    c.permissions.ax = True
+    c.tick()
+    assert engine.starts == before + 1 and state.snapshot().error is None
+
+
+def test_an_open_guide_learns_that_the_speech_model_is_gone():
+    """Try it is on show while a start finds the model damaged. Nobody looked at the file again, so
+    the page did not lead to the download."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    a_start_that_found_no_model(c, engine, state)
+    c.guide.go_to(g.TRY_IT)
+    c.tick()
+    assert c.guide.view().message == "Finish the steps before this one first."
+    assert c.guide.current_step() == g.MODEL
+
+
+def test_a_start_by_itself_goes_by_the_settings_as_they_are_now():
+    """They can change while the model downloads, in Settings or in the file."""
+    now = [Config()]
+    c, shell, engine, state, _ = make(granted(), seen=True, load_cfg=lambda: now[0])
+    bring = a_start_without("the speech model", c, engine, state)
+    c.guide.resume()
+    c.tick()
+    now[0] = dataclasses.replace(now[0], hotkey=dataclasses.replace(now[0].hotkey, mode="hold"))
+    bring()
+    c.tick()
+    assert state.snapshot().error is None and c.guide.hotkey_mode == "hold"
+
+
 @MISSING
 def test_a_start_that_fails_again_is_not_tried_for_ever(what):
     """Nothing is missing by what the guide can see, and still it fails: the menu says why."""

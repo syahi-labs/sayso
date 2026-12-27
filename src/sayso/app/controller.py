@@ -312,6 +312,8 @@ class AppController:
         each time, so a start that fails again is not tried for ever."""
         waits = (snap.error is not None and snap.error.action == errors.ACTION_OPEN_GUIDE
                  and not self.engine.running)
+        if waits:   # nobody else looks while the guide's window is closed, or all the time open
+            self.guide.look_again(self._model_download())
         before, self._missing = self._missing, waits and not self.guide.setup_complete()
         return waits and before and not self._missing
 
