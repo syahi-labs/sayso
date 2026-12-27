@@ -666,7 +666,11 @@ def test_open_setup_guide_after_a_damaged_model_leads_to_the_download():
     assert engine.starts == before + 1 and state.snapshot().error is None
 
 
-@pytest.mark.parametrize("way", [mm.ACT_GUIDE, "Check Setup"])
+# The button in Check Setup does the same as the line in the menu.
+WAYS = pytest.mark.parametrize("way", [mm.ACT_GUIDE, "its window was open"])
+
+
+@WAYS
 def test_every_way_to_the_guide_leads_to_the_download_when_the_model_is_gone(way):
     """Check Setup says "Choose Setup Guide to download it.", and the guide said "You are ready"."""
     c, shell, engine, state, _ = make(granted(), seen=True)
@@ -674,7 +678,7 @@ def test_every_way_to_the_guide_leads_to_the_download_when_the_model_is_gone(way
     before = engine.starts
     if way == mm.ACT_GUIDE:
         c.handle(way)
-    c.guide.resume()   # the window does so when it opens, also from Check Setup
+    c.guide.resume()   # the window does so when it opens or is shown again
     assert c.guide.step == g.MODEL and c.guide.view().primary == "Download"
     assert engine.starts == before
 
@@ -700,7 +704,7 @@ MISSING = pytest.mark.parametrize("what", ["the speech model", "a permission"])
 
 
 @MISSING
-@pytest.mark.parametrize("way", [mm.ACT_GUIDE, "Check Setup", "it was open"])
+@WAYS
 def test_sayso_starts_once_the_guide_brought_what_was_missing(what, way):
     """Only Open Setup Guide and Try Again did that. Else Try it said "Starting…" for good."""
     c, shell, engine, state, _ = make(granted(), seen=True)
