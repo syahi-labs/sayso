@@ -196,6 +196,12 @@ class _GuideDelegate(NSObject):
         return True
 
 
+def _says_why(view) -> bool:
+    """The page says why Sayso does not run, or what it waits for."""
+    return (view.heading == guide_mod.NOT_RUNNING
+            or view.message in (guide_mod.STARTING, guide_mod.STEP_OPEN))
+
+
 class GuideWindow:
     """Draws `Guide.view()` and `Guide.rows()`: a step list on the left with a green check for
     each finished step, and the one step on show on the right with its single default button
@@ -435,9 +441,7 @@ class GuideWindow:
             self.controller.guide_closed()
 
         # What VoiceOver hears when it changes while the step stays: also why Sayso does not run.
-        says_why = (view.heading == guide_mod.NOT_RUNNING
-                    or view.message in (guide_mod.STARTING, guide_mod.STEP_OPEN))
-        words = (view.status, view.heading, view.message if says_why else "")
+        words = (view.status, view.heading, view.message if _says_why(view) else "")
         if view.step != self._shown_step:
             first = self._shown_step is None
             self._shown_step, self._shown_words = view.step, words
@@ -465,7 +469,8 @@ class GuideWindow:
         else:
             self.content.setAlphaValue_(1.0)
         if self.window.isVisible():
-            _announce(self.window, view.heading)
+            _announce(self.window, f"{view.heading}. {view.message}" if _says_why(view)
+                      else view.heading)
             # Try it: the dictation is pasted where the keyboard focus is, so put it in the box.
             focus = self.box if view.shows_try_box else self.primary
             self.window.makeFirstResponder_(focus)

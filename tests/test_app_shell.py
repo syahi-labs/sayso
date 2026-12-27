@@ -357,6 +357,25 @@ def test_voiceover_hears_that_sayso_started_did_not_start_or_ended(monkeypatch):
     assert draw(g.ALMOST_READY, g.STARTING, step=g.FINISHED) == []        # _step_changed tells it
 
 
+@pytest.mark.parametrize("heading, message, heard", [
+    ("Sayso is not running", "Your settings file has a mistake.",
+     "Sayso is not running. Your settings file has a mistake."),
+    ("Try it", "Starting…", "Try it. Starting…"),
+    ("Microphone", "So Sayso can hear you.", "Microphone")])
+def test_voiceover_hears_why_sayso_does_not_run_when_the_page_opens(monkeypatch, heading, message,
+                                                                    heard):
+    """That page can be the first one a person meets. The other pages are read by moving on them."""
+    pytest.importorskip("AppKit")
+    from sayso.app import guide as g, ui
+
+    said = []
+    monkeypatch.setattr(ui, "_announce", lambda _window, text: said.append(text))
+    ui.GuideWindow._step_changed(mock.MagicMock(), g.StepView(
+        step=g.TRY_IT, number=1, total=9, heading=heading, status=g.TODO, message=message),
+        animate=False)
+    assert said == [heard]
+
+
 def test_the_last_button_of_the_guide_counts_as_closing_it():
     """The program closes the window then, and macOS asks nobody."""
     pytest.importorskip("AppKit")
