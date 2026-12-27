@@ -267,3 +267,17 @@ def test_set_overrides_are_parsed_here_without_the_cli():
         "a.b": "c=d"}
     with pytest.raises(SystemExit, match="key=value"):
         parse_overrides(["stt.beam_size"])
+
+
+@pytest.mark.parametrize("line", ["[history]\nkeep_audio_days = inf", "[hotkey]\nhold_threshold_ms = inf",
+                                  '[history]\npath = "~Documents/history.jsonl"',
+                                  '[stt]\nvocabulary_path = "~Documents/words.txt"',
+                                  '[stt]\nwhispercpp_models_dir = " ~Documents/models"',
+                                  '[stt]\nwhisper_weights = "~Documents/w"'])
+def test_a_number_without_end_and_a_folder_of_nobody_are_mistakes_like_any_other(line, tmp_path):
+    """They were an OverflowError and a RuntimeError ("~Documents" without the slash is the home
+    folder of a user of that name), which only ValueErrors are caught for."""
+    path = tmp_path / "config.toml"
+    path.write_text(line + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="bad value for " + line[1:].split("]")[0]):
+        load_config(path)

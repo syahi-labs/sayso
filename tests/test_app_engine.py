@@ -1,5 +1,6 @@
 """The engine thread: start-up order, failures as friendly errors, live tier switch, quit."""
 import dataclasses
+import os
 import threading
 
 import numpy as np
@@ -7,7 +8,7 @@ import pytest
 
 from app_fakes import run_now
 from fakes import FakeRecorder, FakeRefiner, FakeTranscriber, build as real_session
-from sayso import cli
+from sayso import cli, config
 from sayso.app import engine as eng, errors
 from sayso.app.state import AppState
 from sayso.config import Config
@@ -281,10 +282,10 @@ def test_prepare_config_never_seeds_an_explicit_path(tmp_path):
 
 
 def test_prepare_config_on_a_fresh_default_writes_the_starter_file():
-    from sayso import config
     assert not config.DEFAULT_CONFIG_PATH.exists()
-    eng.prepare_config()
+    cfg = eng.prepare_config()
     assert config.DEFAULT_CONFIG_PATH.exists()
+    assert (cfg.history.history_days, cfg.history.recordings_days) == (90, 3)   # in this run too
     assert "recordings_days = 3" in config.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8")
 
 
@@ -297,6 +298,45 @@ def test_prepare_config_turns_a_typo_into_a_config_error(tmp_path):
     broken.write_text("[hotkey\n", encoding="utf-8")
     with pytest.raises(errors.ConfigError):
         eng.prepare_config(broken)
+    deep = tmp_path / "e.toml"
+    deep.write_text("[hotkey]\nmode = " + "[" * 5000, encoding="utf-8")   # a RecursionError
+    with pytest.raises(errors.ConfigError, match="too many brackets or dots"):
+        eng.prepare_config(deep)
+    dots = tmp_path / "f.toml"
+    dots.write_text("[stt]\nlanguage" + ".a" * 5000 + " = 1\n", encoding="utf-8")   # another one
+    with pytest.raises(errors.ConfigError, match="too many brackets or dots"):
+        eng.prepare_config(dots)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may open every file")
+@pytest.mark.parametrize("closed", ["the file", "its folder"])
+def test_prepare_config_turns_a_file_it_cannot_open_into_a_config_error(tmp_path, closed):
+    """It was a PermissionError, which stopped the app at launch without a word."""
+    folder = tmp_path / "sayso"
+    folder.mkdir()
+    path = folder / "config.toml"
+    path.write_text('[hotkey]\nmode = "hold"\n', encoding="utf-8")
+    shut = path if closed == "the file" else folder
+    shut.chmod(0)
+    try:
+        with pytest.raises(errors.ConfigError) as raised:
+            eng.prepare_config(path)
+    finally:
+        shut.chmod(0o700)
+    said = errors.friendly_error(raised.value)
+    assert said.title == "Sayso cannot open your settings file" and "config.toml" in said.help
+    assert said.detail == "PermissionError" and str(tmp_path) not in said.help
+    assert eng.prepare_config(path).hotkey.mode == "hold"
+
+
+def test_prepare_config_turns_a_full_disk_at_the_first_launch_into_a_config_error(monkeypatch):
+    def full(path):
+        raise OSError(28, "No space left on device", str(path))
+
+    monkeypatch.setattr(config, "seed_config", full)
+    with pytest.raises(errors.ConfigError) as raised:
+        eng.prepare_config()
+    assert "the disk is not full" in errors.friendly_error(raised.value).help
 
 
 def test_prepare_config_takes_an_old_file_that_asks_for_ollama(tmp_path):

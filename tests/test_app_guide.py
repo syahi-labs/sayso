@@ -247,16 +247,19 @@ def mic_prompt():
 
 
 def mic_claim(text):
-    """What a piece of copy says about when the microphone is open: "dictating" or "running"."""
+    """What a piece of copy says about when the microphone is open: "dictating or testing", or
+    "running". A microphone check opens it as well, so "only while you dictate" is not enough."""
     low = " ".join(text.lower().split())
-    dictating = "only while you dictate" in low
+    testing = ("only while you dictate or test it" in low
+               or "only while you dictate, or for half a second when you start a microphone check "
+                  "yourself" in low)
     running = "stays open" in low or "keeps the microphone open" in low
-    assert dictating != running, f"says both or neither: {text!r}"
-    return "dictating" if dictating else "running"
+    assert testing != running, f"says both or neither: {text!r}"
+    return "dictating or testing" if testing else "running"
 
 
 def test_the_microphone_text_matches_the_privacy_page():
-    """The guide's Microphone step, install.md and the macOS microphone prompt must say what
+    """The guide's Microphone step, the macOS microphone prompt and every page must say what
     PRIVACY.md says about when the microphone is open, so they cannot drift apart again."""
     privacy = privacy_section("Microphone")
     guide, _, _ = make(FakePermissions(mic=MIC_UNDETERMINED))
@@ -264,11 +267,12 @@ def test_the_microphone_text_matches_the_privacy_page():
     message = guide.view().message
     assert message.startswith("So Sayso can hear you.")
     assert mic_claim(message) == mic_claim(privacy)
-    install = (Path(__file__).resolve().parents[1] / "docs" / "install.md").read_text(encoding="utf-8")
-    mic_step = next(line for line in install.splitlines() if line.startswith("2. **Microphone.**"))
-    assert mic_claim(mic_step) == mic_claim(privacy)
+    for page in ("README.md", "docs/install.md", "docs/settings.md"):
+        text = (Path(__file__).resolve().parents[1] / page).read_text(encoding="utf-8")
+        said = [line for line in text.splitlines() if "microphone is open" in line.lower()]
+        assert said and all(mic_claim(line) == mic_claim(privacy) for line in said), page
     assert mic_claim(mic_prompt()) == mic_claim(privacy)
-    if mic_claim(privacy) == "dictating":
+    if mic_claim(privacy) == "dictating or testing":
         assert "captured" in privacy and "nothing is captured" in message.lower()
         assert "indicator is off" in privacy and "indicator" in message
 
@@ -343,6 +347,14 @@ def test_an_absent_model_waits_for_the_button_and_a_present_one_is_done():
     assert download.source.fetches == 0
     guide2, _, _ = make(source="present")
     assert statuses(guide2)[g.MODEL] == "done"
+
+
+def test_the_spare_model_beside_a_speech_server_does_not_say_that_nothing_is_sent():
+    guide, _, _ = make(source="absent", on_server=True)
+    guide.go_to(g.MODEL)
+    said = guide.view().message
+    assert "Sayso uses it when your speech server does not answer." in said
+    assert "sent" not in said and "offline" not in said
 
 
 def test_the_model_button_downloads_and_the_step_finishes():
@@ -665,6 +677,17 @@ def test_a_choice_saved_elsewhere_finishes_the_step_with_that_choice_on_show():
     guide.script_saved("klingon")        # not a choice: ignored
     assert guide.script_choice == "roman" and store.data["script_chosen"] is True
     assert statuses(guide)[g.SCRIPT] == "done"
+
+
+def test_a_choice_saved_elsewhere_takes_back_that_it_could_not_be_saved():
+    guide, _, _ = make(save_script=lambda script: 1 / 0)
+    guide.go_to(g.SCRIPT)
+    guide.primary()
+    assert guide.view().detail == g.SCRIPT_NOT_SAVED
+    guide.script_saved("klingon")        # not a choice: it is still not saved
+    assert guide.view().detail == g.SCRIPT_NOT_SAVED
+    guide.script_saved("devanagari")
+    assert guide.view().detail == "" and guide.step == g.SCRIPT
 
 
 def test_the_script_step_says_plainly_the_choice_is_for_new_dictations():
@@ -991,7 +1014,8 @@ def download_captions():
 
     out = [dl.friendly_download_error(exc, src) for exc in (
         RuntimeError("x"), OSError("no space left on device"), RuntimeError("not published yet"),
-        PermissionError("denied"), RuntimeError("sha256 mismatch"), Refused("gone"))]
+        PermissionError("denied"), RuntimeError("sha256 mismatch"), Refused("gone"),
+        RuntimeError("the certificate of the server could not be verified"))]
 
     def stop(report, _src):
         raise dl.DownloadCancelled()

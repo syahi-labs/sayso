@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from ..connect import UNVERIFIED, is_unverified
+
 REPO = "ggerganov/whisper.cpp"
 # The commit the sizes and hashes below were read from. Moving it means re-reading all of them.
 REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1"
@@ -262,6 +264,8 @@ def _open(url: str, offset: int, opener: Callable):
 
 def _why(exc: BaseException) -> str:
     """The error in a few words, keeping an HTTP status: "HTTPError 404", "URLError"."""
+    if is_unverified(exc):
+        return UNVERIFIED
     code = getattr(exc, "code", None)
     return f"{type(exc).__name__} {code}" if isinstance(code, int) else type(exc).__name__
 

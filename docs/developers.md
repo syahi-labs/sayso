@@ -12,17 +12,18 @@ Start with [AGENTS.md](../AGENTS.md) for a short orientation and the layout of t
 
 ## Install from source
 
-You need an Apple Silicon Mac with macOS 14 or later, Python 3.11 or 3.12, and [uv](https://docs.astral.sh/uv/).
+You need an Apple Silicon Mac with macOS 14 or later, Python 3.11 or 3.12, and [uv](https://docs.astral.sh/uv/). If your Python comes from python.org, run its `Install Certificates.command` once, or no download works.
 
     git clone https://github.com/syahi-labs/sayso.git
     cd sayso
     uv sync --extra whispercpp --extra smart
+
+Sayso needs three permissions, and from the terminal they belong to your terminal app. Open System Settings > Privacy & Security. Under Accessibility and Input Monitoring, add the terminal app with the plus button, then restart it. The Microphone list has no plus button: allow the microphone when macOS asks, the first time you run one of these:
+
     uv run sayso doctor      # checks permissions and models, and prints a fix for anything missing
     uv run sayso run
 
 To start the menu bar app from the terminal, use `uv run sayso app`.
-
-Open System Settings > Privacy & Security. Under Microphone, Accessibility and Input Monitoring, add the terminal app you run Sayso from. Then restart that terminal app.
 
 With the `whispercpp` extra, the first run downloads the speech model from `models.syahi.sh`. An install without that extra uses faster-whisper, which downloads its model from Hugging Face. After that download, dictation works with the network off, apart from two cases with faster-whisper that [PRIVACY.md](../PRIVACY.md#local-mode-the-default) describes. The `whispercpp` extra is the fast engine on the Mac GPU and the `smart` extra is the Smart clean-up tier.
 

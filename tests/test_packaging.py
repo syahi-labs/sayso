@@ -1416,6 +1416,139 @@ def test_the_app_entry_defaults_huggingface_hub_settings_before_importing_sayso(
     assert order == ["HF_HUB_DISABLE_TELEMETRY", "HF_HUB_DISABLE_IMPLICIT_TOKEN", "import"]
 
 
+# ---- certificates: who vouches for a server ---------------------------------------------------------
+
+def _after_the_app_entry(**env):
+    """What the app's own first lines leave for its connections: the list of certificate authorities
+    they name, and how many of them a connection then trusts."""
+    import subprocess
+
+    code = ("import os, runpy, ssl, sys; runpy.run_path(sys.argv[1], run_name='entry'); "
+            "print(os.environ.get('SSL_CERT_FILE')); "
+            "print(ssl.create_default_context().cert_store_stats()['x509_ca'])")
+    clean = {k: v for k, v in os.environ.items() if k not in ("SSL_CERT_FILE", "SSL_CERT_DIR")}
+    out = subprocess.run([sys.executable, "-c", code, str(PACKAGING / "entry.py")],
+                         capture_output=True, text=True, env={**clean, **env})
+    assert out.returncode == 0, out.stderr[-600:]
+    named, trusted = out.stdout.splitlines()
+    return named, int(trusted)
+
+
+def test_the_app_brings_its_own_list_of_certificate_authorities():
+    """Without it Python looks in a folder that only python.org's installer makes, and every download
+    fails on a Mac that never had one."""
+    import certifi
+
+    named, trusted = _after_the_app_entry()
+    assert named == certifi.where() and trusted > 100
+    # An empty variable names no list, and Python would then find none.
+    assert _after_the_app_entry(SSL_CERT_FILE="", SSL_CERT_DIR="") == (named, trusted)
+
+
+def test_a_list_that_the_person_has_named_stays(tmp_path):
+    import certifi
+
+    end = "-----END CERTIFICATE-----"
+    one = tmp_path / "office.pem"
+    one.write_text(Path(certifi.where()).read_text(encoding="utf-8").split(end)[0] + end + "\n",
+                   encoding="utf-8")
+    assert _after_the_app_entry(SSL_CERT_FILE=str(one)) == (str(one), 1)
+    assert _after_the_app_entry(SSL_CERT_DIR=str(tmp_path))[0] == "None"
+
+
+mac_only = pytest.mark.skipif(sys.platform != "darwin", reason="sandbox-exec is part of macOS")
+
+
+def _on_a_plain_mac(*command):
+    """What a command says that may read what the smoke tests let the app read."""
+    import subprocess
+
+    ran = subprocess.run(["sandbox-exec", "-f", str(PACKAGING / "plain_mac.sb"), *map(str, command)],
+                         capture_output=True, text=True)
+    return ran.returncode, ran.stdout, ran.stderr
+
+
+@mac_only
+def test_the_smoke_tests_do_not_see_the_python_that_built_the_app(tmp_path):
+    for place in (".venv", ".local/share/uv/python", "uv-python-dir/cpython-3.11", "home"):
+        (tmp_path / place).mkdir(parents=True)
+        (tmp_path / place / "tool").write_text("made here", encoding="utf-8")
+        code, read, why = _on_a_plain_mac("/bin/cat", tmp_path / place / "tool")
+        if place == "home":
+            assert (code, read) == (0, "made here")
+        else:
+            assert (code, read) == (1, "") and "Operation not permitted" in why
+
+
+@mac_only
+@pytest.mark.parametrize("folder", ["/Library/Frameworks/Python.framework", "/opt", "/usr/local"])
+def test_the_smoke_tests_do_not_see_where_developers_tools_are_installed(folder):
+    if not os.path.isdir(folder):
+        pytest.skip(f"no {folder} on this Mac")
+    code, seen, why = _on_a_plain_mac("/bin/ls", folder)
+    assert (code, seen) == (1, "") and "Operation not permitted" in why
+
+
+def _smoke_download(tmp_path, app: str):
+    """Run packaging/smoke_download.sh on a stand-in for the app: a shell script."""
+    import subprocess
+
+    binary = tmp_path / "Sayso.app" / "Contents" / "MacOS" / "Sayso"
+    binary.parent.mkdir(parents=True)
+    binary.write_text('#!/bin/sh\nhere="$(dirname "$0")"\n' + app, encoding="utf-8")
+    binary.chmod(0o755)
+    ran = subprocess.run([str(PACKAGING / "smoke_download.sh"), str(tmp_path / "Sayso.app")],
+                         capture_output=True, text=True, timeout=50,
+                         env={**os.environ, "SSL_CERT_FILE": "/nowhere.pem"})
+    return ran.returncode, ran.stdout, binary.parent
+
+
+FETCHES = """
+echo $$ > "$here/pid"; env > "$here/env"; ls -A "$HOME" > "$here/home"; echo "$@" > "$here/asked"
+models="$HOME/Library/Application Support/Sayso/models"; mkdir -p "$models"
+head -c 2000000 /dev/zero > "$models/model.bin.part"
+exec sleep 40
+"""
+
+
+@mac_only
+def test_the_download_check_is_content_with_the_first_megabyte_and_ends_the_app(tmp_path):
+    code, said, here = _smoke_download(tmp_path, FETCHES)
+    assert (code, said) == (0, "the app fetches its speech model\n")
+    with pytest.raises(ProcessLookupError):
+        os.kill(int((here / "pid").read_text()), 0)
+    # The app got a recording, an empty home folder, and nobody else's list of authorities.
+    assert (here / "asked").read_text().startswith("once --file ")
+    assert (here / "home").read_text() == "" and "SSL_CERT" not in (here / "env").read_text()
+
+
+@mac_only
+@pytest.mark.parametrize("app", [
+    'echo "error: could not download it (URLError)" >&2; exit 1',
+    'echo "error: could not download it (URLError)"; exit 0',
+])
+def test_the_download_check_shows_what_an_app_that_cannot_fetch_says(tmp_path, app):
+    code, said, _here = _smoke_download(tmp_path, app)
+    assert code == 1 and "could not fetch its speech model" in said and "(URLError)" in said
+
+
+@mac_only
+def test_the_download_check_hides_the_developers_tools_from_the_app(tmp_path):
+    """Else it would pass on the machine of whoever builds Sayso and fail on every other."""
+    (tmp_path / ".venv").mkdir()
+    (tmp_path / ".venv" / "authorities.pem").write_text("made here", encoding="utf-8")
+    code, said, _here = _smoke_download(tmp_path, f'exec /bin/cat "{tmp_path}/.venv/authorities.pem"')
+    assert code == 1 and "Operation not permitted" in said and "made here" not in said
+
+
+def test_the_build_tries_the_app_as_on_a_mac_without_developer_tools():
+    ci = (PACKAGING.parent / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    assert "./packaging/smoke_download.sh dist/Sayso.app" in ci
+    started = [line.strip() for line in ci.splitlines() if "/Contents/MacOS/Sayso" in line]
+    assert len(started) == 2 and all("sandbox-exec -f packaging/plain_mac.sb" in line
+                                     for line in started)
+
+
 # ---- huggingface_hub: telemetry and a saved token --------------------------------------------------
 
 # A fresh Python that imports sayso first, as the app and the sayso command do, with the real

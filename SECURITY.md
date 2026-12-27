@@ -18,7 +18,7 @@ Either way:
 Tell us if Sayso:
 
 - sends audio, text or a key somewhere that [PRIVACY.md](PRIVACY.md) does not name;
-- opens the microphone when you are not dictating;
+- opens the microphone when you are not dictating and did not start a microphone check;
 - keeps a file that others on your Mac can read, or keeps one that you deleted in Sayso;
 - runs or installs something that its checks should have stopped.
 

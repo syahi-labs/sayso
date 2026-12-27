@@ -16,14 +16,16 @@ from __future__ import annotations
 import functools
 import ipaddress
 import re
+import ssl
 import urllib.request
 from urllib.parse import urlsplit
 
 # What stands right before the host: "//", at the start or behind the scheme. Further on in the
 # address it is part of a path.
 _BEFORE_THE_HOST = re.compile(r"([a-z][a-z0-9+.-]*:)?//", re.IGNORECASE)
-# What doctor and the terminal say in place of the name of an error, see `is_redirect`.
+# What doctor and the terminal say in place of the name of an error, see `why_failed`.
 REDIRECTS = "redirects to another address"
+UNVERIFIED = "the certificate of the server could not be verified"
 
 
 def hostname_of(url: str) -> str:
@@ -90,3 +92,19 @@ def is_redirect(error: Exception) -> bool:
     in `code`, refine/openai_refiner.py in `reason`."""
     number = getattr(error, "code", None) or str(getattr(error, "reason", "")).removeprefix("http_")
     return str(number) in ("301", "302", "303", "307", "308")
+
+
+def is_unverified(error: BaseException) -> bool:
+    """Whether a request failed because nobody that Sayso trusts vouches for the server. The server is
+    running then too, and nothing was sent to it. urllib keeps the error itself in `reason`,
+    refine/openai_refiner.py the word for it."""
+    reason = getattr(error, "reason", None)
+    return reason == "certificate" or isinstance(reason, ssl.SSLCertVerificationError)
+
+
+def why_failed(error: Exception, name: str) -> str:
+    """Why a server gave no answer: in words where the name of the error would send people the wrong
+    way, else that name."""
+    if is_redirect(error):
+        return REDIRECTS
+    return UNVERIFIED if is_unverified(error) else name

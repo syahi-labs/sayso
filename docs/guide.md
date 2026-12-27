@@ -24,7 +24,7 @@ If the Globe key also opens the emoji picker, go to System Settings > Keyboard a
 
 Sayso pastes the text where your cursor is, then puts your previous clipboard back. If no text field has the focus, the text stays on the clipboard and the menu says "Copied. Press Command-V to paste."
 
-A sentence that mixes Hindi and English keeps each word in its own script, or, if you choose, comes out the way you would text it: Hindi words in Roman letters, English words in English. See [Hindi words](clean-up.md#hindi-words-devanagari-or-roman-script).
+A sentence that mixes Hindi and English usually keeps each word in its own script, or, if you choose, comes out the way you would text it: Hindi words in Roman letters, English words in English. See [Hindi words](clean-up.md#hindi-words-devanagari-or-roman-script).
 
 Sayso catches a sentence the speech model said twice, a stock phrase it made up over silence, and a clean-up step that would drop, add or reorder words. When a guard trips, you get the plain transcript, not a made-up one.
 
@@ -191,7 +191,7 @@ The shortcut and where speech runs are read when Sayso starts, and the window sa
 
 A server on another computer needs an address that starts with `https://`, in the window and in the settings file. A server on this Mac may use `http://`.
 
-If the settings file has a mistake, the Styles and Settings pages say so and offer only Open Settings Folder until it is fixed.
+If the settings file has a mistake or cannot be opened, the Styles and Settings pages say so and offer only Open Settings Folder until it is fixed.
 
 If the file can no longer be read while Sayso is running (a quote or a bracket is missing, or a section is there twice), your next change to it here or in the menu is not saved: Sayso says so and leaves the file as it was.
 

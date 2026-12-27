@@ -81,21 +81,22 @@ jobs:
           uv run --group build python packaging/check_bundle.py dist/offline/Sayso.app --require-whispercpp --require-llama
       - name: Smoke test the bundled binary
         run: |
-          BIN="$PWD/dist/Sayso.app/Contents/MacOS/Sayso"
+          # The app does not see this machine's Python (plain_mac.sb), as on the Mac of most people.
+          sayso() { sandbox-exec -f packaging/plain_mac.sb "$PWD/dist/Sayso.app/Contents/MacOS/Sayso" "$@"; }
           export HOME="$(mktemp -d)"
-          "$BIN" --help
+          sayso --help
           # Imports faster-whisper inside the frozen app and checks that `av` is our stub.
-          "$BIN" selftest --expect-stub --expect-whispercpp --expect-llama
+          sayso selftest --expect-stub --expect-whispercpp --expect-llama
           # Builds the menu bar app's menu, icons and windows without showing them or asking
           # for any permission, and proves the PyObjC frameworks are inside the bundle.
           # The output must say "selftest ui ok": a skip (no window server) would not prove the
           # windows build, and a macOS runner is expected to have one.
-          "$BIN" selftest --ui | tee ui.txt
+          sayso selftest --ui | tee ui.txt
           grep -q "selftest ui ok" ui.txt
           # doctor may report a missing model or permissions on a runner, and exits 1 then.
           # What must not happen is a crash: a traceback, a signal, or an exit code above 1.
           set +e
-          "$BIN" doctor > doctor.txt 2>&1
+          sayso doctor > doctor.txt 2>&1
           code=$?
           set -e
           cat doctor.txt
@@ -103,14 +104,17 @@ jobs:
             echo "doctor crashed (exit $code)"
             exit 1
           fi
+      - name: The app can fetch its speech model
+        # It stops after the first megabyte.
+        run: ./packaging/smoke_download.sh dist/Sayso.app
       - name: Smoke test the offline app
         run: |
-          BIN="$PWD/dist/offline/Sayso.app/Contents/MacOS/Sayso"
+          sayso() { sandbox-exec -f packaging/plain_mac.sb "$PWD/dist/offline/Sayso.app/Contents/MacOS/Sayso" "$@"; }
           export HOME="$(mktemp -d)"
           # The model must be found inside the app, before any download. No model is loaded.
-          "$BIN" selftest --expect-stub --expect-whispercpp --expect-llama --expect-bundled-model
+          sayso selftest --expect-stub --expect-whispercpp --expect-llama --expect-bundled-model
           set +e
-          "$BIN" doctor > doctor-offline.txt 2>&1
+          sayso doctor > doctor-offline.txt 2>&1
           code=$?
           set -e
           cat doctor-offline.txt

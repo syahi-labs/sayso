@@ -32,12 +32,12 @@ M1 या उससे नए chip वाले Mac के लिए, macOS 14 �
 ## तीन steps में शुरू करें
 
 1. **Download और install करें।** ऊपर वाला button दबाइए। जो page खुले, उसमें Assets के नीचे `Sayso.dmg` (करीब 68 MB) पर click कीजिए। File खोलिए और Sayso को Applications में खींच लीजिए।
-2. **खोलिए, और एक बार इजाज़त दीजिए।** Apple ने Sayso को अभी जाँचा नहीं है, इसलिए पहली बार आपका Mac इसे रोकेगा। Message को Done या Cancel से बंद कीजिए, Move to Trash कभी मत दबाइए। फिर System Settings > Privacy & Security खोलिए, नीचे जाइए और **Open Anyway** दबाइए।
+2. **खोलिए, और एक बार इजाज़त दीजिए।** Apple ने Sayso को अभी जाँचा नहीं है, इसलिए पहली बार आपका Mac इसे रोकेगा। Message को Done या Cancel से बंद कीजिए, Move to Trash कभी मत दबाइए। फिर System Settings > Privacy & Security खोलिए, नीचे जाइए, **Open Anyway** दबाइए और confirm कीजिए।
 3. **Guide के साथ चलिए।** Sayso तीन इजाज़तें माँगता है: Microphone, Accessibility और Input Monitoring। हर एक क्यों चाहिए, यह भी बताता है। फिर वह अपना speech model एक बार download करता है (574 MB), और आप वहीं बोलकर देख सकते हैं।
 
-अब **Fn** key (Globe वाली key) दबाकर रखिए, बोलिए, और छोड़ दीजिए। Key दबाए बिना बोलना हो, तो Fn को एक बार tap कीजिए, और बात पूरी होने पर फिर से tap कीजिए। Esc से recording रद्द हो जाती है।
+अब **Fn** key (Globe वाली key) दबाकर रखिए, बोलिए, और छोड़ दीजिए। Fn key नहीं है? दाईं तरफ़ वाली Option key दबाइए। Key दबाकर रखे बिना बोलना हो, तो उसे एक बार tap कीजिए, और बात पूरी होने पर फिर से tap कीजिए। Esc से recording रद्द हो जाती है।
 
-Internet धीमा या महँगा है? `Sayso-offline.dmg` (करीब 609 MB) में speech model पहले से है। [हर step विस्तार से, English में](docs/install.md)
+आपके Mac पर internet नहीं है? `Sayso-offline.dmg` (करीब 609 MB) में speech model पहले से है। [हर step विस्तार से, English में](docs/install.md)
 
 ## आपको क्या मिलता है
 
@@ -68,13 +68,13 @@ Internet धीमा या महँगा है? `Sayso-offline.dmg` (कर
 
 ## आपकी privacy
 
-आपकी आवाज़ आपके Mac पर ही text बनती है, और दोनों वहीं रहते हैं, जब तक आप खुद कोई server set up न करें। Microphone सिर्फ़ तब चालू होता है जब आप बोल रहे होते हैं। न कोई account है, न ads, न tracking। Sayso आपका text 90 दिन और recordings 3 दिन रखता है, आपके Mac की files में। आप इन्हें मिटा सकते हैं या यह सुविधा बंद कर सकते हैं। [पूरा privacy page, English में](PRIVACY.md)
+आपकी आवाज़ आपके Mac पर ही text बनती है, और दोनों वहीं रहते हैं, जब तक आप खुद कोई server set up न करें। Microphone सिर्फ़ तब चालू होता है जब आप Sayso से लिखवाते हैं या microphone जाँचते हैं। न कोई account है, न ads, न tracking। Sayso आपका text 90 दिन और recordings 3 दिन रखता है, आपके Mac की files में। आप इन्हें मिटा सकते हैं या यह सुविधा बंद कर सकते हैं। [पूरा privacy page, English में](PRIVACY.md)
 
 ## क्या चाहिए
 
 - M1 या उससे नए chip वाला Mac। [Intel Mac](docs/install.md#intel-macs) पर Sayso नहीं चलता।
 - macOS 14 या उसके बाद।
-- एक बार internet, speech model के लिए। उसके बाद Sayso बिना internet के चलता है।
+- एक बार internet, speech model के लिए। उसके बाद Sayso बिना internet के चलता है। `Sayso-offline.dmg` में model पहले से है।
 
 ## पहले से जान लीजिए
 
@@ -90,7 +90,7 @@ Sayso अभी नया है। आज की बात यह है:
 
 - कुछ काम नहीं कर रहा? Screen के ऊपर छोटे microphone पर click कीजिए और **Check Setup** चुनिए। वहाँ लिखा होगा कि क्या करना है।
 - और जानना है? [Sayso कैसे चलाएँ](docs/guide.md) · [सफ़ाई और हिन्दी शब्द](docs/clean-up.md) · [Settings](docs/settings.md) (तीनों English में)
-- कोई गलती मिली, या कोई idea है? [हमें यहाँ बताइए](https://github.com/syahi-labs/sayso/issues/new/choose), हिन्दी में भी चलेगा। वहाँ लिखी बात सब पढ़ सकते हैं, इसलिए अपनी निजी बातें या recordings न डालें।
+- कोई गलती मिली, या कोई idea है? [हमें यहाँ बताइए](https://github.com/syahi-labs/sayso/issues/new/choose), हिन्दी में भी चलेगा। इसके लिए GitHub का free account चाहिए। वहाँ लिखी बात सब पढ़ सकते हैं, इसलिए अपनी निजी बातें या recordings न डालें।
 
 ## Developers के लिए
 

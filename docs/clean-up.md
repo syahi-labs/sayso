@@ -15,7 +15,7 @@ Settings named here, such as `refine.backend`, live in the [settings file](setti
 ## Basic and Smart in short
 
 - **Basic** (the default). Built in, no download. It removes filler sounds like "um" and "uh", fixes spacing and punctuation, and capitalises the start of a sentence. It never adds, drops or reorders a word.
-- **Smart** (optional). Our own small model, about 400 MB, that runs on your Mac. The first time you choose Smart, Sayso downloads it once from `models.syahi.sh` and checks it against a pinned SHA256 before using it. The menu shows the progress and has a Cancel row. After that it works offline. It also removes fillers that Basic cannot tell from real words, and can add a missing question mark. If it ever changes your words, Sayso pastes the Basic clean-up of what you said instead.
+- **Smart** (optional). A small model, about 400 MB, that runs on your Mac: Qwen3-0.6B, which we trained further for this. The first time you choose Smart, Sayso downloads it once from `models.syahi.sh` and checks it against a pinned SHA256 before using it. The menu shows the progress and has a Cancel row. After that it works offline. It also removes fillers that Basic cannot tell from real words, and can add a missing question mark. If it ever changes your words, Sayso pastes the Basic clean-up of what you said instead.
 
 If you run a language model server yourself, the settings file can send the text there instead: see [Clean-up on your own server](#clean-up-on-your-own-server).
 
@@ -46,7 +46,7 @@ Known limits of Basic: a brand typed in lower case (git, iphone) gets a capital 
 
 ## Smart in detail
 
-`refine.backend = "smart"`, or choose Smart in the menu. Our own small model (Qwen3-0.6B, about 400 MB), run on this Mac with llama.cpp and the GPU, so it works offline.
+`refine.backend = "smart"`, or choose Smart in the menu. A small model (Qwen3-0.6B by Alibaba's Qwen team, trained further by us, about 400 MB), run on this Mac with llama.cpp and the GPU, so it works offline.
 
 Choosing Smart for the first time downloads the model once (the menu shows the progress and has a Cancel row); after that nothing is downloaded.
 
@@ -76,7 +76,7 @@ It is `refine.backend = "openai"`, in the settings file only (`~/.config/sayso/c
 
 Quit and reopen Sayso. The menu then says "Clean-up goes through your server" and ticks neither Basic nor Smart. Choosing one of them in the menu switches to it and sets `backend`; your address and model stay in the file. To go back to your server, set `backend = "openai"` again.
 
-- **The address (`refine.base_url`).** There is no default. A server on this Mac may use `http://`. Any other host must use `https://`, and Sayso refuses to start with `http://` to a host that is not on this Mac. Proxy settings are ignored, and redirects are not followed.
+- **The address (`refine.base_url`).** There is no default. A server on this Mac may use `http://`. Any other host must use `https://`, and Sayso refuses to start with `http://` to a host that is not on this Mac. The server's certificate has to come from a public authority. One you made yourself is refused. Proxy settings are ignored, and redirects are not followed.
 - **The key.** If the server needs one, put it in the `SAYSO_REFINE_API_KEY` environment variable (or name another variable in `refine.api_key_env`; set it to `""` to never use a key). The key is never read from the config file, never printed, and never written to history. A local server needs no key.
 - **When it does not answer.** A request that has not finished within `refine.timeout_s` is dropped. Then, or after an error, Sayso pastes the Basic clean-up of your words. Set `refine.fallback = "raw"` to paste the bare text instead. `sayso doctor` lists the server's models to check it is up, without sending any dictation text.
 - **A model that thinks first.** Some models think before they answer, and Sayso cannot turn that off yet. Such an answer may come too late or be cut off, and you then get the Basic clean-up. A model that answers at once suits better.
@@ -106,7 +106,7 @@ In every tier, a full stop after a sentence that ends in Devanagari becomes a da
 
 ## Hindi words: Devanagari or Roman script
 
-`refine.hindi_script` says how the Hindi words of a dictation are written. English words stay in Latin letters either way.
+`refine.hindi_script` says how the Hindi words of a dictation are written. English words usually come out in English letters either way.
 
     [refine]
     hindi_script = "roman"    # devanagari (the default) | roman

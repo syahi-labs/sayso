@@ -512,7 +512,7 @@ def test_a_microphone_that_never_delivered_a_frame_reads_as_a_permission_error()
     assert rec["status"] == "error"
     assert rec["error"] == ("no audio from the microphone in 3.0s: "
                             "System Settings > Privacy & Security > Microphone, "
-                            "add your terminal app")
+                            "allow your terminal app")
     assert p["sounds"].events == ["start", "error"]
     assert p["injector"].texts == []          # nothing was transcribed or pasted
     assert "latency_ms" not in rec

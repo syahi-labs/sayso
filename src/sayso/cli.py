@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import sys
 import threading
 import time
@@ -15,7 +16,7 @@ import numpy as np
 
 from . import __version__, config as config_module, fixcounts
 from .config import Config, load_config, parse_overrides, seed_config
-from .connect import REDIRECTS
+from .connect import REDIRECTS, UNVERIFIED
 from .factories import make_local_transcriber, make_refiner, make_transcriber  # noqa: F401  (re-exported: tests and doctor patch them here)
 from .history import History, WipeLockError, start_prune_loop, retention_warning
 from .hotkey import (HOTKEY_MODES, HotkeyPermissionError, chord_problem, describe_chord,
@@ -269,7 +270,8 @@ def shutdown(session) -> None:
     stream.stop() and then Pa_Terminate from inside Py_FinalizeEx; on a mic that never
     delivered a frame that blocks, and the user is left with a process that ignores Ctrl+C.
     The stream is open only while a dictation records, and `session.close()` lets go of one that
-    is still open (and puts back a clipboard restore that is still waiting); `cancel` first, so a
+    is still open, waits for one that is still closing, or that handler would close it a second time
+    beside it, and puts back a clipboard restore that is still waiting; `cancel` first, so a
     recording in flight is discarded rather than left half-armed, and it is a no-op unless we are
     RECORDING.
 
@@ -297,9 +299,10 @@ def force_exit_after(seconds: float, code: int, still_working: Callable[[], bool
     the atexit handler cheap. But Pa_StopStream on a wedged CoreAudio device can block, both in
     `shutdown` itself and later during interpreter finalisation, and by then Ctrl+C no longer
     helps. os._exit skips atexit entirely, so stdout and stderr are flushed first. `cmd_run`
-    arms this immediately before it calls `shutdown`, which is `run`-only by construction: no
-    other subcommand opens an audio stream. Silent on the happy path: the process is already
-    gone before this fires.
+    arms this immediately before it calls `shutdown`. The other two commands that open an audio
+    stream have no such line: `doctor` does it on a daemon thread and waits only so long for that,
+    and `record-fixture` is the tool that records test clips. Silent on the happy path: the process
+    is already gone before this fires.
 
     `still_working`, when given, is polled once the base `seconds` have elapsed: while it keeps
     answering True the exit is deferred, up to `max_grace_s` more, before this gives up and
@@ -408,6 +411,12 @@ def say_ollama_removed(cfg: Config) -> None:
               file=sys.stderr, flush=True)
 
 
+def _cannot_write(path: Path, exc: OSError) -> int:
+    print(f"cannot write {path}: {exc.strerror}. Check that its folder can be written to and that "
+          f"the disk is not full", file=sys.stderr)
+    return 2
+
+
 def cmd_run(args) -> int:
     config_path = Path(args.config) if args.config else config_module.DEFAULT_CONFIG_PATH
     config_path_arg = bool(args.config)
@@ -415,13 +424,14 @@ def cmd_run(args) -> int:
     cfg = _cfg_from_args(args)
     # Seed only on a true fresh install: no config file, no history file, and no data folder.
     # An explicit --config is never seeded; sayso init still seeds on request.
-    if (not config_path_arg and not os.path.lexists(config_path)
-            and not os.path.lexists(cfg.history.path)
-            and not os.path.lexists(cfg.history.path.parent)):
-        if seed_config(config_path):
-            print(f"seeded default config at {config_path} with privacy retention defaults "
-                  f"(recordings 3 days, history 90 days)", flush=True)
-            cfg = _cfg_from_args(args)
+    try:
+        seeded = not config_path_arg and config_module.seed_if_new(config_path, cfg.history.path)
+    except OSError as exc:
+        return _cannot_write(config_path, exc)
+    if seeded:
+        print(f"seeded default config at {config_path} with privacy retention defaults "
+              f"(recordings 3 days, history 90 days)", flush=True)
+        cfg = _cfg_from_args(args)
     free = free_ram_gb()
     if free < cfg.safety.min_free_ram_gb:
         print(f"refusing to start: {free:.1f} GB free RAM, need {cfg.safety.min_free_ram_gb:.1f} GB. "
@@ -493,8 +503,10 @@ def cmd_run(args) -> int:
         if stt_warmup_error:
             # warmup() already warmed the local model instead, so this is a notice, not a
             # refusal: the first dictation will be slower than the GPU but not cold.
+            until = {REDIRECTS: "stt.remote_url has that address",
+                     UNVERIFIED: "it can be"}.get(stt_warmup_error, "it is back")
             tail = ("; using local whisper" if cfg.stt.remote_fallback
-                    else "; dictation will fail until it is back")
+                    else f"; dictation will fail until {until}")
             print(f"transcriber remote unreachable ({stt_warmup_error}){tail}",
                   file=sys.stderr, flush=True)
         warmup_error = getattr(session.refiner, "last_warmup_error", "")
@@ -503,8 +515,8 @@ def cmd_run(args) -> int:
                 print(f"smart clean-up unavailable ({warmup_error}); using the fallback until it "
                       f"is", file=sys.stderr, flush=True)
             else:
-                until = ("refine.base_url has that address" if warmup_error == REDIRECTS
-                         else "the refiner server is up")
+                until = {REDIRECTS: "refine.base_url has that address",
+                         UNVERIFIED: "it can be"}.get(warmup_error, "the refiner server is up")
                 pasted = "the Basic clean-up" if cfg.refine.fallback == "basic" else "raw text"
                 print(f"refiner unreachable ({warmup_error}); pasting {pasted} until {until}",
                       file=sys.stderr, flush=True)
@@ -532,8 +544,14 @@ def cmd_run(args) -> int:
         # thread -- that is what the wait_idle call below is for.
         force_exit_after(FORCE_EXIT_SECONDS, code, max_grace_s=grace_s,
                          still_working=lambda: getattr(session, "state", None) == PROCESSING)
-        # Every way out, including an exception on its way up: the mic must be handed back.
-        shutdown(session)
+        # Every way out, including an exception on its way up: the mic must be handed back. Without
+        # a second Ctrl+C in between: it would cut short the wait for a stream that is still closing,
+        # and the process would end beside it, with an abort. The force exit above bounds this.
+        ctrl_c = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            shutdown(session)
+        finally:
+            signal.signal(signal.SIGINT, ctrl_c)
         # A daemon pipeline thread is killed outright the instant the interpreter starts
         # finalizing the process, before its own `finally` (the one that writes the history
         # record) gets to run. `cmd_run` returning here, right after a Ctrl+C landed mid
@@ -636,7 +654,7 @@ def cmd_record_fixture(args) -> int:
             _time.sleep(0.1)
         audio = rec.stop()
     finally:
-        rec.close()  # covers a start() or a wait that raised; after stop() it is a no-op
+        rec.close()  # covers a start() or a wait that raised; after stop() it waits for the stream
     wav_path = out_dir / f"{args.name}.wav"
     with wave.open(str(wav_path), "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
@@ -893,7 +911,11 @@ def cmd_init(args) -> int:
     """Write a starter config with the privacy retention defaults."""
     _cfg_from_args(args)  # validate: init must not bless a broken config
     config_path = Path(args.config) if args.config else config_module.DEFAULT_CONFIG_PATH
-    if seed_config(config_path):
+    try:
+        written = seed_config(config_path)
+    except OSError as exc:
+        return _cannot_write(config_path, exc)
+    if written:
         print(f"wrote {config_path} with the privacy retention defaults "
               f"(recordings 3 days, history 90 days)")
     else:

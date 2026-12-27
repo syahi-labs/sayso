@@ -155,6 +155,31 @@ def test_the_ui_hears_about_every_change():
     assert len(changes) >= 3
 
 
+@pytest.mark.parametrize("there", [True, False])
+@pytest.mark.parametrize("state", [dl.IDLE, dl.DOWNLOADING, dl.VERIFYING, dl.DONE, dl.FAILED,
+                                   dl.CANCELLED])
+def test_a_new_look_finds_the_file_or_its_absence_and_loses_nothing_else(state, there):
+    """One that is under way goes on, and one that failed keeps saying why."""
+    changes = []
+    d = make(FakeSource(present=there), changes=changes)
+    d._set(state=state, done=1, total=2, error="It failed.")
+    before = d.view()
+    changes.clear()
+    d.look_again()
+    if state in (dl.DOWNLOADING, dl.VERIFYING) or there == (state == dl.DONE):
+        assert d.view() == before and changes == []
+    else:
+        assert d.state == (dl.DONE if there else dl.IDLE) and changes == [1]
+
+
+def test_a_new_look_finds_a_model_that_came_with_the_app():
+    source = FakeSource()
+    d = make(source)
+    source._bundled = True
+    d.look_again()
+    assert d.state == dl.DONE
+
+
 def test_a_second_start_while_downloading_is_ignored():
     started = []
 
@@ -482,6 +507,16 @@ def test_an_error_of_the_server_is_not_called_a_dropped_connection(status):
     exc = ModelDownloadError(f"could not download it (HTTPError {status}); run again", status=status)
     text = dl.friendly_download_error(exc, FakeSource())
     assert "server" in text and "Try again later" in text and "internet" not in text
+
+
+def test_a_certificate_that_could_not_be_verified_is_not_called_a_dropped_connection():
+    from sayso.stt.models import ModelDownloadError
+
+    exc = ModelDownloadError("could not download it (the certificate of the server could not be "
+                             "verified); run again")
+    text = dl.friendly_download_error(exc, FakeSource())
+    assert "make sure that it reached the right server" in text and "date and time" in text
+    assert "stopped the download" in text and "dropped" not in text
 
 
 @pytest.mark.parametrize("why", ["a connection that is not https", "another host"])

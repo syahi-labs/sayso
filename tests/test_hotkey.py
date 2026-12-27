@@ -188,6 +188,14 @@ def test_ordinary_events_still_reach_the_backend_handler():
     assert lst.handled == [10]
 
 
+def test_system_events_never_reach_the_backend():
+    """The volume and play keys, and Caps Lock a second time: see SYSTEM_EVENT. One that cannot be
+    read is no key."""
+    lst = RecoveringFake()
+    assert lst._handle_message("proxy", hotkey.SYSTEM_EVENT, "event", None, False) is None
+    assert lst.handled == []
+
+
 @pytest.mark.parametrize("event_type, why", [(TAP_DISABLED_BY_TIMEOUT, "callback too slow"),
                                             (TAP_DISABLED_BY_USER_INPUT, "user input")])
 def test_a_disabled_tap_is_re_enabled_and_the_event_is_dropped(monkeypatch, capsys, event_type, why):
@@ -1083,12 +1091,12 @@ class FakeScheduler:
             fn()
 
 
-def fn_setup(cfg=None, dispatcher_cls=InlineDispatcher):
+def fn_setup(cfg=None, dispatcher_cls=InlineDispatcher, listener_factory=FakeAutoListener):
     session = AutoSessionSpy()
     dispatcher = dispatcher_cls(session)
     clock = FakeClock()
     binding = hotkey.auto_binding("<fn>|<alt_r>", session, dispatcher, cfg or auto_cfg(),
-                                  clock=clock, listener_factory=FakeAutoListener,
+                                  clock=clock, listener_factory=listener_factory,
                                   tick_seconds=None, schedule=FakeScheduler())
     return binding, session, clock, dispatcher
 

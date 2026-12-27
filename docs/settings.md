@@ -33,6 +33,7 @@ Some common settings:
 | `refine.backend` | `"basic"` | The [clean-up](clean-up.md) tier: `basic`, `smart`, `openai` or `none`. |
 | `refine.hindi_script` | `"devanagari"` | `devanagari` or `roman`. |
 | `history.enabled` | `true` | `false` saves no text and no recordings. |
+| `stt.language` | `"hi"` | `hi`: Hindi, English and a mix of both. `en`: only English. `auto`: the speech model guesses the language of every dictation. |
 | `stt.backend` | `"auto"` | [Where speech becomes text](#where-speech-becomes-text). |
 
 ## A different style for each app
@@ -68,7 +69,7 @@ For a name there is something surer, an alias line. When the speech model writes
 
 `!fuzzy` also accepts a spelling one edit away. `!before(word)` and `!after(word)` limit an alias to a context. Run `uv run sayso vocab --check` to see problems in the file.
 
-Your Dictionary starts empty and Sayso puts no people or companies in it: the list is yours. (The [Roman script step](clean-up.md#hindi-words-devanagari-or-roman-script) has a word list of its own, which knows some common app names.)
+The Dictionary page starts empty: the list is yours. A new file already holds 11 starter words, everyday ones such as payment and meeting and our own name, Syahi. They are only hints, and you can delete them. (The [Roman script step](clean-up.md#hindi-words-devanagari-or-roman-script) has a word list of its own, which knows some common app names.)
 
 The Dictionary page of the Sayso window edits this same file. A word it adds gets a comment line above it, such as `# sayso: added by you 2026-12-21`, so the page can say where the word came from. Remove the comment and the word stays; it is then listed as added by you.
 
@@ -89,7 +90,7 @@ Sayso runs whisper.cpp on the Mac GPU through Metal, which is fast. The app incl
       uv sync --extra whispercpp --extra smart
       uv run sayso run --set stt.backend=whispercpp
 
-- **Syahi API.** `stt.backend = "remote"`. Audio goes to a server you name in `stt.remote_url`, which must use `https://` unless it is on this Mac. Sayso ships with no server address built in. If you choose this backend and leave the address empty, Sayso refuses to start and tells you why. The Syahi API is invite-only for now.
+- **Syahi API.** `stt.backend = "remote"`. Audio goes to a server you name in `stt.remote_url`, which must use `https://` unless it is on this Mac. The server's certificate has to come from a public authority. One you made yourself is refused. Sayso ships with no server address built in. If you choose this backend and leave the address empty, Sayso refuses to start and tells you why. The Syahi API is invite-only for now.
 
 ### The speech model on the Mac GPU
 
@@ -129,10 +130,10 @@ It stays off by default until a maintainer's check with the real model on a Mac 
 
 ## Privacy settings
 
-In local mode, which is the default, your audio and text stay on this Mac. The microphone is open only while you dictate: it opens when you press the key and closes when the dictation ends (about 200 ms after you let go), so between dictations nothing is captured and the macOS microphone indicator is off. There is no analytics, no crash report and no update check. Downloading a model sends no audio and no text. Your dictation history is a plain file on your Mac that you can turn off or wipe. The details, including what the optional backends send, are in [PRIVACY.md](../PRIVACY.md).
+In local mode, which is the default, your audio and text stay on this Mac. The microphone is open only while you dictate or test it. For a dictation it opens when you press the key and closes when the dictation ends (about 200 ms after you let go), so between dictations nothing is captured and the macOS microphone indicator is off. A test takes half a second. There is no analytics, no crash report and no update check. Downloading a model sends no audio and no text. Your dictation history is a plain file on your Mac that you can turn off or wipe. The details, including what the optional backends send, are in [PRIVACY.md](../PRIVACY.md).
 
 - In local mode, your audio stays on this Mac.
-- The microphone is open only while you dictate. Between dictations nothing is captured.
+- The microphone is open only while you dictate or test it. Between dictations nothing is captured.
 - The paste goes through the clipboard. Your previous clipboard is kept in memory only and put back after the paste, except a password manager's copy, which is never read or put back. Your dictation is marked so clipboard managers skip it, and it is not sent to your other devices through Universal Clipboard.
 - No analytics, no crash reports, no update check.
 - `~/.local/share/sayso/history.jsonl` holds your dictated text, with file mode 0600. Turn it off with `history.enabled = false`. Wipe it with `sayso wipe`.

@@ -8,7 +8,7 @@ from sayso.stt.models import ModelDownloadError
 
 
 @pytest.mark.parametrize("problem, kind", [
-    (MicStalled("no audio from the microphone in 5s: add your terminal app"), errors.MIC_PERMISSION),
+    (MicStalled("no audio from the microphone in 5s: allow your terminal app"), errors.MIC_PERMISSION),
     ("no audio from the microphone in 5.0s: System Settings", errors.MIC_PERMISSION),
     (HotkeyPermissionError("hotkey never armed: grant this terminal app Accessibility"),
      errors.HOTKEY_PERMISSION),
@@ -61,6 +61,13 @@ def test_a_choice_that_was_not_saved_says_where_to_look():
     for kind in (errors.SETTINGS_NOT_WRITTEN, errors.SETTINGS_DISK_FULL, errors.SETTINGS_NOT_READ):
         assert said(kind).startswith("Sayso could not save your choice")
         assert "Check Setup" not in said(kind)
+
+
+def test_deleting_the_settings_file_does_not_keep_the_history_forever_without_a_word():
+    """The next start finds the data folder and writes no starter settings, so nothing says 90 days
+    any more. The deleted file may have said forever, so Sayso does not choose."""
+    assert ("fix or delete config.toml, then choose Try Again. If you delete it, choose again in "
+            "Settings how long") in errors.make_error(errors.BAD_CONFIG).help
 
 
 def test_hotkey_help_says_to_relaunch_if_input_monitoring_stays_off():
