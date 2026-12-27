@@ -9,10 +9,12 @@ permissions:
 
 jobs:
   before-and-after:
+    name: ${{ matrix.part }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26]
+        part: [doctor, run]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -27,25 +29,8 @@ jobs:
           git worktree add -q ../before 3b82bf9ac0787afd78d17c9f55d57e374621bcdc
           git worktree add -q ../after "$(git rev-parse origin/fix/microphone-closes-first)"
           for t in before after; do (cd ../$t && git log --oneline -1 && uv sync -q --locked --python 3.11 --extra whispercpp); done
-      - name: How long a healthy close takes
-        run: |
-          cat > "$RUNNER_TEMP/close.py" <<'PY'
-          import time
-          from sayso.recorder import Recorder, _default_stream_factory
-          took = []
-          class Timed:
-              def __init__(self, sr, cb): self.s = _default_stream_factory(sr, cb)
-              def start(self): self.s.start()
-              def stop(self): self.t = time.monotonic(); self.s.stop()
-              def close(self): self.s.close(); took.append(time.monotonic() - self.t)
-          for _ in range(40):
-              r = Recorder(16000, 5, stream_factory=Timed)
-              r.start(); r.wait_ready(3); time.sleep(0.2); r.stop()
-              while len(took) <= _: time.sleep(0.01)
-          took.sort(); print("stop and close, ms: median %.0f, longest %.0f" % (took[20] * 1000, took[-1] * 1000))
-          PY
-          cd ../before && uv run --no-sync python "$RUNNER_TEMP/close.py"
       - name: doctor, a hundred times each in turn
+        if: matrix.part == 'doctor'
         run: |
           for t in before after; do echo 0 > "$RUNNER_TEMP/$t"; done
           for i in $(seq 1 100); do
@@ -58,25 +43,39 @@ jobs:
           done
           grep -E "mic_rms|microphone" "$RUNNER_TEMP/out.txt" || true
           for t in before after; do echo "doctor $t: crashed $(cat "$RUNNER_TEMP/$t") of 100"; done
-      - name: Recording ended by the end of the program, a hundred times each
+      - name: The ends of sayso run, thirty times each
+        if: matrix.part == 'run'
         run: |
-          cat > "$RUNNER_TEMP/end.py" <<'PY'
-          import time
-          from sayso import cli
-          from sayso.recorder import Recorder
-          from sayso.session import RECORDING
-          class S:   # what `sayso run` has in its hands when Ctrl+C ends a recording
-              state = RECORDING; recorder = Recorder(16000, 5)
-              def cancel(self): self.recorder.stop()
-              def close(self): self.recorder.close()
-          s = S(); s.recorder.start(); s.recorder.wait_ready(3); time.sleep(0.1)
-          cli.shutdown(s)
+          python3 - <<'PY'
+          import collections, os, signal, subprocess, tempfile
+          temp = os.environ["RUNNER_TEMP"]
+          # name, how, the two times in ms for the i-th run
+          ends = [
+              ("Ctrl+C while it records", "ctrlc", lambda i: (700, 0)),
+              ("Ctrl+C while the microphone opens", "ctrlc", lambda i: (4 + 4 * i, 0)),
+              ("Ctrl+C twice while it records", "ctrlc", lambda i: (700, (10, 30, 100, 200)[i % 4])),
+              ("Esc while the microphone opens, then Ctrl+C", "esc", lambda i: (4 + 4 * i, 5 + 10 * (i % 5))),
+          ]
+          script = os.path.abspath("scripts/end_trial.py")
+          for name, how, times in ends:
+              seen = {t: collections.Counter() for t in ("before", "after")}
+              for i in range(30):
+                  for t in seen:
+                      first, second = times(i)
+                      where = os.path.abspath(f"../{t}")
+                      env = dict(os.environ, HOME=tempfile.mkdtemp(dir=temp))
+                      done = subprocess.run([where + "/.venv/bin/python", script, how, str(first), str(second)],
+                                            cwd=where, env=env, capture_output=True, text=True, timeout=60)
+                      code = done.returncode
+                      if code < 0 and -code != signal.SIGINT:
+                          end = signal.Signals(-code).name
+                      elif "Traceback" in done.stderr:
+                          end = "a traceback"
+                      elif code == 0:
+                          end = "well"
+                      else:
+                          end = f"exit code {code}: {done.stderr.strip()[-120:]}"
+                      seen[t][end] += 1
+              for t in seen:
+                  print(f"{name} | {t} | " + ", ".join(f"{n} {what}" for what, n in seen[t].most_common()), flush=True)
           PY
-          for t in before after; do
-            bad=0
-            for i in $(seq 1 100); do
-              set +e; (cd ../$t && .venv/bin/python "$RUNNER_TEMP/end.py" > "$RUNNER_TEMP/out.txt" 2>&1); code=$?; set -e
-              if [ "$code" -ne 0 ]; then bad=$((bad + 1)); last=$code; fi
-            done
-            echo "end $t: crashed $bad of 100 (last code ${last:-none})"; tail -n 2 "$RUNNER_TEMP/out.txt"
-          done
