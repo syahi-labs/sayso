@@ -90,6 +90,7 @@ STAYS_ON_THIS_MAC = {
     "app/ui.py AppKitShell.open_folder": "shows a folder in Finder",
     "app/ui.py framework_problems": "imports the macOS frameworks the app needs",
     "cli.py _selftest_huggingface_hub": "reads two settings of huggingface_hub",
+    "connect.py is_unverified": "looks at an error, to see if it is about a certificate",
     "doctor.py _accessibility_trusted": "loads ApplicationServices, to read a permission",
     "doctor.py _input_monitoring": "loads IOKit, to read a permission",
     "doctor.py _secure_input_pid": "runs ioreg, to read which app has Secure Keyboard Entry on",
