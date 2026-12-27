@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import string
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -68,6 +69,10 @@ def _squash(text: str) -> str:
     return " ".join(text.split())
 
 
+def _words(text: str) -> set[str]:
+    return {word.strip(string.punctuation + "।") for word in text.split()} - {""}
+
+
 def is_prompt_echo(prompt: str, text: str) -> bool:
     """True when the transcript is whisper handing the initial prompt back.
 
@@ -77,13 +82,13 @@ def is_prompt_echo(prompt: str, text: str) -> bool:
     would mean the same silence pastes a sentence nobody said depending
     on which box was up.
 
-    A hint of one or two words, a name say, belongs into many sentences: there only the
-    hint alone counts.
+    A hint of one or two words, a name say, belongs into many sentences: there it counts
+    only when nothing else was heard, once or several times.
     """
     prompt, heard = _squash(prompt), _squash(text)
     if not prompt or not heard:
         return False
-    if heard == prompt or (prompt in heard and len(prompt.split()) >= 3):
+    if prompt in heard and (len(prompt.split()) >= 3 or _words(heard) <= _words(prompt)):
         return True  # the prompt came back, alone or with extra text around it
     return heard in prompt and len(heard) >= ECHO_MIN_PROMPT_FRACTION * len(prompt)
 

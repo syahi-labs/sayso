@@ -858,7 +858,7 @@ def test_a_permission_that_comes_back_starts_sayso_with_no_window_open():
 def test_waiting_for_a_permission_asks_macos_only_now_and_then(when, monkeypatch):
     """At every tick, two of the three questions kept macOS's own service for them busy all day, on
     a Mac where nobody answers. What the open guide has seen counts at the next tick."""
-    now, asked, permissions = [0.0], [], granted()
+    now, asked, permissions = [5000.0], [], granted()   # the Mac runs for a while already
     permissions.ax = when != "during the setup"
     c, shell, engine, state, _ = make(permissions, seen=True, clock=lambda: now[0])
     c.launch()
