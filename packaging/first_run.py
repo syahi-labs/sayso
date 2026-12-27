@@ -11,8 +11,9 @@ Sayso listens, it pastes the last dictation into the guide's own Try it box, ope
 and presses Caps Lock there, holds the shortcut, alone and with volume, mute, play and brightness
 keys, pastes three times into TextEdit, holds the shortcut once more, and chooses Quit Sayso. It
 ends with 1 and says why when Sayso ends before that, when a step does not come, when only Sayso's
-emergency exit ends it, or when Sayso printed anything: in a good first run it prints nothing. The
-app does not see this machine's Python (plain_mac.sb).
+emergency exit ends it, when Sayso printed anything (in a good first run it prints nothing), or when
+macOS's log holds an error in its window code. The app does not see this machine's Python
+(plain_mac.sb).
 
 No other test runs the whole app with a window in front, and macOS is stricter from that moment on: a
 question for the keyboard layout from a background thread ended Sayso there, at the end of the setup
@@ -44,6 +45,10 @@ QUIT_BY_FORCE_S = 3.0   # QUIT_FORCE_EXIT_S in sayso/app/engine.py: it ends a Sa
 # switched it on again. And lines that macOS itself writes, which begin with a date and the program.
 HARMLESS = re.compile(r"macOS disabled the hotkey tap \(.+\); re-enabled it"
                       r"|\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ Sayso\[.*")
+# When macOS calls a function of Sayso (a timer, a click, something to be drawn) and that one fails,
+# macOS catches the error. Nothing is printed: macOS writes this name into its own log, with the time
+# and without the reason.
+WINDOW_ERROR = "OC_PythonException"
 STARTED = time.monotonic()
 
 
@@ -56,10 +61,20 @@ def what_sayso_printed() -> list[str]:
             if line.strip()]
 
 
+def in_macos_log() -> list[str]:
+    """What macOS's own log holds about this Sayso."""
+    shown = subprocess.run(["/usr/bin/log", "show", "--last", "30m", "--style", "compact",
+                            "--predicate", f"processID == {app.pid}"], capture_output=True, text=True)
+    return [line for line in shown.stdout.splitlines() if f"Sayso[{app.pid}:" in line]
+
+
 def stop(why: str) -> None:
     note(why)
     if what_sayso_printed():
         print("Sayso printed:\n" + "\n".join(what_sayso_printed()), flush=True)
+    errors = [line for line in in_macos_log() if WINDOW_ERROR in line]
+    if errors:
+        print("Errors in the window code, from macOS's log:\n" + "\n".join(errors), flush=True)
     if app.poll() is None:
         app.kill()
     sys.exit(1)
@@ -284,6 +299,14 @@ def main() -> None:
     note(f"Quit Sayso ended it in {took:.1f} s")
     if any(not HARMLESS.fullmatch(line) for line in what_sayso_printed()):
         stop("Sayso printed what it does not print in a good first run")
+    for line in what_sayso_printed():
+        note(f"printed, and harmless: {line}")
+    log = in_macos_log()
+    if not log:
+        stop("macOS's log says nothing about Sayso, so an error in the window code would go unseen")
+    if any(WINDOW_ERROR in line for line in log):
+        stop("a function that macOS called went wrong, and macOS caught the error")
+    note(f"no error of the window code in the {len(log)} lines of macOS's log")
     note("first run ok")
 
 

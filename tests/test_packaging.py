@@ -1605,6 +1605,27 @@ def test_the_first_run_knows_an_end_by_force_and_the_one_line_that_does_no_harm(
     assert fine("2026-12-27 18:40:22.123 Sayso[1234:5678] +[IMKClient subclass]: chose IMKClient_Modern")
 
 
+def test_the_first_run_reads_macos_log_about_this_sayso_alone():
+    """An error in a function that macOS calls is printed nowhere. macOS's log is the only place."""
+    check = (PACKAGING / "first_run.py").read_text(encoding="utf-8")
+    ours = ["2026-12-27 23:53:14.397 E  Sayso[77:42d7f1a] [com.apple.AppKit:General] OC_PythonException <redacted reason>",
+            "2026-12-27 23:53:15.012 Df Sayso[77:42d7f1b] [com.apple.AppKit:Window] order window front"]
+    asked = []
+
+    def run(command, **_):
+        asked.append(command)
+        return types.SimpleNamespace(stdout="\n".join(['Filtering the log data using "processID == 77"', "Timestamp  Ty Process[PID:TID]", ours[0],
+                                                       "2026-12-27 23:53:14.500 E  Sayso[770:42d7f1a] OC_PythonException", ours[1]]))
+
+    part = {"app": types.SimpleNamespace(pid=77), "subprocess": types.SimpleNamespace(run=run)}
+    exec(re.search(r"\ndef in_macos_log\(.*?\n(?=\n\ndef )", check, re.S).group(), part)
+    assert part["in_macos_log"]() == ours
+    assert asked[0][:2] == ["/usr/bin/log", "show"] and asked[0][-1] == "processID == 77"
+    assert '\nWINDOW_ERROR = "OC_PythonException"\n' in check
+    end = check.split("\ndef main() -> None:\n")[1]   # both questions come before the good word
+    assert end.index("    if not log:\n") < end.index("    if any(WINDOW_ERROR in line for line in log):\n") < end.index('"first run ok"')
+
+
 def test_the_first_run_starts_nothing_on_a_persons_own_mac(tmp_path):
     """It would press keys there and open the microphone. It leaves nothing behind either."""
     temporary = tmp_path / "temporary"
