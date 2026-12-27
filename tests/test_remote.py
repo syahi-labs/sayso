@@ -279,8 +279,8 @@ def test_shared_echo_helper_is_the_one_both_backends_call():
     assert is_prompt_echo(PROMPT, "") is False
 
 
-@pytest.mark.parametrize("hint", ["Meera.", "Meera, Asha."])
-def test_a_hint_of_one_or_two_words_takes_no_sentence_away(hint):
+@pytest.mark.parametrize("hint", ["Meera.", "Meera, Asha.", "Meera Iyer Rao.", "Meera Iyer, Asha Rao."])
+def test_a_hint_of_one_or_two_names_takes_no_sentence_away(hint):
     """What is left with only English, a Hindi hint of one's own and one name in the Dictionary."""
     assert is_prompt_echo(hint, f"Please send the invoice to {hint}") is False
     assert is_prompt_echo(hint, hint) is True
@@ -288,6 +288,8 @@ def test_a_hint_of_one_or_two_words_takes_no_sentence_away(hint):
         assert is_prompt_echo(hint, again) is True
     assert is_prompt_echo(hint, "Meera! Meera!") is False             # somebody calls her
     assert is_prompt_echo("Meera, Asha, Rahul.", "So Meera, Asha, Rahul. Okay.") is True
+    whole = "notes on the new budget"                                # a hint of one's own, no name
+    assert is_prompt_echo(whole, f"So {whole}. Okay.") is True
     assert is_prompt_echo("ठीक है।", "ठीक है, ठीक है।") is True         # the danda is no word
 
 
