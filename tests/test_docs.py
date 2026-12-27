@@ -151,8 +151,8 @@ def test_the_code_inside_compiled_packages_is_the_one_that_the_wheels_name():
     locked = {(p["name"], p["version"]) for p in tomllib.loads(read("uv.lock"))["package"]}
     headings = re.findall(r"^## (.+)", page, re.M)
     named = [m for line in headings for m in re.findall(r"([a-z][a-z0-9-]+) (\d+(?:\.\d+)+)", line)]
-    assert len(named) == 7 and set(named) <= locked
-    assert "`licenses/compiled-parts.md` names them" in read("THIRD_PARTY_NOTICES.md")
+    assert len(named) == 6 and set(named) <= locked
+    assert "`licenses/compiled-parts.md` names what we found in them" in read("THIRD_PARTY_NOTICES.md")
 
     rust = page.split("\n## ")[1].split("\n### C and C++ ")[0]
     apache, rest = rust.split("\n### MIT\n")
@@ -168,9 +168,10 @@ def test_the_code_inside_compiled_packages_is_the_one_that_the_wheels_name():
     for where, parts in re.findall(r"^\*\*In (.+?):\*\* (.+)\.$", apache, re.M):
         say(where, parts, "Apache-2.0")
     row = r"^\| (?!Library|-)(.+?) \| (.+?) \| (.+) \|$"
-    for parts, where, copyright_line in re.findall(row, mit, re.M):
+    for parts, where, copyright_lines in re.findall(row, mit, re.M):
         say(where, parts, "MIT")
-        assert re.search(r"(?i)copyright|©|written by", copyright_line), parts
+        for line in copyright_lines.split("; "):
+            assert re.match("Copyright|©|no line in its licence file|written by", line), (parts, line)
     for parts, where, licence in re.findall(row, others, re.M):
         say(where, parts, licence)
         for part in parts.split(", "):

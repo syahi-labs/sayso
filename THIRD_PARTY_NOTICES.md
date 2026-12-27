@@ -59,7 +59,7 @@ The Smart clean-up tier (`refine.backend = "smart"`; from source it comes with t
 
 ### Code inside other compiled packages (in the app)
 
-tokenizers, hf-xet, ctranslate2, pywhispercpp, llama-cpp-python, pyyaml and protobuf bring compiled files, and code by other people is inside them: almost 300 libraries written in Rust, and C and C++ code such as Oniguruma, AWS-LC, spdlog, ruy, pybind11 and LibYAML. `licenses/compiled-parts.md` names them, with licences and copyright lines. `licenses/compiled-parts-notices.txt` has the licence texts that have no file of their own in that folder.
+tokenizers, hf-xet, ctranslate2, pywhispercpp, llama-cpp-python and pyyaml bring compiled files, and code by other people is inside them: almost 300 libraries written in Rust, and C and C++ code such as Oniguruma, AWS-LC, spdlog, ruy, pybind11 and LibYAML. `licenses/compiled-parts.md` names what we found in them, with licences and copyright lines. `licenses/compiled-parts-notices.txt` has the licence texts that have no file of their own in that folder.
 
 ### Python 3.11 and the libraries that come with it (in the app)
 

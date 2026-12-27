@@ -93,7 +93,7 @@ The two under MPL-2.0 are used unmodified. Their source code is at https://crate
 
 ### Rust itself
 
-Rust's standard library is compiled into both as well, and the lists in the wheels leave it out. It is offered under MIT or Apache-2.0, Copyright (c) The Rust Project Contributors. It brings addr2line 0.25.1, gimli 0.32.3, hashbrown 0.16.1, object 0.37.3 and rustc-demangle 0.1.27, offered under the same two, and compiler-builtins, which is under MIT and Apache-2.0 with the LLVM exception.
+Rust's standard library is compiled into both as well, and the lists in the wheels leave it out. It is offered under MIT or Apache-2.0, Copyright (c) The Rust Project Contributors. It brings addr2line 0.25.1, gimli 0.32.3, hashbrown 0.16.1, object 0.37.3 and rustc-demangle 0.1.27, offered under the same two, and compiler-builtins, which is under MIT and Apache-2.0 with the LLVM exception. The Unicode tables in it are under Unicode-3.0, Copyright © 1991-2024 Unicode, Inc.
 
 ### Files with a licence of their own
 
@@ -116,25 +116,25 @@ Some of the libraries above have a file by somebody else in them, with a licence
 | fmt (in spdlog) | MIT, with an exception for compiled code | Copyright (c) 2012 - present, Victor Zverovich |
 | ruy | Apache-2.0 | Google LLC |
 | cpuinfo (in ruy) | BSD-2-Clause | Copyright (c) 2019 Google LLC and others, see its text |
+| clog (in cpuinfo) | BSD-2-Clause | Copyright (C) 2018 Marat Dukhan; Copyright (c) 2017-2018 Facebook Inc.; Copyright (c) 2017 Georgia Institute of Technology |
 | JSON for Modern C++ 3.11.2 | MIT | Copyright (c) 2013-2022 Niels Lohmann |
 | half 2.2.0 | MIT | Copyright (c) 2012-2021 Christian Rau |
-| BS::thread_pool 5.1.0 | MIT | Copyright (c) 2021-2026 Barak Shoshany |
+| BS::thread_pool 5.1.0, https://github.com/bshoshany/thread-pool | MIT | Copyright (c) 2021-2026 Barak Shoshany |
 | neon_mathfun | Zlib | Copyright (C) 2011 Julien Pommier |
 | pybind11 | BSD-3-Clause | Copyright (c) 2016 Wenzel Jakob, All rights reserved. |
 
-## pywhispercpp 1.5.1, llama-cpp-python 0.3.38, pyyaml 6.0.3 and protobuf 7.36.1
+## pywhispercpp 1.5.1, llama-cpp-python 0.3.38 and pyyaml 6.0.3
 
 | Library | In | Licence | Copyright |
 |---|---|---|---|
 | pybind11 | pywhispercpp | BSD-3-Clause | Copyright (c) 2016 Wenzel Jakob, All rights reserved. |
-| the matrix code of llamafile (in ggml) | pywhispercpp and llama-cpp-python | MIT | Copyright 2024 Mozilla Foundation |
+| the matrix code of llamafile (in ggml) | llama-cpp-python | MIT | Copyright 2024 Mozilla Foundation |
 | the YaRN code (in ggml) | pywhispercpp and llama-cpp-python | MIT | Copyright (c) 2023 Jeffrey Quesnelle and Bowen Peng |
 | stb_image | llama-cpp-python | MIT or public domain | Copyright (c) 2017 Sean Barrett |
-| miniaudio | llama-cpp-python | MIT-0 or public domain | Copyright 2026 David Reid |
+| miniaudio 0.11.26 | llama-cpp-python | MIT-0 or public domain | Copyright 2026 David Reid |
 | subprocess.h | llama-cpp-python | public domain | none |
 | SHA-256 by Igor Pavlov | llama-cpp-python | public domain | none |
 | rotate-bits (in that SHA-256) | llama-cpp-python | MIT | Copyright (c) 2021 William Casarin |
 | LibYAML | pyyaml | MIT | Copyright (c) 2017-2020 Ingy döt Net; Copyright (c) 2006-2016 Kirill Simonov |
-| utf8_range | protobuf | MIT | Copyright (c) 2019 Yibo Cai; Copyright 2022 Google LLC |
 
 onnxruntime and numpy bring the list of the code inside them themselves, and the app carries it: `onnxruntime/ThirdPartyNotices.txt` and `numpy-2.4.6.dist-info/licenses`.
