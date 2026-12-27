@@ -57,7 +57,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-from . import status
+from . import pynput_layout, status
 from .keylayout import KVK_ANSI_V, KeycodeResolution, fallback_resolution, resolve_paste_keycode
 
 __all__ = ["KVK_ANSI_V", "MacClipboard", "MacPasteboard", "PynputPaster", "Injector", "Focus",
@@ -401,7 +401,8 @@ class PynputPaster:
     the old hardcoded 9 did not, and falls back to 9 when the layout cannot answer.
 
     Resolution happens on every paste, not once at start-up: it is a scan of 128 keycodes in
-    microseconds, and it means switching input source mid-session just works.
+    microseconds, and it means switching input source mid-session just works. (In the app it scans the
+    layout that its main thread read last, a fifth of a second ago at most: `keylayout.keep`.)
     """
 
     def __init__(self, resolve_keycode: Callable[[], KeycodeResolution] | None = None) -> None:
@@ -416,6 +417,7 @@ class PynputPaster:
     def paste(self) -> None:
         from pynput.keyboard import Controller, Key, KeyCode
 
+        pynput_layout.install()   # `Controller()` asks for the layout too
         v_key = KeyCode.from_vk(self._resolution().keycode)
         kb = Controller()
         with kb.pressed(Key.cmd):

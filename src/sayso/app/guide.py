@@ -121,6 +121,8 @@ DICTATION_ON = ('macOS Dictation is on. If its shortcut is "Press Globe key twic
                 'under Dictation, choose another shortcut or turn Dictation off.')
 DICTATION_UNREADABLE = ('Also check Keyboard settings, under Dictation: if macOS Dictation is on, '
                         'give it a shortcut other than "Press Globe key twice".')
+MODEL_OFFLINE = "After that, Sayso works offline. Nothing you say is sent."
+MODEL_BESIDE_SERVER = "Sayso uses it when your speech server does not answer."
 # What the person can do while the speech model downloads.
 WHILE_DOWNLOADING = "You can go on to the next steps while it downloads."
 
@@ -212,12 +214,14 @@ class Guide:
                  script: str = HINDI_SCRIPT_DEVANAGARI,
                  save_script: Callable[[str], None] = lambda _script: None,
                  store: GuideStore | None = None,
-                 script_step: bool | None = None) -> None:
+                 script_step: bool | None = None,
+                 on_server: bool = False) -> None:
         self.permissions = permissions
         self.download = download           # None when no local model is needed
         self.hotkey_words = hotkey_words
         self.hotkey_mode = hotkey_mode
         self.uses_fn = uses_fn              # the Globe key step only applies to a chord with Fn
+        self.on_server = on_server          # speech goes to a server; the model here is its spare
         # The Hindi words step: HINDI_SCRIPT_STEP unless a test asks for it either way.
         self.script_step = HINDI_SCRIPT_STEP if script_step is None else script_step
         self._engine_running = engine_running
@@ -225,6 +229,7 @@ class Guide:
         self._save_script = save_script
         self.store = store or MemoryStore()
         self.script_choice = script if script in HINDI_SCRIPTS else HINDI_SCRIPT_DEVANAGARI
+        self._script_picked = False          # the person chose, and it is not saved yet
         self._saved = self._read_store()
         self._mic = MIC_UNDETERMINED
         self._ax = self._im = False
@@ -373,9 +378,34 @@ class Guide:
         if self.applies(step):
             self._go(step)
 
+    def look_again(self, download: dl.ModelDownload | None) -> None:
+        """Read the permissions again, and take the download of the model that is needed now. The
+        page on show stays, unless its step is gone (speech comes from a server now, so there is no
+        model to fetch)."""
+        self.refresh()
+        self.download = download
+        if not self.applies(self.step):
+            self._go(self.current_step())
+
+    def settings_read(self, download: dl.ModelDownload | None, *, hotkey_words: str,
+                      hotkey_mode: str, uses_fn: bool, script: str, on_server: bool) -> None:
+        """The settings changed, or were read again because Sayso is about to start: go on with
+        what they say now. A choice on the Hindi words step that is not saved yet stays."""
+        self.hotkey_words, self.hotkey_mode, self.uses_fn = hotkey_words, hotkey_mode, uses_fn
+        self.on_server = on_server
+        if not self._script_picked:
+            self.script_choice = script
+        self.look_again(download)
+
+    def clear_problem(self) -> None:
+        """Try Again takes an old message off the page."""
+        self._problem = ""
+
     def resume(self) -> None:
         """Show the first step that still needs the person. Called when the window opens, so a
         guide closed halfway, or opened again from Check Setup, carries on from there."""
+        if self.download is not None:
+            self.download.look_again()   # the model can be gone, or damaged, since the last look
         self.refresh()
         self._read_globe()
         self._go(self.current_step())
@@ -415,15 +445,16 @@ class Guide:
 
     def choose_script(self, script: str) -> None:
         if script in HINDI_SCRIPTS:
-            self.script_choice = script
+            self.script_choice, self._script_picked = script, True
 
     def script_saved(self, script: str) -> None:
         """How Hindi words are written was chosen somewhere else (the Styles page of the Sayso
         window), saved or kept as it was: the Hindi words step is done too, with that choice on
         show."""
         if script in HINDI_SCRIPTS:
-            self.script_choice = script
+            self.script_choice, self._script_picked = script, False
             self._mark("script_chosen")
+            self._problem = ""   # a choice that could not be saved here is saved now
 
     def _downloading(self) -> bool:
         return self.download is not None and self.download.state in (dl.DOWNLOADING, dl.VERIFYING)
@@ -571,8 +602,8 @@ class Guide:
             if view.state == dl.IDLE:
                 size = dl.format_bytes(self.download.source.size_bytes)
                 return StepView(**base, message=f"Download the speech model ({size}, one time). "
-                                                f"After that, Sayso works offline. Nothing you "
-                                                f"say is sent.", primary="Download")
+                                                + (MODEL_BESIDE_SERVER if self.on_server
+                                                   else MODEL_OFFLINE), primary="Download")
             if view.state in (dl.FAILED, dl.CANCELLED):
                 return StepView(**base, message=view.caption, primary="Try Again", progress=view)
             # Downloading: Continue moves on to the steps that do not need the model.

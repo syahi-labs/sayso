@@ -119,9 +119,9 @@ Two settings under `[history]` in `~/.config/sayso/config.toml`:
 | `recordings_days` | Days to keep recordings. 0 keeps them forever. | 3 |
 | `history_days` | Days to keep history lines. 0 keeps them forever. | 90 |
 
-`sayso init` writes this starter config if none exists. The app and `sayso run` write it on the very first run, when no config, history file or data folder exists yet. `sayso run` never seeds a path you give with `--config`.
+`sayso init` writes this starter config if none exists. The app and `sayso run` write it on the very first run, when no config, history file or data folder exists yet. If the app could not, it writes it with your first choice in it. `sayso run` never seeds a path you give with `--config`.
 
-An older config with no `history_days` keeps history forever. One with no `recordings_days` falls back to `keep_audio_days`, which is 3 by default. `keep_audio_days = 0` is the master off switch for audio: no new recordings are saved. Recordings already on disk stay until you run `sayso wipe`.
+An older config with no `history_days` keeps history forever. So does Sayso after you delete the settings file, until you choose again in Settings how long to keep it or run `sayso init`. A config with no `recordings_days` falls back to `keep_audio_days`, which is 3 by default. `keep_audio_days = 0` is the master off switch for audio: no new recordings are saved. Recordings already on disk stay until you run `sayso wipe`.
 
 Sayso, the app as well as `sayso run`, prunes once when it is ready to dictate, and then every hour while it runs. As long as something keeps it from getting ready, for example a missing permission, it deletes nothing by itself. Pruning only deletes regular files that carry a name the recorder wrote, inside a real `recordings/` folder, history lines it can date, and the leftover file of a rewrite of the history that was interrupted (see [Deleting it](#4-deleting-it) below). A recording changed in the last hour is never deleted, so a dictation still in progress is safe. A history line with no usable date is kept as it is. A symbolic link, a folder, or any other file is left alone. A symlinked `recordings/` folder is never followed. Pruning never touches files outside the data folder.
 

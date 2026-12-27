@@ -90,7 +90,7 @@ Sayso runs whisper.cpp on the Mac GPU through Metal, which is fast. The app incl
       uv sync --extra whispercpp --extra smart
       uv run sayso run --set stt.backend=whispercpp
 
-- **Syahi API.** `stt.backend = "remote"`. Audio goes to a server you name in `stt.remote_url`, which must use `https://` unless it is on this Mac. Sayso ships with no server address built in. If you choose this backend and leave the address empty, Sayso refuses to start and tells you why. The Syahi API is invite-only for now.
+- **Syahi API.** `stt.backend = "remote"`. Audio goes to a server you name in `stt.remote_url`, which must use `https://` unless it is on this Mac. The server's certificate has to come from a public authority. One you made yourself is refused. Sayso ships with no server address built in. If you choose this backend and leave the address empty, Sayso refuses to start and tells you why. The Syahi API is invite-only for now.
 
 ### The speech model on the Mac GPU
 

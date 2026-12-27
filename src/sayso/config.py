@@ -396,7 +396,9 @@ def _coerce(section: Any, where: str, key: str, value: Any) -> Any:
             return str(value)
         if tname == "Path":
             return Path(str(value)).expanduser()
-    except (TypeError, ValueError):
+    # OverflowError: `inf` for a whole number. RuntimeError: a folder in the home of a user this
+    # Mac does not have, as "~Documents" (without the slash) says.
+    except (TypeError, ValueError, OverflowError, RuntimeError):
         raise ValueError(f"bad value for {where}: {value!r} is not a valid {tname}") from None
     raise ValueError(f"unsupported field type for {where}: {tname}")
 
@@ -420,6 +422,12 @@ def _apply(cfg: Config, section_name: str, key: str, value: Any) -> Config:
     # Negative retention is rejected once, at config load, for every command.
     if section_name == "history" and key in RETENTION_KEYS and coerced is not None and coerced < 0:
         raise ValueError(f"{where} must be 0 or more, got {coerced}")
+    # Kept as text, used as a folder.
+    if section_name == "stt" and key in ("whispercpp_models_dir", "whisper_weights"):
+        try:
+            Path(coerced.strip()).expanduser()
+        except RuntimeError:
+            raise ValueError(f"bad value for {where}: {value!r} is not a valid Path") from None
     # history.path must be absolute: relative paths land data nobody looks for.
     if section_name == "history" and key == "path" and not coerced.is_absolute():
         raise ValueError(f"{where} must be an absolute path, got {value!r}")
@@ -427,11 +435,22 @@ def _apply(cfg: Config, section_name: str, key: str, value: Any) -> Config:
     return dataclasses.replace(cfg, **{section_name: new_section})
 
 
+def read_toml(text: str) -> dict:
+    """tomllib's reader. Hundreds of brackets that nobody closes, or of dots in one name, are a
+    mistake in the file like any other."""
+    try:
+        data = tomllib.loads(text)
+        repr(data)   # tomllib takes the dots, but no message could show such a value
+    except RecursionError:
+        raise ValueError("too many brackets or dots inside each other") from None
+    return data
+
+
 def load_config(path: Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
     path = DEFAULT_CONFIG_PATH if path is None else Path(path)
     cfg = Config()
     if path.exists():
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = read_toml(path.read_text(encoding="utf-8"))
         for section_name, section in data.items():
             if not isinstance(section, dict):
                 raise ValueError(f"top-level key must be a table: {section_name}")
@@ -508,8 +527,22 @@ def seed_config(path: Path | None = None) -> bool:
     target = DEFAULT_CONFIG_PATH if path is None else Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with open(target, "x", encoding="utf-8", opener=open_private) as f:
-            f.write(SEED_CONFIG)
-        return True
+        f = open(target, "x", encoding="utf-8", opener=open_private)
     except FileExistsError:
         return False
+    try:
+        with f:
+            f.write(SEED_CONFIG)
+    except OSError:   # a full disk. An empty file would keep the history forever, not for 90 days
+        target.unlink(missing_ok=True)
+        raise
+    return True
+
+
+def seed_if_new(path: Path, history: Path | None = None) -> bool:
+    """Write the starter config on a true fresh install: no config, no history file, no data folder.
+    Return True if it was written."""
+    history = HistoryCfg().path if history is None else history
+    if any(os.path.lexists(p) for p in (path, history, history.parent)):
+        return False
+    return seed_config(path)
