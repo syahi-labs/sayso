@@ -194,18 +194,27 @@ class AppState:
             self._phase, self._session_state = STOPPED, IDLE
 
     def fail(self, problem: BaseException | str | FriendlyError, *,
-             engine_stopped: bool = False) -> FriendlyError:
+             engine_stopped: bool = False, dictation: bool = False) -> FriendlyError:
         """Show an error. `engine_stopped` is for a failure that ended the engine (a startup
-        failure, the hotkey listener dying); a single failed dictation leaves a READY engine
-        READY (see `observe_record`)."""
+        failure, the hotkey listener dying); a single failed `dictation` leaves a READY engine
+        READY (see `observe_record`), and one that fails after the end is not why Sayso ended."""
         err = problem if isinstance(problem, FriendlyError) else friendly_error(problem)
         with self._lock:
-            self._error = err
             self._last_problem = err.title + (f" ({err.detail})" if err.detail else "")
+            if dictation:
+                if not self._has_reason():
+                    self._error, self._error_stopped = err, False
+                return err
+            self._error = err
             self._error_stopped = engine_stopped or self._phase != READY
             if self._error_stopped:
                 self._phase = STOPPED
         return err
+
+    def _has_reason(self) -> bool:
+        """The error on show says why Sayso does not run. What comes of a dictation that was still
+        under way never takes its place: the reason is what a start waits for. Holds the lock."""
+        return self._error is not None and self._error_stopped
 
     def clear_error(self, kind: str = "") -> None:
         """Take the error away. With `kind`, only an error of that kind."""
@@ -249,14 +258,15 @@ class AppState:
         with self._lock:
             self._transient = ""   # the dictation the busy press waited on has its result
         if status == "error":
-            self.fail(record_error(rec))
+            self.fail(record_error(rec), dictation=True)
             with self._lock:
                 self._no_speech = False
                 self._notice = ""
         elif status == "ok":
-            self.clear_error()
             text = rec.get("refined")
             with self._lock:
+                if not self._has_reason():
+                    self._error = None
                 self._no_speech = False
                 self._notice = notice or ""   # "Copied. Press Command-V to paste", or nothing
                 if isinstance(text, str) and text.strip():
