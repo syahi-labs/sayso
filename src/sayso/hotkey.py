@@ -21,6 +21,7 @@ from typing import Callable
 from pynput import keyboard
 from pynput.keyboard import Key, KeyCode
 
+from . import pynput_layout
 from .activation import HELD, HOLDING, IDLE, RELEASE_PENDING, ActivationMachine, Effect
 from .config import Config
 from .dispatch import SessionDispatcher
@@ -126,6 +127,19 @@ TAP_DISABLED_BY_TIMEOUT = 0xFFFFFFFE
 TAP_DISABLED_BY_USER_INPUT = 0xFFFFFFFF
 TAP_DISABLED_EVENTS = (TAP_DISABLED_BY_TIMEOUT, TAP_DISABLED_BY_USER_INPUT)
 
+# The volume and play keys come as system events, and so does Caps Lock, beside its own key event.
+# pynput makes an NSEvent of each, on the listener's thread. For Caps Lock macOS takes that on the main
+# thread only while a window of the app is in front, and ends the app (the same check as in
+# keylayout.py). So pynput never gets one. The shortcut has to know of these keys all the same: another
+# key under it means that the press was no dictation. `special_key` reads them from the event itself.
+SYSTEM_EVENT = 14   # NSEventTypeSystemDefined
+# Where such an event holds its subtype and its data1. Apple's headers have no names for these fields.
+_SUBTYPE, _DATA1 = 0x53, 0x95
+# From hidsystem/IOLLEvent.h and ev_keymap.h: the subtype of these keys, a key that goes down, and
+# their numbers (volume, brightness, play, keyboard light and so on). Caps Lock is 4.
+_AUX_CONTROL_BUTTONS, _KEY_DOWN = 8, 0x0A
+_SPECIAL_KEYS = frozenset(range(24)) - {4}
+
 TAP_DISABLED_REASON = {
     TAP_DISABLED_BY_TIMEOUT: "callback too slow",
     TAP_DISABLED_BY_USER_INPUT: "user input",
@@ -137,6 +151,21 @@ def enable_tap(tap) -> None:
     from Quartz import CGEventTapEnable
 
     CGEventTapEnable(tap, True)
+
+
+def special_key(event) -> tuple | None:
+    """The key of a system event and whether it goes down. None when the event is about something
+    else, or about Caps Lock, which comes as a key of its own. The key itself is None when pynput has
+    no name for it (brightness, say): pynput hands on a key that it cannot read in the same way."""
+    from Quartz import CGEventGetIntegerValueField
+
+    if CGEventGetIntegerValueField(event, _SUBTYPE) != _AUX_CONTROL_BUTTONS:
+        return None
+    data = CGEventGetIntegerValueField(event, _DATA1)
+    number = data >> 16 & 0xFFFF
+    if number not in _SPECIAL_KEYS:
+        return None
+    return keyboard.Listener._SPECIAL_KEYS.get((number, True)), data >> 8 & 0xFF == _KEY_DOWN
 
 
 class TapRecovery:
@@ -153,7 +182,10 @@ class TapRecovery:
     0xFFFFFFFF: they fall through to the modifier branch and are reported as a stray release,
     which is exactly why the hotkey stayed dead after macOS killed the tap. Intercepting them
     here re-enables the tap and drops the event. The tap is listen-only, so `_handler`'s return
-    value is ignored by macOS; returning None matches what pynput itself does."""
+    value is ignored by macOS; returning None matches what pynput itself does.
+
+    It also keeps the system events away from pynput and hands on their keys itself (see
+    SYSTEM_EVENT)."""
 
     _tap = None
 
@@ -165,6 +197,12 @@ class TapRecovery:
     def _handle_message(self, proxy, event_type, event, refcon, *rest):
         if event_type in TAP_DISABLED_EVENTS:
             self._tap_disabled(event_type)
+            return None
+        if event_type == SYSTEM_EVENT:
+            found = special_key(event)
+            if found is not None:
+                key, down = found
+                (self.on_press if down else self.on_release)(key, *rest)
             return None
         return super()._handle_message(proxy, event_type, event, refcon, *rest)
 
@@ -965,6 +1003,7 @@ def build_listener(chord: str, mode: str, dispatcher, session=None, cfg: Config 
 
     `toggle` runs on pynput's GlobalHotKeys, which never sees Fn, so a chord with `<fn>` is
     refused there rather than left to never fire. `cmd_run` refuses it at start-up first."""
+    pynput_layout.install()
     if mode == "toggle":
         problem = chord_problem(chord, mode)
         if problem:
