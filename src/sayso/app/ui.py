@@ -957,9 +957,10 @@ def build_for_selftest() -> list[str]:
             closed: list[int] = []
             controller = AppController(_QuietShell(), load_cfg=lambda: Config(),
                                        permissions=permissions, login=MacLoginItem(),
-                                       guide_seen=lambda: bool(closed),
-                                       mark_guide_seen=lambda: closed.append(1),
+                                       guide_seen=lambda: False, mark_guide_seen=lambda: None,
                                        guide_store=guide_mod.MemoryStore())
+            # Whether a closing counts depends on what this Mac allows. Here: is it told at all?
+            controller.guide_closed = lambda: closed.append(1)
             shell.bind(controller)
             menu = build_menu(controller.menu(), shell.delegate)
             if menu.numberOfItems() < 8:

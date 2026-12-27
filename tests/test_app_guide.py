@@ -309,6 +309,7 @@ def test_input_monitoring_requests_first_then_opens_the_pane():
     guide, perms, _ = make()
     guide.go_to(g.INPUT_MONITORING)
     assert "shortcut" in guide.view().message
+    assert guide.view().link == (g.LEARN_MORE, g.UNSIGNED_LINK)
     guide.primary()
     guide.primary()
     assert perms.calls == ["request_im", f"open:{PANE_INPUT_MONITORING}"]
@@ -688,6 +689,28 @@ def test_a_choice_saved_elsewhere_takes_back_that_it_could_not_be_saved():
     assert guide.view().detail == g.SCRIPT_NOT_SAVED
     guide.script_saved("devanagari")
     assert guide.view().detail == "" and guide.step == g.SCRIPT
+
+
+def test_a_choice_that_could_not_be_saved_has_the_button_for_the_folder():
+    """The text named the folder, and Continue was the only way on."""
+    asked, locked = [], [True]
+
+    def save(script):
+        if locked:
+            raise PermissionError(13, "locked")
+
+    guide, _, _ = make(save_script=save, fix=asked.append)
+    guide.go_to(g.SCRIPT)
+    assert guide.view().secondary == ""
+    guide.secondary()
+    guide.primary()
+    assert guide.view().secondary == "Open Settings Folder" and asked == []
+    guide.secondary()
+    assert asked == [errors.ACTION_OPEN_SETTINGS_FOLDER] and guide.step == g.SCRIPT
+    locked.clear()
+    guide.primary()
+    guide.go_to(g.SCRIPT)
+    assert guide.view().secondary == "" and guide.view().detail == ""
 
 
 def test_the_script_step_says_plainly_the_choice_is_for_new_dictations():
