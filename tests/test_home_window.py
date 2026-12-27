@@ -571,6 +571,7 @@ def test_a_broken_settings_file_shows_the_notice_and_the_folder_button_only(path
         settle(window)
         shown = [str(x.stringValue()) for x in labels(window.window.contentView())]
         assert home.config_broken() in shown and says in home.config_broken()
+        assert "Try Again is in the Sayso menu." in home.config_broken()   # not in this window
         assert t.SHORTCUT not in shown
     window.show_tab(t.TAB_STYLES)
     settle(window)

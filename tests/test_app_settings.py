@@ -337,6 +337,17 @@ def test_a_choice_that_is_only_checked_makes_no_file():
     assert not config.DEFAULT_CONFIG_PATH.exists()
 
 
+def test_a_choice_next_to_brackets_that_nobody_closes_is_about_a_mistake_in_the_file():
+    """It asked to check whether Sayso may write there."""
+    path = config.DEFAULT_CONFIG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = "[hotkey]\nmode = " + "[" * 5000 + "\n"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(errors.UnsafeSettingsChange):
+        set_config_value(path, "audio", "sound_effects", False)
+    assert path.read_text(encoding="utf-8") == text
+
+
 def test_a_file_that_somebody_emptied_stays_theirs():
     config.DEFAULT_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     config.DEFAULT_CONFIG_PATH.write_text("", encoding="utf-8")
