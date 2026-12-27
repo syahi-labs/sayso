@@ -928,6 +928,7 @@ def test_only_the_first_ctrl_c_interrupts_from_the_loop_to_the_end(monkeypatch, 
             raise cli.HotkeyPermissionError("Input Monitoring")
         try:
             press()
+            seen.append("the first one did not interrupt")
         finally:
             press()
             seen.append("the loop has ended")
