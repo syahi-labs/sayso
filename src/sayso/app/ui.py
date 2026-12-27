@@ -366,14 +366,15 @@ class GuideWindow:
     # ---- clicks ------------------------------------------------------------------------------
 
     def _primary(self) -> None:
-        guide = self.controller.guide
-        before = guide.view()
-        if guide.primary():
+        # The pages as they were drawn: asked again, the guide can be further already, when a
+        # start fails within a moment say, and `reload` tells that by itself.
+        before = self._drawn
+        if self.controller.guide.primary():
             self.controller.guide_closed()   # the last button: nobody asks about this closing
             self.window.close()
             return
         self.reload()
-        after = guide.view()
+        after = self._drawn
         same = after == before and after.heading == guide_mod.NOT_RUNNING   # Try Again looked
         unsaved = after.script_choice is not None and after.detail          # Continue tried
         if same or unsaved:
@@ -408,7 +409,7 @@ class GuideWindow:
 
     def reload(self) -> None:
         guide = self.controller.guide
-        view = guide.view()
+        view = self._drawn = guide.view()
         steps = guide.steps()
         for row in guide.rows():
             _stack_row, mark, name = self._step_rows[row.step]
@@ -493,10 +494,9 @@ class GuideWindow:
         self.controller.guide.resume()
         self.reload()
         _bring_front(self.window)
-        view = self.controller.guide.view()
         if opens:   # the page was drawn before anybody could see it, so nothing was said
-            _announce(self.window, _spoken(view))
-        if view.shows_try_box:
+            _announce(self.window, _spoken(self._drawn))
+        if self._drawn.shows_try_box:
             self.window.makeFirstResponder_(self.box)
 
 
