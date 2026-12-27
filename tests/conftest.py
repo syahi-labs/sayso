@@ -34,6 +34,7 @@ os.environ["no_proxy"] = "*"
 REAL_HOME = Path(os.path.expanduser("~"))
 REAL_HF_HOME = REAL_HOME / ".cache" / "huggingface"
 GUARDED_DIRS = (REAL_HOME / ".local" / "share" / "sayso", REAL_HOME / ".config" / "sayso")
+NO_MICROPHONE = "A test tried to open the microphone. Give its Recorder a `stream_factory`."
 
 
 def snapshot_real_data() -> dict[str, int]:
@@ -91,11 +92,23 @@ def pytest_runtest_makereport(item, call):
 
 @pytest.fixture(autouse=True)
 def no_real_audio_devices(monkeypatch):
-    """The recorder's default device probe talks to CoreAudio and the refresh talks to
-    PortAudio. Neither may run in the suite; tests that care pass their own fakes."""
+    """The recorder's default device probe talks to CoreAudio, the refresh talks to PortAudio, and
+    the default stream is the real microphone. None may run in the suite; tests that care pass
+    their own fakes. A test that gets as far as the microphone fails, also when its code caught
+    the error."""
     from sayso import recorder
+    tried = []
+
+    def no_microphone(*args):
+        tried.append(args)
+        raise OSError(NO_MICROPHONE)
+
     monkeypatch.setattr(recorder, "_default_input_device", lambda: None)
     monkeypatch.setattr(recorder, "_refresh_portaudio_devices", lambda: None)
+    monkeypatch.setattr(recorder, "_default_stream_factory", no_microphone)
+    yield
+    if tried:
+        pytest.fail(NO_MICROPHONE)
 
 
 @pytest.fixture(autouse=True)

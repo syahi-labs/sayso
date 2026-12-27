@@ -311,6 +311,9 @@ def untrusted(server_nobody_vouches_for, no_proxy_set, monkeypatch):
     """That server, and `vouch_for` makes this Mac trust it."""
     server = server_nobody_vouches_for
     server.answer = b'{"ok": true, "ready": true, "data": [{"id": "m"}]}'
+    # From Python 3.12 on, an opener keeps the list that was named when it was made, and Sayso
+    # makes the one for this Mac only once. So make it anew each time.
+    monkeypatch.setattr(connect, "_straight", connect._straight.__wrapped__)
     monkeypatch.delenv("SSL_CERT_DIR", raising=False)
     monkeypatch.setenv("SSL_CERT_FILE", certifi.where())
     server.vouch_for = lambda: monkeypatch.setenv("SSL_CERT_FILE", server.certificate)
