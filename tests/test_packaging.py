@@ -1557,10 +1557,10 @@ def test_the_build_tries_the_app_as_on_a_mac_without_developer_tools():
 
 # ---- the first run of every build ------------------------------------------------------------------
 
-def test_a_release_waits_for_the_first_run_on_both_systems():
+def test_a_release_waits_for_the_first_run_on_every_system():
     flow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
     job = flow.split("\n  first-run:\n")[1].split("\n  release:\n")
-    assert "    needs: build\n" in job[0] and "os: [macos-15, macos-26]" in job[0]
+    assert "    needs: build\n" in job[0] and "os: [macos-15, macos-26, xcode-27]\n" in job[0]
     assert "    runs-on: ${{ matrix.os }}\n" in job[0]
     assert "packaging/first_run.py /Applications/Sayso.app" in job[0]
     assert "    needs: [build, first-run]\n" in job[1]

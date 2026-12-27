@@ -136,12 +136,13 @@ jobs:
           if-no-files-found: error
 
   first-run:
-    # A person's first minutes with this very disk image, on both systems that GitHub has.
+    # A person's first minutes with this very disk image, on every system that GitHub has. Its Mac
+    # with macOS 27 is called xcode-27.
     needs: build
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: [macos-15, macos-26, xcode-27]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:

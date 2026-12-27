@@ -35,7 +35,7 @@ HOME=$(mktemp -d) dist/Sayso.app/Contents/MacOS/Sayso selftest --ui
 
 It builds the menu, the five icons, the setup guide window and the Check Setup window, reads (never requests) the permission statuses, and confirms the PyObjC frameworks (AppKit, AVFoundation, ServiceManagement, ApplicationServices, Quartz) are inside the bundle. CI runs it after the build. It cannot tell you how the windows look or whether a permission prompt works: that needs a person at a Mac.
 
-After a build, CI takes `Sayso.dmg` through a person's first minutes, on macOS 15 and on macOS 26: `first_run.py` clicks through the setup guide, lets the app download its speech model, presses the shortcut and the keys that once were a problem, pastes, and chooses Quit Sayso. (`Sayso-offline.dmg` does not go through it.) It is meant for GitHub's Macs, because it moves the pointer, presses keys and lets Sayso listen for a moment. A draft release is made only when it passes.
+After a build, CI takes `Sayso.dmg` through a person's first minutes, on macOS 15, 26 and 27: `first_run.py` clicks through the setup guide, lets the app download its speech model, presses the shortcut and the keys that once were a problem, pastes, and chooses Quit Sayso. (`Sayso-offline.dmg` does not go through it.) It is meant for GitHub's Macs, because it moves the pointer, presses keys and lets Sayso listen for a moment. A draft release is made only when it passes.
 
 ## Your own version of pynput
 
