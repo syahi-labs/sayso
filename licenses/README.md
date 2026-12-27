@@ -1,6 +1,6 @@
 # Licence texts
 
-Verbatim copies of the standard licence texts referred to by `THIRD_PARTY_NOTICES.md`.
+Verbatim copies of the licence texts referred to by `THIRD_PARTY_NOTICES.md`.
 
 | File | Source |
 |---|---|
@@ -9,6 +9,8 @@ Verbatim copies of the standard licence texts referred to by `THIRD_PARTY_NOTICE
 | `Apache-2.0.txt` | https://www.apache.org/licenses/LICENSE-2.0.txt |
 | `MPL-2.0.txt` | https://www.mozilla.org/media/MPL/2.0/index.txt |
 | `MIT.txt` | the standard MIT text, with the copyright line left generic |
+| `compiled-parts.md` | not a licence text: the list of the code inside compiled packages |
+| `compiled-parts-notices.txt` | the licence files of that code, from https://crates.io and from the repositories |
 | `Python-3.11.txt` | https://github.com/python/cpython/blob/v3.11.9/LICENSE |
 | `Python-3.11-included-software.rst` | https://github.com/python/cpython/blob/v3.11.9/Doc/license.rst |
 
