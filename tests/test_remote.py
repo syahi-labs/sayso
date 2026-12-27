@@ -279,16 +279,27 @@ def test_shared_echo_helper_is_the_one_both_backends_call():
     assert is_prompt_echo(PROMPT, "") is False
 
 
-@pytest.mark.parametrize("hint", ["Meera.", "Meera, Asha."])
-def test_a_hint_of_one_or_two_words_takes_no_sentence_away(hint):
+@pytest.mark.parametrize("hint", ["Meera.", "Meera, Asha.", "Meera Iyer Rao.", "Meera Iyer, Asha Rao.",
+                                  "Bank of Kavya Rao.", "A.R. Rao.", "M. S. Iyer.", "M. S. Iyer, Asha.",
+                                  "Dr. M. Iyer, A.R. Rao.", "डॉ. एस. राव।", "www.example.co.in.",
+                                  "Re:Zero, Meera.", "https://example.com:8080."])
+def test_a_hint_of_one_or_two_names_takes_no_sentence_away(hint):
     """What is left with only English, a Hindi hint of one's own and one name in the Dictionary."""
     assert is_prompt_echo(hint, f"Please send the invoice to {hint}") is False
     assert is_prompt_echo(hint, hint) is True
     for again in (f"{hint} {hint} {hint}", f"{hint[:-1]}, {hint}"):   # a model that goes in circles
         assert is_prompt_echo(hint, again) is True
     assert is_prompt_echo(hint, "Meera! Meera!") is False             # somebody calls her
-    assert is_prompt_echo("Meera, Asha, Rahul.", "So Meera, Asha, Rahul. Okay.") is True
     assert is_prompt_echo("ठीक है।", "ठीक है, ठीक है।") is True         # the danda is no word
+
+
+@pytest.mark.parametrize("hint", ["Meera, Asha, Rahul.", "Meera; Asha; Rahul", "Meera: Asha: Rahul",
+                                  "Meera! Asha! Rahul", "Meera? Asha? Rahul",
+                                  "Hello. Meera here. Okay.", "मीरा. आशा. राहुल.", "नमस्ते। मीरा। आशा।",
+                                  "notes on the new budget"])
+def test_a_list_or_a_sentence_from_the_hint_is_an_echo_also_with_words_around_it(hint):
+    """Nobody says these three things in this order, or the hint of one's own word for word."""
+    assert is_prompt_echo(hint, f"So {hint} Okay.") is True
 
 
 # ---- the fallback ---------------------------------------------------------------------------

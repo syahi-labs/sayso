@@ -633,6 +633,10 @@ def test_a_link_that_leads_nowhere_is_not_a_mac_without_settings(tmp_path, monke
     said = errors.friendly_error(errors.SettingsUnreadable("x"))
     assert said.title == "Sayso cannot open your settings file"
     assert "If you keep config.toml in another place, check that it is still there" in said.help
+    # Who gives up on it and deletes the link would keep the text for good.
+    # Settings takes no choice before Try Again has worked, so that comes first.
+    assert said.help.endswith(" Then choose Try Again. If you delete config.toml, choose again in "
+                              "Settings how long Sayso keeps your history.")
     assert sorted(str(p) for p in tmp_path.rglob("*")) == before and link.is_symlink()
     link.unlink()
     assert prepare_config().history.enabled      # no link and no file: a Mac without settings
