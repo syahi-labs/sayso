@@ -200,7 +200,8 @@ def friendly_error(problem: BaseException | str) -> FriendlyError:
                                         "to, that you can open config.toml if it is there, and that "
                                         "the disk is not full. If you keep config.toml in another "
                                         "place, check that it is still there and that its disk is "
-                                        "connected. Then choose Try Again.")
+                                        "connected. If you delete it, choose again in Settings how "
+                                        "long Sayso keeps your history. Then choose Try Again.")
     if isinstance(problem, BaseException):
         name, text = type(problem).__name__, str(problem)
     else:
