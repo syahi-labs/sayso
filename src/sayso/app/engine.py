@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Callable
 
 from .. import config as config_module, fixcounts, pasted_in
-from ..config import Config, load_config, seed_config
+from ..config import Config, load_config
 from ..refine.endpoint import ServerAddressError
 from ..vocabulary import parse_vocabulary, seed_vocabulary
 from . import errors
@@ -39,13 +39,11 @@ def prepare_config(config_path: Path | None = None) -> Config:
     config_module.keep_private(path, config_module.DEFAULT_CONFIG_PATH)
     try:
         cfg = load_config(path)
-        if (config_path is None and not os.path.lexists(path) and not os.path.lexists(cfg.history.path)
-                and not os.path.lexists(cfg.history.path.parent)):
-            if seed_config(path):
-                cfg = load_config(path)
+        if config_path is None and config_module.seed_if_new(path, cfg.history.path):
+            cfg = load_config(path)
     except ServerAddressError as exc:   # its sentence says what to do, and holds no address
         raise errors.ServerAddress(str(exc)) from None
-    except (ValueError, RecursionError) as exc:   # TOMLDecodeError is one; brackets without end
+    except ValueError as exc:   # TOMLDecodeError is one; brackets without end
         raise errors.ConfigError(str(exc)) from None
     except OSError as exc:
         raise errors.SettingsUnreadable(type(exc).__name__) from None

@@ -375,6 +375,14 @@ def test_a_broken_config_file_is_one_line_not_a_traceback(tmp_path, capsys):
     assert capsys.readouterr().err.startswith("config error: ")
 
 
+@pytest.mark.parametrize("command", ["run", "stats", "init"])
+def test_brackets_that_nobody_closes_are_one_line_not_a_traceback(tmp_path, capsys, command):
+    bad = tmp_path / "config.toml"
+    bad.write_text("[hotkey]\nmode = " + "[" * 5000 + "\n", encoding="utf-8")
+    assert cli.main([command, "--config", str(bad)]) == 2
+    assert capsys.readouterr().err == "config error: too many brackets inside each other\n"
+
+
 def test_an_unknown_config_key_is_one_line_not_a_traceback(tmp_path, capsys):
     code = cli.main(["run", "--config", str(tmp_path / "none.toml"), "--set", "stt.langauge=hi"])
     assert code == 2

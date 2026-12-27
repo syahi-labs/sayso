@@ -452,6 +452,7 @@ class Guide:
         if script in HINDI_SCRIPTS:
             self.script_choice, self._script_picked = script, False
             self._mark("script_chosen")
+            self._problem = ""   # a choice that could not be saved here is saved now
 
     def _downloading(self) -> bool:
         return self.download is not None and self.download.state in (dl.DOWNLOADING, dl.VERIFYING)

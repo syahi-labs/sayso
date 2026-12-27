@@ -61,7 +61,7 @@ def test_set_config_value_writes_numbers_bare_and_escapes_strings(tmp_path):
 
 
 def test_a_control_character_cannot_break_the_file(tmp_path):
-    path = tmp_path / "config.toml"
+    path = tmp_path / "own.toml"
     settings.set_config_value(path, "stt", "remote_url", "a\nb\tc\x7f")
     assert tomllib.loads(path.read_text(encoding="utf-8"))["stt"]["remote_url"] == "a\nb\tc\x7f"
     assert len(path.read_text(encoding="utf-8").splitlines()) == 2

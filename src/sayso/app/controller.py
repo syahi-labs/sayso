@@ -644,6 +644,8 @@ class AppController:
         elif action == mm.ACT_DOWNLOAD_PAGE:
             self.shell.open_link(mm.DOWNLOAD_PAGE)
         elif action == mm.ACT_GUIDE or action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_GUIDE:
+            if action != mm.ACT_GUIDE and not self.engine.running:
+                self.retry()   # so the guide sees what is missing, and Sayso starts once it is there
             self.shell.show_guide()
         elif action == mm.ACT_RETRY or action == mm.ACT_FIX_PREFIX + errors.ACTION_RETRY:
             self.retry()

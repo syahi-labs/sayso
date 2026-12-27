@@ -13,6 +13,8 @@ from sayso.app.permissions import LoginResult, MIC_GRANTED
 from sayso.app.settings import StubSmartHook
 from sayso.app.state import AppState
 from sayso.config import Config
+from sayso.hotkey import HotkeyPermissionError
+from sayso.stt.models import ModelDownloadError
 
 
 class FakeEngine:
@@ -343,6 +345,13 @@ def test_the_page_of_the_speech_model_says_what_the_model_is_for():
         assert ("when your speech server does not answer" in said) == server
 
 
+@pytest.mark.parametrize("backend", ["auto", "whispercpp", "whisper"])
+def test_without_a_server_the_page_says_that_nothing_is_sent(backend):
+    c, *_ = make(source_present=False, cfg=Config(stt=config.SttCfg(backend=backend)))
+    c.guide.go_to(g.MODEL)
+    assert "Nothing you say is sent." in c.guide.view().message
+
+
 def test_a_click_in_settings_leaves_the_message_of_a_failed_download_on_the_page():
     c, shell, engine, state, _ = make(source_present=False)
     c.launch()
@@ -385,7 +394,8 @@ def test_a_settings_file_that_is_no_good_is_said_and_can_be_put_right(wrong, tit
 
 
 @pytest.mark.parametrize("text", ['[stt]\nwhispercpp_models_dir = "~Documents/models"\n',
-                                  "[hotkey]\nmode = " + "[" * 5000], ids=["folder", "brackets"])
+                                  '[stt]\nwhispercpp_models_dir = " ~Documents/models"\n',
+                                  "[hotkey]\nmode = " + "[" * 5000], ids=["folder", "space", "brackets"])
 @pytest.mark.parametrize("when", ["at launch", "during the setup"])
 def test_a_mistake_that_the_model_folder_cannot_be_read_past_is_said_too(when, text):
     """Sayso looks into a file that is no good a second time, for the folder of the models."""
@@ -700,6 +710,53 @@ def test_try_again_while_sayso_runs_opens_the_guide_when_something_is_missing(mi
     assert not c.guide.setup_complete()
     assert snap.error is None and snap.phase == "ready"   # it still runs
     assert reads == [] and engine.starts == 0
+
+
+def a_start_that_found_no_model(c, engine, state):
+    """It was there at launch, so the guide has nothing left to do. The start found it damaged."""
+    c.guide.primary()   # past Welcome
+    c.launch()
+    c.guide.download.source._present = False
+    engine.running = False
+    state.fail(ModelDownloadError("the speech model is damaged"), engine_stopped=True)
+    error = state.snapshot().error
+    assert (error.kind, error.action) == (errors.MODEL_MISSING, errors.ACTION_OPEN_GUIDE)
+    return mm.ACT_FIX_PREFIX + error.action
+
+
+def test_open_setup_guide_after_a_damaged_model_leads_to_the_download():
+    """The guide said "You are ready". Only Try Again led to the download."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    click = a_start_that_found_no_model(c, engine, state)
+    before = engine.starts
+    c.handle(click)
+    assert "guide" in shell.events
+    c.guide.resume()   # the window does so when it opens
+    assert c.guide.step == g.MODEL
+    assert c.guide.view().primary == "Download" and engine.starts == before
+    c.guide.primary()
+    c.tick()
+    assert engine.starts == before + 1 and state.snapshot().error is None
+
+
+def test_the_guide_from_the_menu_starts_nothing():
+    """Only the button of an error means "put this right"."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    a_start_that_found_no_model(c, engine, state)
+    before = engine.starts, state.snapshot()
+    c.handle(mm.ACT_GUIDE)
+    assert "guide" in shell.events and (engine.starts, state.snapshot()) == before
+
+
+def test_open_setup_guide_after_a_failed_dictation_does_not_start_sayso_again():
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    c.launch()
+    state.ready()
+    state.fail(HotkeyPermissionError("accessibility"))
+    before = engine.starts
+    c.handle(mm.ACT_FIX_PREFIX + state.snapshot().error.action)
+    assert "guide" in shell.events and engine.starts == before
+    assert state.snapshot().error is not None
 
 
 FAILED = pytest.mark.parametrize("failed", ["a dictation", "the start"])

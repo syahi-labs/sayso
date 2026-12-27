@@ -679,6 +679,17 @@ def test_a_choice_saved_elsewhere_finishes_the_step_with_that_choice_on_show():
     assert statuses(guide)[g.SCRIPT] == "done"
 
 
+def test_a_choice_saved_elsewhere_takes_back_that_it_could_not_be_saved():
+    guide, _, _ = make(save_script=lambda script: 1 / 0)
+    guide.go_to(g.SCRIPT)
+    guide.primary()
+    assert guide.view().detail == g.SCRIPT_NOT_SAVED
+    guide.script_saved("klingon")        # not a choice: it is still not saved
+    assert guide.view().detail == g.SCRIPT_NOT_SAVED
+    guide.script_saved("devanagari")
+    assert guide.view().detail == "" and guide.step == g.SCRIPT
+
+
 def test_the_script_step_says_plainly_the_choice_is_for_new_dictations():
     guide, _, _ = make()
     guide.go_to(g.SCRIPT)
