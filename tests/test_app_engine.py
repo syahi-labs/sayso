@@ -283,8 +283,9 @@ def test_prepare_config_never_seeds_an_explicit_path(tmp_path):
 
 def test_prepare_config_on_a_fresh_default_writes_the_starter_file():
     assert not config.DEFAULT_CONFIG_PATH.exists()
-    eng.prepare_config()
+    cfg = eng.prepare_config()
     assert config.DEFAULT_CONFIG_PATH.exists()
+    assert (cfg.history.history_days, cfg.history.recordings_days) == (90, 3)   # in this run too
     assert "recordings_days = 3" in config.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8")
 
 
@@ -301,6 +302,10 @@ def test_prepare_config_turns_a_typo_into_a_config_error(tmp_path):
     deep.write_text("[hotkey]\nmode = " + "[" * 5000, encoding="utf-8")   # a RecursionError
     with pytest.raises(errors.ConfigError):
         eng.prepare_config(deep)
+    dots = tmp_path / "f.toml"
+    dots.write_text("[stt]\nlanguage" + ".a" * 5000 + " = 1\n", encoding="utf-8")   # another one
+    with pytest.raises(errors.ConfigError):
+        eng.prepare_config(dots)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may open every file")

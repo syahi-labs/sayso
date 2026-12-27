@@ -415,7 +415,13 @@ def cmd_run(args) -> int:
     cfg = _cfg_from_args(args)
     # Seed only on a true fresh install: no config file, no history file, and no data folder.
     # An explicit --config is never seeded; sayso init still seeds on request.
-    if not config_path_arg and config_module.seed_if_new(config_path, cfg.history.path):
+    try:
+        seeded = not config_path_arg and config_module.seed_if_new(config_path, cfg.history.path)
+    except OSError as exc:
+        print(f"cannot write {config_path}: {exc.strerror}. Check that its folder can be written to "
+              f"and that the disk is not full", file=sys.stderr)
+        return 2
+    if seeded:
         print(f"seeded default config at {config_path} with privacy retention defaults "
               f"(recordings 3 days, history 90 days)", flush=True)
         cfg = _cfg_from_args(args)

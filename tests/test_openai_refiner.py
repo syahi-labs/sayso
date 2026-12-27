@@ -10,6 +10,7 @@ from sayso.config import Config, load_config
 from sayso.doctor import privacy_detail, remote_hosts, run_checks
 from sayso.factories import make_refiner
 from sayso.pipeline import finalize
+from sayso.refine import endpoint
 from sayso.refine.base import system_prompt
 from sayso.refine.endpoint import is_loopback_host, validate_base_url
 from sayso.refine.openai_refiner import OpenAIRefiner, list_models, read_key
@@ -301,6 +302,12 @@ def test_refused_addresses(url):
         validate_base_url(url)
     with pytest.raises(ValueError):
         OpenAIRefiner("m", url, 1.0)
+
+
+def test_what_is_wrong_with_an_address_is_said_in_whole_sentences():
+    """The app shows them, on the Settings page with a sentence of its own behind."""
+    for says in (endpoint._REFINE, endpoint._REMOTE):
+        assert [k for k, text in says.items() if not text.endswith(".")] == []
 
 
 def test_refusal_messages_name_the_problem_and_carry_no_credentials():

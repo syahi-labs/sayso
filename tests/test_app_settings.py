@@ -320,16 +320,34 @@ def test_a_choice_that_makes_the_settings_file_keeps_the_starter_settings(choice
     assert mode(path) == 0o600
 
 
-@pytest.mark.parametrize("there", ["the history", "its folder"])
+@pytest.mark.parametrize("there", ["the history", "its folder", "a disk that is not connected"])
 def test_a_choice_brings_no_starter_settings_to_somebody_who_used_sayso_before(there):
     """They had no settings file, so their history is kept forever. That is not changed behind
     their back: it would delete what is older than 90 days."""
     history = config.HistoryCfg().path
-    history.parent.mkdir(parents=True)
+    if there == "a disk that is not connected":
+        history.parent.parent.mkdir(parents=True)
+        history.parent.symlink_to("/Volumes/not connected/sayso")
+    else:
+        history.parent.mkdir(parents=True)
     if there == "the history":
         history.write_text("", encoding="utf-8")
     set_config_value(config.DEFAULT_CONFIG_PATH, "audio", "sound_effects", False)
     assert read(config.DEFAULT_CONFIG_PATH) == {"audio": {"sound_effects": False}}
+
+
+@pytest.mark.parametrize("why, said", [(errno.ENOSPC, errors.SettingsDiskFull),
+                                       (errno.EACCES, errors.SettingsNotWritten)])
+def test_a_choice_is_not_saved_without_the_starter_settings(monkeypatch, why, said):
+    """Another program can make room between the two. The file then held nothing but the choice, and
+    the history was kept forever."""
+    def full(path):
+        raise OSError(why, os.strerror(why))
+
+    monkeypatch.setattr(config, "seed_if_new", full)
+    with pytest.raises(said):
+        set_config_value(config.DEFAULT_CONFIG_PATH, "audio", "sound_effects", False)
+    assert not config.DEFAULT_CONFIG_PATH.exists()
 
 
 def test_a_choice_that_is_only_checked_makes_no_file():

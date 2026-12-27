@@ -119,7 +119,7 @@ Two settings under `[history]` in `~/.config/sayso/config.toml`:
 | `recordings_days` | Days to keep recordings. 0 keeps them forever. | 3 |
 | `history_days` | Days to keep history lines. 0 keeps them forever. | 90 |
 
-`sayso init` writes this starter config if none exists. `sayso run` writes it on the very first run, when no config, history file or data folder exists yet. `sayso run` never seeds a path you give with `--config`.
+`sayso init` writes this starter config if none exists. `sayso run` writes it on the very first run, when no config, history file or data folder exists yet. The app writes it at its first launch or, if that did not work, with your first choice in it. `sayso run` never seeds a path you give with `--config`.
 
 An older config with no `history_days` keeps history forever. One with no `recordings_days` falls back to `keep_audio_days`, which is 3 by default. `keep_audio_days = 0` is the master off switch for audio: no new recordings are saved. Recordings already on disk stay until you run `sayso wipe`.
 
