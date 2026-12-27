@@ -284,6 +284,9 @@ def test_a_hint_of_one_or_two_words_takes_no_sentence_away(hint):
     """What is left with only English, a Hindi hint of one's own and one name in the Dictionary."""
     assert is_prompt_echo(hint, f"Please send the invoice to {hint}") is False
     assert is_prompt_echo(hint, hint) is True
+    for again in (f"{hint} {hint} {hint}", f"{hint[:-1]}, {hint}"):   # a model that goes in circles
+        assert is_prompt_echo(hint, again) is True
+    assert is_prompt_echo(hint, "Meera! Meera!") is False             # somebody calls her
     assert is_prompt_echo("Meera, Asha, Rahul.", "So Meera, Asha, Rahul. Okay.") is True
 
 
