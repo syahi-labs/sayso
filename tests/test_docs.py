@@ -114,6 +114,7 @@ def test_github_runs_the_tests_with_every_python_the_page_offers():
     offered, = re.findall(r"Python (3\.\d+) or (3\.\d+)", read("docs/developers.md"))
     workflow = read(".github/workflows/tests.yml")
     assert re.findall(r"uv sync --locked --python (\S+)", workflow) == list(offered)
+    assert re.findall(r"uv run(?: --python (\S+))? pytest", workflow) == ["", offered[1]]
 
 
 def test_the_notices_name_the_versions_of_the_lock_file():
