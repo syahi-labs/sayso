@@ -16,7 +16,7 @@ import numpy as np
 
 from . import __version__, config as config_module, fixcounts
 from .config import Config, load_config, parse_overrides, seed_config
-from .connect import REDIRECTS
+from .connect import REDIRECTS, UNVERIFIED
 from .factories import make_local_transcriber, make_refiner, make_transcriber  # noqa: F401  (re-exported: tests and doctor patch them here)
 from .history import History, WipeLockError, start_prune_loop, retention_warning
 from .hotkey import (HOTKEY_MODES, HotkeyPermissionError, chord_problem, describe_chord,
@@ -411,6 +411,12 @@ def say_ollama_removed(cfg: Config) -> None:
               file=sys.stderr, flush=True)
 
 
+def _cannot_write(path: Path, exc: OSError) -> int:
+    print(f"cannot write {path}: {exc.strerror}. Check that its folder can be written to and that "
+          f"the disk is not full", file=sys.stderr)
+    return 2
+
+
 def cmd_run(args) -> int:
     config_path = Path(args.config) if args.config else config_module.DEFAULT_CONFIG_PATH
     config_path_arg = bool(args.config)
@@ -418,13 +424,14 @@ def cmd_run(args) -> int:
     cfg = _cfg_from_args(args)
     # Seed only on a true fresh install: no config file, no history file, and no data folder.
     # An explicit --config is never seeded; sayso init still seeds on request.
-    if (not config_path_arg and not os.path.lexists(config_path)
-            and not os.path.lexists(cfg.history.path)
-            and not os.path.lexists(cfg.history.path.parent)):
-        if seed_config(config_path):
-            print(f"seeded default config at {config_path} with privacy retention defaults "
-                  f"(recordings 3 days, history 90 days)", flush=True)
-            cfg = _cfg_from_args(args)
+    try:
+        seeded = not config_path_arg and config_module.seed_if_new(config_path, cfg.history.path)
+    except OSError as exc:
+        return _cannot_write(config_path, exc)
+    if seeded:
+        print(f"seeded default config at {config_path} with privacy retention defaults "
+              f"(recordings 3 days, history 90 days)", flush=True)
+        cfg = _cfg_from_args(args)
     free = free_ram_gb()
     if free < cfg.safety.min_free_ram_gb:
         print(f"refusing to start: {free:.1f} GB free RAM, need {cfg.safety.min_free_ram_gb:.1f} GB. "
@@ -496,8 +503,10 @@ def cmd_run(args) -> int:
         if stt_warmup_error:
             # warmup() already warmed the local model instead, so this is a notice, not a
             # refusal: the first dictation will be slower than the GPU but not cold.
+            until = {REDIRECTS: "stt.remote_url has that address",
+                     UNVERIFIED: "it can be"}.get(stt_warmup_error, "it is back")
             tail = ("; using local whisper" if cfg.stt.remote_fallback
-                    else "; dictation will fail until it is back")
+                    else f"; dictation will fail until {until}")
             print(f"transcriber remote unreachable ({stt_warmup_error}){tail}",
                   file=sys.stderr, flush=True)
         warmup_error = getattr(session.refiner, "last_warmup_error", "")
@@ -506,8 +515,8 @@ def cmd_run(args) -> int:
                 print(f"smart clean-up unavailable ({warmup_error}); using the fallback until it "
                       f"is", file=sys.stderr, flush=True)
             else:
-                until = ("refine.base_url has that address" if warmup_error == REDIRECTS
-                         else "the refiner server is up")
+                until = {REDIRECTS: "refine.base_url has that address",
+                         UNVERIFIED: "it can be"}.get(warmup_error, "the refiner server is up")
                 pasted = "the Basic clean-up" if cfg.refine.fallback == "basic" else "raw text"
                 print(f"refiner unreachable ({warmup_error}); pasting {pasted} until {until}",
                       file=sys.stderr, flush=True)
@@ -902,7 +911,11 @@ def cmd_init(args) -> int:
     """Write a starter config with the privacy retention defaults."""
     _cfg_from_args(args)  # validate: init must not bless a broken config
     config_path = Path(args.config) if args.config else config_module.DEFAULT_CONFIG_PATH
-    if seed_config(config_path):
+    try:
+        written = seed_config(config_path)
+    except OSError as exc:
+        return _cannot_write(config_path, exc)
+    if written:
         print(f"wrote {config_path} with the privacy retention defaults "
               f"(recordings 3 days, history 90 days)")
     else:

@@ -1,7 +1,8 @@
 """Model management for the whisper.cpp backend: the registry, the folder, and the download.
 
 No network: `ensure_model` is handed a fake opener that serves made-up bytes, and the registry is
-patched to a tiny model whose size and SHA256 match them."""
+patched to a tiny model whose size and SHA256 match them. Only the test about certificates starts a
+server of its own, on this Mac."""
 import dataclasses
 import errno
 import hashlib
@@ -10,6 +11,7 @@ import os
 import threading
 import urllib.request
 
+import certifi
 import pytest
 
 from sayso.stt import models
@@ -233,6 +235,23 @@ def test_a_network_error_is_one_clean_line_with_no_url(tmp_path):
         ensure_model("tiny-test", tmp_path, opener=net, free_bytes=roomy)
     assert "OSError" in str(err.value) and "token" not in str(err.value)
     assert "secret" not in str(err.value) and err.value.__cause__ is None
+
+
+def test_a_server_whose_certificate_cannot_be_verified_is_refused_in_words(
+        server_nobody_vouches_for, tmp_path, monkeypatch):
+    server = server_nobody_vouches_for
+    server.answer = PAYLOAD
+    monkeypatch.setitem(models.MODELS, "tiny-test", dataclasses.replace(
+        models.MODELS["tiny-test"], url=f"{server.address}/ggml-tiny-test.bin"))
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    monkeypatch.setenv("SSL_CERT_FILE", certifi.where())
+    with pytest.raises(ModelDownloadError) as err:
+        ensure_model("tiny-test", tmp_path / "models", free_bytes=roomy)
+    assert "the certificate of the server could not be verified" in str(err.value)
+    assert not list((tmp_path / "models").glob("*.part"))
+    # The same server, once the person vouches for it.
+    monkeypatch.setenv("SSL_CERT_FILE", server.certificate)
+    assert ensure_model("tiny-test", tmp_path / "models", free_bytes=roomy).read_bytes() == PAYLOAD
 
 
 def test_not_enough_disk_is_refused_before_any_request(tmp_path):

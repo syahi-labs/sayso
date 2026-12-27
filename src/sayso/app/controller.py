@@ -23,7 +23,7 @@ from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissio
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_NOT_PASTED,
                        PASTED)
-from .. import original as original_module, status
+from .. import keylayout, original as original_module, status
 from .state import NEEDS_SETUP, READY, STARTING, AppState
 
 LOGIN_APPROVAL = ("To finish, turn on Sayso in System Settings > General > Login Items & "
@@ -143,6 +143,7 @@ class AppController:
         self._sleep, self._clock = sleep, clock
         self.use_original_status = ""
         self._next_look = 0.0   # when to look for missing words (_look_for_words)
+        self._missing = False   # a permission or the model, at the last tick (_brought)
         self.cfg = self._read_cfg()
         self.engine.bar_shows = lambda: self.cfg.recording_bar.show != bar_model.SHOW_OFF
         # After the settings are read: the Smart hook finds its folder from them.
@@ -242,6 +243,7 @@ class AppController:
     def launch(self) -> None:
         """Called once when the app is up. Starts listening when setup is done, and shows the
         guide on the first launch until it is finished."""
+        keylayout.keep()   # before the engine starts: its threads may not ask for the layout
         self._say_server_address()
         if self.state.snapshot().error is None and self.guide.setup_complete():
             self.engine.start()
@@ -268,17 +270,30 @@ class AppController:
     # ---- the main-thread timer ---------------------------------------------------------------
 
     def tick(self) -> None:
-        """About every 200 ms: copy the session state to the icon, start the engine when the guide
-        has just finished, and look for the words of a Dictionary that Sayso could not read."""
+        """About every 200 ms: keep the keyboard layout for the engine's threads, copy the session
+        state to the icon, start the engine when the guide has just finished or brought what a
+        start was missing, and look for the words of a Dictionary that Sayso could not read."""
+        keylayout.keep()
         self.state.observe_session(self.engine.session_state())
         snap = self.state.snapshot()
-        if snap.phase == NEEDS_SETUP and snap.error is None:
-            try:
+        try:
+            if self._brought(snap):
+                self.retry()
+            elif snap.phase == NEEDS_SETUP and snap.error is None:
                 self._start_when_complete()
-            except Exception as exc:  # noqa: BLE001 - after an error macOS calls the timer no more
-                self.state.fail(exc, engine_stopped=True)
-        elif snap.phase == READY and self.engine.waits_for_words:
+        except Exception as exc:  # noqa: BLE001 - after an error macOS calls the timer no more
+            self.state.fail(exc, engine_stopped=True)
+        if snap.phase == READY and self.engine.waits_for_words:
             self._look_for_words()
+
+    def _brought(self, snap) -> bool:
+        """After a start that failed for want of a permission or the speech model: whether that was
+        missing at the last tick and is there now, whichever way the guide was opened. Once for
+        each time, so a start that fails again is not tried for ever."""
+        waits = (snap.error is not None and snap.error.action == errors.ACTION_OPEN_GUIDE
+                 and not self.engine.running)
+        before, self._missing = self._missing, waits and not self.guide.setup_complete()
+        return waits and before and not self._missing
 
     def _start_when_complete(self) -> None:
         """During the setup: start Sayso as soon as nothing is missing any more."""
@@ -629,6 +644,8 @@ class AppController:
         elif action == mm.ACT_DOWNLOAD_PAGE:
             self.shell.open_link(mm.DOWNLOAD_PAGE)
         elif action == mm.ACT_GUIDE or action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_GUIDE:
+            if action != mm.ACT_GUIDE and not self.engine.running:
+                self.retry()   # so the guide sees what is missing, and Sayso starts once it is there
             self.shell.show_guide()
         elif action == mm.ACT_RETRY or action == mm.ACT_FIX_PREFIX + errors.ACTION_RETRY:
             self.retry()

@@ -242,4 +242,6 @@ RETENTION_TITLES = {"off": "Off", "7": "7 days", "30": "30 days", "90": "90 days
                     "forever": "Forever"}
 RETENTION_OTHER = "{days} days"
 OPEN_SETTINGS_FOLDER = "Open Settings Folder"
-CONFIG_BROKEN = "{title}, so these settings cannot be changed here. {help}"
+# {help} may end with "then choose Try Again", and this window has no such button.
+CONFIG_BROKEN = ("{title}, so these settings cannot be changed here. {help} Try Again is in the Sayso "
+                 "menu.")

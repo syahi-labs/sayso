@@ -16,6 +16,14 @@ os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 # set alone (see sayso/__init__.py).
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("HF_HUB_DISABLE_IMPLICIT_TOKEN", "1")
+# Who vouches for the certificate of a server. Python looks for this list where it was built to
+# live, and for the Python in this app that is a folder of python.org's installer, which most Macs
+# do not have. Without a list every https connection fails, so the speech model could not be
+# downloaded. The app brings a list (certifi's); one that the person has named stays.
+if not os.environ.get("SSL_CERT_FILE") and not os.environ.get("SSL_CERT_DIR"):
+    import certifi
+
+    os.environ["SSL_CERT_FILE"] = certifi.where()
 
 from sayso.cli import main  # noqa: E402
 

@@ -63,6 +63,13 @@ def test_a_choice_that_was_not_saved_says_where_to_look():
         assert "Check Setup" not in said(kind)
 
 
+def test_deleting_the_settings_file_does_not_keep_the_history_forever_without_a_word():
+    """The next start finds the data folder and writes no starter settings, so nothing says 90 days
+    any more. The deleted file may have said forever, so Sayso does not choose."""
+    assert ("fix or delete config.toml, then choose Try Again. If you delete it, choose again in "
+            "Settings how long") in errors.make_error(errors.BAD_CONFIG).help
+
+
 def test_hotkey_help_says_to_relaunch_if_input_monitoring_stays_off():
     assert "quit and reopen Sayso" in errors.make_error(errors.HOTKEY_PERMISSION).help
 

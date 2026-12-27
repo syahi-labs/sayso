@@ -3,6 +3,7 @@ import email
 import email.policy
 import io
 import json
+import ssl
 import urllib.error
 import wave
 
@@ -489,6 +490,15 @@ def test_a_transport_failure_is_still_unreachable_not_an_error_status(tone_audio
     tr = make(FakePost(raises=urllib.error.URLError("no route")), fallback=FakeLocal())
     tr.transcribe(audio, sr, "hi")
     assert tr.last_reason == "remote_unreachable:URLError"
+
+
+def test_a_certificate_that_cannot_be_verified_is_noted_as_that(tone_audio):
+    """The same word as for the clean-up server. `URLError` looks like a server that is away."""
+    audio, sr = tone_audio
+    refused = urllib.error.URLError(ssl.SSLCertVerificationError("self-signed certificate"))
+    tr = make(FakePost(raises=refused), fallback=FakeLocal())
+    tr.transcribe(audio, sr, "hi")
+    assert tr.last_reason == "remote_unreachable:certificate"
 
 
 def test_an_http_error_without_a_fallback_is_raised(tone_audio):
