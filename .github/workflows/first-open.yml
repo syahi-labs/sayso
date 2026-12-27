@@ -1,0 +1,55 @@
+name: first open
+
+# A trial: what macOS asks when somebody opens a downloaded Sayso for the first time.
+on:
+  push:
+    branches: ["trial/first-open"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  first-open:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27, macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - run: uv sync --locked --python 3.11
+      - name: Sayso, with the mark of a download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sw_vers
+          csrutil status || true
+          spctl --status || true
+          bioutil -r || true
+          gh run download 52145215108 -R syahi-labs/sayso -n Sayso.dmg -D dmg
+          hdiutil attach dmg/Sayso.dmg -mountpoint "$PWD/vol" -nobrowse -quiet
+          ditto vol/Sayso.app /Applications/Sayso.app
+          hdiutil detach "$PWD/vol" -quiet
+          xattr -rw com.apple.quarantine "0181;$(printf %x "$(date +%s)");Chrome;$(uuidgen)" /Applications/Sayso.app
+          xattr -p com.apple.quarantine /Applications/Sayso.app
+          spctl --assess -vv /Applications/Sayso.app || true
+          mkdir -p shots
+          swiftc -O -o read_words scripts/read_words.swift
+      - name: The first open
+        run: uv run python scripts/first_open.py
+      - name: What macOS wrote about it
+        if: always()
+        run: |
+          sudo log show --last 8m --style compact --info --predicate 'process == "syspolicyd" OR process == "CoreServicesUIAgent" OR process == "coreauthd" OR process == "coreautha" OR process == "SecurityAgent"' > shots/log.txt || true
+          wc -l shots/log.txt
+          grep -iE "override|fallback|stash|Prompt shown|authenticat|sayso" shots/log.txt | cut -c1-260 | tail -n 60 || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: first-open-${{ matrix.os }}
+          path: shots
