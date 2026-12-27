@@ -61,6 +61,8 @@ MIC_PROBE_TIMEOUT_S = 7.0
 # The probe opens a fresh stream, like a press, so it gets the same allowance as a press for a
 # waking Bluetooth headset.
 MIC_PROBE_STALL_S = 3.0
+# How long the probe may still take after Ctrl+C: enough for a healthy microphone to be closed.
+CTRL_C_WAIT_S = 1.0
 KIOHID_REQUEST_TYPE_LISTEN_EVENT = 1
 KIOHID_ACCESS_TYPE_GRANTED = 0
 
@@ -148,7 +150,7 @@ def _mic_rms():
     """Capture 0.5 s through the real Recorder and return its RMS.
 
     The capture (open the stream, record, close it) runs on a daemon thread with a bounded
-    join. Opening a real audio stream can block forever inside PortAudio/CoreAudio while a
+    wait. Opening a real audio stream can block forever inside PortAudio/CoreAudio while a
     microphone TCC decision is undetermined -- exactly the moment this check exists to catch
     -- so the whole probe must not be allowed to hang the rest of `doctor`. If the thread has
     not finished within MIC_PROBE_TIMEOUT_S this returns MIC_PROBE_TIMEOUT instead of blocking;
@@ -163,6 +165,9 @@ def _mic_rms():
                            drop_exit_handler)
 
     result: dict = {}
+    # Not `Thread.is_alive()`: after a Ctrl+C in `join()`, Python 3.11 and 3.12 take a thread that
+    # is still running for one that has ended.
+    over = threading.Event()
 
     def _capture() -> None:
         rec = Recorder(16000, max_seconds=0.5, open_timeout=MIC_PROBE_STALL_S)
@@ -187,15 +192,22 @@ def _mic_rms():
         finally:
             rec.close()
 
-    thread = threading.Thread(target=_capture, daemon=True)
-    thread.start()
+    def _probe() -> None:
+        try:
+            _capture()
+        finally:
+            over.set()
+
     try:
-        thread.join(MIC_PROBE_TIMEOUT_S)
-    except KeyboardInterrupt:   # `sayso doctor` ends now, and the thread may be inside PortAudio
-        drop_exit_handler()
+        threading.Thread(target=_probe, daemon=True).start()
+        over.wait(MIC_PROBE_TIMEOUT_S)
+    except KeyboardInterrupt:   # `sayso doctor` ends now
+        over.wait(CTRL_C_WAIT_S)
         raise
-    if thread.is_alive():
-        drop_exit_handler()
+    finally:
+        if not over.is_set():   # the thread may be inside PortAudio
+            drop_exit_handler()
+    if not over.is_set():
         return MIC_PROBE_TIMEOUT
     if "error" in result:
         raise result["error"]

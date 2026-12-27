@@ -612,12 +612,14 @@ def test_the_mic_probe_names_a_hung_open_as_the_stall_hint(monkeypatch):
     assert doctor.MIC_PROBE_TIMEOUT_S > doctor.MIC_PROBE_STALL_S + 2.0
 
 
-def test_the_mic_probe_is_over_only_when_the_microphone_is_closed(monkeypatch):
+@pytest.mark.parametrize("ends", ["after its time", "with Ctrl+C"])
+def test_the_mic_probe_is_over_only_when_the_microphone_is_closed(monkeypatch, ends):
     """`sayso doctor` ends soon after it. A stream that was still closing then was closed a second
-    time by sounddevice's exit handler, and one run in eight ended with "Abort trap: 6"."""
+    time by sounddevice's exit handler, and one run in eight ended with "Abort trap: 6". A healthy
+    microphone keeps that handler, also after Ctrl+C: nothing is left for it to close."""
     from sayso import doctor, recorder
 
-    closed = []
+    closed, taken_out = [], []
 
     class SlowToClose:
         def __init__(self, sample_rate, callback):
@@ -627,19 +629,31 @@ def test_the_mic_probe_is_over_only_when_the_microphone_is_closed(monkeypatch):
             self.callback(np.full((8000, 1), 0.5, dtype=np.float32), 8000, None, None)
 
         def stop(self):
+            if ends == "with Ctrl+C":
+                signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
             time.sleep(0.1)
 
         def close(self):
             closed.append(self)
 
+    monkeypatch.setattr(recorder.atexit, "unregister", taken_out.append)
     monkeypatch.setattr(recorder, "_default_stream_factory", SlowToClose)
     monkeypatch.setattr(recorder, "_default_audio_init", lambda: None)
     monkeypatch.setattr(recorder, "_default_input_device", lambda: 41)
     monkeypatch.setattr(recorder, "_refresh_portaudio_devices", lambda: None)
-    assert doctor._mic_rms() == pytest.approx(0.5) and len(closed) == 1
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        if ends == "with Ctrl+C":
+            with pytest.raises(KeyboardInterrupt):
+                doctor._mic_rms()
+        else:
+            assert doctor._mic_rms() == pytest.approx(0.5)
+        assert len(closed) == 1 and not taken_out
+    finally:
+        signal.signal(signal.SIGINT, before)
 
 
-@pytest.mark.parametrize("ends", ["after its time", "with Ctrl+C"])
+@pytest.mark.parametrize("ends", ["after its time", "with Ctrl+C", "with two of them", "at once"])
 def test_the_mic_probe_leaves_no_exit_handler_beside_a_stuck_microphone(monkeypatch, ends):
     """macOS has not decided about the microphone yet, so the probe never comes back. `sayso doctor`
     ends beside it, and sounddevice's exit handler would abort the process."""
@@ -666,11 +680,22 @@ def test_the_mic_probe_leaves_no_exit_handler_beside_a_stuck_microphone(monkeypa
     monkeypatch.setattr(recorder.atexit, "unregister", taken_out.append)
     before = signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
-        if ends == "with Ctrl+C":
+        if ends != "after its time":
             me = threading.main_thread().ident
-            threading.Timer(0.1, signal.pthread_kill, (me, signal.SIGINT)).start()
+            for s in {"with Ctrl+C": (0.1,), "with two of them": (0.1, 0.2), "at once": ()}[ends]:
+                threading.Timer(s, signal.pthread_kill, (me, signal.SIGINT)).start()
+            if ends == "at once":   # Ctrl+C while the probe's thread is only just starting
+                class Interrupted(threading.Thread):
+                    def start(self):
+                        super().start()
+                        raise KeyboardInterrupt
+
+                monkeypatch.setattr(threading, "Thread", Interrupted)
+            monkeypatch.setattr(doctor, "CTRL_C_WAIT_S", 5.0 if ends == "with two of them" else 0.1)
+            began = time.monotonic()
             with pytest.raises(KeyboardInterrupt):
                 doctor._mic_rms()
+            assert time.monotonic() - began < 2.0   # the second one is not made to wait
         else:
             monkeypatch.setattr(doctor, "MIC_PROBE_TIMEOUT_S", 0.1)
             assert doctor._mic_rms() is doctor.MIC_PROBE_TIMEOUT

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import shlex
 import signal
@@ -45,7 +46,7 @@ from .vocabulary import (CHECK_WARN_CHARS, DEFAULT_MAX_PROMPT_CHARS, NOT_TEXT, V
 STT_LANGUAGES = ("hi", "en", "auto")
 CHUNK_LANGUAGES = ("auto", "configured")
 FORCE_EXIT_SECONDS = 3.0
-# How long `run` may take to close before Ctrl+C ends it at once: twice the wait of Recorder.close.
+# How long after the first Ctrl+C the next one ends `run` at once: twice the wait of Recorder.close.
 SECOND_CTRL_C_S = 1.0
 # Fallback only, for a caller with no config to derive from (see max_grace_s below for the
 # real, per-run value cmd_run actually uses).
@@ -78,8 +79,8 @@ def max_grace_s(cfg: Config) -> float:
     other: the local decode only starts once the remote request has already timed out, so the
     worst case is the SUM of both budgets, not whichever is larger. Every case gets the
     refiner's own timeout and a fixed margin added on top. The result can be generous (minutes,
-    not seconds) for a long `audio.max_seconds`; that is fine, not a bug, because a second
-    Ctrl+C during the wait abandons it immediately regardless (see cmd_run)."""
+    not seconds) for a long `audio.max_seconds`; that is fine, not a bug, because another
+    Ctrl+C more than SECOND_CTRL_C_S after the first abandons it at once (see cmd_run)."""
     remote_budget = max(cfg.stt.remote_timeout_s, cfg.stt.remote_timeout_max_s)
     # The request can be sent twice (one retry after a busy or not-ready refusal), with the
     # longer of the two waits between them: the ready wait for a restarting server, or the
@@ -502,11 +503,30 @@ def cmd_run(args) -> int:
         retention_warning(e)
     stop_pruning = start_prune_loop(session.history.prune)
     code = 0
+    began = None   # when this run began to end
+
+    def on_ctrl_c(*_) -> None:
+        """The first Ctrl+C ends the run, and only the first one raises. One right after it is
+        ignored, wherever the run is by then. It would cut short the wait for a stream that is still
+        closing, and the process would end beside it, with an abort; and it would lose the
+        dictation in flight. A later one means that something hangs, such as a paste into an app
+        that does not answer, or that nobody wants to wait for the dictation any more, and ends
+        the process."""
+        nonlocal began
+        if began is None:
+            began = time.monotonic()
+            raise KeyboardInterrupt
+        if time.monotonic() - began > SECOND_CTRL_C_S:
+            exit_now(code)
+
+    before = signal.getsignal(signal.SIGINT)
     # Everything from here on is inside the try whose finally arms the force-exit and hands the
     # microphone back. Opening the stream is part of that on purpose: its own failure path
     # closes a device that never delivered a frame, and an early `return 2` would have left
     # `shutdown` to run with no fallback armed, on the main thread where Ctrl+C is gone.
     try:
+        if before is not signal.SIG_IGN:   # a script that runs Sayso in the background switches it off
+            signal.signal(signal.SIGINT, on_ctrl_c)
         # The microphone opens on each press and closes after it. This only loads the audio
         # library and reads the device list, so the first press pays for its stream alone.
         session.recorder.prepare()
@@ -551,48 +571,44 @@ def cmd_run(args) -> int:
         code = 1  # the traceback is still on its way up; the fallback must not exit 0 for it
         raise
     finally:
-        # Both grace windows below share one value, derived from this run's own config: how
-        # long a dictation that is still within a normal request's own budget (the remote
-        # path's worst-case timeout, plus the refiner's) might legitimately still be running.
-        stop_pruning.set()
-        grace_s = max_grace_s(cfg)
-        # Armed BEFORE shutdown, not after it. shutdown -> Session.close -> Recorder.close ->
-        # Pa_StopStream is the call that can block, and it runs here on the main thread where
-        # Ctrl+C is no longer delivered: a fallback armed after it could never rescue it. This
-        # covers a *hung* shutdown; it does not by itself stop this function from returning
-        # (and the process exiting) while a dictation is still PROCESSING on the pipeline
-        # thread -- that is what the wait_idle call below is for.
-        force_exit_after(FORCE_EXIT_SECONDS, code, max_grace_s=grace_s,
-                         still_working=lambda: getattr(session, "state", None) == PROCESSING)
-        # Every way out, including an exception on its way up: the mic must be handed back. A second
-        # Ctrl+C right after the first is ignored: it would cut short the wait for a stream that is
-        # still closing, and the process would end beside it, with an abort. A later one means that
-        # something hangs, such as a paste into an app that does not answer, and ends the process.
-        began = time.monotonic()
-        ctrl_c = signal.signal(signal.SIGINT, lambda *_: (
-            exit_now(code) if time.monotonic() - began > SECOND_CTRL_C_S else None))
+        # Every way out, including an exception on its way up: the mic must be handed back, and a
+        # dictation in flight must get into the history. No Ctrl+C can come between any more.
         try:
-            shutdown(session)
-        finally:
-            signal.signal(signal.SIGINT, ctrl_c)
-        # A daemon pipeline thread is killed outright the instant the interpreter starts
-        # finalizing the process, before its own `finally` (the one that writes the history
-        # record) gets to run. `cmd_run` returning here, right after a Ctrl+C landed mid
-        # dictation, used to be exactly that instant, even though the server had already
-        # finished and logged the request (see Session.wait_idle). Blocks the thread that is
-        # about to let the process die until the worker has actually finished, bounded so a
-        # genuinely wedged pipeline still lets the process go.
-        wait_idle = getattr(session, "wait_idle", None)
-        if wait_idle is not None:
+            began = began or time.monotonic()
+        except KeyboardInterrupt:   # the first one, in this very moment: on_ctrl_c has the time
+            pass
+        try:
+            # Both grace windows below share one value, derived from this run's own config: how
+            # long a dictation that is still within a normal request's own budget (the remote
+            # path's worst-case timeout, plus the refiner's) might legitimately still be running.
+            stop_pruning.set()
+            grace_s = max_grace_s(cfg)
+            # Armed BEFORE shutdown, not after it. shutdown -> Session.close -> Recorder.close ->
+            # Pa_StopStream is the call that can block, and it runs here on the main thread where
+            # Ctrl+C is no longer delivered: a fallback armed after it could never rescue it. This
+            # covers a *hung* shutdown; it does not by itself stop this function from returning
+            # (and the process exiting) while a dictation is still PROCESSING on the pipeline
+            # thread -- that is what the wait_idle call below is for.
+            force_exit_after(FORCE_EXIT_SECONDS, code, max_grace_s=grace_s,
+                             still_working=lambda: getattr(session, "state", None) == PROCESSING)
             if getattr(session, "state", None) == PROCESSING:
-                print("finishing the dictation in flight (Ctrl+C again to abandon)",
-                      file=sys.stderr, flush=True)
-            try:
+                # With `2>&1 | tee log`, Ctrl+C has ended tee too, and nobody reads this any more.
+                with contextlib.suppress(OSError, ValueError):
+                    print("finishing the dictation in flight (Ctrl+C again to abandon)",
+                          file=sys.stderr, flush=True)
+            shutdown(session)
+            # A daemon pipeline thread is killed outright the instant the interpreter starts
+            # finalizing the process, before its own `finally` (the one that writes the history
+            # record) gets to run. `cmd_run` returning here, right after a Ctrl+C landed mid
+            # dictation, used to be exactly that instant, even though the server had already
+            # finished and logged the request (see Session.wait_idle). Blocks the thread that is
+            # about to let the process die until the worker has actually finished, bounded so a
+            # genuinely wedged pipeline still lets the process go.
+            wait_idle = getattr(session, "wait_idle", None)
+            if wait_idle is not None:
                 wait_idle(grace_s)
-            except KeyboardInterrupt:
-                # A second Ctrl+C means abandon the wait, not crash with a traceback: the user
-                # asked once already and is asking more insistently, not reporting a bug.
-                pass
+        finally:
+            signal.signal(signal.SIGINT, before)
     return code
 
 
