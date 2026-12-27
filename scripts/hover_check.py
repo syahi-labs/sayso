@@ -54,7 +54,7 @@ class Runner(NSObject):
         script()
 
 
-WHAT = sys.argv[1]   # "area": the sensor is made once; "pointer": the pointer decides; or "both"
+WHAT = sys.argv[1]   # "before": every message of macOS is believed; "now": the code as it is
 CFG = SimpleNamespace(show=bm.SHOW_ALWAYS, position=bm.EDGE_CENTRE, hide_from_screen_sharing=False)
 controller = SimpleNamespace(
     cfg=SimpleNamespace(recording_bar=CFG), engine=SimpleNamespace(session=None),
@@ -65,10 +65,6 @@ bm.hotkey_remote = lambda c: None
 app = AppKit.NSApplication.sharedApplication()
 objc.classAddMethods(bar_module._BarView, [objc.selector(
     lambda self, event: exited(self, event), selector=b"mouseExited:", signature=b"v@:@")])
-if WHAT == "pointer":
-    objc.classAddMethods(bar_module._BarView, [objc.selector(
-        lambda self: new_area_every_time(self), selector=b"updateTrackingAreas",
-        signature=b"v@:")])
 app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
 BAR = bar_module.RecordingBar(controller)
 PANEL = BAR.panel
@@ -84,20 +80,10 @@ def left():
     """What macOS says; the tick calls the other one."""
     note("macOS says gone, " + ("and it is" if not bm.over(BAR._frame, tuple(
         AppKit.NSEvent.mouseLocation())) else "but it is there"))
-    if WHAT == "area":
-        hover(False)   # only the sensor is made once; every message is believed
+    if WHAT == "before":
+        hover(False)
     else:
         look()
-
-
-def new_area_every_time(self):
-    if self.area is not None:
-        self.removeTrackingArea_(self.area)
-    self.area = AppKit.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
-        self.bounds(), AppKit.NSTrackingMouseEnteredAndExited | AppKit.NSTrackingActiveAlways
-        | AppKit.NSTrackingInVisibleRect, self, None)
-    self.addTrackingArea_(self.area)
-    objc.super(bar_module._BarView, self).updateTrackingAreas()
 
 
 def exited(self, event):
@@ -116,6 +102,8 @@ def drawn(bounds):
 
 draw = BAR.draw
 BAR.set_hover, BAR._move, BAR.draw = set_hover, moved, drawn
+if WHAT == "before":
+    BAR.look_for_pointer = lambda: None   # nor does the tick look
 print("Reduce Motion here:", BAR.reduce_motion())
 BAR.reduce_motion = lambda: False   # as on the Mac of most people: the bar grows and shrinks
 hand = subprocess.Popen([sys.executable, "-c", HAND], stdin=subprocess.PIPE, text=True)
