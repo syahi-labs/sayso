@@ -9,5 +9,6 @@ Verbatim copies of the standard licence texts referred to by `THIRD_PARTY_NOTICE
 | `Apache-2.0.txt` | https://www.apache.org/licenses/LICENSE-2.0.txt |
 | `MPL-2.0.txt` | https://www.mozilla.org/media/MPL/2.0/index.txt |
 | `MIT.txt` | the standard MIT text, with the copyright line left generic |
+| `Python-3.11.txt` | https://github.com/python/cpython/blob/v3.11.9/LICENSE |
 
 These are third-party licences. They do not apply to Syahi Sayso itself, which is covered by `../LICENSE` (Apache-2.0).

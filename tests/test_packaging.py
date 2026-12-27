@@ -1,6 +1,8 @@
 """The PyAV stand-in and the bundle check. No bundle is built here."""
 from __future__ import annotations
 
+import ast
+import hashlib
 import importlib
 import importlib.util
 import os
@@ -10,6 +12,7 @@ import shutil
 import struct
 import sys
 import textwrap
+import types
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -242,6 +245,81 @@ def test_a_codec_inside_the_whispercpp_folder_still_fails(check, tmp_path):
     app = _with_whispercpp(_make_app(tmp_path))
     (app / "Contents" / "Frameworks" / "libx264.165.dylib").write_bytes(b"x")
     assert check.problems(app, require_whispercpp=True)
+
+
+# ---- no Windows files, no GNU readline, and a notice for every library ---------------------------
+
+PORTAUDIO = "_sounddevice_data/portaudio-binaries/"
+
+
+@pytest.mark.parametrize("name, start", [
+    ("libportaudio64bit-asio.dll", b"MZ\x90"), ("libportaudioarm64.DLL", b""), ("cli-64.exe", b"MZ"),
+    ("module.pyd", b""), ("renamed.bin", b"MZ\x90\x00"),
+])
+def test_a_windows_file_fails(check, tmp_path, name, start):
+    app = _make_app(tmp_path)
+    folder = app / "Contents" / "Resources" / PORTAUDIO
+    folder.mkdir(parents=True)
+    (folder / "README.md").write_text("M", encoding="utf-8")   # shorter than what is looked for
+    assert check.problems(app) == []
+    (folder / name).write_bytes(start)
+    assert check.problems(app) == [f"Windows file in bundle: Contents/Resources/{PORTAUDIO}{name}"]
+
+
+def test_the_spec_leaves_the_windows_files_out():
+    """Its own lines, run on lists as PyInstaller makes them: name in the app, source, kind."""
+    spec = (PACKAGING / "sayso.spec").read_text(encoding="utf-8")
+    code = spec[spec.index("WINDOWS = ("):spec.index("pyz = PYZ")]
+    readme = (PORTAUDIO + "README.md", "/wheel/README.md", "DATA")
+    mac = (PORTAUDIO + "libportaudio.dylib", "/wheel/libportaudio.dylib", "BINARY")
+    windows = [(PORTAUDIO + name, "/wheel/" + name, "BINARY") for name in (
+        "libportaudio64bit-asio.dll", "libportaudio64bit.dll", "LIBPORTAUDIO.DLL", "cli.exe", "m.pyd")]
+    a = types.SimpleNamespace(datas=[readme, *windows], binaries=[*windows, mac])
+    exec(compile(code, "sayso.spec", "exec"), {"a": a})
+    assert a.datas == [readme] and a.binaries == [mac]
+
+
+def test_gnu_readline_stays_out_of_the_app(check, tmp_path):
+    """GPL-3.0. Some Pythons for the Mac bring it."""
+    app = _make_app(tmp_path)
+    lib = app / "Contents" / "Frameworks" / "libreadline.8.dylib"
+    lib.parent.mkdir()
+    lib.write_text("x")
+    assert check.problems(app) == ["unexpected dylib: Contents/Frameworks/libreadline.8.dylib"]
+    spec = (PACKAGING / "sayso.spec").read_text(encoding="utf-8")
+    excludes, = re.findall(r"^    excludes=(\[.*\]),$", spec, re.M)
+    assert {"readline", "av"} <= set(ast.literal_eval(excludes))
+
+
+def test_the_notices_name_every_library_the_app_may_carry(check):
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    for name, project in check.LIBRARIES.items():
+        assert project in notices, (name, project)
+        plain = name.split("(")[0].replace(r"\.\d+", ".11")
+        assert check.ALLOWED_DYLIB.match(f"lib{plain}.1.dylib"), name
+
+
+def test_the_licence_of_python_is_the_original_text_and_travels_with_the_app():
+    text = (ROOT / "licenses" / "Python-3.11.txt").read_bytes()
+    assert hashlib.sha256(text).hexdigest() == (
+        "3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf")   # CPython v3.11.9
+    for name in ("THIRD_PARTY_NOTICES.md", "licenses/README.md"):
+        assert "Python-3.11.txt" in (ROOT / name).read_text(encoding="utf-8"), name
+
+
+def test_the_log_of_a_build_names_the_shared_libraries(check, tmp_path, capsys):
+    app = _make_app(tmp_path)
+    assert check.main(["check_bundle.py", str(app)]) == 0
+    assert "shared libraries in the app: \n" in capsys.readouterr().out
+    lib = app / "Contents" / "Frameworks"
+    lib.mkdir()
+    for name in ("libz.1.dylib", "Python", "_ssl.so"):
+        (lib / name).write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 8)
+    (lib / "again").mkdir()
+    (lib / "again" / "libz.1.dylib").write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 8)
+    (lib / "libssl.dylib").symlink_to("libz.1.dylib")
+    (lib / "notes.txt").write_text("not a library", encoding="utf-8")
+    assert check.shared_libraries(app) == ["Python", "libz.1.dylib"]
 
 
 def test_the_model_inside_the_offline_app_is_not_a_problem(check, tmp_path):

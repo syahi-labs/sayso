@@ -94,7 +94,9 @@ a = Analysis(
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
-    excludes=["av", "tkinter", "matplotlib", "pytest"],
+    # readline: with some Pythons (Anaconda's, Homebrew's) it brings GNU readline, which is GPL-3.0.
+    # The app needs no line editing, and its terminal commands ask with input(), which works without.
+    excludes=["av", "tkinter", "matplotlib", "pytest", "readline"],
     noarchive=False,
 )
 # direct_url.json records where a package was installed from. For Sayso itself (an editable
@@ -102,6 +104,12 @@ a = Analysis(
 # must not ship in a public download. Nothing reads it at run time. check_bundle.py fails if one
 # is left, or if any file holds the builder's home path.
 a.datas = [d for d in a.datas if Path(d[0]).name != "direct_url.json"]
+# The sounddevice wheel holds PortAudio for every system, and its PyInstaller hook collects all of
+# them. The Windows ones are of no use on a Mac, and three of them contain Steinberg's ASIO SDK
+# (GPL-3.0 or a paid licence), so none of them ships. check_bundle.py fails if one is left.
+WINDOWS = (".dll", ".exe", ".pyd")
+a.datas = [d for d in a.datas if not d[0].lower().endswith(WINDOWS)]
+a.binaries = [b for b in a.binaries if not b[0].lower().endswith(WINDOWS)]
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,

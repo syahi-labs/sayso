@@ -6,7 +6,7 @@ Versions are the ones in `uv.lock`. This file lists runtime components only. Tes
 
 ## Licence texts
 
-Standard texts are in the `licenses/` folder of this repository: `LGPL-3.0.txt`, `GPL-3.0.txt`, `MIT.txt`, `Apache-2.0.txt` and `MPL-2.0.txt`. BSD licences are short and are carried by each package.
+Standard texts are in the `licenses/` folder of this repository: `LGPL-3.0.txt`, `GPL-3.0.txt`, `MIT.txt`, `Apache-2.0.txt`, `MPL-2.0.txt` and `Python-3.11.txt`. BSD licences are short and are carried by each package.
 
 For most Python packages the licence text also ships inside the installed package, in `<package>.dist-info/licenses/`. The exceptions are:
 
@@ -22,7 +22,7 @@ For most Python packages the licence text also ships inside the installed packag
 
 Copyright (C) 2015-2024 Moses Palmér. Licensed under the GNU Lesser General Public License version 3 or later. The package itself ships only the LGPL text (`COPYING.LGPL`); because LGPL-3.0 section 4 also calls for the GPL text it builds on, both verbatim FSF texts are in `licenses/LGPL-3.0.txt` and `licenses/GPL-3.0.txt`. Project page: https://github.com/moses-palmer/pynput.
 
-Syahi Sayso uses pynput unmodified, as a separately installed Python library that is imported dynamically. You may replace it with a modified or newer interface-compatible version by installing that version into the same Python environment (`pip install` or `uv pip install`). Reverse engineering for the purpose of debugging such a replacement is permitted. Together with the notice above and the licence texts in `licenses/`, this is intended to meet LGPL-3.0 section 4.
+Syahi Sayso uses pynput unmodified, as a Python library that is imported dynamically. You may replace it with a modified or newer interface-compatible version. When you run Sayso from source, install that version into the same Python environment (`pip install` or `uv pip install`). In `Sayso.app`, pynput is packed inside the app: build the app from this source with your version, as [packaging/README.md](packaging/README.md) describes. Reverse engineering for the purpose of debugging such a replacement is permitted. Together with the notice above and the licence texts in `licenses/`, this is intended to meet LGPL-3.0 section 4.
 
 ### PyAV (av) 18.1.0 and the libraries bundled in its wheel
 
@@ -57,9 +57,24 @@ The whisper.cpp backend (the default on Apple Silicon, `stt.backend = "auto"` or
 
 The Smart clean-up tier (`refine.backend = "smart"`; from source it comes with the extra `smart`, Apple Silicon only) runs a small language model with llama-cpp-python, which is MIT, Copyright (c) 2023 Andrei Betlen. Its macOS wheel bundles shared libraries built from llama.cpp (`libllama`, `libmtmd`) and its own copy of ggml (`libggml*`, including the Metal backend `libggml-metal` and the CPU and Accelerate (BLAS) backends), version 1 in their file names. Both projects are MIT, Copyright (c) 2023-2026 The ggml authors (https://github.com/ggml-org/llama.cpp, https://github.com/ggml-org/ggml). The full MIT text is in `licenses/MIT.txt`; it applies to these libraries and its notice must travel with them. They sit in `llama_cpp/lib` inside the app, apart from the whisper.cpp copy of ggml (version 0.13.1 in its file names), so the two never share a file. The wheel comes from the llama-cpp-python project's own wheel index (https://abetlen.github.io/llama-cpp-python/whl/metal), and `uv.lock` pins its SHA256. Unmodified. It needs three small packages that are in the table below: diskcache, jinja2 and markupsafe.
 
+### Python 3.11 and the libraries that come with it (in the app)
+
+The Sayso app carries its own Python (CPython 3.11), Copyright (c) 2001 Python Software Foundation; All Rights Reserved. Its licence is PSF-2.0, together with the older licences of the same code; the full text is in `licenses/Python-3.11.txt`. It is used unmodified. Python itself contains code by other people, such as expat, libmpdec and SipHash; their notices are in Python's own list, https://docs.python.org/3.11/license.html#licenses-and-acknowledgements-for-incorporated-software.
+
+The releases are built with the Python for macOS from https://www.python.org. These libraries come with it:
+
+| Library | Licence | Copyright |
+|---|---|---|
+| OpenSSL 3.0 (`libcrypto`, `libssl`) | Apache-2.0 (`licenses/Apache-2.0.txt`) | The OpenSSL Project Authors |
+| XZ Utils 5.2 (`liblzma`) | public domain | Lasse Collin and others |
+| SQLite 3 (inside Python's `sqlite3` module) | public domain | none claimed |
+| ncurses 5.9 (`libncursesw`) | MIT (the X11 form) | Free Software Foundation, Inc. |
+
+bzip2, zlib and libffi are part of macOS and are not in the releases. An app that you build with another Python can carry its copies of them: bzip2 (bzip2 licence, Julian Seward), zlib (Zlib, Jean-loup Gailly and Mark Adler) and libffi (MIT, Anthony Green, Red Hat, Inc and others). GNU readline never goes into the app.
+
 ### sounddevice 0.5.6 and PortAudio
 
-sounddevice is MIT, Copyright (c) 2015-2025 Matthias Geier. Its wheel carries the PortAudio library for macOS (`libportaudio.dylib`; PortAudio by Ross Bencina and Phil Burk, MIT). The same wheel also contains Windows PortAudio DLLs, including `libportaudio32bit-asio.dll`, `libportaudio64bit-asio.dll` and `libportaudioarm64-asio.dll`, which include the Steinberg Audio Stream I/O (ASIO) SDK by Steinberg Media Technologies GmbH. Steinberg offers the ASIO SDK under GPLv3 or a proprietary Steinberg licence (https://heise.de/-10963451). These DLLs are never loaded on macOS or Linux, but they are present in the package.
+sounddevice is MIT, Copyright (c) 2015-2025 Matthias Geier. Its wheel carries the PortAudio library for macOS (`libportaudio.dylib`; PortAudio by Ross Bencina and Phil Burk, MIT). The same wheel also contains Windows PortAudio DLLs, including `libportaudio32bit-asio.dll`, `libportaudio64bit-asio.dll` and `libportaudioarm64-asio.dll`, which include the Steinberg Audio Stream I/O (ASIO) SDK by Steinberg Media Technologies GmbH. Steinberg offers the ASIO SDK under GPLv3 or a proprietary Steinberg licence (https://heise.de/-10963451). These DLLs are never loaded on macOS or Linux. The Sayso app leaves them out. They are on your disk only when you install Sayso from source, because they are in the package.
 
 ### certifi and tqdm: MPL-2.0
 
