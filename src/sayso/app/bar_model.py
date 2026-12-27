@@ -657,6 +657,13 @@ def bar_frame(edge: str, visible: Rect, lay: Layout) -> Rect:
     return (round(x), round(vy + BOTTOM_MARGIN), w, h)
 
 
+def over(frame: Rect, point: tuple[float, float]) -> bool:
+    """Is the pointer at `point` on the bar at `frame`? One point around it counts as well, so the
+    outermost row does not depend on how macOS rounds."""
+    x, y, w, h = frame
+    return x - 1 <= point[0] <= x + w + 1 and y - 1 <= point[1] <= y + h + 1
+
+
 def snap_edge(mid_x: float, visible: Rect) -> str:
     """Where a dropped bar goes: the left third of the screen is left, the right third right,
     the middle the centre."""
