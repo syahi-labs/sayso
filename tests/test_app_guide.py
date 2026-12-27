@@ -787,10 +787,34 @@ def test_ready_says_starting_until_sayso_runs():
     view = guide.view()
     assert (view.heading, view.message, view.status) == ("Almost ready", "Starting…", g.TODO)
     assert view.primary == "Done" and not view.primary_enabled and guide.primary() is False
+    assert statuses(guide) == {**dict.fromkeys(guide.steps(), g.DONE), g.FINISHED: g.TODO}
+    assert guide.finished()                # there is nothing left for the person to do
     running[0] = True
     view = guide.view()
     assert (view.heading, view.status) == ("You are ready", g.DONE)
+    assert statuses(guide)[g.FINISHED] == g.DONE
     assert view.primary == "Done" and view.primary_enabled and guide.primary() is True
+
+
+def test_try_it_does_not_say_it_works_while_sayso_does_not_run():
+    """The try of last week stood above everything else, right after Try Again and without the
+    speech model too."""
+    running = [False]
+    guide, _, _ = try_guide(running=running, saved={"welcomed": True, "script_chosen": True,
+                                                    "tried": True})
+    guide.go_to(g.TRY_IT)
+    view = guide.view()
+    assert (view.message, view.status) == ("Starting…", g.TODO)
+    assert view.shows_try_box and not view.primary_enabled and not view.can_skip
+    running[0] = True
+    view = guide.view()
+    assert view.message.startswith("It works.") and view.status == g.DONE and view.primary_enabled
+    guide.permissions.ax = False
+    guide.poll()
+    view = guide.view()
+    assert (view.message, view.status) == (g.STEP_OPEN, g.TODO) and not view.shows_try_box
+    assert statuses(guide)[g.TRY_IT] == g.DONE          # the step itself is done all the same
+    assert guide.primary() is False and guide.step == g.ACCESSIBILITY
 
 
 def not_running(kind, step):
@@ -848,6 +872,7 @@ def test_a_step_that_is_open_comes_before_a_sayso_that_does_not_run():
     guide.permissions.ax = False
     guide.poll()
     assert guide.view().message.startswith("A step still needs you.")
+    assert (guide.view().heading, guide.view().status) == ("Almost ready", g.TODO)
     guide.primary()
     assert pressed == [] and guide.step == g.ACCESSIBILITY
 
@@ -952,6 +977,22 @@ def test_try_it_can_be_skipped_and_is_remembered():
     assert guide.status(g.TRY_IT) == "skipped" and store.data["skipped"] == [g.TRY_IT]
 
 
+@pytest.mark.parametrize("step", [g.GLOBE_KEY, g.TRY_IT])
+def test_another_look_at_a_skipped_step_still_has_a_button_that_leads_on(step):
+    """Only Back was left there, or the red button."""
+    guide, _, store = try_guide(saved={"welcomed": True, "script_chosen": True, "tried": False,
+                                       "skipped": []})
+    guide.permissions.globe = 2                         # emoji, so the step is open
+    guide.resume()
+    guide.go_to(step)
+    guide.skip()
+    on = guide.step
+    guide.go_to(step)
+    assert guide.status(step) == g.SKIPPED and guide.view().can_skip
+    guide.skip()
+    assert guide.step == on and store.data["skipped"].count(step) == 1
+
+
 # ---- the end, and coming back ------------------------------------------------------------------
 
 def test_the_last_step_says_where_sayso_lives_and_done_closes_the_window():
@@ -1004,7 +1045,7 @@ def test_a_finished_guide_opens_on_ready():
     store = g.MemoryStore({"welcomed": True, "script_chosen": True, "tried": True})
     perms = FakePermissions()
     perms.grant_all()
-    guide, _, _ = make(perms, source="present", store=store)
+    guide, _, _ = make(perms, source="present", store=store, running=True)
     assert guide.step == g.FINISHED and guide.finished()
     assert all(r.status == "done" for r in guide.rows())
 

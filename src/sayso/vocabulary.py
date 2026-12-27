@@ -419,15 +419,22 @@ def build_prompt(base: str, entries: list[str], max_chars: int = DEFAULT_MAX_PRO
 
 def hint_for(cfg: "Config", terms: list[str]) -> tuple[str, int]:
     """The hint for the speech model with these settings, and how many of `terms` do not fit. When
-    only English is spoken it holds no Hindi words, and they take up no room either."""
+    only English is spoken its Hindi words go, and nothing comes in for them: the hint can go to a
+    server, which then gets fewer words and none it would not get anyway."""
     from .stt.guards import latin_only_prompt
 
     base = cfg.stt.initial_prompt
+    prompt, dropped = build_prompt(base, terms)
     if cfg.stt.language != "en":
-        return build_prompt(base, terms)
-    latin = [term for term in dict.fromkeys(latin_only_prompt(term) for term in terms) if term]
-    prompt, dropped = build_prompt(latin_only_prompt(base), latin)
-    return prompt.strip(), dropped
+        return prompt, dropped
+
+    def latin(part: list[str]) -> list[str]:
+        return [term for term in dict.fromkeys(map(latin_only_prompt, part)) if term]
+
+    fit = len(terms) - dropped
+    inside, left_out = latin(terms[:fit]), latin(terms[fit:])
+    prompt, _ = build_prompt(latin_only_prompt(base), inside)
+    return prompt.strip(), len(set(left_out) - set(inside))
 
 
 def seed_vocabulary(path: Path) -> bool:
