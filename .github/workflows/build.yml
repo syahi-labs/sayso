@@ -135,10 +135,42 @@ jobs:
           path: dist/Sayso-offline.dmg
           if-no-files-found: error
 
+  first-run:
+    # A person's first minutes with this very disk image, on both systems that GitHub has.
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Sync
+        # For the check only: nothing of it goes into the app.
+        run: uv sync --locked --python 3.11
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Sayso.dmg
+          path: dist
+      - name: Put Sayso into Applications
+        run: |
+          sw_vers
+          hdiutil attach dist/Sayso.dmg -mountpoint "$PWD/image" -nobrowse -quiet
+          ditto image/Sayso.app /Applications/Sayso.app
+      - name: The first run
+        run: uv run python packaging/first_run.py /Applications/Sayso.app
+      - name: Crash reports
+        if: failure()
+        run: cat ~/Library/Logs/DiagnosticReports/Sayso* || true
+
   release:
     # Tags only. Creates a DRAFT release; nothing is ever published from here.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, first-run]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
