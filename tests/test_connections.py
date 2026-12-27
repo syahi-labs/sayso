@@ -96,7 +96,7 @@ STAYS_ON_THIS_MAC = {
     "doctor.py _secure_input_pid": "runs ioreg, to read which app has Secure Keyboard Entry on",
     "inject.py MacClipboard.read": "runs pbpaste, to read the clipboard",
     "inject.py MacClipboard.write": "runs pbcopy, to write the clipboard",
-    "keylayout.py _carbon_lookup": "loads Carbon, to read the keyboard layout",
+    "keylayout.py _frameworks": "loads Carbon, to read the keyboard layout",
     "live.py lower_thread_priority": "loads the system library, to lower a thread's priority",
     "recorder.py _default_input_device": "loads CoreAudio, to read which microphone is the default",
     "refine/smart.py _default_loader": "loads the model file it is given",
