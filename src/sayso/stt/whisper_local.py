@@ -358,6 +358,10 @@ class WhisperLocalTranscriber:
         # A caller may bring its own prompt (the server, on behalf of a client that sent one).
         # The echo guard has to judge against the prompt whisper actually saw.
         prompt = self.initial_prompt if initial_prompt is None else initial_prompt
+        if language == "en":
+            # Somebody who dictates only in English. With Hindi words in the hint the model writes
+            # some short English in Devanagari all the same ("10 दिसंबर, 2022.").
+            prompt = latin_only_prompt(prompt)
         audio16 = to_16k(audio, sample_rate)
         duration = float(len(audio16)) / WHISPER_SR
         chunks: list = []
@@ -434,8 +438,9 @@ class WhisperLocalTranscriber:
         short enough, for a caller that asked for `language="en"`, for a caller that turned
         the VAD off (`vad_filter=False`), or for a long clip the VAD found no usable speech
         to chunk."""
+        # `or None`: an empty string would reach the model as a single space token.
         return self._decode(audio16, language=None if language == "auto" else language,
-                            prompt=prompt, vad_filter=vad_filter)
+                            prompt=prompt or None, vad_filter=vad_filter)
 
     # The two calls below are the whole of the model-specific surface. Everything else in this
     # class (chunking, the guards, the English retry, the language vote) is shared with the
