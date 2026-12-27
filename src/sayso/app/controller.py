@@ -143,6 +143,7 @@ class AppController:
         self._sleep, self._clock = sleep, clock
         self.use_original_status = ""
         self._next_look = 0.0   # when to look for missing words (_look_for_words)
+        self._missing = False   # a permission or the model, at the last tick (_brought)
         self.cfg = self._read_cfg()
         self.engine.bar_shows = lambda: self.cfg.recording_bar.show != bar_model.SHOW_OFF
         # After the settings are read: the Smart hook finds its folder from them.
@@ -269,16 +270,28 @@ class AppController:
 
     def tick(self) -> None:
         """About every 200 ms: copy the session state to the icon, start the engine when the guide
-        has just finished, and look for the words of a Dictionary that Sayso could not read."""
+        has just finished or brought what a start was missing, and look for the words of a
+        Dictionary that Sayso could not read."""
         self.state.observe_session(self.engine.session_state())
         snap = self.state.snapshot()
-        if snap.phase == NEEDS_SETUP and snap.error is None:
-            try:
+        try:
+            if self._brought(snap):
+                self.retry()
+            elif snap.phase == NEEDS_SETUP and snap.error is None:
                 self._start_when_complete()
-            except Exception as exc:  # noqa: BLE001 - after an error macOS calls the timer no more
-                self.state.fail(exc, engine_stopped=True)
-        elif snap.phase == READY and self.engine.waits_for_words:
+        except Exception as exc:  # noqa: BLE001 - after an error macOS calls the timer no more
+            self.state.fail(exc, engine_stopped=True)
+        if snap.phase == READY and self.engine.waits_for_words:
             self._look_for_words()
+
+    def _brought(self, snap) -> bool:
+        """After a start that failed for want of a permission or the speech model: whether that was
+        missing at the last tick and is there now, whichever way the guide was opened. Once for
+        each time, so a start that fails again is not tried for ever."""
+        waits = (snap.error is not None and snap.error.action == errors.ACTION_OPEN_GUIDE
+                 and not self.engine.running)
+        before, self._missing = self._missing, waits and not self.guide.setup_complete()
+        return waits and before and not self._missing
 
     def _start_when_complete(self) -> None:
         """During the setup: start Sayso as soon as nothing is missing any more."""

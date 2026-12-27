@@ -679,6 +679,119 @@ def test_every_way_to_the_guide_leads_to_the_download_when_the_model_is_gone(way
     assert engine.starts == before
 
 
+def a_start_without(what, c, engine, state):
+    """The start fails for want of `what`, with the guide's window open since before it. Returns how
+    it comes back."""
+    if what == "the speech model":
+        a_start_that_found_no_model(c, engine, state)
+        return lambda: (c.guide.primary(), c.guide.primary())   # Download, then Continue
+    c.guide.primary()   # past Welcome
+    c.launch()
+    c.permissions.ax = engine.running = False
+    state.fail(HotkeyPermissionError("accessibility"), engine_stopped=True)
+
+    def allow():
+        c.permissions.ax = True
+        c.guide.poll()   # the open window does so once a second
+    return allow
+
+
+MISSING = pytest.mark.parametrize("what", ["the speech model", "a permission"])
+
+
+@MISSING
+@pytest.mark.parametrize("way", [mm.ACT_GUIDE, "Check Setup", "it was open"])
+def test_sayso_starts_once_the_guide_brought_what_was_missing(what, way):
+    """Only Open Setup Guide and Try Again did that. Else Try it said "Starting…" for good."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    bring = a_start_without(what, c, engine, state)
+    before = engine.starts
+    if way == mm.ACT_GUIDE:
+        c.handle(way)
+    c.guide.resume()
+    for _ in range(3):
+        c.tick()
+    assert engine.starts == before and state.snapshot().error is not None
+    bring()
+    c.tick()
+    assert engine.starts == before + 1 and state.snapshot().error is None
+
+
+@MISSING
+def test_a_start_that_fails_again_is_not_tried_for_ever(what):
+    """Nothing is missing by what the guide can see, and still it fails: the menu says why."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    bring = a_start_without(what, c, engine, state)
+    c.guide.resume()
+    c.tick()
+    bring()
+    c.tick()
+    starts, error = engine.starts, HotkeyPermissionError("input monitoring")
+    engine.running = False
+    state.fail(error, engine_stopped=True)
+    for _ in range(5):
+        c.tick()
+    assert engine.starts == starts and state.snapshot().error is not None
+
+
+def test_what_was_missing_once_does_not_start_sayso_after_a_later_failure():
+    """It came back by Try Again. The next failure has nothing to do with it."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    bring = a_start_without("the speech model", c, engine, state)
+    c.guide.resume()
+    c.tick()
+    bring()
+    c.handle(mm.ACT_RETRY)
+    state.ready()
+    c.tick()
+    starts = engine.starts
+    engine.running = False
+    state.fail(HotkeyPermissionError("input monitoring"), engine_stopped=True)
+    c.tick()
+    assert engine.starts == starts and state.snapshot().error is not None
+
+
+def test_a_start_that_is_still_ending_is_left_alone():
+    """The engine says no then, and Try Again says so in a message. Nobody asked here."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    bring = a_start_without("the speech model", c, engine, state)
+    engine.running, engine.start = True, lambda: False
+    c.guide.resume()
+    c.tick()
+    bring()
+    c.tick()
+    assert not [e for e in shell.events if e[0] == "alert"]
+    assert state.snapshot().error is not None
+
+
+def test_the_guide_does_not_put_right_what_is_wrong_with_the_settings():
+    """That message comes with its own button. Here it would come up out of nowhere."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    bring = a_start_without("the speech model", c, engine, state)
+    state.fail(errors.ServerAddress("stt.remote_url must begin with https://"), engine_stopped=True)
+    before = engine.starts
+    c.guide.resume()
+    c.tick()
+    bring()
+    c.tick()
+    assert engine.starts == before and state.snapshot().error is not None
+
+
+def test_the_timer_lives_on_when_that_start_goes_wrong():
+    """After an error that leaves the timer macOS calls it no more: no icon, no bar, no start."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    bring = a_start_without("the speech model", c, engine, state)
+    c.guide.resume()
+    c.tick()
+    bring()
+
+    def no_thread():
+        raise RuntimeError("can't start new thread")
+    engine.start = no_thread
+    c.tick()
+    assert state.snapshot().phase == "stopped" and state.snapshot().error is not None
+
+
 def test_the_guide_from_the_menu_starts_nothing():
     """Only the button of an error means "put this right"."""
     c, shell, engine, state, _ = make(granted(), seen=True)

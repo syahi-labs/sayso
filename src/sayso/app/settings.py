@@ -218,7 +218,7 @@ def _locked(path: Path) -> bool:
     return bool(flags & (stat.UF_IMMUTABLE | stat.SF_IMMUTABLE))
 
 
-def _not_saved(name: str, exc: OSError) -> UnsafeSettingsChange:
+def _not_saved(name: str, exc: OSError) -> SettingsNotWritten:
     """What to say about a choice that macOS did not let Sayso write."""
     return (SettingsDiskFull if exc.errno == errno.ENOSPC else SettingsNotWritten)(name)
 
