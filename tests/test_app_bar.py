@@ -448,7 +448,8 @@ def test_a_bar_in_the_hand_does_not_shrink(resting):
 
 @pytest.mark.parametrize("other_buttons", [0, 2])
 def test_a_press_whose_end_got_lost_does_not_keep_the_bar_large(resting, other_buttons):
-    b = resting.bar
+    b, did = resting.bar, []
+    b.do = did.append
     resting.at(*resting.middle)
     b.view.mouseEntered_(None)
     resting.now.button = 1
@@ -460,9 +461,51 @@ def test_a_press_whose_end_got_lost_does_not_keep_the_bar_large(resting, other_b
     for _ in range(3):
         b.tick()
     assert [large(size) for size in resting.went] == [True, False]
+    assert did == []                     # and it is no click
 
 
-@pytest.mark.parametrize("ticks", [0, 1, 2])
+@pytest.mark.parametrize("shows, reduce, soon, later", [
+    (inp(), False, 2, 1), (inp(R), False, 14, 3), (inp(R), True, 4, 2)],
+    ids=["at rest", "it listens", "it listens, Reduce Motion"])
+def test_a_lost_press_ends_after_the_same_time_in_every_state(resting, shows, reduce, soon, later):
+    """The bar ticks 5 times a second at rest and 30 times while its bars move. Three ticks were half a
+    second there and a tenth of one here."""
+    b = resting.bar
+    b.reduce_motion = lambda: reduce
+    resting.now.app = shows
+    b.tick()
+    resting.at(*middle_of(b))
+    b.view.mouseEntered_(None)
+    resting.now.button = 1
+    b.mouse_down()
+    b.tick()
+    resting.now.button = 0
+    for _ in range(soon):
+        b.tick()
+    assert b._drag is not None
+    for _ in range(later):
+        b.tick()
+    assert b._drag is None
+
+
+def test_the_bar_knows_how_often_the_app_looks():
+    ui = pytest.importorskip("sayso.app.ui")
+    assert bm.APP_TICK_S == ui.TICK_SECONDS
+
+
+def test_a_press_that_goes_on_does_not_end(resting):
+    """Two short looks with the button up do not add up."""
+    b = resting.bar
+    resting.at(*resting.middle)
+    b.view.mouseEntered_(None)
+    b.mouse_down()
+    for button in (0, 0, 1, 0, 0):
+        resting.now.button = button
+        b.tick()
+    assert b._drag is not None
+
+
+@pytest.mark.parametrize("ticks", [0, 1, 2, 4])
 @pytest.mark.parametrize("shows, button, what", [
     (inp(outcome=out(words=9, original=True)), "action", bm.CLICK_USE_ORIGINAL),
     (inp(R), "cancel", bm.CLICK_CANCEL)], ids=["a result", "it listens"])
@@ -512,12 +555,41 @@ def test_a_drag_whose_end_got_lost_ends_where_the_bar_was_let_go(resting, show):
     b.tick()
     b.tick()
     assert places == []      # it may still say so
-    for _ in range(5):
+    for _ in range(20):
         b.tick()
     assert places == [b.edge] and b._drag is None
     resting.at(5.0, 700.0)
     b.tick()
     assert b._shown and b._frame == bm.bar_frame(b.edge, b._visible, b.lay) and not b.model.hover
+
+
+def test_a_lost_drag_of_a_bar_that_is_gone_drops_nothing(resting):
+    b, places = resting.bar, []
+    b.controller.set_bar_position = places.append
+    resting.at(*resting.middle)
+    b.view.mouseEntered_(None)
+    resting.now.button = 1
+    b.mouse_down()
+    resting.at(20.0, 700.0)
+    b.mouse_dragged()
+    resting.now.button = 0
+    b._shown = False         # hidden for an hour, say
+    for _ in range(3):
+        b._end_a_lost_press()
+    assert places == [] and b._drag is None
+
+
+def test_a_click_that_is_told_late_is_still_a_click(resting):
+    b, did = resting.bar, []
+    b.do = did.append
+    resting.at(*resting.middle)
+    b.view.mouseEntered_(None)
+    b.mouse_down()
+    for _ in range(10):
+        b.tick()
+    assert b._drag is None and did == []
+    b.mouse_up(3.0, 3.0)
+    assert did == [bm.CLICK_START]
 
 
 def test_a_second_press_has_its_own_time_to_end(resting):
@@ -531,16 +603,22 @@ def test_a_second_press_has_its_own_time_to_end(resting):
     b.mouse_down()
     b.tick()
     b.tick()
+    assert b._drag is not None
     b.mouse_up(3.0, 3.0)
     assert did == [bm.CLICK_START]
 
 
-@pytest.mark.parametrize("ticks", [0, 1, 2])
-def test_a_look_between_letting_go_and_its_message_does_not_make_a_drag_a_click(resting, ticks):
-    """A click on the bar starts a dictation."""
+@pytest.mark.parametrize("ticks", [0, 1, 2, 3, 30])
+@pytest.mark.parametrize("shows", [inp(), inp(R)], ids=["at rest", "it listens"])
+def test_a_look_between_letting_go_and_its_message_does_not_make_a_drag_a_click(resting, ticks,
+                                                                                shows):
+    """A click on the bar starts a dictation, or cancels one. Also when the message comes so late that
+    the bar has been dropped already."""
     b, did = resting.bar, []
     b._drop, b._click = lambda: did.append("drop"), lambda x, y: did.append("click")
-    resting.at(*resting.middle)
+    resting.now.app = shows
+    b.tick()
+    resting.at(*middle_of(b))
     b.view.mouseEntered_(None)
     resting.now.button = 1
     b.mouse_down()
@@ -550,7 +628,12 @@ def test_a_look_between_letting_go_and_its_message_does_not_make_a_drag_a_click(
     for _ in range(ticks):
         b.tick()
     b.mouse_up(3.0, 3.0)
+    for _ in range(30):
+        b.tick()
     assert did == ["drop"]
+    b.mouse_down()           # and the next press is a press of its own
+    b.mouse_up(3.0, 3.0)
+    assert did == ["drop", "click"]
 
 
 def test_over_counts_the_outermost_rows_and_one_point_more():

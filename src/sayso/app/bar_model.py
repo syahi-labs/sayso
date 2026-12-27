@@ -107,6 +107,7 @@ ATTENTION_HOLD_S = 8.0
 HIDE_FOR_S = 3600.0
 FAST_TICK_S = 1 / 30       # while the bars or the dots move
 SLOW_TICK_S = 0.1          # a dictation under Reduce Motion, or a result waiting to go
+APP_TICK_S = 0.2           # hidden or at rest: no timer of its own, only the app's tick (ui.py)
 
 
 @dataclass(frozen=True)
