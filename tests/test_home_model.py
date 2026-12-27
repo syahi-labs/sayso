@@ -80,7 +80,7 @@ def test_the_light_note_says_what_light_does():
         assert parts["injector"].texts == [pasted]
 
 
-def test_the_hindi_script_row_follows_the_setup_guides_hindi_words_step(monkeypatch):
+def test_the_hindi_script_row_follows_the_setup_guides_language_display_step(monkeypatch):
     from sayso.app import guide
 
     assert guide.HINDI_SCRIPT_STEP is True   # on as shipped
