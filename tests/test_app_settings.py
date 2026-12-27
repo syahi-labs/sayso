@@ -601,19 +601,37 @@ def test_a_settings_file_named_with_config_keeps_its_mode(tmp_path, usual_umask)
     assert mode(own) == 0o644
 
 
-@pytest.mark.parametrize("there", [True, False], ids=["with its file", "without its file"])
-def test_a_settings_file_that_is_a_link_stays_a_link(tmp_path, there):
+def test_a_settings_file_that_is_a_link_stays_a_link(tmp_path):
     real, link = tmp_path / "dotfiles" / "sayso.toml", tmp_path / "sayso" / "config.toml"
     real.parent.mkdir()
     link.parent.mkdir()
-    if there:
-        real.write_text("[audio]\nmax_seconds = 60.0\n", encoding="utf-8")
+    real.write_text("[audio]\nmax_seconds = 60.0\n", encoding="utf-8")
     link.symlink_to(real)
     set_config_value(link, "history", "enabled", False)
     assert link.is_symlink() and not real.is_symlink()
-    assert read(real) == {**({"audio": {"max_seconds": 60.0}} if there else {}),
-                          "history": {"enabled": False}}
+    assert read(real) == {"audio": {"max_seconds": 60.0}, "history": {"enabled": False}}
     assert os.listdir(link.parent) == ["config.toml"] and os.listdir(real.parent) == ["sayso.toml"]
+
+
+@pytest.mark.parametrize("where", ["the file", "its folder", "a folder further up", "to itself"])
+def test_a_link_that_leads_nowhere_is_not_a_mac_without_settings(tmp_path, monkeypatch, where):
+    """The file behind it can say that nothing is to be kept. Sayso went on with its own settings
+    then, and kept every dictation. A choice in Settings made a new file at the far end."""
+    path = tmp_path / "home" / ".config" / "sayso" / "config.toml"
+    link = {"its folder": path.parent, "a folder further up": path.parent.parent}.get(where, path)
+    link.parent.mkdir(parents=True)
+    link.symlink_to(link if where == "to itself" else tmp_path / "disk" / "gone")
+    monkeypatch.setattr(config, "DEFAULT_CONFIG_PATH", path)
+    before = sorted(str(p) for p in tmp_path.rglob("*"))
+    with pytest.raises(errors.SettingsUnreadable):
+        prepare_config()
+    with pytest.raises(errors.SettingsNotRead):
+        set_config_value(path, "history", "enabled", True)
+    assert errors.friendly_error(errors.SettingsUnreadable("x")).title == (
+        "Sayso cannot open your settings file")
+    assert sorted(str(p) for p in tmp_path.rglob("*")) == before and link.is_symlink()
+    link.unlink()
+    assert prepare_config().history.enabled      # no link and no file: a Mac without settings
 
 
 @pytest.mark.parametrize("text", [

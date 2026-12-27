@@ -455,10 +455,17 @@ def read_toml(text: str) -> dict:
     return data
 
 
+def lost_behind_a_link(path: Path) -> bool:
+    """Whether the file at `path`, or a folder on the way to it, is a link that leads nowhere: the
+    file behind it has moved, or its disk is not there. That is not the same as no file. It can say
+    that nothing is to be kept."""
+    return any(os.path.islink(p) and not os.path.exists(p) for p in (path, *path.parents))
+
+
 def load_config(path: Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
     path = DEFAULT_CONFIG_PATH if path is None else Path(path)
     cfg = Config()
-    if path.exists():
+    if path.exists() or lost_behind_a_link(path):   # which cannot be opened, and says so
         data = read_toml(path.read_text(encoding="utf-8"))
         for section_name, section in data.items():
             if not isinstance(section, dict):
