@@ -627,14 +627,25 @@ def test_a_link_that_leads_nowhere_is_not_a_mac_without_settings(tmp_path, monke
         config.load_config(path)
     with pytest.raises(errors.SettingsUnreadable):
         prepare_config()
-    with pytest.raises(errors.SettingsNotRead):
-        set_config_value(path, "history", "enabled", True)
+    for only_check in (False, True):      # also before a download that would end in this choice
+        with pytest.raises(errors.SettingsNotRead):
+            set_config_value(path, "history", "enabled", True, only_check=only_check)
     said = errors.friendly_error(errors.SettingsUnreadable("x"))
     assert said.title == "Sayso cannot open your settings file"
-    assert "If you keep it in another place, check that it is still there" in said.help
+    assert "If you keep config.toml in another place, check that it is still there" in said.help
     assert sorted(str(p) for p in tmp_path.rglob("*")) == before and link.is_symlink()
     link.unlink()
     assert prepare_config().history.enabled      # no link and no file: a Mac without settings
+
+
+def test_a_linked_folder_without_a_settings_file_is_a_mac_without_settings(tmp_path, monkeypatch):
+    """Somebody who keeps ~/.config with their dotfiles starts Sayso for the first time."""
+    path = tmp_path / "home" / ".config" / "sayso" / "config.toml"
+    (tmp_path / "dotfiles").mkdir()
+    path.parents[2].mkdir()
+    path.parents[1].symlink_to(tmp_path / "dotfiles")
+    monkeypatch.setattr(config, "DEFAULT_CONFIG_PATH", path)
+    assert prepare_config().history.enabled and path.is_file()
 
 
 @pytest.mark.parametrize("text", [

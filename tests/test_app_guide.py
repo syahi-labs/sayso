@@ -1,7 +1,7 @@
-"""The setup guide: one step at a time, its buttons, polling, the Globe key step, the Hindi words
-choice, Try it and the saved progress. Permissions, the model, the Globe key setting and the
-store are all fakes: nothing here prompts, downloads, reads the real Globe setting or writes
-outside a temp folder."""
+"""The setup guide: one step at a time, its buttons, polling, the Globe key and Language display
+steps, Try it and the saved progress. Permissions, the model, the Globe key setting and the store
+are all fakes: nothing here prompts, downloads, reads the real Globe setting or writes outside a
+temp folder."""
 import ast
 import json
 import re
@@ -24,7 +24,7 @@ EM_DASH = "\N{EM DASH}"
 
 def make(perms=None, source="absent", running=False, store=None, opened=True, **kw):
     """A guide as the window shows it: built, then opened (`resume()`, which reads the Globe key
-    settings). The Hindi words step is on here so its code stays covered; the tests that pin the
+    settings). The Language display step is on here so its code stays covered; the tests that pin the
     shipped default pass `script_step=None`."""
     perms = perms or FakePermissions()
     if source is None:
@@ -57,7 +57,7 @@ def view_text(view):
     return " ".join([view.heading, view.message, view.detail, view.primary])
 
 
-# ---- the Hindi words step: on as shipped, since the output follows it ------------------------
+# ---- the Language display step: on as shipped, since the output follows it -------------------
 
 def test_the_hindi_words_step_is_on_as_shipped():
     """The dictation output follows refine.hindi_script (pipeline.wants_roman), so the guide asks
@@ -395,7 +395,7 @@ def test_try_it_waits_for_the_download_so_continue_skips_past_it():
     guide.go_to(g.MODEL)
     guide.primary()                        # start the download
     guide.go_to(g.SCRIPT)
-    guide.primary()                        # Hindi words chosen; Try it needs the model
+    guide.primary()                        # Language display chosen; Try it needs the model
     assert guide.step == g.WELCOME         # the first step still open
 
 
@@ -449,7 +449,7 @@ def test_setup_is_complete_only_when_the_four_required_steps_are_done():
     perms.grant_all()
     guide.refresh()
     assert guide.setup_complete()
-    assert not guide.finished()   # welcome, Hindi words and Try it are still open
+    assert not guide.finished()   # welcome, Language display and Try it are still open
 
 
 # ---- the Globe key -----------------------------------------------------------------------------
@@ -644,7 +644,7 @@ def test_the_keyboard_button_runs_open_with_the_keyboard_url():
     assert argv == [["open", pm.KEYBOARD_URL]]
 
 
-# ---- Hindi words -------------------------------------------------------------------------------
+# ---- Language display --------------------------------------------------------------------------
 
 def test_the_script_choice_defaults_to_devanagari_and_shows_both_examples():
     guide, _, _ = make()
@@ -1021,7 +1021,7 @@ def test_the_last_step_says_where_sayso_lives_and_done_closes_the_window():
     guide, count, _ = try_guide()
     guide.primary()                       # welcome
     assert guide.step == g.SCRIPT
-    guide.primary()                       # Hindi words, default kept
+    guide.primary()                       # Language display, default kept
     assert guide.step == g.TRY_IT
     count["n"] += 1                       # "Meera Iyer ko call karo"
     guide.poll()

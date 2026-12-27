@@ -17,7 +17,7 @@ from ..config import Config, SttCfg
 from . import bar_model, errors, menu_model as mm, report, settings
 from .download import ModelDownload, source_for
 from .engine import Engine, prepare_config
-from .guide import FileStore, Guide, GuideStore
+from .guide import SCRIPT, TODO, FileStore, Guide, GuideStore
 from .home.text import TAB_DICTIONARY
 from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissions, Permissions
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
@@ -208,7 +208,7 @@ class AppController:
                      save_script=self.save_hindi_script, store=self._guide_store,
                      run_problem=self._run_problem,
                      settings_known=lambda: self._settings_known,
-                     fix=lambda action: self.handle(mm.ACT_FIX_PREFIX + action),
+                     fix=lambda action: self.handle(mm.ACT_FIX_PREFIX + action, in_guide=True),
                      **self._guide_settings())
 
     def _guide_settings(self) -> dict:
@@ -245,10 +245,10 @@ class AppController:
             else errors.make_error(errors.ENDED)
 
     def save_hindi_script(self, script: str) -> None:
-        """How Hindi words are written, from the guide's Hindi words step or the Sayso window's
+        """How Hindi words are written, from the guide's Language display step or the Sayso window's
         Styles page: write the choice to config.toml and give it to the running session, which
         takes the `refine` settings live, so the next dictation follows it with no restart. Once
-        saved, the guide's Hindi words step is done too, whichever page the choice came from."""
+        saved, the guide's Language display step is done too, whichever page the choice came from."""
         settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "hindi_script",
                                   script)
         # Not re-read from disk, for the same reason as a tier switch.
@@ -269,7 +269,7 @@ class AppController:
         elif usable:
             self.state.needs_setup()
         # Until the person closes it, even when macOS kept every permission (a reinstall): the
-        # guide still has the Hindi words question and Try it to offer. With a mistake in the
+        # guide still has the Language display question and Try it to offer. With a mistake in the
         # settings too: on a new Mac nothing else would show. After that only when Sayso
         # cannot listen. A restart belongs to the setup (macOS offers one after Input Monitoring),
         # and without the guide only the small icon in the menu bar would say how to go on.
@@ -298,8 +298,10 @@ class AppController:
 
     def _count_early_closing(self) -> None:
         """Closed during the download of the speech model, say, with every other step done. Who
-        dictates after that needs no guide at the next start."""
-        if self._closed_at is not None and self.state.dictation_count() > self._closed_at:
+        dictates after that needs no guide at the next start. Closed before its question about
+        Hindi words, it comes back for that."""
+        if self._closed_at is not None and self.guide.status(SCRIPT) != TODO \
+                and self.state.dictation_count() > self._closed_at:
             self._closed_at = None
             self._mark_guide_seen()
 
@@ -668,13 +670,14 @@ class AppController:
             pass   # an unwritable or unreadable settings file: the place still holds, this run
         self._keep_bar_value("position", edge)
 
-    def handle(self, action: str) -> None:
+    def handle(self, action: str, *, in_guide: bool = False) -> None:
+        """What a click does. `in_guide`: on a button of the setup guide's own page."""
         try:
-            self._handle(action)
+            self._handle(action, in_guide)
         except Exception as exc:  # noqa: BLE001 - a click must never crash the app
             self.shell.alert("Sayso", errors.friendly_error(exc).help)
 
-    def _handle(self, action: str) -> None:
+    def _handle(self, action: str, in_guide: bool = False) -> None:
         if action.startswith(mm.ACT_TIER):
             self._choose_tier(action[len(mm.ACT_TIER):])
         elif action == mm.ACT_SMART_CANCEL:
@@ -710,7 +713,7 @@ class AppController:
                 self.retry()   # so the guide sees what is missing, and Sayso starts once it is there
             self._show_guide()
         elif action == mm.ACT_RETRY or action == mm.ACT_FIX_PREFIX + errors.ACTION_RETRY:
-            self.retry()
+            self.retry(in_guide)
         elif action == mm.ACT_FIX_PREFIX + errors.ACTION_CHECK_SETUP:
             self.check_setup()
         elif action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_SETTINGS_FOLDER:
@@ -720,11 +723,12 @@ class AppController:
         elif action == mm.ACT_QUIT:
             self.quit()
 
-    def retry(self) -> None:
+    def retry(self, in_guide: bool = False) -> None:
         """Try Again. While Sayso runs, only a dictation failed: there is nothing to start, and the
         next press tries again. The guide opens when that would fail too, because a permission was
         taken away or the speech model is gone. The settings file is not read: the running session
-        would not follow it, and the window would show settings that do not run."""
+        would not follow it, and the window would show settings that do not run. `in_guide`: its
+        page has this button only where it says what is wrong, so no alert says it on top."""
         if self.engine.running and self.state.snapshot().phase in (STARTING, READY):
             self.state.clear_error()
             self.guide.clear_problem()
@@ -737,8 +741,9 @@ class AppController:
         if self._read_settings_again():
             if not self.engine.start():
                 self.shell.alert("Sayso", STILL_STOPPING)
-        elif self.state.snapshot().error is not None:
-            self._say_server_address()   # still broken; the menu keeps saying so
+        elif self.state.snapshot().error is not None:   # still broken; the menu keeps saying so
+            if not in_guide:
+                self._say_server_address()
         else:
             self.state.needs_setup()
             self._show_guide()

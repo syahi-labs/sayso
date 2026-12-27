@@ -296,8 +296,9 @@ class BarModel:
             # Fillers only, or too unsure to paste: something was heard, nothing was pasted.
             self._nothing = LABEL_NOTHING_PASTED
             self._result(NOTHING_PASTED, now)
-        else:
+        elif self.state != ATTENTION:
             self._enter(self._rest_state(inp, now), now)   # cancelled (Esc, the cancel button)
+        # Else Sayso ended while this one was being written. The reason stays on show for its time.
 
     def _name_that_fits(self, app: int) -> str:
         """The name of the app for Pasted, asked for once per result. "" when there is none, and

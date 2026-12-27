@@ -138,9 +138,9 @@ def test_a_later_launch_with_a_missing_speech_model_opens_the_guide_again():
 @pytest.mark.parametrize("mistake", [errors.ConfigError("hotkey.mode is 'x'"),
                                      errors.ServerAddress("stt.remote_url needs https.")])
 def test_a_mistake_in_the_settings_stands_on_the_first_page_until_they_can_be_read(mistake):
-    """Every step went by the standard settings: Hindi words showed Devanagari as chosen and wrote
-    it over "roman", and with a speech server in the file the guide asked for a download of 574 MB.
-    Only the buttons are used here, as a person has nothing else."""
+    """Every step went by the standard settings: Language display showed Devanagari as chosen and
+    wrote it over "roman", and with a speech server in the file the guide asked for a download of
+    574 MB. Only the buttons are used here, as a person has nothing else."""
     wrong, store, marks = [mistake], g.MemoryStore(), []
 
     def load():
@@ -165,6 +165,7 @@ def test_a_mistake_in_the_settings_stands_on_the_first_page_until_they_can_be_re
         c.guide.skip(), c.guide.back()
         assert c.guide.primary() is False    # Try Again, and nothing is better yet
         assert c.guide.view() == view and store.data == {}
+        assert shell.events == ["guide"]     # no alert on top of the page that says it already
         c.guide.secondary()
         assert ("folder", ctl.settings.settings_dir()) in shell.events
         c.guide_closed()
@@ -204,7 +205,10 @@ def test_a_guide_opened_by_hand_says_the_same_of_a_mistake_in_the_settings(done)
     c, shell, engine, *_ = make(granted(), seen=True, load_cfg=broken,
                                 guide_store=g.MemoryStore(done))
     c.launch()
-    assert shell.events == [("alert", "Sayso", c.state.snapshot().error.help)]
+    alert = ("alert", "Sayso", c.state.snapshot().error.help)
+    assert shell.events == [alert]
+    c.handle("retry")                        # the one in the menu
+    assert shell.events == [alert, alert]
     for step in filter(c.guide.applies, g.STEPS):
         c.guide.go_to(step)
         view = c.guide.view()
@@ -230,8 +234,8 @@ def test_launch_with_everything_granted_starts_listening_and_shows_nothing():
 
 
 def test_a_first_launch_with_everything_granted_still_shows_the_guide_and_listens():
-    """A reinstall where macOS kept the permissions: the guide still offers the Hindi words
-    choice and Try it, and the engine starts anyway."""
+    """A reinstall where macOS kept the permissions: the guide still offers Language display and
+    Try it, and the engine starts anyway."""
     c, shell, engine, state, marks = make(granted(), guide_store=g.MemoryStore())
     c.launch()
     assert engine.starts == 1 and shell.events == ["guide"] and marks == []
@@ -258,7 +262,7 @@ def test_the_guide_opens_at_every_start_until_the_person_closes_it():
 
 def test_closing_the_guide_too_early_does_not_lose_its_last_steps():
     """Closed while Input Monitoring is missing. The next day the guide is back, the person allows
-    it and macOS restarts Sayso: Globe key, Hindi words and Try it are still to come."""
+    it and macOS restarts Sayso: Globe key, Language display and Try it are still to come."""
     perms, store, marks = granted(), g.MemoryStore(), []
     perms.im = False
     c, *_ = make(perms, guide_store=store, marks=marks)
@@ -277,7 +281,7 @@ def test_a_guide_closed_during_the_download_stays_closed_once_a_dictation_worked
     """Its page says that the next steps can be done meanwhile. Then only waiting is left, so
     people close it. Sayso starts by itself and they dictate for days: at the next start it was
     back, at Try it."""
-    store, marks = g.MemoryStore(), []
+    store, marks = g.MemoryStore({"script_chosen": True}), []
     c, shell, engine, state, _ = make(granted(), source_present=False, guide_store=store,
                                       marks=marks)
     c.launch()
@@ -299,14 +303,41 @@ def test_a_guide_closed_during_the_download_stays_closed_once_a_dictation_worked
     assert marks == [1]
 
 
-def test_an_early_closing_is_forgotten_when_the_guide_opens_again():
-    """The person came back to it, and quits Sayso while it is open: that is no closing."""
-    perms, marks = granted(), []
-    perms.ax = False
-    c, shell, engine, state, _ = make(perms, guide_store=g.MemoryStore(), marks=marks)
+def test_a_guide_closed_before_its_question_about_hindi_words_asks_once_more():
+    """Closed right on the page of the download, or of a permission. Nobody was asked then how
+    Hindi words should look, and whoever dictated after it never was."""
+    marks = []
+    c, shell, engine, state, _ = make(granted(), source_present=False,
+                                      guide_store=g.MemoryStore(), marks=marks)
     c.launch()
     c.guide_closed()
-    c.handle("guide")
+    c.guide.download.source._present = True
+    c.guide.download.look_again()
+    c.tick()
+    state.observe_record({"status": "ok", "refined": "Theek hai"})
+    c.tick(), c.tick()
+    assert engine.starts == 1 and marks == []
+    c.save_hindi_script("roman")              # answered on the Styles page: nothing left to ask
+    c.tick()
+    assert marks == [1]
+
+
+@pytest.mark.parametrize("again", ["guide", "retry", "retry while Sayso runs"])
+def test_an_early_closing_is_forgotten_when_the_guide_opens_again(again):
+    """The person came back to it, and quits Sayso while it is open: that is no closing. Try Again
+    opens it too, when a permission is missing."""
+    perms, marks = granted(), []
+    perms.ax = False
+    c, shell, engine, state, _ = make(perms, guide_store=g.MemoryStore({"script_chosen": True}),
+                                      marks=marks)
+    c.launch()
+    c.guide_closed()
+    if again == "retry while Sayso runs":
+        perms.ax = True
+        c.tick()
+        perms.ax = False
+    c.handle(again.partition(" ")[0])
+    assert shell.events == ["guide", "guide"]
     perms.ax = True
     c.tick()
     state.observe_record({"status": "ok", "refined": "Theek hai"})   # into the Try it box
@@ -318,7 +349,8 @@ def test_closing_the_guide_of_a_sayso_that_does_not_run_does_not_count():
     """It could not start, or ended. The last steps still wait for a day on which it runs, and a
     dictation of before the closing does not stand for one after it."""
     marks = []
-    c, shell, engine, state, _ = make(granted(), guide_store=g.MemoryStore(), marks=marks)
+    c, shell, engine, state, _ = make(granted(), marks=marks,
+                                      guide_store=g.MemoryStore({"script_chosen": True}))
     c.launch()
     state.observe_record({"status": "ok", "refined": "Theek hai"})
     engine.running = False
@@ -958,6 +990,22 @@ def test_a_permission_that_comes_back_starts_sayso_with_no_window_open():
     assert engine.starts == before + 1 and state.snapshot().error is None
 
 
+def test_a_dictation_that_fails_late_does_not_keep_sayso_from_starting_again():
+    """Accessibility goes while a dictation is being written. The person clicks the reason in the
+    menu, then the dictation fails, and then the permission is given back."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    c.launch()
+    c.permissions.ax = engine.running = False
+    state.fail(HotkeyPermissionError("accessibility"), engine_stopped=True)
+    c.handle(mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_GUIDE)
+    state.observe_record({"status": "error", "error": "boom"})
+    c.tick()
+    assert engine.starts == 1 and state.snapshot().phase == "needs_setup"
+    c.permissions.ax = True
+    c.tick()
+    assert engine.starts == 2 and c.guide.view().heading != g.NOT_RUNNING
+
+
 @pytest.mark.parametrize("when", ["during the setup", "after a start that failed"])
 def test_waiting_for_a_permission_asks_macos_only_now_and_then(when, monkeypatch):
     """At every tick, two of the three questions kept macOS's own service for them busy all day, on
@@ -1154,7 +1202,7 @@ def test_try_again_after_a_failed_start_shows_the_script_the_settings_file_has_n
 
 
 def choice_not_saved(c, monkeypatch):
-    """The Hindi words step before and after a Continue that could not save the choice."""
+    """The Language display step before and after a Continue that could not save the choice."""
     c.guide.go_to(g.SCRIPT)
     before = c.guide.view()
     with monkeypatch.context() as m:

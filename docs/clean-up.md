@@ -116,10 +116,10 @@ In every tier, a full stop after a sentence that ends in Devanagari becomes a da
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/guide-dark.png">
-  <img alt="The setup guide asks: How should Hindi words look? Devanagari, or Roman script, like you text." src="images/guide-light.png" width="560">
+  <img alt="The setup guide at its step Language display: Hindi words in Devanagari, or in Roman script, like you text." src="images/guide-light.png" width="560">
 </picture>
 
-The setup guide asks for this, and the Styles page of the Sayso window changes it (Hindi words in: Roman script, like you text, or Devanagari). It applies from the next dictation, in every clean-up tier, Off included, and to the text a speech server sends back.
+The setup guide asks for this, and the Styles page of the Sayso window changes it (Language display: Roman script, like you text, or Devanagari). It applies from the next dictation, in every clean-up tier, Off included, and to the text a speech server sends back.
 
 Sayso writes the words on this Mac after the clean-up, from spelling rules and two word lists in `src/sayso/roman/`: no model, no download, no network.
 
