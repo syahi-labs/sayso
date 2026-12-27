@@ -59,7 +59,7 @@ The Smart clean-up tier (`refine.backend = "smart"`; from source it comes with t
 
 ### Python 3.11 and the libraries that come with it (in the app)
 
-The Sayso app carries its own Python (CPython 3.11), Copyright (c) 2001 Python Software Foundation; All Rights Reserved. Its licence is PSF-2.0, together with the older licences of the same code; the full text is in `licenses/Python-3.11.txt`. It is used unmodified. Python itself contains code by other people, such as expat, libmpdec and SipHash; their notices are in Python's own list, https://docs.python.org/3.11/license.html#licenses-and-acknowledgements-for-incorporated-software.
+The Sayso app carries its own Python (CPython 3.11), Copyright (c) 2001-2023 Python Software Foundation; All Rights Reserved. Its licence is PSF-2.0, together with the older licences of the same code; the full text is in `licenses/Python-3.11.txt`. It is used unmodified. Python itself contains code by other people, such as expat, libmpdec and SipHash; their notices are in Python's own list, https://docs.python.org/3.11/license.html#licenses-and-acknowledgements-for-incorporated-software.
 
 The releases are built with the Python for macOS from https://www.python.org. These libraries come with it:
 
