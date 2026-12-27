@@ -12,6 +12,7 @@ import time
 from types import SimpleNamespace
 
 import AppKit
+import objc
 import Quartz
 from Foundation import NSObject, NSRunLoop, NSRunLoopCommonModes, NSTimer
 
@@ -53,6 +54,7 @@ class Runner(NSObject):
         script()
 
 
+WHAT = sys.argv[1]   # "area": the sensor is made once; "pointer": the pointer decides; or "both"
 CFG = SimpleNamespace(show=bm.SHOW_ALWAYS, position=bm.EDGE_CENTRE, hide_from_screen_sharing=False)
 controller = SimpleNamespace(
     cfg=SimpleNamespace(recording_bar=CFG), engine=SimpleNamespace(session=None),
@@ -61,15 +63,45 @@ bm.read_input = lambda c: bm.BarInput(ready=True, hotkey_words="Fn or right Opti
 bm.hotkey_remote = lambda c: None
 
 app = AppKit.NSApplication.sharedApplication()
+objc.classAddMethods(bar_module._BarView, [objc.selector(
+    lambda self, event: exited(self, event), selector=b"mouseExited:", signature=b"v@:@")])
+if WHAT == "pointer":
+    objc.classAddMethods(bar_module._BarView, [objc.selector(
+        lambda self: new_area_every_time(self), selector=b"updateTrackingAreas",
+        signature=b"v@:")])
 app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
 BAR = bar_module.RecordingBar(controller)
 PANEL = BAR.panel
-hover, move = BAR.set_hover, BAR._move
+hover, move, look = BAR.set_hover, BAR._move, BAR.look_for_pointer
 
 
 def set_hover(on):
     note(f"macOS says {'over it' if on else 'gone'}")
     hover(on)
+
+
+def left():
+    """What macOS says; the tick calls the other one."""
+    note("macOS says gone, " + ("and it is" if not bm.over(BAR._frame, tuple(
+        AppKit.NSEvent.mouseLocation())) else "but it is there"))
+    if WHAT == "area":
+        hover(False)   # only the sensor is made once; every message is believed
+    else:
+        look()
+
+
+def new_area_every_time(self):
+    if self.area is not None:
+        self.removeTrackingArea_(self.area)
+    self.area = AppKit.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
+        self.bounds(), AppKit.NSTrackingMouseEnteredAndExited | AppKit.NSTrackingActiveAlways
+        | AppKit.NSTrackingInVisibleRect, self, None)
+    self.addTrackingArea_(self.area)
+    objc.super(bar_module._BarView, self).updateTrackingAreas()
+
+
+def exited(self, event):
+    left()
 
 
 def moved(frame, duration):
@@ -139,7 +171,21 @@ def script():
         seconds, runner, "next:", None, False)
 
 
+def count() -> None:
+    """How often the bar changed its size in each scene: once on arriving, once on leaving."""
+    scene, sizes = "before", {}
+    for _at, what in LOG:
+        if what.startswith("## "):
+            scene = f"{len(sizes):2d} {what[3:]}"
+            sizes[scene] = []
+        elif what.startswith("goes to ") and scene in sizes:
+            sizes[scene].append(what[8:])
+    for scene, went in sizes.items():
+        print(f"{scene:42s} {len(went)} {' '.join(went[:8])}")
+
+
 def report() -> None:
+    count()
     last = None
     for at, what in LOG:
         if what == last:

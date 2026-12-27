@@ -12,7 +12,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: [macos-26]
+        what: [area, pointer, both]
+        include:
+          - {os: macos-15, what: both}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -24,4 +27,4 @@ jobs:
       - name: The small bar under a moving pointer
         run: |
           sw_vers
-          uv run python scripts/hover_check.py
+          uv run python scripts/hover_check.py ${{ matrix.what }}
