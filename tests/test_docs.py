@@ -107,6 +107,19 @@ def test_the_front_page_says_the_sizes_of_the_other_pages():
             assert size in read(name) and size in read("docs/install.md"), (name, size)
 
 
+def test_the_pages_name_the_steps_and_the_setting_as_the_app_does():
+    """The setup guide, the Styles page of the Sayso window, and the pages that describe them."""
+    from sayso.app import guide
+    from sayso.app.home import text
+
+    described = read("docs/install.md").split("\n## 5. The setup guide\n")[1].split("\n## ")[0]
+    assert re.findall(r"^\d\. \*\*(.+?)\.\*\* ", described, re.M) == [guide.TITLES[s] for s in guide.STEPS]
+    name = guide.TITLES[guide.SCRIPT]
+    assert name == guide.HEADINGS[guide.SCRIPT] == text.LANGUAGE_DISPLAY == "Language display"
+    assert f"step 7 of 9, {name}." in described
+    assert f"\n{name}: " in read("docs/guide.md") and f"({name}: " in read("docs/clean-up.md")
+
+
 def test_the_front_page_numbers_are_the_defaults():
     """90 days of text, 3 days of recordings, two minutes a dictation."""
     from sayso.config import SEED_CONFIG

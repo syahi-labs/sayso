@@ -138,9 +138,9 @@ def test_a_later_launch_with_a_missing_speech_model_opens_the_guide_again():
 @pytest.mark.parametrize("mistake", [errors.ConfigError("hotkey.mode is 'x'"),
                                      errors.ServerAddress("stt.remote_url needs https.")])
 def test_a_mistake_in_the_settings_stands_on_the_first_page_until_they_can_be_read(mistake):
-    """Every step went by the standard settings: Hindi words showed Devanagari as chosen and wrote
-    it over "roman", and with a speech server in the file the guide asked for a download of 574 MB.
-    Only the buttons are used here, as a person has nothing else."""
+    """Every step went by the standard settings: Language display showed Devanagari as chosen and
+    wrote it over "roman", and with a speech server in the file the guide asked for a download of
+    574 MB. Only the buttons are used here, as a person has nothing else."""
     wrong, store, marks = [mistake], g.MemoryStore(), []
 
     def load():
@@ -234,8 +234,8 @@ def test_launch_with_everything_granted_starts_listening_and_shows_nothing():
 
 
 def test_a_first_launch_with_everything_granted_still_shows_the_guide_and_listens():
-    """A reinstall where macOS kept the permissions: the guide still offers the Hindi words
-    choice and Try it, and the engine starts anyway."""
+    """A reinstall where macOS kept the permissions: the guide still offers Language display and
+    Try it, and the engine starts anyway."""
     c, shell, engine, state, marks = make(granted(), guide_store=g.MemoryStore())
     c.launch()
     assert engine.starts == 1 and shell.events == ["guide"] and marks == []
@@ -262,7 +262,7 @@ def test_the_guide_opens_at_every_start_until_the_person_closes_it():
 
 def test_closing_the_guide_too_early_does_not_lose_its_last_steps():
     """Closed while Input Monitoring is missing. The next day the guide is back, the person allows
-    it and macOS restarts Sayso: Globe key, Hindi words and Try it are still to come."""
+    it and macOS restarts Sayso: Globe key, Language display and Try it are still to come."""
     perms, store, marks = granted(), g.MemoryStore(), []
     perms.im = False
     c, *_ = make(perms, guide_store=store, marks=marks)
@@ -1186,7 +1186,7 @@ def test_try_again_after_a_failed_start_shows_the_script_the_settings_file_has_n
 
 
 def choice_not_saved(c, monkeypatch):
-    """The Hindi words step before and after a Continue that could not save the choice."""
+    """The Language display step before and after a Continue that could not save the choice."""
     c.guide.go_to(g.SCRIPT)
     before = c.guide.view()
     with monkeypatch.context() as m:
