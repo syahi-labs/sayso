@@ -800,7 +800,7 @@ def test_the_last_steps_say_why_sayso_does_not_run_and_offer_try_again(step):
 
 @pytest.mark.parametrize("kind", errors._MESSAGES)
 def test_the_second_button_is_the_one_the_problem_names(kind):
-    """Except Try Again, which is the default button, and the setup guide, which is open."""
+    """Except Try Again, which is always the default button, and the setup guide, which is open."""
     guide, pressed = not_running(kind, g.TRY_IT)
     problem = errors.make_error(kind)
     button = "" if problem.action_label in ("Try Again", "Open Setup Guide") else problem.action_label
@@ -808,6 +808,9 @@ def test_the_second_button_is_the_one_the_problem_names(kind):
     assert "Open Setup Guide" not in view_text(guide.view())
     guide.secondary()
     assert pressed == ([problem.action] if button else [])
+    pressed.clear()
+    assert guide.view().primary == "Try Again" and guide.primary() is False
+    assert pressed == [errors.ACTION_RETRY]
 
 
 @pytest.mark.parametrize("step", [s for s in g.STEPS if s not in (g.TRY_IT, g.FINISHED)])
