@@ -66,11 +66,10 @@ The releases are built with the Python for macOS from https://www.python.org. Th
 | Library | Licence | Copyright |
 |---|---|---|
 | OpenSSL 3.0 (`libcrypto`, `libssl`) | Apache-2.0 (`licenses/Apache-2.0.txt`) | The OpenSSL Project Authors |
-| XZ Utils 5.2 (`liblzma`) | public domain | Lasse Collin and others |
 | SQLite 3 (inside Python's `sqlite3` module) | public domain | none claimed |
-| ncurses 5.9 (`libncursesw`) | MIT (the X11 form) | Free Software Foundation, Inc. |
+| XZ Utils 5.2, the library liblzma (inside Python's `lzma` module) | public domain | none claimed (written by Lasse Collin and others) |
 
-bzip2, zlib and libffi are part of macOS and are not in the releases. An app that you build with another Python can carry its copies of them: bzip2 (bzip2 licence, Julian Seward), zlib (Zlib, Jean-loup Gailly and Mark Adler) and libffi (MIT, Anthony Green, Red Hat, Inc and others). GNU readline never goes into the app.
+bzip2, zlib and libffi are part of macOS and are not in the releases. An app that you build with another Python can carry that Python's copies of them, and of the libraries in the table and ncurses, as files of their own: bzip2 (bzip2 licence, Julian Seward), zlib (Zlib, Jean-loup Gailly and Mark Adler), libffi (MIT, Anthony Green, Red Hat, Inc and others) and ncurses (MIT in its X11 form, Free Software Foundation, Inc.). GNU readline never goes into the app.
 
 ### sounddevice 0.5.6 and PortAudio
 
