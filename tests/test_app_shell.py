@@ -1,6 +1,7 @@
 """How the app is wired into the CLI and the bundle, and that only ui.py touches AppKit.
 Nothing here opens a window: `selftest --ui` and `app` are called with the AppKit module faked."""
 import ast
+import dataclasses
 import importlib.util
 import re
 import subprocess
@@ -376,6 +377,21 @@ def test_voiceover_hears_why_sayso_does_not_run_when_the_page_opens(monkeypatch,
     assert said == [heard]
 
 
+@pytest.mark.parametrize("problem", ["", "Sayso could not save your choice."])
+def test_voiceover_hears_what_the_language_display_step_asks(monkeypatch, problem):
+    """Its heading is only a name, and the keyboard is on Continue. Somebody who only listens took
+    the choice that was already there and never heard that there was one."""
+    pytest.importorskip("AppKit")
+    from sayso.app import guide as g, ui
+
+    said = []
+    monkeypatch.setattr(ui, "_announce", lambda _window, text: said.append(text))
+    ui.GuideWindow._step_changed(mock.MagicMock(), g.StepView(
+        step=g.SCRIPT, number=7, total=9, heading=g.HEADINGS[g.SCRIPT], status=g.TODO,
+        message=g.SCRIPT_MESSAGE, detail=problem, script_choice="devanagari"), animate=False)
+    assert said == [f"Language display. {problem or g.SCRIPT_MESSAGE}"]
+
+
 @pytest.mark.parametrize("on_screen", [False, True])
 def test_voiceover_hears_the_page_once_when_the_guide_opens(monkeypatch, on_screen):
     """The page is drawn before the window comes to the front, and nothing is said while nobody can
@@ -426,7 +442,16 @@ def test_a_try_again_that_finds_the_same_shows_that_it_looked():
     assert click(page(wrong), page("Your Mac is low on memory.")) == ["drawn"]
     assert click(page(wrong), page("What Sayso does.", "Welcome")) == ["drawn"]
     # A page that only waits, for the prompt of macOS say.
-    assert click(page("Allow it.", "Microphone"), page("Allow it.", "Microphone")) == ["drawn"]
+    waits = dataclasses.replace(page("Allow it.", "Accessibility"), detail="macOS may ask again.")
+    assert click(waits, waits) == ["drawn"]
+
+    # A choice that Continue could not save. The page got one more line then, or stayed as it was.
+    asks = dataclasses.replace(page("Choose one.", "Language display"), step=g.SCRIPT,
+                               script_choice="roman")
+    failed = dataclasses.replace(asks, detail=g.SCRIPT_NOT_SAVED)
+    assert click(asks, failed) == click(failed, failed) == ["drawn", ("Choose one.", True)]
+    assert click(failed, page("Hold Fn and say something.", "Try it")) == ["drawn"]    # saved now
+    assert click(page("Set.", "Globe key"), asks) == ["drawn"]      # the step before leads here
 
 
 def test_the_last_button_of_the_guide_counts_as_closing_it():
@@ -438,7 +463,7 @@ def test_the_last_button_of_the_guide_counts_as_closing_it():
     window = types.SimpleNamespace(
         controller=types.SimpleNamespace(
             guide=types.SimpleNamespace(primary=lambda: done[0], view=lambda: types.SimpleNamespace(
-                heading="You are ready")),
+                heading="You are ready", script_choice=None)),
             guide_closed=lambda: happened.append("seen")),
         window=types.SimpleNamespace(close=lambda: happened.append("closed")),
         reload=lambda: happened.append("drawn"))

@@ -149,6 +149,13 @@ def test_the_pages_name_the_steps_and_the_setting_as_the_app_does():
     assert name == guide.HEADINGS[guide.SCRIPT] == text.LANGUAGE_DISPLAY == "Language display"
     assert f"step 7 of 9, {name}." in described
     assert f"\n{name}: " in read("docs/guide.md") and f"({name}: " in read("docs/clean-up.md")
+    # The descriptions of the pictures, and the form for wrong words.
+    assert f"The Styles page: {name}, " in read("docs/guide.md")
+    assert f"at its step {name}: " in read("docs/clean-up.md")
+    assert f"See {name} on the Styles page of the Sayso window." in read(
+        ".github/ISSUE_TEMPLATE/2-wrong-words.yml")
+    # The name does not say what it is about. The sentence below it does.
+    assert "Hindi words" in guide.SCRIPT_MESSAGE and "Hindi words" in text.SCRIPT_APPLIES
 
 
 def test_the_front_page_numbers_are_the_defaults():

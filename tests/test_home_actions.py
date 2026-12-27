@@ -1067,7 +1067,7 @@ def test_the_choice_writes_refine_hindi_script_and_the_session_follows(paths):
     (config.HINDI_SCRIPT_ROMAN, config.HINDI_SCRIPT_ROMAN),
     (config.HINDI_SCRIPT_DEVANAGARI, None),     # the script already set: kept, nothing written
 ])
-def test_a_choice_on_the_styles_page_finishes_the_setup_guides_hindi_words_step(
+def test_a_choice_on_the_styles_page_finishes_the_setup_guides_language_display_step(
         paths, script, written):
     from sayso.app import guide
 
