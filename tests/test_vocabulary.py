@@ -106,18 +106,19 @@ def test_effective_prompt_reports_entry_and_drop_counts(tmp_path):
 def test_with_only_english_the_hindi_words_go_and_no_name_comes_in_for_them(tmp_path, names):
     """The hint can go to a server: it gets fewer words there, and none it would not get anyway."""
     p = tmp_path / "vocabulary.txt"
-    p.write_text("client\n" + "".join(f"@Asha Rao{n:02} = आशा राव{n:02}\n" for n in range(names))
+    p.write_text("client\nप्लान roadmap\n" + "".join(f"@Asha Rao{n:02} = आशा राव{n:02}\n" for n in range(names))
                  + "भेज दो\nबजट client\n", encoding="utf-8")
     hint, dropped = {}, {}
     for language in ("hi", "auto", "en"):
         cfg = load_config(tmp_path / "none.toml", overrides={"stt.vocabulary_path": str(p),
                                                              "stt.language": language})
         hint[language], count, dropped[language] = effective_prompt(cfg)
-        assert count == 2 * names + 3
+        assert count == 2 * names + 4
     assert hint["hi"] == hint["auto"] and "आशा राव00" in hint["hi"]
     fit = hint["hi"].count("Asha Rao")
     assert (fit < names) == (names > 30)
-    assert hint["en"] == ("plan meeting, client call. Let's get started. Okay, done. client, "
+    assert hint["en"] == ("plan meeting, client call. Let's get started. Okay, done. "
+                          + "client, roadmap, "        # what is English in an entry stays
                           + ", ".join(f"Asha Rao{n:02}" for n in range(fit)) + ".")
     assert dropped["en"] == names - fit                # not "client": the hint has it
 
