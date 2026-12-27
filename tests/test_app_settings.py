@@ -355,11 +355,13 @@ def test_a_choice_that_is_only_checked_makes_no_file():
     assert not config.DEFAULT_CONFIG_PATH.exists()
 
 
-def test_a_choice_next_to_brackets_that_nobody_closes_is_about_a_mistake_in_the_file():
+@pytest.mark.parametrize("text", ["[hotkey]\nmode = " + "[" * 5000 + "\n",
+                                  "[stt]\nlanguage" + ".a" * 5000 + " = 1\n"],
+                         ids=["brackets", "dots"])
+def test_a_choice_next_to_brackets_or_dots_without_end_is_about_a_mistake_in_the_file(text):
     """It asked to check whether Sayso may write there."""
     path = config.DEFAULT_CONFIG_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = "[hotkey]\nmode = " + "[" * 5000 + "\n"
     path.write_text(text, encoding="utf-8")
     with pytest.raises(errors.UnsafeSettingsChange):
         set_config_value(path, "audio", "sound_effects", False)

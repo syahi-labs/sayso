@@ -300,11 +300,11 @@ def test_prepare_config_turns_a_typo_into_a_config_error(tmp_path):
         eng.prepare_config(broken)
     deep = tmp_path / "e.toml"
     deep.write_text("[hotkey]\nmode = " + "[" * 5000, encoding="utf-8")   # a RecursionError
-    with pytest.raises(errors.ConfigError):
+    with pytest.raises(errors.ConfigError, match="too many brackets or dots"):
         eng.prepare_config(deep)
     dots = tmp_path / "f.toml"
     dots.write_text("[stt]\nlanguage" + ".a" * 5000 + " = 1\n", encoding="utf-8")   # another one
-    with pytest.raises(errors.ConfigError):
+    with pytest.raises(errors.ConfigError, match="too many brackets or dots"):
         eng.prepare_config(dots)
 
 

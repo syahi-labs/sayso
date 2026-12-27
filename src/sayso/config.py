@@ -435,12 +435,14 @@ def _apply(cfg: Config, section_name: str, key: str, value: Any) -> Config:
 
 
 def read_toml(text: str) -> dict:
-    """tomllib's reader. Hundreds of brackets that nobody closes are a mistake in the file like any
-    other."""
+    """tomllib's reader. Hundreds of brackets that nobody closes, or of dots in one name, are a
+    mistake in the file like any other."""
     try:
-        return tomllib.loads(text)
+        data = tomllib.loads(text)
+        repr(data)   # tomllib takes the dots, but no message could show such a value
     except RecursionError:
-        raise ValueError("too many brackets inside each other") from None
+        raise ValueError("too many brackets or dots inside each other") from None
+    return data
 
 
 def load_config(path: Path | None = None, overrides: dict[str, Any] | None = None) -> Config:

@@ -408,6 +408,12 @@ def say_ollama_removed(cfg: Config) -> None:
               file=sys.stderr, flush=True)
 
 
+def _cannot_write(path: Path, exc: OSError) -> int:
+    print(f"cannot write {path}: {exc.strerror}. Check that its folder can be written to and that "
+          f"the disk is not full", file=sys.stderr)
+    return 2
+
+
 def cmd_run(args) -> int:
     config_path = Path(args.config) if args.config else config_module.DEFAULT_CONFIG_PATH
     config_path_arg = bool(args.config)
@@ -418,9 +424,7 @@ def cmd_run(args) -> int:
     try:
         seeded = not config_path_arg and config_module.seed_if_new(config_path, cfg.history.path)
     except OSError as exc:
-        print(f"cannot write {config_path}: {exc.strerror}. Check that its folder can be written to "
-              f"and that the disk is not full", file=sys.stderr)
-        return 2
+        return _cannot_write(config_path, exc)
     if seeded:
         print(f"seeded default config at {config_path} with privacy retention defaults "
               f"(recordings 3 days, history 90 days)", flush=True)
@@ -896,7 +900,11 @@ def cmd_init(args) -> int:
     """Write a starter config with the privacy retention defaults."""
     _cfg_from_args(args)  # validate: init must not bless a broken config
     config_path = Path(args.config) if args.config else config_module.DEFAULT_CONFIG_PATH
-    if seed_config(config_path):
+    try:
+        written = seed_config(config_path)
+    except OSError as exc:
+        return _cannot_write(config_path, exc)
+    if written:
         print(f"wrote {config_path} with the privacy retention defaults "
               f"(recordings 3 days, history 90 days)")
     else:
