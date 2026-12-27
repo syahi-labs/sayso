@@ -84,8 +84,9 @@ def button(texts, programs=None):
 
 
 def press(element):
+    name = label(element)
     error = ax.AXUIElementPerformAction(element, "AXPress")
-    note(f"pressed {label(element)!r}" + (f", error {error}" if error else ""))
+    note(f"pressed {name!r}" + (f", error {error}" if error else ""))
 
 
 def wait(what, look, seconds=45):
@@ -99,12 +100,22 @@ def wait(what, look, seconds=45):
     return None
 
 
+def at_work():
+    """Whether macOS still shows its progress window, "Verifying “Sayso”…"."""
+    return any(label(element).startswith("Verifying") for program, pid, _ in on_screen() if program == "CoreServicesUIAgent"
+               for window in get(ax.AXUIElementCreateApplication(pid), "AXWindows") or []
+               for element, _ in inside(window) if get(element, "AXRole") == "AXStaticText")
+
+
 def changed(before, seconds=45, what="a new window"):
-    """The windows that weren't there before, described and photographed."""
+    """The windows that weren't there before, described and photographed, once macOS has verified Sayso."""
     new = wait(what, lambda: [w for w in on_screen() if w not in before], seconds)
     if new:
+        started = time.monotonic()
+        wait("the end of Verifying", lambda: not at_work(), 120)
+        note(f"verified for {time.monotonic() - started:.0f} s more")
         time.sleep(2)
-        new = [w for w in on_screen() if w not in before]
+        new = wait(what, lambda: [w for w in on_screen() if w not in before], 20) or []
         for program, pid, title in new:
             note(f"window of {program} ({pid}), title {title!r}")
         for program, pid in sorted({(w[0], w[1]) for w in new}):
