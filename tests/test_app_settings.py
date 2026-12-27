@@ -623,12 +623,15 @@ def test_a_link_that_leads_nowhere_is_not_a_mac_without_settings(tmp_path, monke
     link.symlink_to(link if where == "to itself" else tmp_path / "disk" / "gone")
     monkeypatch.setattr(config, "DEFAULT_CONFIG_PATH", path)
     before = sorted(str(p) for p in tmp_path.rglob("*"))
+    with pytest.raises(OSError):          # also where Sayso ran before and writes no first settings
+        config.load_config(path)
     with pytest.raises(errors.SettingsUnreadable):
         prepare_config()
     with pytest.raises(errors.SettingsNotRead):
         set_config_value(path, "history", "enabled", True)
-    assert errors.friendly_error(errors.SettingsUnreadable("x")).title == (
-        "Sayso cannot open your settings file")
+    said = errors.friendly_error(errors.SettingsUnreadable("x"))
+    assert said.title == "Sayso cannot open your settings file"
+    assert "If you keep it in another place, check that it is still there" in said.help
     assert sorted(str(p) for p in tmp_path.rglob("*")) == before and link.is_symlink()
     link.unlink()
     assert prepare_config().history.enabled      # no link and no file: a Mac without settings

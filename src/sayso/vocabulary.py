@@ -313,8 +313,8 @@ def read_lines(path: Path) -> list[str]:
     except FileNotFoundError:
         # No file yet is fine. A link on the way to it, or a folder in the settings, that leads
         # nowhere is not: the words are somewhere else, on a disk that is not connected, say.
-        lost = any(os.path.islink(p) and not os.path.exists(p) for p in (path, *path.parents))
-        if lost or not (path.parent.exists() or path == config.DEFAULT_VOCABULARY_PATH):
+        if config.lost_behind_a_link(path) or not (
+                path.parent.exists() or path == config.DEFAULT_VOCABULARY_PATH):
             raise UnreadableVocabulary(CANNOT_OPEN) from None
         return []
     except OSError:
