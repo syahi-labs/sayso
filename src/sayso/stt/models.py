@@ -262,6 +262,8 @@ def _open(url: str, offset: int, opener: Callable):
 
 def _why(exc: BaseException) -> str:
     """The error in a few words, keeping an HTTP status: "HTTPError 404", "URLError"."""
+    if type(getattr(exc, "reason", None)).__name__ == "SSLCertVerificationError":
+        return "the certificate of the server could not be verified"
     code = getattr(exc, "code", None)
     return f"{type(exc).__name__} {code}" if isinstance(code, int) else type(exc).__name__
 

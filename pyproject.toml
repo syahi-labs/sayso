@@ -49,7 +49,8 @@ llama-cpp-python = { index = "llama-cpp-metal" }
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-timeout>=2.3"]
-build = ["pyinstaller>=6.10"]
+# certifi: packaging/entry.py names its list of certificate authorities for the app.
+build = ["pyinstaller>=6.10", "certifi"]
 
 [tool.uv]
 # The build group is installed by default too: the bundle check's tests build and read real

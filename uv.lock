@@ -919,6 +919,7 @@ whispercpp = [
 
 [package.dev-dependencies]
 build = [
+    { name = "certifi" },
     { name = "pyinstaller" },
 ]
 dev = [
@@ -944,7 +945,10 @@ requires-dist = [
 provides-extras = ["whispercpp", "smart"]
 
 [package.metadata.requires-dev]
-build = [{ name = "pyinstaller", specifier = ">=6.10" }]
+build = [
+    { name = "certifi" },
+    { name = "pyinstaller", specifier = ">=6.10" },
+]
 dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-timeout", specifier = ">=2.3" },
