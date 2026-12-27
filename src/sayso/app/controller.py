@@ -144,6 +144,8 @@ class AppController:
         self.use_original_status = ""
         self._next_look = 0.0   # when to look for missing words (_look_for_words)
         self._missing = False   # a permission or the model, at the last tick (_brought)
+        self._closed_at: int | None = None   # dictations at an early closing (guide_closed)
+        self._settings_known = False   # they could be read once in this run
         self.cfg = self._read_cfg()
         self.engine.bar_shows = lambda: self.cfg.recording_bar.show != bar_model.SHOW_OFF
         # After the settings are read: the Smart hook finds its folder from them.
@@ -169,6 +171,7 @@ class AppController:
                 config_module.DEFAULT_CONFIG_PATH)))
         from ..hotkey import describe_chord
 
+        self._settings_known = True
         self.state.set_hotkey_words(describe_chord(cfg.hotkey.chord))
         return cfg
 
@@ -202,6 +205,7 @@ class AppController:
                      dictation_count=self.state.dictation_count,
                      save_script=self.save_hindi_script, store=self._guide_store,
                      run_problem=self._run_problem,
+                     settings_known=lambda: self._settings_known,
                      fix=lambda action: self.handle(mm.ACT_FIX_PREFIX + action),
                      **self._guide_settings())
 
@@ -252,8 +256,8 @@ class AppController:
         """Called once when the app is up. Starts listening when setup is done, and shows the
         guide while there is something left to do in it."""
         keylayout.keep()   # before the engine starts: its threads may not ask for the layout
-        self._say_server_address()
-        # With a mistake in the settings nothing can start: the menu says so, and Try it in the guide.
+        # With a mistake in the settings nothing can start. The menu says so, and the guide if it
+        # is still open: on its first page, before it asks for anything.
         usable = self.state.snapshot().error is None
         if usable and self.guide.setup_complete():
             self.engine.start()
@@ -266,14 +270,32 @@ class AppController:
         # and without the guide only the small icon in the menu bar would say how to go on.
         waiting = self.state.snapshot().phase == NEEDS_SETUP
         if not self.guide.finished() and (waiting or not self._guide_seen()):
-            self.shell.show_guide()
+            self._show_guide()
+        else:
+            self._say_server_address()
+
+    def _show_guide(self) -> None:
+        self._closed_at = None   # an early closing is over: the next one says what the person wants
+        self.shell.show_guide()
 
     def guide_closed(self) -> None:
         """The person closed the guide, clicked its last button or saw its last page with every
         step done. Quitting Sayso before that is none of these, so the guide opens again at the
-        next start. Closing it while Sayso still needs something does not count either: the guide
-        comes back for that anyway, and after a restart its last steps are still to come."""
-        if self.guide.setup_complete() and not self._guide_seen():
+        next start. Closing it while Sayso still needs something, or could not start, does not count
+        yet: the guide comes back for that anyway, and after a restart its last steps are still to
+        come. It does as soon as a dictation has worked (_count_early_closing)."""
+        if self._guide_seen():
+            return
+        counts = self.guide.setup_complete() and self._run_problem() is None
+        self._closed_at = None if counts else self.state.dictation_count()
+        if counts:
+            self._mark_guide_seen()
+
+    def _count_early_closing(self) -> None:
+        """Closed during the download of the speech model, say, with every other step done. Who
+        dictates after that needs no guide at the next start."""
+        if self._closed_at is not None and self.state.dictation_count() > self._closed_at:
+            self._closed_at = None
             self._mark_guide_seen()
 
     def _server_address_error(self):
@@ -304,6 +326,7 @@ class AppController:
                 self._start_when_complete()
         except Exception as exc:  # noqa: BLE001 - after an error macOS calls the timer no more
             self.state.fail(exc, engine_stopped=True)
+        self._count_early_closing()
         if snap.phase == READY and self.engine.waits_for_words:
             self._look_for_words()
 
@@ -669,7 +692,7 @@ class AppController:
         elif action == mm.ACT_GUIDE or action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_GUIDE:
             if action != mm.ACT_GUIDE and not self.engine.running:
                 self.retry()   # so the guide sees what is missing, and Sayso starts once it is there
-            self.shell.show_guide()
+            self._show_guide()
         elif action == mm.ACT_RETRY or action == mm.ACT_FIX_PREFIX + errors.ACTION_RETRY:
             self.retry()
         elif action == mm.ACT_FIX_PREFIX + errors.ACTION_CHECK_SETUP:
@@ -691,7 +714,7 @@ class AppController:
             self.guide.clear_problem()
             self.guide.look_again(self._model_download())
             if not self.guide.setup_complete():
-                self.shell.show_guide()
+                self._show_guide()
             return
         self.guide.clear_problem()
         self.state.clear_error()   # the next line puts it back while the file has a mistake
@@ -702,7 +725,7 @@ class AppController:
             self._say_server_address()   # still broken; the menu keeps saying so
         else:
             self.state.needs_setup()
-            self.shell.show_guide()
+            self._show_guide()
 
     def quit(self) -> None:
         """Stop on a worker: closing the microphone and waiting for a dictation in flight can take

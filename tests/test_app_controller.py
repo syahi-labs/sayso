@@ -135,23 +135,47 @@ def test_a_later_launch_with_a_missing_speech_model_opens_the_guide_again():
 
 @pytest.mark.parametrize("mistake", [errors.ConfigError("hotkey.mode is 'x'"),
                                      errors.ServerAddress("stt.remote_url needs https.")])
-def test_a_launch_with_a_mistake_in_the_settings_opens_the_guide_until_it_is_closed(mistake):
-    """The guide cannot mend the file, but Try it says what is wrong. Later the menu says it, and
-    for a server address an alert too."""
-    def broken():
-        raise mistake
+def test_a_mistake_in_the_settings_stands_on_the_first_page_until_they_can_be_read(mistake):
+    """Every step went by the standard settings: Hindi words showed Devanagari as chosen and wrote
+    it over "roman", and with a speech server in the file the guide asked for a download of 574 MB.
+    Only the buttons are used here, as a person has nothing else."""
+    wrong, store, marks = [mistake], g.MemoryStore(), []
 
-    store, marks = g.MemoryStore(), []
-    c, shell, engine, state, _ = make(granted(), load_cfg=broken, guide_store=store, marks=marks)
-    c.launch()
-    assert shell.events[-1] == "guide" and engine.starts == 0
-    c.guide.go_to(g.TRY_IT)
-    assert c.guide.view().message.startswith(state.snapshot().error.title)
+    def load():
+        if wrong:
+            raise wrong[0]
+        return Config(refine=config.RefineCfg(hindi_script="roman"))
+
+    def start(perms):
+        c, shell, engine, state, _ = make(perms, load_cfg=load, guide_store=store, marks=marks)
+        c.launch()
+        c.guide.resume()                     # the window opens
+        return c, shell, engine, state
+
+    for perms in (FakePermissions(), granted()):   # closing it does not count while that stands
+        c, shell, engine, state = start(perms)
+        assert shell.events == ["guide"] and engine.starts == 0
+        view = c.guide.view()
+        assert view.heading == "Sayso is not running" and view.number == 1
+        assert view.message.startswith(state.snapshot().error.title)
+        assert (view.primary, view.secondary) == ("Try Again", "Open Settings Folder")
+        assert not view.can_back and not view.can_skip and view.script_choice is None
+        c.guide.skip(), c.guide.back()
+        assert c.guide.primary() is False    # Try Again, and nothing is better yet
+        assert c.guide.view() == view and store.data == {}
+        c.guide.secondary()
+        assert ("folder", ctl.settings.settings_dir()) in shell.events
+        c.guide_closed()
+        assert marks == []
+
+    wrong.clear()
+    c.guide.primary()                        # Try Again
+    assert c.guide.view().heading == g.HEADINGS[g.WELCOME]
+    while c.guide.step != g.SCRIPT:
+        c.guide.primary()
+    assert c.guide.view().script_choice == "roman"
     c.guide_closed()
-    c, shell, engine, state, _ = make(granted(), load_cfg=broken, guide_store=store, marks=marks)
-    c.launch()
-    assert "guide" not in shell.events and engine.starts == 0
-    assert state.snapshot().error.kind == errors.BAD_CONFIG
+    assert marks == [1]
 
 
 def test_a_new_mac_with_a_locked_settings_folder_shows_the_guide(locked_folder, monkeypatch):
@@ -161,10 +185,31 @@ def test_a_new_mac_with_a_locked_settings_folder_shows_the_guide(locked_folder, 
     c, shell, engine, *_ = make(granted(), load_cfg=prepare_config, guide_store=g.MemoryStore())
     c.launch()
     assert shell.events == ["guide"] and engine.starts == 0
-    c.guide.go_to(g.TRY_IT)
     view = c.guide.view()
-    assert view.message.startswith("Sayso cannot open your settings file")
+    assert view.number == 1 and view.message.startswith("Sayso cannot open your settings file")
     assert view.secondary == "Open Settings Folder"
+
+
+@pytest.mark.parametrize("done", [
+    {"welcomed": True},
+    {"welcomed": True, "script_chosen": True, "tried": True, "skipped": ["globe_key"]}])
+def test_a_guide_opened_by_hand_says_the_same_of_a_mistake_in_the_settings(done):
+    """At such a start nothing but the standard settings is known. The menu says what is wrong, and
+    for a server address an alert too. No button of the guide leads around it."""
+    def broken():
+        raise errors.ServerAddress("stt.remote_url needs https.")
+
+    c, shell, engine, *_ = make(granted(), seen=True, load_cfg=broken,
+                                guide_store=g.MemoryStore(done))
+    c.launch()
+    assert shell.events == [("alert", "Sayso", c.state.snapshot().error.help)]
+    for step in filter(c.guide.applies, g.STEPS):
+        c.guide.go_to(step)
+        view = c.guide.view()
+        assert (view.heading, view.secondary) == ("Sayso is not running", "Open Settings Folder")
+        assert not view.can_back and not view.can_skip
+        c.guide.skip(), c.guide.back()
+        assert c.guide.step == step
 
 
 def test_an_engine_that_fails_at_once_does_not_hide_the_guide():
@@ -224,6 +269,65 @@ def test_closing_the_guide_too_early_does_not_lose_its_last_steps():
     assert shell.events == ["guide"] and engine.starts == 1
     c.guide_closed()
     assert marks == [1]
+
+
+def test_a_guide_closed_during_the_download_stays_closed_once_a_dictation_worked():
+    """Its page says that the next steps can be done meanwhile. Then only waiting is left, so
+    people close it. Sayso starts by itself and they dictate for days: at the next start it was
+    back, at Try it."""
+    store, marks = g.MemoryStore(), []
+    c, shell, engine, state, _ = make(granted(), source_present=False, guide_store=store,
+                                      marks=marks)
+    c.launch()
+    c.guide.resume()
+    source = c.guide.download.source
+    c.guide_closed()                       # the model is still missing
+    c.tick()
+    assert marks == [] and engine.starts == 0
+    source._present = True                 # it has arrived
+    c.guide.download.look_again()
+    c.tick()                               # Sayso starts by itself
+    c.tick()
+    assert engine.starts == 1 and marks == []
+    state.observe_record({"status": "empty"})
+    c.tick()
+    assert marks == []                     # nothing was typed yet
+    state.observe_record({"status": "ok", "refined": "Theek hai"})
+    c.tick(), c.tick()
+    assert marks == [1]
+
+
+def test_an_early_closing_is_forgotten_when_the_guide_opens_again():
+    """The person came back to it, and quits Sayso while it is open: that is no closing."""
+    perms, marks = granted(), []
+    perms.ax = False
+    c, shell, engine, state, _ = make(perms, guide_store=g.MemoryStore(), marks=marks)
+    c.launch()
+    c.guide_closed()
+    c.handle("guide")
+    perms.ax = True
+    c.tick()
+    state.observe_record({"status": "ok", "refined": "Theek hai"})   # into the Try it box
+    c.tick()
+    assert engine.starts == 1 and marks == []
+
+
+def test_closing_the_guide_of_a_sayso_that_does_not_run_does_not_count():
+    """It could not start, or ended. The last steps still wait for a day on which it runs, and a
+    dictation of before the closing does not stand for one after it."""
+    marks = []
+    c, shell, engine, state, _ = make(granted(), guide_store=g.MemoryStore(), marks=marks)
+    c.launch()
+    state.observe_record({"status": "ok", "refined": "Theek hai"})
+    engine.running = False
+    state.fail(MemoryError("out of memory"), engine_stopped=True)
+    c.guide_closed()
+    c.tick()
+    assert marks == []
+    c.handle("retry")
+    state.observe_record({"status": "ok", "refined": "Theek hai"})
+    c.tick()
+    assert engine.starts == 2 and marks == [1]
 
 
 @pytest.mark.parametrize("start", ["takes a while", "fails at once"])
