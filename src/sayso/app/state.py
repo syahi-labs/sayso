@@ -201,8 +201,8 @@ class AppState:
         err = problem if isinstance(problem, FriendlyError) else friendly_error(problem)
         with self._lock:
             self._last_problem = err.title + (f" ({err.detail})" if err.detail else "")
-            if dictation:
-                if not self._has_reason():
+            if dictation:   # nor does it hold up a setup or a start that is under way
+                if not self._has_reason() and self._phase not in (NEEDS_SETUP, STARTING):
                     self._error, self._error_stopped = err, False
                 return err
             self._error = err

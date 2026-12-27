@@ -202,6 +202,11 @@ def _says_why(view) -> bool:
             or view.message in (guide_mod.STARTING, guide_mod.STEP_OPEN))
 
 
+def _spoken(view) -> str:
+    """What VoiceOver hears of a page that comes on show."""
+    return f"{view.heading}. {view.message}" if _says_why(view) else view.heading
+
+
 class GuideWindow:
     """Draws `Guide.view()` and `Guide.rows()`: a step list on the left with a green check for
     each finished step, and the one step on show on the right with its single default button
@@ -469,17 +474,20 @@ class GuideWindow:
         else:
             self.content.setAlphaValue_(1.0)
         if self.window.isVisible():
-            _announce(self.window, f"{view.heading}. {view.message}" if _says_why(view)
-                      else view.heading)
+            _announce(self.window, _spoken(view))
             # Try it: the dictation is pasted where the keyboard focus is, so put it in the box.
             focus = self.box if view.shows_try_box else self.primary
             self.window.makeFirstResponder_(focus)
 
     def show(self) -> None:
+        opens = not self.window.isVisible()
         self.controller.guide.resume()
         self.reload()
         _bring_front(self.window)
-        if self.controller.guide.view().shows_try_box:
+        view = self.controller.guide.view()
+        if opens:   # the page was drawn before anybody could see it, so nothing was said
+            _announce(self.window, _spoken(view))
+        if view.shows_try_box:
             self.window.makeFirstResponder_(self.box)
 
 
