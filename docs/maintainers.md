@@ -94,7 +94,7 @@ For a long clip (the network checks need a process that lives over a minute), jo
 
 | Check | How | Pass |
 | --- | --- | --- |
-| Bundle check | `uv run --group build python packaging/check_bundle.py dist/Sayso.app --require-whispercpp --require-llama`, and the same for `dist/offline/Sayso.app` | `bundle check ok`: no PyAV, no codecs, only allowed libraries, no file built for a newer macOS than the app asks for, licence texts present and equal to the repository, no checkout or home path |
+| Bundle check | `uv run --group build python packaging/check_bundle.py dist/Sayso.app --require-whispercpp --require-llama`, and the same for `dist/offline/Sayso.app` | `bundle check ok`: no PyAV, no codecs, only allowed libraries, no Windows file, no file built for a newer macOS than the app asks for, licence texts present and equal to the repository, no checkout or home path |
 | Selftests | `HOME=$(mktemp -d) dist/Sayso.app/Contents/MacOS/Sayso selftest --expect-stub --expect-whispercpp --expect-llama`; on the offline app add `--expect-bundled-model` | `selftest ok`, onnxruntime telemetry reported off |
 | Sizes | `ls -l dist/*.dmg` | Sizes match README.md, README.hi.md, docs/install.md and packaging/README.md; update them together if not |
 | Offline | `HOME=$(mktemp -d) sandbox-exec -p '(version 1)(allow default)(deny network-outbound)' dist/offline/Sayso.app/Contents/MacOS/Sayso once --file clip.wav --print` on a few clips | Every clip transcribed, exit 0. Repeat with `Sayso.app` after its one-time model download in the same temp `HOME` |
@@ -103,7 +103,7 @@ For a long clip (the network checks need a process that lives over a minute), jo
 | Files on disk | After a dictation in the temp `HOME` | `history.jsonl` is mode 0600 |
 | Meaning kept | `uv run --extra smart python scripts/eval_meaning.py`, from the repository and not the built app, with the Smart model already in place ([what it counts, and its bar](#does-clean-up-keep-the-meaning)) | `The bar is met.`, exit 0. The table goes into the release PR |
 | Private details | Both checks of the gate above. Then a scan of every past commit for keys and tokens: the repository has no tool for this yet (`check_private.py` reads only the working tree and commit emails, and CI runs nothing more), so it is a manual pre-release step with a secret scanner of the maintainer's choice | 0 hits |
-| Licence notices | Compare the runtime packages in `uv.lock` (with the `whispercpp` and `smart` extras) and the models with `THIRD_PARTY_NOTICES.md` | Every bundled package and model named, with its licence text in `licenses/` where it ships none |
+| Licence notices | Compare the runtime packages in `uv.lock` (with the `whispercpp` and `smart` extras) and the models with `THIRD_PARTY_NOTICES.md`, and the line `shared libraries in the app` in the log of the build | Every bundled package, library and model named, with its licence text in `licenses/` where it ships none |
 | Real Mac | The checklist at the end of [packaging/README.md](../packaging/README.md#release-checklist-real-mac), on the draft release's DMGs, not a local build | Every item done |
 | Fresh Mac | Someone who has not used Sayso installs it from the draft release by following docs/install.md alone | They dictate into two apps without help; anything they got stuck on is fixed or written into docs/install.md |
 

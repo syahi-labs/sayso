@@ -19,7 +19,8 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-EXEMPT = {"LICENSE"}
+# The second one is a verbatim licence text with the mail addresses of its authors.
+EXEMPT = {"LICENSE", "licenses/Python-3.11-included-software.rst"}
 EXEMPT_PREFIXES: tuple[str, ...] = ()
 
 ALLOWED_EMAILS = {"noreply@syahi.sh"}
