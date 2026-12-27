@@ -1,3 +1,7 @@
+import importlib.util
+import pathlib
+import subprocess
+import sys
 import threading
 import time
 
@@ -471,6 +475,90 @@ def test_close_waits_only_briefly_for_streams_that_are_stuck(monkeypatch):
     r.close()
     assert 0.15 < time.monotonic() - t0 < 0.5 and not any(s.closed for s in streams)
     gate.set()
+
+
+@pytest.mark.parametrize("slower", ["first", "second"])
+def test_close_waits_for_every_stream_that_stop_is_still_letting_go(slower):
+    """Two short dictations in a row, then the end: not only the first one, nor only the last."""
+    waits = [0.15, 0.05] if slower == "first" else [0.05, 0.15]
+    streams = []
+
+    class Slow(FakeStream):
+        def stop(self):
+            time.sleep(waits[streams.index(self)])
+            super().stop()
+
+    def factory(sample_rate, callback):
+        streams.append(Slow(callback))
+        return streams[-1]
+
+    r = Recorder(16000, 10, stream_factory=factory)
+    for _ in range(2):
+        r.start()
+        r.stop()
+    r.close()
+    assert [s.closed for s in streams] == [True, True]
+
+
+@pytest.mark.parametrize("given_up", [True, False])
+def test_close_waits_for_a_stream_that_is_still_opening(given_up):
+    """Esc, or the end of the program, while the microphone still opens. The helper closes that
+    stream when it gets it, and the program must not end beside it."""
+    from sayso.recorder import MicOpenAborted
+
+    gate, inside, streams = threading.Event(), threading.Event(), []
+
+    def factory(sample_rate, callback):
+        inside.set()
+        gate.wait(10)
+        streams.append(FakeStream(callback))
+        return streams[-1]
+
+    r = Recorder(16000, 10, stream_factory=factory, open_timeout=5.0)
+    if given_up:
+        with pytest.raises(MicOpenAborted):
+            r.start(abort_if=inside.is_set)
+    else:
+        threading.Thread(target=r.start, daemon=True).start()
+        assert inside.wait(2)
+        r.stop()
+    threading.Timer(0.1, gate.set).start()
+    r.close()
+    assert [s.closed for s in streams] == [True]
+
+
+STAND_IN = """
+import atexit, sys, threading, time, types
+audio = types.ModuleType("sounddevice")
+audio._exit_handler = lambda: print("the exit handler ran")
+atexit.register(audio._exit_handler)
+sys.modules["sounddevice"] = audio
+from sayso.recorder import Recorder
+class Stream:
+    start = close = lambda self: None
+    def stop(self):
+        {stop}
+r = Recorder(16000, 10, stream_factory=lambda rate, callback: Stream())
+r.start()
+r.stop()
+r.close()
+"""
+
+
+@pytest.mark.parametrize("stop, said", [("time.sleep(0.1)", "the exit handler ran\n"),
+                                        ("time.sleep(30)", "")])
+def test_a_program_ends_without_portaudio_while_a_stream_is_stuck(stop, said):
+    """The exit handler beside a thread that is still inside PortAudio aborts the process, so it
+    may only run when none is. macOS takes the device back with the process either way."""
+    done = subprocess.run([sys.executable, "-c", STAND_IN.format(stop=stop)], capture_output=True,
+                          text=True, timeout=30)
+    assert (done.returncode, done.stdout, done.stderr) == (0, said, "")
+
+
+def test_sounddevice_still_has_the_exit_handler_that_close_takes_out():
+    """Read, not imported: importing it starts PortAudio."""
+    source = pathlib.Path(importlib.util.find_spec("sounddevice").origin).read_text("utf-8")
+    assert "\ndef _exit_handler():" in source and "atexit.register(_exit_handler)" in source
 
 
 def test_close_tolerates_a_stream_that_already_completed():

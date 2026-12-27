@@ -39,9 +39,10 @@ moment its stuck call returns: a late open never leaves the microphone running b
 dictations. Giving up and the open finishing are decided under one lock, so an open that
 finishes in the instant the press gives up is kept as a success instead of being dropped by
 both sides; and `close()` ends every stream the recorder started that nobody else is closing, and
-waits briefly for the others. `start(abort_if=...)` polls the caller's Esc check during that wait
-and gives up the same way, with `MicOpenAborted`. A call that never returns at all keeps its
-stream; nothing can safely stop a stream from another thread while PortAudio is still inside it.
+waits briefly for the others, those still opening included. `start(abort_if=...)` polls the caller's
+Esc check while the press waits and gives up the same way, with `MicOpenAborted`. A call that never
+returns at all keeps its stream; nothing can safely stop a stream from another thread while
+PortAudio is still inside it.
 
 The trade a stuck call forces. PortAudio does not promise that two of its calls can run at once,
 but a call that is stuck is stuck for good as far as a press can tell, and refusing to open until
@@ -58,6 +59,7 @@ marked it stale because it heard nothing. A refresh that cannot run yet (a close
 in flight) or that fails is tried again on the next press. No app restart."""
 from __future__ import annotations
 
+import atexit
 import sys
 import threading
 import time
@@ -78,8 +80,9 @@ MIC_NO_SOUND_HINT = ("the microphone sent no sound within {seconds}s of the key 
                      "happening, check the input in System Settings > Sound")
 
 # Longest that a press that needs a device refresh, and close(), wait for streams still closing. A
-# healthy close takes about one buffer. No press waits again for a close still stuck after this; the
-# refresh is put off until it finishes, and the new stream opens on the old device list meanwhile.
+# healthy close takes about a quarter of a second (213 to 308 ms on GitHub's Macs). No press waits
+# again for a close still stuck after this; the refresh is put off until it finishes, and the new
+# stream opens on the old device list meanwhile.
 RELEASE_JOIN_SECONDS = 0.5
 
 # The wait for a stream to open is sliced this finely when the caller's Esc check can cut it.
@@ -263,8 +266,10 @@ class Recorder:
         # recording, or one a race left without an owner. close() ends them all, so no stream the
         # recorder ever started can outlive it. Changed only under the lock.
         self._live: set[object] = set()
-        # Closes (and timed-out opens) still running. `_releasers` may be waited on once;
-        # `_abandoned` holds the ones a wait already gave up on, which are only ever polled.
+        # The helper of the latest open, running or done. Then the closes (and timed-out opens)
+        # still running: a press may wait once for those in `_releasers`; `_abandoned` holds the
+        # ones a wait already gave up on, which a press only ever polls. close() waits for them all.
+        self._opener: threading.Thread | None = None
         self._releasers: list[threading.Thread] = []
         self._abandoned: list[threading.Thread] = []
         # The stuck threads a "still closing" note has already been printed for.
@@ -506,7 +511,7 @@ class Recorder:
             except BaseException as e:  # noqa: BLE001 - handed to the waiting press
                 failure.append(e)
 
-        thread = threading.Thread(target=run, name="recorder-open", daemon=True)
+        self._opener = thread = threading.Thread(target=run, name="recorder-open", daemon=True)
         thread.start()
         aborted = False
         if abort_if is None:
@@ -605,17 +610,22 @@ class Recorder:
 
         Also ends any other stream the recorder started and nobody took charge of, so whatever
         a race did, no stream the recorder ever started is still running after this. A stream that
-        a stop() is still closing on its thread is waited for, unless it is stuck: were the program
-        to end first, that same handler would close it a second time beside the thread, and the
-        process would abort."""
+        is still opening, or that a stop() is still closing, on a thread of its own is waited for:
+        were the program to end first, that same handler would run beside the thread, and the
+        process would abort. When one needs longer than the wait (a slow headset, a stuck device),
+        the handler is taken out instead: macOS takes the device back with the process."""
         self._finish(self._detach())
         with self._lock:
             leftover, self._live = list(self._live), set()
         for stream in leftover:
             self._finish(stream)
         deadline = time.monotonic() + RELEASE_JOIN_SECONDS
-        for thread in [t for t in self._releasers if t.is_alive()]:
+        busy = [t for t in (self._opener, *self._releasers, *self._abandoned)
+                if t is not None and t.is_alive()]
+        for thread in busy:
             thread.join(max(0.0, deadline - time.monotonic()))
+        if any(t.is_alive() for t in busy):
+            atexit.unregister(getattr(sys.modules.get("sounddevice"), "_exit_handler", None))
 
     def _detach(self):
         """Give up ownership of the stream under the lock, and hand it to the caller to end."""

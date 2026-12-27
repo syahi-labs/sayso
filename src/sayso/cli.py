@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import sys
 import threading
 import time
@@ -298,9 +299,10 @@ def force_exit_after(seconds: float, code: int, still_working: Callable[[], bool
     the atexit handler cheap. But Pa_StopStream on a wedged CoreAudio device can block, both in
     `shutdown` itself and later during interpreter finalisation, and by then Ctrl+C no longer
     helps. os._exit skips atexit entirely, so stdout and stderr are flushed first. `cmd_run`
-    arms this immediately before it calls `shutdown`, which is `run`-only by construction: no
-    other subcommand opens an audio stream. Silent on the happy path: the process is already
-    gone before this fires.
+    arms this immediately before it calls `shutdown`. The other two commands that open an audio
+    stream have no such line: `doctor` does it on a daemon thread and waits only so long for that,
+    and `record-fixture` is the tool that records test clips. Silent on the happy path: the process
+    is already gone before this fires.
 
     `still_working`, when given, is polled once the base `seconds` have elapsed: while it keeps
     answering True the exit is deferred, up to `max_grace_s` more, before this gives up and
@@ -533,8 +535,14 @@ def cmd_run(args) -> int:
         # thread -- that is what the wait_idle call below is for.
         force_exit_after(FORCE_EXIT_SECONDS, code, max_grace_s=grace_s,
                          still_working=lambda: getattr(session, "state", None) == PROCESSING)
-        # Every way out, including an exception on its way up: the mic must be handed back.
-        shutdown(session)
+        # Every way out, including an exception on its way up: the mic must be handed back. Without
+        # a second Ctrl+C in between: it would cut short the wait for a stream that is still closing,
+        # and the process would end beside it, with an abort. The force exit above bounds this.
+        ctrl_c = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            shutdown(session)
+        finally:
+            signal.signal(signal.SIGINT, ctrl_c)
         # A daemon pipeline thread is killed outright the instant the interpreter starts
         # finalizing the process, before its own `finally` (the one that writes the history
         # record) gets to run. `cmd_run` returning here, right after a Ctrl+C landed mid

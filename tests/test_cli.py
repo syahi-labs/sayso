@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import sys
 import threading
 import wave
@@ -738,6 +739,39 @@ def test_a_second_ctrl_c_during_the_wait_is_caught_quietly(monkeypatch, tmp_path
         pytest.fail("a second Ctrl+C during wait_idle escaped cmd_run instead of being caught")
     assert code == 0
     assert "finishing the dictation in flight" in capsys.readouterr().err
+
+
+def test_a_second_ctrl_c_does_not_cut_short_the_closing_of_the_microphone(monkeypatch, tmp_path):
+    """Closing takes about a quarter of a second, long enough for a second Ctrl+C. Were it to end
+    the wait, the process would end beside the closing stream, with an abort. After that it counts
+    again: the wait for a dictation in flight must stay one that the user can leave."""
+    session = StubSession()
+    session.state = "PROCESSING"
+    seen = []
+
+    def close():
+        signal.raise_signal(signal.SIGINT)
+        seen.append("closed")
+
+    def wait_idle(timeout):
+        seen.append("waits")
+        signal.raise_signal(signal.SIGINT)
+        seen.append("not reached")
+
+    session.close, session.wait_idle = close, wait_idle
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: None)
+    # Set here, because a test run in the background starts with Ctrl+C switched off.
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
+        after = signal.getsignal(signal.SIGINT)
+    except KeyboardInterrupt:   # see the test above for why this is not left to pytest
+        pytest.fail("a second Ctrl+C cut the closing of the microphone short")
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert (code, seen, after) == (0, ["closed", "waits"], signal.default_int_handler)
 
 
 def test_run_derives_the_same_grace_for_force_exit_and_wait_idle_from_config(monkeypatch,
