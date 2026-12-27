@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from sayso.config import Config
+from sayso.app import settings
+from sayso.config import SEED_CONFIG, Config, load_config
 from sayso.original import describe_shortcut
 from sayso.pipeline import finalize
 from sayso.refine.basic import BasicRefiner
@@ -321,3 +322,27 @@ def test_nothing_public_asks_for_private_text_or_recordings():
     for form in forms:
         text = form.read_text(encoding="utf-8")
         assert "Everyone can read this page" in text and "recording" in text, form.name
+
+
+@pytest.mark.parametrize("before, typed", [
+    (SEED_CONFIG, "at the very top"), ("", "at the very top"),
+    (SEED_CONFIG + "\n[stt]\ntranscribe_while_talking = true\n", "right below"),
+])
+def test_the_steps_for_only_english_work_as_written(tmp_path, before, typed):
+    """Also after a click in the Sayso window, which writes into the same file."""
+    page = read("docs/settings.md")
+    steps = page[page.index("## If you dictate only in English"):]
+    below, top = re.search(r"`(language = .*?)` on a new line right below.*?"
+                           r"`(stt\.language = .*?)` on a new line at the very top", steps).groups()
+    file = tmp_path / "config.toml"
+    if typed == "right below":
+        file.write_text(before.replace("[stt]\n", f"[stt]\n{below}\n"), encoding="utf-8")
+    else:
+        file.write_text(f"{top}\n{before}", encoding="utf-8")
+    assert load_config(file).stt.language == "en"
+    settings.set_config_value(file, "stt", "transcribe_while_talking", True)
+    settings.set_config_value(file, "refine", "hindi_script", "roman")
+    cfg = load_config(file)
+    assert cfg.stt.language == "en" and cfg.stt.transcribe_while_talking
+    assert cfg.refine.hindi_script == "roman"
+    assert Config().stt.language == "hi"      # so deleting the line goes back to both

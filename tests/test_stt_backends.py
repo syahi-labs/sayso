@@ -137,6 +137,36 @@ def test_a_caller_prompt_is_what_the_echo_guard_judges_against(kind):
     assert tr.last_reason == "prompt_echo"
 
 
+@pytest.mark.parametrize("seconds", [1.0, 45.0])
+def test_only_english_leaves_the_hindi_words_out_of_the_hint(kind, seconds):
+    """With them, "10 December 2022" came out as "10 दिसंबर, 2022." in spite of the setting."""
+    s = Script([seg(" ten")])
+    build(kind, s, prompt="आज का plan यह है: meeting. ठीक है। Okay, done. invoice, भेज दो.").transcribe(
+        tone(seconds), SR, "en")
+    assert [d[:2] for d in s.decodes] == [("en", "plan meeting. Okay, done. invoice,")]
+
+
+@pytest.mark.parametrize("language", ["hi", "auto"])
+def test_hindi_and_auto_keep_the_whole_hint(kind, language):
+    s = Script([seg(" ok")])
+    build(kind, s, prompt="ठीक है। Okay, done.").transcribe(tone(), SR, language)
+    assert s.decodes[0][1] == "ठीक है। Okay, done."
+
+
+def test_only_english_with_a_caller_prompt_or_none_left(kind):
+    s = Script([seg(" ok")])
+    t = build(kind, s, prompt="ठीक है।")
+    t.transcribe(tone(), SR, "en")                     # a hint of Hindi words alone: no hint
+    t.transcribe(tone(), SR, "en", initial_prompt="ठीक है। Budget, client.")
+    assert [d[1] for d in s.decodes] == [None, "Budget, client."]
+
+
+def test_only_english_still_notices_when_the_hint_comes_back(kind):
+    s = Script([seg(" Okay, done. Budget, client.")])
+    t = build(kind, s, prompt="ठीक है। Okay, done. भेज दो, Budget, client.")
+    assert t.transcribe(tone(), SR, "en").text == "" and t.last_reason == "prompt_echo"
+
+
 def test_avg_logprob_is_the_mean_over_segments(kind):
     s = Script([seg(" a", lp=-0.2), seg(" b", lp=-0.4)])
     t = build(kind, s).transcribe(tone(), SR, "hi")
