@@ -74,9 +74,9 @@ def _words(text: str) -> set[str]:
     return {word.strip(string.punctuation + "।") for word in text.split()} - {""}
 
 
-# Where a part of a hint ends. A full stop ends one only behind three letters and before a space:
-# "M. S. Iyer", "Dr. Rao" and "www.example.in" are one part each.
-_PART_ENDS = re.compile(r"[,;:!?।]|(?<=[^\s.]{3})\.(?!\S)")
+# Where a part of a hint ends: at a sign before a space, and at a full stop only behind three
+# letters. "M. S. Iyer", "Dr. Rao", "Re:Zero" and "www.example.in" are one part each.
+_PART_ENDS = re.compile(r"(?:[,;:!?।]|(?<=[^\s.]{3})\.)(?!\S)")
 
 
 def _one_or_two_names(prompt: str) -> bool:
