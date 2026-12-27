@@ -79,8 +79,8 @@ def max_grace_s(cfg: Config) -> float:
     other: the local decode only starts once the remote request has already timed out, so the
     worst case is the SUM of both budgets, not whichever is larger. Every case gets the
     refiner's own timeout and a fixed margin added on top. The result can be generous (minutes,
-    not seconds) for a long `audio.max_seconds`; that is fine, not a bug, because a second
-    Ctrl+C during the wait abandons it immediately regardless (see cmd_run)."""
+    not seconds) for a long `audio.max_seconds`; that is fine, not a bug, because another
+    Ctrl+C more than SECOND_CTRL_C_S after the first abandons it at once (see cmd_run)."""
     remote_budget = max(cfg.stt.remote_timeout_s, cfg.stt.remote_timeout_max_s)
     # The request can be sent twice (one retry after a busy or not-ready refusal), with the
     # longer of the two waits between them: the ready wait for a restarting server, or the
