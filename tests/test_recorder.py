@@ -449,15 +449,27 @@ def test_close_waits_for_a_stream_that_stop_is_still_letting_go():
     assert streams[0].closed
 
 
-def test_close_waits_only_briefly_for_a_stream_that_is_stuck(monkeypatch):
-    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.05)
+def test_close_waits_only_briefly_for_streams_that_are_stuck(monkeypatch):
+    """Half a second for all of them together, not for each."""
+    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.2)
     gate, streams = threading.Event(), []
-    r = Recorder(16000, 10, stream_factory=wedged_first_close(streams, gate))
-    r.start()
-    r.stop()
+
+    class Stuck(FakeStream):
+        def stop(self):
+            gate.wait(10)
+            super().stop()
+
+    def factory(sample_rate, callback):
+        streams.append(Stuck(callback))
+        return streams[-1]
+
+    r = Recorder(16000, 10, stream_factory=factory)
+    for _ in range(4):
+        r.start()
+        r.stop()
     t0 = time.monotonic()
     r.close()
-    assert time.monotonic() - t0 < 0.5 and not streams[0].closed
+    assert 0.15 < time.monotonic() - t0 < 0.5 and not any(s.closed for s in streams)
     gate.set()
 
 
