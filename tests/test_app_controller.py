@@ -13,6 +13,8 @@ from sayso.app.permissions import LoginResult, MIC_GRANTED
 from sayso.app.settings import StubSmartHook
 from sayso.app.state import AppState
 from sayso.config import Config
+from sayso.hotkey import HotkeyPermissionError
+from sayso.stt.models import ModelDownloadError
 
 
 class FakeEngine:
@@ -270,6 +272,13 @@ def test_the_page_of_the_speech_model_says_what_the_model_is_for():
         assert ("when your speech server does not answer" in said) == server
 
 
+@pytest.mark.parametrize("backend", ["auto", "whispercpp", "whisper"])
+def test_without_a_server_the_page_says_that_nothing_is_sent(backend):
+    c, *_ = make(source_present=False, cfg=Config(stt=config.SttCfg(backend=backend)))
+    c.guide.go_to(g.MODEL)
+    assert "Nothing you say is sent." in c.guide.view().message
+
+
 def test_a_click_in_settings_leaves_the_message_of_a_failed_download_on_the_page():
     c, shell, engine, state, _ = make(source_present=False)
     c.launch()
@@ -312,7 +321,8 @@ def test_a_settings_file_that_is_no_good_is_said_and_can_be_put_right(wrong, tit
 
 
 @pytest.mark.parametrize("text", ['[stt]\nwhispercpp_models_dir = "~Documents/models"\n',
-                                  "[hotkey]\nmode = " + "[" * 5000], ids=["folder", "brackets"])
+                                  '[stt]\nwhispercpp_models_dir = " ~Documents/models"\n',
+                                  "[hotkey]\nmode = " + "[" * 5000], ids=["folder", "space", "brackets"])
 @pytest.mark.parametrize("when", ["at launch", "during the setup"])
 def test_a_mistake_that_the_model_folder_cannot_be_read_past_is_said_too(when, text):
     """Sayso looks into a file that is no good a second time, for the folder of the models."""
@@ -627,6 +637,183 @@ def test_try_again_while_sayso_runs_opens_the_guide_when_something_is_missing(mi
     assert not c.guide.setup_complete()
     assert snap.error is None and snap.phase == "ready"   # it still runs
     assert reads == [] and engine.starts == 0
+
+
+def a_start_that_found_no_model(c, engine, state):
+    """It was there at launch, so the guide has nothing left to do. The start found it damaged."""
+    c.guide.primary()   # past Welcome
+    c.launch()
+    c.guide.download.source._present = False
+    engine.running = False
+    state.fail(ModelDownloadError("the speech model is damaged"), engine_stopped=True)
+    error = state.snapshot().error
+    assert (error.kind, error.action) == (errors.MODEL_MISSING, errors.ACTION_OPEN_GUIDE)
+    return mm.ACT_FIX_PREFIX + error.action
+
+
+def test_open_setup_guide_after_a_damaged_model_leads_to_the_download():
+    """The guide said "You are ready". Only Try Again led to the download."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    click = a_start_that_found_no_model(c, engine, state)
+    before = engine.starts
+    c.handle(click)
+    assert "guide" in shell.events
+    c.guide.resume()   # the window does so when it opens
+    assert c.guide.step == g.MODEL
+    assert c.guide.view().primary == "Download" and engine.starts == before
+    c.guide.primary()
+    c.tick()
+    assert engine.starts == before + 1 and state.snapshot().error is None
+
+
+# The button in Check Setup does the same as the line in the menu.
+WAYS = pytest.mark.parametrize("way", [mm.ACT_GUIDE, "its window was open"])
+
+
+@WAYS
+def test_every_way_to_the_guide_leads_to_the_download_when_the_model_is_gone(way):
+    """Check Setup says "Choose Setup Guide to download it.", and the guide said "You are ready"."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    a_start_that_found_no_model(c, engine, state)
+    before = engine.starts
+    if way == mm.ACT_GUIDE:
+        c.handle(way)
+    c.guide.resume()   # the window does so when it opens or is shown again
+    assert c.guide.step == g.MODEL and c.guide.view().primary == "Download"
+    assert engine.starts == before
+
+
+def a_start_without(what, c, engine, state):
+    """The start fails for want of `what`, with the guide's window open since before it. Returns how
+    it comes back."""
+    if what == "the speech model":
+        a_start_that_found_no_model(c, engine, state)
+        return lambda: (c.guide.primary(), c.guide.primary())   # Download, then Continue
+    c.guide.primary()   # past Welcome
+    c.launch()
+    c.permissions.ax = engine.running = False
+    state.fail(HotkeyPermissionError("accessibility"), engine_stopped=True)
+
+    def allow():
+        c.permissions.ax = True
+        c.guide.poll()   # the open window does so once a second
+    return allow
+
+
+MISSING = pytest.mark.parametrize("what", ["the speech model", "a permission"])
+
+
+@MISSING
+@WAYS
+def test_sayso_starts_once_the_guide_brought_what_was_missing(what, way):
+    """Only Open Setup Guide and Try Again did that. Else Try it said "Starting…" for good."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    bring = a_start_without(what, c, engine, state)
+    before = engine.starts
+    if way == mm.ACT_GUIDE:
+        c.handle(way)
+    c.guide.resume()
+    for _ in range(3):
+        c.tick()
+    assert engine.starts == before and state.snapshot().error is not None
+    bring()
+    c.tick()
+    assert engine.starts == before + 1 and state.snapshot().error is None
+
+
+@MISSING
+def test_a_start_that_fails_again_is_not_tried_for_ever(what):
+    """Nothing is missing by what the guide can see, and still it fails: the menu says why."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    bring = a_start_without(what, c, engine, state)
+    c.guide.resume()
+    c.tick()
+    bring()
+    c.tick()
+    starts, error = engine.starts, HotkeyPermissionError("input monitoring")
+    engine.running = False
+    state.fail(error, engine_stopped=True)
+    for _ in range(5):
+        c.tick()
+    assert engine.starts == starts and state.snapshot().error is not None
+
+
+def test_what_was_missing_once_does_not_start_sayso_after_a_later_failure():
+    """It came back by Try Again. The next failure has nothing to do with it."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    bring = a_start_without("the speech model", c, engine, state)
+    c.guide.resume()
+    c.tick()
+    bring()
+    c.handle(mm.ACT_RETRY)
+    state.ready()
+    c.tick()
+    starts = engine.starts
+    engine.running = False
+    state.fail(HotkeyPermissionError("input monitoring"), engine_stopped=True)
+    c.tick()
+    assert engine.starts == starts and state.snapshot().error is not None
+
+
+def test_a_start_that_is_still_ending_is_left_alone():
+    """The engine says no then, and Try Again says so in a message. Nobody asked here."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    bring = a_start_without("the speech model", c, engine, state)
+    engine.running, engine.start = True, lambda: False
+    c.guide.resume()
+    c.tick()
+    bring()
+    c.tick()
+    assert not [e for e in shell.events if e[0] == "alert"]
+    assert state.snapshot().error is not None
+
+
+def test_the_guide_does_not_put_right_what_is_wrong_with_the_settings():
+    """That message comes with its own button. Here it would come up out of nowhere."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    bring = a_start_without("the speech model", c, engine, state)
+    state.fail(errors.ServerAddress("stt.remote_url must begin with https://"), engine_stopped=True)
+    before = engine.starts
+    c.guide.resume()
+    c.tick()
+    bring()
+    c.tick()
+    assert engine.starts == before and state.snapshot().error is not None
+
+
+def test_the_timer_lives_on_when_that_start_goes_wrong():
+    """After an error that leaves the timer macOS calls it no more: no icon, no bar, no start."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    bring = a_start_without("the speech model", c, engine, state)
+    c.guide.resume()
+    c.tick()
+    bring()
+
+    def no_thread():
+        raise RuntimeError("can't start new thread")
+    engine.start = no_thread
+    c.tick()
+    assert state.snapshot().phase == "stopped" and state.snapshot().error is not None
+
+
+def test_the_guide_from_the_menu_starts_nothing():
+    """Only the button of an error means "put this right"."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    a_start_that_found_no_model(c, engine, state)
+    before = engine.starts, state.snapshot()
+    c.handle(mm.ACT_GUIDE)
+    assert "guide" in shell.events and (engine.starts, state.snapshot()) == before
+
+
+def test_open_setup_guide_after_a_failed_dictation_does_not_start_sayso_again():
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    c.launch()
+    state.ready()
+    state.fail(HotkeyPermissionError("accessibility"))
+    before = engine.starts
+    c.handle(mm.ACT_FIX_PREFIX + state.snapshot().error.action)
+    assert "guide" in shell.events and engine.starts == before
+    assert state.snapshot().error is not None
 
 
 FAILED = pytest.mark.parametrize("failed", ["a dictation", "the start"])

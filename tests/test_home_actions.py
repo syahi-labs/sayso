@@ -1332,7 +1332,7 @@ def test_history_off_stops_saving_now_and_a_number_of_days_turns_it_back_on(path
     row = {r.id: r for r in home.settings_rows()}["history"]
     assert row.popups[0].selected == "off" and row.note == ""   # nothing waits for a restart
     home.act(m.A_HISTORY, "7")
-    assert saved()["history"] == {"history_days": 7, "enabled": True}
+    assert saved()["history"] == {"recordings_days": 3, "history_days": 7, "enabled": True}
     assert engine.session.history.enabled is True and engine.session.history.history_days == 7
     assert app.cfg.history.enabled is True
     assert {r.id: r for r in home.settings_rows()}["history"].popups[0].selected == "7"

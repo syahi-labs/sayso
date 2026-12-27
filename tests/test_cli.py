@@ -9,7 +9,7 @@ import pytest
 
 from fakes import with_own_server
 
-from sayso import cli, hotkey
+from sayso import cli, config, hotkey
 from sayso.cli import force_exit_after as real_force_exit_after  # bound before conftest
 from sayso.refine.base import RefineResult
 from sayso.sounds import NullSounds
@@ -376,6 +376,17 @@ def test_a_broken_config_file_is_one_line_not_a_traceback(tmp_path, capsys):
     code = cli.main(["run", "--config", str(bad)])
     assert code == 2
     assert capsys.readouterr().err.startswith("config error: ")
+
+
+@pytest.mark.parametrize("text", ["[hotkey]\nmode = " + "[" * 5000 + "\n",
+                                  "[stt]\nlanguage" + ".a" * 5000 + " = 1\n"],
+                         ids=["brackets", "dots"])
+@pytest.mark.parametrize("command", ["run", "stats", "init"])
+def test_brackets_or_dots_without_end_are_one_line_not_a_traceback(tmp_path, capsys, command, text):
+    bad = tmp_path / "config.toml"
+    bad.write_text(text, encoding="utf-8")
+    assert cli.main([command, "--config", str(bad)]) == 2
+    assert capsys.readouterr().err == "config error: too many brackets or dots inside each other\n"
 
 
 def test_an_unknown_config_key_is_one_line_not_a_traceback(tmp_path, capsys):
@@ -1214,6 +1225,25 @@ def test_make_transcriber_remote_and_its_fallback_share_the_effective_prompt(mon
     assert remote_calls["prompt"] == expected
     assert remote_calls["waits"] == (30.0, 45.0)    # the config's budgets reach the transcriber
     assert local_calls["prompt"] == expected
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.parametrize("command", ["run", "init"])
+def test_the_first_run_says_when_it_cannot_write_the_settings_file(command, monkeypatch, tmp_path,
+                                                                   capsys):
+    path = tmp_path / "shut" / "config.toml"
+    monkeypatch.setattr(config, "DEFAULT_CONFIG_PATH", path)
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: pytest.fail("it went on"))
+    path.parent.mkdir()
+    path.parent.chmod(0o500)
+    try:
+        assert cli.main([command]) == 2
+    finally:
+        path.parent.chmod(0o700)
+    assert capsys.readouterr().err == (
+        f"cannot write {path}: Permission denied. Check that its folder can be written to and that "
+        "the disk is not full\n")
 
 
 def test_run_seeds_the_vocabulary_file_once_and_says_so(monkeypatch, tmp_path, capsys):

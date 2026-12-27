@@ -403,6 +403,8 @@ class Guide:
     def resume(self) -> None:
         """Show the first step that still needs the person. Called when the window opens, so a
         guide closed halfway, or opened again from Check Setup, carries on from there."""
+        if self.download is not None:
+            self.download.look_again()   # the model can be gone, or damaged, since the last look
         self.refresh()
         self._read_globe()
         self._go(self.current_step())
@@ -451,6 +453,7 @@ class Guide:
         if script in HINDI_SCRIPTS:
             self.script_choice, self._script_picked = script, False
             self._mark("script_chosen")
+            self._problem = ""   # a choice that could not be saved here is saved now
 
     def _downloading(self) -> bool:
         return self.download is not None and self.download.state in (dl.DOWNLOADING, dl.VERIFYING)
