@@ -1010,7 +1010,8 @@ def download_captions():
 
     out = [dl.friendly_download_error(exc, src) for exc in (
         RuntimeError("x"), OSError("no space left on device"), RuntimeError("not published yet"),
-        PermissionError("denied"), RuntimeError("sha256 mismatch"), Refused("gone"))]
+        PermissionError("denied"), RuntimeError("sha256 mismatch"), Refused("gone"),
+        RuntimeError("the certificate of the server could not be verified"))]
 
     def stop(report, _src):
         raise dl.DownloadCancelled()

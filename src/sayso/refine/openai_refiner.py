@@ -12,12 +12,13 @@ import http.client
 import json
 import os
 import socket
+import ssl
 import threading
 import time
 from typing import Callable
 from urllib.parse import urlsplit
 
-from ..connect import REDIRECTS, is_redirect
+from ..connect import why_failed
 from .base import RefineResult, system_prompt
 from .endpoint import DEFAULT_KEY_ENV, host_of, is_loopback_host, validate_base_url
 from .guards import fallback_result, guard_reply, prepare_input
@@ -118,6 +119,8 @@ def _work(call: _Call, method: str, parts, headers: dict, data: bytes | None,
         outcome = ("fail", e.reason)
     except TimeoutError:
         outcome = ("fail", "timeout")
+    except ssl.SSLCertVerificationError:
+        outcome = ("fail", "certificate")
     except OSError:
         outcome = ("fail", "unreachable")
     except Exception:  # noqa: BLE001 - fallback is the contract
@@ -246,7 +249,7 @@ class OpenAIRefiner:
             else:
                 _http("GET", self.base_url + "/models", self._key, budget, self._clock)
         except _Failure as e:
-            self.last_warmup_error = REDIRECTS if is_redirect(e) else e.reason
+            self.last_warmup_error = why_failed(e, e.reason)
         except Exception:  # noqa: BLE001 - warm-up is best effort
             self.last_warmup_error = "error"
         return self._clock() - t0

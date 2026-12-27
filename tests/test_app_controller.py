@@ -2173,3 +2173,28 @@ def test_a_clash_with_the_dictation_shortcut_still_running_counts_too():
     assert c.shortcut_wanted() == ""
     engine.cfg = SimpleNamespace(hotkey=SimpleNamespace(chord="<fn>"))
     assert c.shortcut_wanted() == "<ctrl>+<cmd>+z"
+
+
+# ---- the keyboard layout -------------------------------------------------------------------------
+
+def test_the_app_reads_the_keyboard_layout_before_anything_of_the_engine_runs(monkeypatch):
+    """The engine's threads may not ask macOS for it: that ends the app (see keylayout.py)."""
+    events = []
+    monkeypatch.setattr(ctl.keylayout, "keep", lambda: events.append("layout"))
+    c, _shell, engine, _state, _marks = make(granted())
+    start = engine.start
+    monkeypatch.setattr(engine, "start", lambda: (events.append("engine"), start())[1])
+    c.launch()
+    assert events == ["layout", "engine"]
+
+
+def test_every_tick_looks_at_the_layout_also_during_the_setup(monkeypatch):
+    looks = []
+    monkeypatch.setattr(ctl.keylayout, "keep", lambda: looks.append(1))
+    for perms in (FakePermissions(), granted()):
+        c, _shell, _engine, _state, _marks = make(perms)
+        c.launch()
+        del looks[:]
+        c.tick()
+        c.tick()
+        assert len(looks) == 2

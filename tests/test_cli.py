@@ -318,18 +318,21 @@ def test_run_warns_once_when_the_refiner_never_reached_its_server(settings, past
         f"refiner unreachable (ConnectionError); pasting {pasted} until the refiner server is up")
 
 
-def test_run_does_not_wait_for_a_server_that_redirects(monkeypatch, tmp_path, capsys):
-    """It is running already. What has to change is the address in the settings."""
+@pytest.mark.parametrize("why,until", [
+    ("redirects to another address", "refine.base_url has that address"),
+    ("the certificate of the server could not be verified", "it can be"),
+])
+def test_run_does_not_wait_for_a_server_that_is_running_already(why, until, monkeypatch, tmp_path,
+                                                                capsys):
     monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
-    refiner = FakeR(warmup_error="redirects to another address")
+    refiner = FakeR(warmup_error=why)
     monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession(refiner=refiner))
     monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
     assert cli.main(["run", "--config", str(tmp_path / "none.toml"),
                      "--set", "refine.backend=openai", "--set", "refine.model=m",
                      "--set", "refine.base_url=http://127.0.0.1:1234/v1"]) == 0
     assert capsys.readouterr().err.strip() == (
-        "refiner unreachable (redirects to another address); pasting the Basic clean-up until "
-        "refine.base_url has that address")
+        f"refiner unreachable ({why}); pasting the Basic clean-up until {until}")
 
 
 def test_run_warns_when_the_models_ate_the_ram_it_checked_for(monkeypatch, tmp_path, capsys):
@@ -1134,6 +1137,24 @@ def test_run_warns_once_when_server_is_unreachable(monkeypatch, tmp_path, capsys
                      "--set", "stt.backend=remote", "--set", "stt.remote_url=https://api.example.com"]) == 0
     assert capsys.readouterr().err.strip() == (
         "transcriber remote unreachable (URLError); using local whisper")
+
+
+@pytest.mark.parametrize("why,until", [
+    ("URLError", "it is back"),
+    ("redirects to another address", "stt.remote_url has that address"),
+    ("the certificate of the server could not be verified", "it can be"),
+])
+def test_run_says_until_when_dictation_fails_without_the_local_model(why, until, monkeypatch,
+                                                                     tmp_path, capsys):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session",
+                        lambda cfg, **kw: StubSession(transcriber=FakeRemoteT(why)))
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml"),
+                     "--set", "stt.backend=remote", "--set", "stt.remote_fallback=false",
+                     "--set", "stt.remote_url=https://api.example.com"]) == 0
+    assert capsys.readouterr().err.strip() == (
+        f"transcriber remote unreachable ({why}); dictation will fail until {until}")
 
 
 def test_the_warning_says_so_when_there_is_no_fallback_to_fall_back_to(monkeypatch, tmp_path, capsys):

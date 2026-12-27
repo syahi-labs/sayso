@@ -509,6 +509,16 @@ def test_an_error_of_the_server_is_not_called_a_dropped_connection(status):
     assert "server" in text and "Try again later" in text and "internet" not in text
 
 
+def test_a_certificate_that_could_not_be_verified_is_not_called_a_dropped_connection():
+    from sayso.stt.models import ModelDownloadError
+
+    exc = ModelDownloadError("could not download it (the certificate of the server could not be "
+                             "verified); run again")
+    text = dl.friendly_download_error(exc, FakeSource())
+    assert "make sure that it reached the right server" in text and "date and time" in text
+    assert "stopped the download" in text and "dropped" not in text
+
+
 @pytest.mark.parametrize("why", ["a connection that is not https", "another host"])
 def test_a_refused_redirect_is_not_called_a_dropped_connection(why):
     from sayso.stt.models import ModelDownloadError

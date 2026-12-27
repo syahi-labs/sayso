@@ -19,6 +19,13 @@ HOME=$(mktemp -d) dist/Sayso.app/Contents/MacOS/Sayso doctor
 
 `doctor` may report a missing model or permissions on a fresh machine. That is expected. Do not start the app on a machine where you do not want it to listen to the microphone.
 
+A machine that builds Sayso has a Python and other tools that most Macs do not have, and an app that quietly uses them works there and nowhere else. `plain_mac.sb` hides them from the app. CI runs all its smoke tests that way, and one more, which lets the app fetch the first megabyte of its speech model:
+
+```
+sandbox-exec -f packaging/plain_mac.sb dist/Sayso.app/Contents/MacOS/Sayso --help
+./packaging/smoke_download.sh dist/Sayso.app
+```
+
 To check the menu bar app's objects without showing anything or asking for any permission:
 
 ```
@@ -122,8 +129,11 @@ Before a release is published, on an Apple Silicon Mac, from the draft release (
 - Install `Sayso-offline.dmg` and dictate in a few apps with the network off. The model must load from inside the app with no download.
 - Speak about a minute of fluent Hindi without a long pause. No sentence comes twice, none is missing, and the text is there in seconds. Then speak a list of ten lines that end alike (`रसोई का काम पूरा हो गया है`, `छत का काम पूरा हो गया है`, ...): every line is there. (Hindi fills the speech engine's page, English does not: see `MAX_READING_TOKENS` in `src/sayso/stt/whispercpp.py`.)
 - `Sayso doctor` says `bundled in the app` for the model and Metal in use after the first dictation (`whispercpp_metal` ok).
+- With Reduce Motion off, rest the mouse on the small bar at the bottom of the screen: it grows once, stays still, and is small again when the mouse has left. The same while Sayso listens, where the Cancel button comes and goes with the mouse. Then drag the bar to one side of the screen and look once more.
 - The start-up log shows no second load of `ggml-base` (no duplicate ggml backend loading).
 - Install `Sayso.dmg` on a clean account: first run downloads the model once, checks its SHA256, and dictation works.
+- On that clean account, all of this in one run of the app, without quitting it in between (when macOS offers to quit and reopen it for Input Monitoring, start counting after that): finish the setup guide and dictate into its Try it page; open the Sayso window and dictate into another app; press Caps Lock twice with the Sayso window in front; dictate once more. macOS is stricter with an app from the moment one of its windows has had the keyboard, and has ended Sayso at such steps. The tests do not see that.
+- Hold right Option and press a volume key, once short and once for a second: no dictation starts and nothing is pasted (macOS may open its Sound settings). Then choose another shortcut in Settings, quit and reopen Sayso, and dictate with it.
 - The DMGs run only on Apple Silicon (built on a `macos-15` arm64 runner with arm64 Python and wheels). A source install does not work on an Intel Mac either: the locked onnxruntime has no build for it.
 - A source install without the extras (`uv sync`) falls back to faster-whisper with the one-line log and a `stt_fallback` warning in `doctor`.
 - Measure both DMGs from the release build and update README.md, README.hi.md, docs/install.md and packaging/README.md together.
