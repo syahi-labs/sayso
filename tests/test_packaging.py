@@ -1561,18 +1561,22 @@ def test_a_release_waits_for_the_first_run_on_both_systems():
     flow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
     job = flow.split("\n  first-run:\n")[1].split("\n  release:\n")
     assert "    needs: build\n" in job[0] and "os: [macos-15, macos-26]" in job[0]
+    assert "    runs-on: ${{ matrix.os }}\n" in job[0]
     assert "packaging/first_run.py /Applications/Sayso.app" in job[0]
     assert "    needs: [build, first-run]\n" in job[1]
 
 
 def test_the_first_run_looks_for_words_that_the_app_says():
     """Else a new word in the app would show in a build, after half an hour, and not here."""
+    from sayso.config import SEED_CONFIG
     check = (PACKAGING / "first_run.py").read_text(encoding="utf-8")
     app = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "src/sayso/app").glob("*.py"))
     for words in ("Set Up Sayso", "Try it box", "Download", "Skip", "Continue", "Settings…",
-                  "Paste Last Transcript"):
+                  "Paste Last Transcript", "Try Again", "Quit Sayso"):
         assert f'"{words}"' in check and f'"{words}"' in app, words
     assert '"Listening" not in' in check and 'LINE_LISTENING = "Listening…"' in app
+    assert '"Hold " in page' in check and "message = (f'Hold {keys} and say something" in app
+    assert '"\\nhistory_days = 90\\n"' in check and "\nhistory_days = 90\n" in SEED_CONFIG
 
 
 def test_the_first_run_starts_nothing_on_a_persons_own_mac(tmp_path):
