@@ -108,9 +108,9 @@ The libraries inside it (llama.cpp and ggml) are not updated by a normal depende
 
 ## Two installers
 
-`build_dmg.sh` always makes `dist/Sayso.dmg` (about 72 MB). The app inside downloads the speech model once on first run, from `models.syahi.sh`, and checks it against the pinned SHA256 of the official whisper.cpp file before using it. The offline build downloads it from the same address.
+`build_dmg.sh` always makes `dist/Sayso.dmg` (about 68 MB). The app inside downloads the speech model once on first run, from `models.syahi.sh`, and checks it against the pinned SHA256 of the official whisper.cpp file before using it. The offline build downloads it from the same address.
 
-With `OFFLINE_MODEL_DIR` set to a folder, it also makes `dist/Sayso-offline.dmg` (about 614 MB):
+With `OFFLINE_MODEL_DIR` set to a folder, it also makes `dist/Sayso-offline.dmg` (about 609 MB):
 
 ```
 OFFLINE_MODEL_DIR=$HOME/ggml-model ./packaging/build_dmg.sh
