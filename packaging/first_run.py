@@ -9,9 +9,10 @@ lets Sayso listen for a moment.
 It goes through the setup guide as a person does and lets Sayso download its speech model. Once
 Sayso listens, it pastes the last dictation into the guide's own Try it box, opens the Sayso window
 and presses Caps Lock there, holds the shortcut, alone and with volume, mute, play and brightness
-keys, pastes three times into TextEdit, and chooses Quit Sayso. It ends with 1 and says why when
-Sayso ends before that, when a step does not come, or when Sayso printed an error. The app does not
-see this machine's Python (plain_mac.sb).
+keys, pastes three times into TextEdit, holds the shortcut once more, and chooses Quit Sayso. It
+ends with 1 and says why when Sayso ends before that, when a step does not come, when only Sayso's
+emergency exit ends it, or when Sayso printed anything: in a good first run it prints nothing. The
+app does not see this machine's Python (plain_mac.sb).
 
 No other test runs the whole app with a window in front, and macOS is stricter from that moment on: a
 question for the keyboard layout from a background thread ended Sayso there, at the end of the setup
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -37,6 +39,11 @@ TEXT = "Meeting kal subah gyarah baje hai."
 GUIDE, WINDOW = "Set Up Sayso", "Sayso"
 CAPS_LOCK, SPECIAL_KEYS = 4, {"volume up": 0, "mute": 7, "play": 16, "brightness up": 2}
 ESCAPE, RIGHT_OPTION = 53, 61
+QUIT_BY_FORCE_S = 3.0   # QUIT_FORCE_EXIT_S in sayso/app/engine.py: it ends a Sayso that hangs, with 0 too
+# What Sayso may print in a good first run: that macOS switched its key listener off and Sayso
+# switched it on again. And lines that macOS itself writes, which begin with a date and the program.
+HARMLESS = re.compile(r"macOS disabled the hotkey tap \(.+\); re-enabled it"
+                      r"|\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ Sayso\[.*")
 STARTED = time.monotonic()
 
 
@@ -44,16 +51,15 @@ def note(what: str) -> None:
     print(f"{time.monotonic() - STARTED:6.1f} s  {what}", flush=True)
 
 
-def what_sayso_printed() -> str:
-    text = said.read_text(encoding="utf-8", errors="replace").strip()
-    if text:
-        print("Sayso printed:\n" + text[-3000:], flush=True)
-    return text
+def what_sayso_printed() -> list[str]:
+    return [line for line in said.read_text(encoding="utf-8", errors="replace").splitlines()
+            if line.strip()]
 
 
 def stop(why: str) -> None:
     note(why)
-    what_sayso_printed()
+    if what_sayso_printed():
+        print("Sayso printed:\n" + "\n".join(what_sayso_printed()), flush=True)
     if app.poll() is None:
         app.kill()
     sys.exit(1)
@@ -147,6 +153,7 @@ def menu(choose: str = "") -> str:
     first = label(rows[0]) if rows else ""
     row = next((r for r in rows if choose and label(r) == choose and get(r, "AXEnabled")), None)
     if row is not None:
+        menu.chosen = time.monotonic()
         ax.AXUIElementPerformAction(row, "AXPress")
         return first
     press(ESCAPE)
@@ -178,7 +185,13 @@ def through_the_guide() -> bool:
     if try_box(guide) is not None:
         return "Hold " in page
     buttons = {label(b): b for b in all_of(guide, "AXButton") if get(b, "AXEnabled")}
-    if "Try Again" in buttons:   # the connection dropped during the download, which goes on from there
+    if "Try Again" in buttons:
+        # A connection that drops is no fault of Sayso, and the download goes on from there. A
+        # damaged file or a certificate that is not right may be gone at the second try, too, but
+        # people would meet it.
+        whole = " ".join(label(e) for e in all_of(guide, "AXStaticText"))
+        if "connection dropped" not in whole and "could not send" not in whole:
+            stop(f"Try Again came for another reason than the connection: {page}")
         through_the_guide.again += 1
         if through_the_guide.again > 3:
             stop(f"the download stopped a fourth time: {page}")
@@ -256,20 +269,25 @@ def main() -> None:
         subprocess.run(["open", "-a", "TextEdit", str(paper)], check=True)   # in front again
         time.sleep(3 if turn == 1 else 1.5)
         paste_last(f"TextEdit, {turn} of 3", lambda: on_the_paper() == turn)
+    listens("after the pastes", status())
 
     wait_for("Quit Sayso in the menu", lambda: menu("Quit Sayso"), 20)
     try:
         code = app.wait(20)
     except subprocess.TimeoutExpired:
         stop("Quit Sayso did not end it within 20 seconds")
+    took = time.monotonic() - menu.chosen
     if code != 0:
         stop(f"Quit Sayso ended it with exit code {code}")
-    note("Quit Sayso ended it")
-    if "Traceback" in what_sayso_printed():
-        stop("Sayso went on after an error, see above")
+    if took >= QUIT_BY_FORCE_S:
+        stop(f"Sayso did not end by itself after Quit Sayso, its emergency exit did, after {took:.1f} s")
+    note(f"Quit Sayso ended it in {took:.1f} s")
+    if any(not HARMLESS.fullmatch(line) for line in what_sayso_printed()):
+        stop("Sayso printed what it does not print in a good first run")
     note("first run ok")
 
 
+menu.chosen = 0.0   # when the last row was chosen
 through_the_guide.last, through_the_guide.again = "", 0
 if __name__ == "__main__":
     if os.environ.get("GITHUB_ACTIONS") != "true" and "--on-this-mac" not in sys.argv:
