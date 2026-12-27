@@ -633,8 +633,12 @@ class RecordingBar:
     def look_for_pointer(self) -> None:
         """The pointer may have left the bar. Asked when macOS says so and with every tick, and the
         pointer itself decides: while the bar changes its size, macOS says "gone" and "over it" in
-        turn under a pointer that has not moved, and the bar flickered."""
-        if self.model.hover and self._drag is None and self._frame is not None:
+        turn under a pointer that has not moved, and the bar flickered.
+
+        Not while the bar is in the hand: then it is not where it last went. The button says whether
+        it is, for with a press whose end got lost the bar would stay large for good."""
+        in_hand = self._drag is not None and NSEvent.pressedMouseButtons() & 1
+        if self.model.hover and not in_hand and self._frame is not None:
             at = NSEvent.mouseLocation()
             if not bm.over(self._frame, (at.x, at.y)):
                 self.set_hover(False)

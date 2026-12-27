@@ -327,20 +327,24 @@ def test_the_bar_on_screen_asks_macos_for_the_name_and_measures_it(monkeypatch):
     b.close()
 
 
-# ---- the pointer over the bar at rest ------------------------------------------------------------
+# ---- the pointer over the bar --------------------------------------------------------------------
 
 @pytest.fixture()
 def resting(monkeypatch):
     """The bar at rest, made and never shown: nothing on this Mac's screen changes. `at` is where the
-    pointer is, `went` the size of every change the bar makes."""
+    pointer is, `went` the size of every change the bar makes, `now` what the bar finds when it looks
+    at the app, the clock and the mouse button."""
     AppKit = pytest.importorskip("AppKit")
     if AppKit.NSScreen.mainScreen() is None:
         pytest.skip("no window server")
     from sayso.app import bar
 
     pointer = SimpleNamespace(x=0.0, y=0.0)
-    monkeypatch.setattr(bar, "NSEvent", SimpleNamespace(mouseLocation=lambda: pointer))
-    monkeypatch.setattr(bm, "read_input", lambda controller: inp())
+    now = SimpleNamespace(app=inp(), time=100.0, button=0)
+    monkeypatch.setattr(bar, "NSEvent", SimpleNamespace(
+        mouseLocation=lambda: pointer, pressedMouseButtons=lambda: now.button))
+    monkeypatch.setattr(bar, "time", SimpleNamespace(monotonic=lambda: now.time))
+    monkeypatch.setattr(bm, "read_input", lambda controller: now.app)
     b = bar.RecordingBar(make_controller()[0])
     went = []
     b._animate = lambda duration, change, done: went.append(b._frame[2:])
@@ -353,7 +357,7 @@ def resting(monkeypatch):
     def at(px, py):
         pointer.x, pointer.y = px, py
 
-    yield SimpleNamespace(bar=b, at=at, went=went, middle=(x + w / 2, y + h / 2))
+    yield SimpleNamespace(bar=b, at=at, went=went, now=now, middle=(x + w / 2, y + h / 2))
     assert not b.panel.isVisible()
     b.close()
 
@@ -390,16 +394,87 @@ def test_a_pointer_that_left_without_a_message_is_noticed_by_the_next_tick(resti
     assert not b.model.hover and [large(size) for size in resting.went] == [True, False]
 
 
+def middle_of(bar):
+    x, y, w, h = bar._frame
+    return x + w / 2, y + h / 2
+
+
+def test_the_cancel_button_does_not_come_and_go_under_a_resting_pointer(resting):
+    """While Sayso listens, that button comes with the pointer and goes with it."""
+    b = resting.bar
+    resting.now.app = inp(R)
+    b.tick()
+    resting.went.clear()
+    resting.at(*middle_of(b))
+    b.view.mouseEntered_(None)
+    for _ in range(5):
+        b.view.mouseExited_(None)
+        b.view.mouseEntered_(None)
+        b.tick()
+    assert b.current.cancel and len(resting.went) == 1
+    resting.at(5.0, 5.0)
+    b.tick()
+    assert not b.current.cancel and len(resting.went) == 2
+
+
+def test_a_result_stays_under_the_pointer_and_goes_once_it_has_left(resting):
+    b = resting.bar
+    resting.now.app = inp(R)
+    b.tick()
+    resting.now.app = inp(outcome=out(words=9))
+    b.tick()
+    resting.at(*middle_of(b))
+    b.view.mouseEntered_(None)
+    resting.now.time += 60
+    b.tick()
+    assert b.current.label == "Pasted"
+    resting.at(5.0, 5.0)     # and macOS does not say so
+    b.tick()
+    assert b.current.state == bm.RESTING and b.current.label == ""
+
+
 def test_a_bar_in_the_hand_does_not_shrink(resting):
     """During a drag the bar follows the pointer and is not where it last went."""
     b = resting.bar
     resting.at(*resting.middle)
     b.view.mouseEntered_(None)
+    resting.now.button = 1
     b.mouse_down()
     resting.at(20.0, 700.0)
     b.view.mouseExited_(None)
     b.tick()
     assert b.model.hover and [large(size) for size in resting.went] == [True]
+
+
+@pytest.mark.parametrize("other_buttons", [0, 2])
+def test_a_press_whose_end_got_lost_does_not_keep_the_bar_large(resting, other_buttons):
+    b = resting.bar
+    resting.at(*resting.middle)
+    b.view.mouseEntered_(None)
+    resting.now.button = 1
+    b.mouse_down()
+    resting.at(5.0, 5.0)
+    b.tick()
+    assert [large(size) for size in resting.went] == [True]
+    resting.now.button = other_buttons   # let go, and macOS does not say so
+    b.tick()
+    assert [large(size) for size in resting.went] == [True, False]
+
+
+def test_a_look_between_letting_go_and_its_message_does_not_make_a_drag_a_click(resting):
+    """A click on the bar starts a dictation."""
+    b, did = resting.bar, []
+    b._drop, b._click = lambda: did.append("drop"), lambda x, y: did.append("click")
+    resting.at(*resting.middle)
+    b.view.mouseEntered_(None)
+    resting.now.button = 1
+    b.mouse_down()
+    resting.at(20.0, 700.0)
+    b.mouse_dragged()
+    resting.now.button = 0
+    b.tick()
+    b.mouse_up(3.0, 3.0)
+    assert did == ["drop"]
 
 
 def test_over_counts_the_outermost_rows_and_one_point_more():
