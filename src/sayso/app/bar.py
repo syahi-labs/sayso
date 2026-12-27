@@ -60,7 +60,7 @@ BEHAVIOUR = (NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBeha
              | NSWindowCollectionBehaviorIgnoresCycle | NSWindowCollectionBehaviorFullScreenNone)
 # One below the Dock: over ordinary and floating windows, under a Dock that slides in.
 BAR_LEVEL = NSDockWindowLevel - 1
-LOST_AFTER_TICKS = 3   # see RecordingBar._end_a_lost_press
+LOST_AFTER_S = 0.5   # see RecordingBar._end_a_lost_press
 
 
 def _rgba(r: float, g: float, b: float, a: float = 1.0) -> "NSColor":
@@ -286,6 +286,7 @@ class RecordingBar:
         self._frame: bm.Rect | None = None
         self._visible: bm.Rect | None = None   # the visible frame of the screen in use
         self._drag: dict | None = None
+        self._dropped = False   # a lost drag has been dropped, and its end may still be told
         self._tapped = None                      # the recorder the level meter is attached to
         self._timer = None
         self._interval: float | None = None
@@ -647,6 +648,7 @@ class RecordingBar:
     def mouse_down(self) -> None:
         start = NSEvent.mouseLocation()
         origin = self.panel.frame().origin
+        self._dropped = False
         self._drag = {"start": (start.x, start.y), "origin": (origin.x, origin.y), "moved": False,
                       "up": 0}
 
@@ -667,20 +669,23 @@ class RecordingBar:
             return   # fading out: what it still shows is no longer true
         if d is not None and d["moved"]:
             self._drop()
-        else:
+        elif not self._dropped:
             self._click(x, y)
 
     def _end_a_lost_press(self) -> None:
         """macOS says when a press ends (`mouse_up`). Were that ever lost, the bar would stay as it is
-        for good. So a press is over once the button has been up in three ticks in a row; before that
-        the message can still be on its way. A bar that was dragged is dropped where it is. Nothing
-        counts as a click."""
+        for good. So a press is over once the button has been up in every tick for half a second;
+        before that the message can still be on its way. Ticks are counted and not the clock, so a
+        standstill of the app counts once and the message has time to arrive. A bar that was dragged is
+        dropped where it is. Nothing counts as a click, and a message that comes later still does not
+        make a click out of a drag."""
         d = self._drag
         if d is None:
             return
-        d["up"] = 0 if NSEvent.pressedMouseButtons() & 1 else d["up"] + 1
-        if d["up"] == LOST_AFTER_TICKS:
-            self._drag = None
+        up = not NSEvent.pressedMouseButtons() & 1
+        d["up"] = d["up"] + (self._interval or bm.APP_TICK_S) if up else 0
+        if d["up"] > LOST_AFTER_S:
+            self._drag, self._dropped = None, d["moved"]
             if d["moved"] and self._shown:
                 self._drop()
 
