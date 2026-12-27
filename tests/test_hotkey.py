@@ -189,7 +189,8 @@ def test_ordinary_events_still_reach_the_backend_handler():
 
 
 def test_system_events_never_reach_the_backend():
-    """The volume and play keys, and Caps Lock a second time: see SYSTEM_EVENT."""
+    """The volume and play keys, and Caps Lock a second time: see SYSTEM_EVENT. One that cannot be
+    read is no key."""
     lst = RecoveringFake()
     assert lst._handle_message("proxy", hotkey.SYSTEM_EVENT, "event", None, False) is None
     assert lst.handled == []
@@ -1042,16 +1043,6 @@ def test_chord_problem_and_chord_has_fn():
     assert "cannot be parsed" in hotkey.chord_problem("<nokey>", "auto")
 
 
-@pytest.mark.parametrize("mode", ["auto", "hold", "toggle"])
-@pytest.mark.parametrize("chord", ["<media_play_pause>", "<fn>|<ctrl>+<MEDIA_NEXT>"])
-def test_a_media_key_is_refused_because_its_events_are_left_out(chord, mode):
-    problem = hotkey.chord_problem(chord, mode)
-    assert "<media_" in problem.lower() and "a key Sayso cannot see" in problem
-    assert 'set hotkey.chord = "<ctrl>+<shift>+<space>"' in problem
-    assert hotkey.chord_problem("<ctrl>+<shift>+<space>", mode) is None
-    assert hotkey.chord_problem("<caps_lock>", mode) is None   # its own key event still comes
-
-
 @pytest.mark.parametrize("chord, words", [
     ("<fn>|<alt_r>", "Fn or right Option"),
     ("<ctrl>+<shift>+<space>", "Ctrl+Shift+Space"),
@@ -1100,12 +1091,12 @@ class FakeScheduler:
             fn()
 
 
-def fn_setup(cfg=None, dispatcher_cls=InlineDispatcher):
+def fn_setup(cfg=None, dispatcher_cls=InlineDispatcher, listener_factory=FakeAutoListener):
     session = AutoSessionSpy()
     dispatcher = dispatcher_cls(session)
     clock = FakeClock()
     binding = hotkey.auto_binding("<fn>|<alt_r>", session, dispatcher, cfg or auto_cfg(),
-                                  clock=clock, listener_factory=FakeAutoListener,
+                                  clock=clock, listener_factory=listener_factory,
                                   tick_seconds=None, schedule=FakeScheduler())
     return binding, session, clock, dispatcher
 

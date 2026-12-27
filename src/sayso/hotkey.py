@@ -130,8 +130,15 @@ TAP_DISABLED_EVENTS = (TAP_DISABLED_BY_TIMEOUT, TAP_DISABLED_BY_USER_INPUT)
 # The volume and play keys come as system events, and so does Caps Lock, beside its own key event.
 # pynput makes an NSEvent of each, on the listener's thread. For Caps Lock macOS takes that on the main
 # thread only while a window of the app is in front, and ends the app (the same check as in
-# keylayout.py). Sayso needs none of these events, so pynput never gets them.
+# keylayout.py). So pynput never gets one. The shortcut has to know of these keys all the same: another
+# key under it means that the press was no dictation. `special_key` reads them from the event itself.
 SYSTEM_EVENT = 14   # NSEventTypeSystemDefined
+# Where such an event holds its subtype and its data1. Apple's headers have no names for these fields.
+_SUBTYPE, _DATA1 = 0x53, 0x95
+# From hidsystem/IOLLEvent.h and ev_keymap.h: the subtype of these keys, a key that goes down, and
+# their numbers (volume, brightness, play, keyboard light and so on). Caps Lock is 4.
+_AUX_CONTROL_BUTTONS, _KEY_DOWN = 8, 0x0A
+_SPECIAL_KEYS = frozenset(range(24)) - {4}
 
 TAP_DISABLED_REASON = {
     TAP_DISABLED_BY_TIMEOUT: "callback too slow",
@@ -144,6 +151,21 @@ def enable_tap(tap) -> None:
     from Quartz import CGEventTapEnable
 
     CGEventTapEnable(tap, True)
+
+
+def special_key(event) -> tuple | None:
+    """The key of a system event and whether it goes down. None when the event is about something
+    else, or about Caps Lock, which comes as a key of its own. The key itself is None when pynput has
+    no name for it (brightness, say): pynput hands on a key that it cannot read in the same way."""
+    from Quartz import CGEventGetIntegerValueField
+
+    if CGEventGetIntegerValueField(event, _SUBTYPE) != _AUX_CONTROL_BUTTONS:
+        return None
+    data = CGEventGetIntegerValueField(event, _DATA1)
+    number = data >> 16 & 0xFFFF
+    if number not in _SPECIAL_KEYS:
+        return None
+    return keyboard.Listener._SPECIAL_KEYS.get((number, True)), data >> 8 & 0xFF == _KEY_DOWN
 
 
 class TapRecovery:
@@ -162,7 +184,8 @@ class TapRecovery:
     here re-enables the tap and drops the event. The tap is listen-only, so `_handler`'s return
     value is ignored by macOS; returning None matches what pynput itself does.
 
-    It also keeps the system events away from pynput (see SYSTEM_EVENT)."""
+    It also keeps the system events away from pynput and hands on their keys itself (see
+    SYSTEM_EVENT)."""
 
     _tap = None
 
@@ -176,6 +199,10 @@ class TapRecovery:
             self._tap_disabled(event_type)
             return None
         if event_type == SYSTEM_EVENT:
+            found = special_key(event)
+            if found is not None:
+                key, down = found
+                (self.on_press if down else self.on_release)(key, *rest)
             return None
         return super()._handle_message(proxy, event_type, event, refcon, *rest)
 
@@ -369,8 +396,6 @@ _ONE_SIDED_RE = re.compile(r"<(?:alt|ctrl|shift|cmd)_[lr]>|<alt_gr>", re.IGNOREC
 
 TOGGLE_FIX = 'set hotkey.chord = "<ctrl>+<shift>+<space>"'
 
-_MEDIA_RE = re.compile(r"<media_\w+>", re.IGNORECASE)   # they come as system events only
-
 
 def chord_problem(chord: str, mode: str) -> str | None:
     """Why `chord` cannot work in `mode`, as one line for a startup refusal, or None."""
@@ -378,9 +403,6 @@ def chord_problem(chord: str, mode: str) -> str | None:
         parse_chords(chord)
     except ValueError as e:
         return f"hotkey.chord {chord!r} cannot be parsed ({e})"
-    media = _MEDIA_RE.search(chord)
-    if media:
-        return f"hotkey.chord {chord!r} uses {media.group(0)}, a key Sayso cannot see; {TOGGLE_FIX}"
     if mode != "toggle":
         return None
     if chord_has_fn(chord):
