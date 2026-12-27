@@ -100,8 +100,8 @@ SCRIPT_LABELS = {HINDI_SCRIPT_DEVANAGARI: "Devanagari",
                  HINDI_SCRIPT_ROMAN: "Roman script, like you text"}
 SCRIPT_EXAMPLES = {HINDI_SCRIPT_DEVANAGARI: "कल मिलते हैं",
                    HINDI_SCRIPT_ROMAN: "kal milte hain"}
-SCRIPT_MESSAGE = ("Choose how Sayso writes the Hindi words you say. English words stay in English "
-                  "letters. Your choice applies to new dictations.")
+SCRIPT_MESSAGE = ("Choose how Sayso writes the Hindi words you say. English words usually stay in "
+                  "English letters. Your choice applies to new dictations.")
 SCRIPT_NOT_SAVED = ("Sayso could not save your choice. Check that your settings folder and the "
                     "file config.toml in it can be written to and are not locked, then click "
                     "Continue again.")
@@ -556,7 +556,9 @@ class Guide:
             return StepView(**base, message="So Sayso can tell when you press your shortcut. "
                                             "Sayso never records or keeps what you type. Turn on "
                                             "Sayso in the list.",
-                            detail="If it still shows as off, quit and reopen Sayso.",
+                            detail="Your Mac may ask to quit and reopen Sayso. That is fine: "
+                                   "this guide opens again where you were. If Sayso still shows "
+                                   "as off, quit and reopen it yourself.",
                             primary=button)
         if step == MODEL:
             view = self.download.view()

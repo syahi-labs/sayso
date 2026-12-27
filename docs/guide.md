@@ -24,7 +24,7 @@ If the Globe key also opens the emoji picker, go to System Settings > Keyboard a
 
 Sayso pastes the text where your cursor is, then puts your previous clipboard back. If no text field has the focus, the text stays on the clipboard and the menu says "Copied. Press Command-V to paste."
 
-A sentence that mixes Hindi and English keeps each word in its own script, or, if you choose, comes out the way you would text it: Hindi words in Roman letters, English words in English. See [Hindi words](clean-up.md#hindi-words-devanagari-or-roman-script).
+A sentence that mixes Hindi and English usually keeps each word in its own script, or, if you choose, comes out the way you would text it: Hindi words in Roman letters, English words in English. See [Hindi words](clean-up.md#hindi-words-devanagari-or-roman-script).
 
 Sayso catches a sentence the speech model said twice, a stock phrase it made up over silence, and a clean-up step that would drop, add or reorder words. When a guard trips, you get the plain transcript, not a made-up one.
 

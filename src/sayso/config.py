@@ -43,7 +43,7 @@ CHOICE_KEYS = {("refine", "fallback"): ("basic", "raw"),
 
 SEED_CONFIG = """# sayso starter config, privacy retention defaults.
 # 0 for either value below keeps everything forever.
-# `sayso run` prunes at start-up and every hour while it is up.
+# Sayso deletes what is older when it starts and every hour while it runs.
 # See PRIVACY.md for what is kept and where it goes.
 [history]
 recordings_days = 3

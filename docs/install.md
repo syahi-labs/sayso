@@ -26,7 +26,7 @@ Go to the [latest release](https://github.com/syahi-labs/sayso/releases/latest) 
 | File | Size | Pick it when |
 | --- | --- | --- |
 | `Sayso.dmg` | about 72 MB | You are online. Sayso downloads its speech model once during setup, and checks it against a known checksum. |
-| `Sayso-offline.dmg` | about 614 MB | You want no download during setup, or you are on a slow or metered network. The model is inside the app. |
+| `Sayso-offline.dmg` | about 614 MB | The Mac has no internet, or you want no download during setup. The model is inside the app. |
 
 Both install the same app and work the same way after setup.
 
@@ -69,12 +69,12 @@ Notes:
 
 Sayso has no Dock icon. A small microphone appears in the menu bar, and a window called Set Up Sayso opens the first time.
 
-The guide shows one step at a time. The list on the left gets a green check for each step that is done. Each step has one blue button: press Return or click it. Back goes to the step before. You can close the window at any point; it opens again where you stopped.
+The guide shows one step at a time. The list on the left gets a green check for each step that is done. Each step has one blue button: press Return or click it. Back goes to the step before. You can close the window at any point. While Sayso still needs something, the guide opens again where you stopped the next time you start Sayso.
 
 1. **Welcome.** What Sayso does, with an example. Click Continue.
-2. **Microphone.** So Sayso can hear you. Click Allow Microphone, then Allow in the macOS prompt. The microphone is open only while you dictate, so between dictations nothing is captured and the macOS microphone indicator is off.
+2. **Microphone.** So Sayso can hear you. Click Allow Microphone, then Allow in the macOS prompt. The microphone is open only while you dictate or test it, so between dictations nothing is captured and the macOS microphone indicator is off.
 3. **Accessibility.** So Sayso can paste your words where your cursor is. Click Allow Accessibility. In the list, turn on Sayso.
-4. **Input Monitoring.** So Sayso can tell when you press your shortcut. Sayso never records or keeps what you type. Turn on Sayso in the list. If it still shows as off, quit and reopen Sayso.
+4. **Input Monitoring.** So Sayso can tell when you press your shortcut. Sayso never records or keeps what you type. Turn on Sayso in the list. Your Mac may ask to quit and reopen Sayso. That is fine: the guide opens again where you were. If Sayso still shows as off, quit and reopen it yourself.
 5. **Speech model.** With `Sayso.dmg`, click Download. The window shows the progress and has a Cancel button, and Try Again if it fails. While it downloads you can click Continue and answer the next steps; Try it waits for the download. With `Sayso-offline.dmg` this step is already done.
 6. **Globe key.** macOS can use the Fn (Globe) key for its own emoji picker, input source or Dictation. If yours does, click Open Keyboard Settings and set "Press Globe key to" (on some keyboards "Press fn key to") to "Do Nothing". If macOS Dictation is on, the step also says so and has an Open Dictation Settings button: give Dictation a shortcut other than "Press Globe key twice", or two taps of Fn start macOS Dictation as well. Sayso only reads these settings and never changes them for you. The step ticks itself when "Press Globe key to" is right. You can skip it, but then the Fn (Globe) key may open emoji when you start a dictation. This step is left out if your shortcut does not use Fn.
 7. **Hindi words.** How Hindi words should look: Devanagari, or Roman script, like you text. Choose one and click Continue. You can change it later on the Styles page of the Sayso window.
@@ -97,14 +97,14 @@ You can open the guide again at any time from the menu bar icon, under Setup Gui
 
 There is no update check: Sayso does not look for new versions by itself. For a newer version, choose Open Download Page in the Sayso menu. It opens the [latest release](https://github.com/syahi-labs/sayso/releases/latest) in your browser. Download the new file, quit Sayso from its menu, drag the new Sayso to Applications and choose Replace. Your settings, Dictionary and history stay.
 
-Sayso is not signed with a paid Apple developer certificate yet. macOS ties each permission to the app's signature, and an unsigned app gets a new signature with every build. So after you install an update, macOS may treat Sayso as a different app and forget what you allowed.
+Sayso is not signed with a paid Apple developer certificate yet. macOS ties each permission to the app's signature, and an unsigned app gets a new signature with every build. So after you install an update, macOS may treat Sayso as a different app and forget what you allowed. The setup guide then opens again and shows what is missing.
 
-If dictation stops after an update, open System Settings > Privacy & Security:
+To allow Sayso again, open System Settings > Privacy & Security:
 
 1. Microphone: turn Sayso off and on again in the list, or run `tccutil reset Microphone sh.syahi.sayso` in Terminal.
 2. Accessibility: remove Sayso with the minus button and add it again with the plus button.
 3. Input Monitoring: the same, with the minus and the plus button.
-4. Choose Setup Guide from the Sayso menu to check each step.
+4. Look at the setup guide: every step with a green check is done. It is in the Sayso menu too.
 
 macOS may also block the first open of the new version. [Open Anyway](#4-open-anyway) works as before.
 

@@ -204,17 +204,25 @@ class AppController:
 
     def launch(self) -> None:
         """Called once when the app is up. Starts listening when setup is done, and shows the
-        guide on the first launch until it is finished."""
+        guide while there is something left to do in it."""
         self._say_server_address()
         if self.state.snapshot().error is None and self.guide.setup_complete():
             self.engine.start()
         elif self.state.snapshot().error is None:
             self.state.needs_setup()
-        # Once, on the first launch, even when macOS kept every permission (a reinstall): the
-        # guide still has the Hindi words question and Try it to offer.
-        if not self._guide_seen() and not self.guide.finished():
-            self._mark_guide_seen()
+        # Until the person closes it, even when macOS kept every permission (a reinstall): the
+        # guide still has the Hindi words question and Try it to offer. After that only when Sayso
+        # cannot listen. A restart belongs to the setup (macOS offers one after Input Monitoring),
+        # and without the guide only the small icon in the menu bar would say how to go on.
+        waiting = self.state.snapshot().phase == NEEDS_SETUP
+        if not self.guide.finished() and (waiting or not self._guide_seen()):
             self.shell.show_guide()
+
+    def guide_closed(self) -> None:
+        """The person closed the guide, or clicked its last button. Quitting Sayso with the guide
+        open is neither, so it opens again at the next start."""
+        if not self._guide_seen():
+            self._mark_guide_seen()
 
     def _server_address_error(self):
         """The error for a server address Sayso will not use, or None."""

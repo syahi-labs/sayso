@@ -183,6 +183,19 @@ def _announce(window: "NSWindow", text: str) -> None:
         pass
 
 
+class _GuideDelegate(NSObject):
+    """Hears that the person closes the guide, with the red button or Command-W. macOS asks this
+    question only then. When Sayso quits with the guide open, which macOS itself offers after
+    Input Monitoring, the window goes without a question, so the guide is not taken for closed."""
+
+    @objc.typedSelector(b"Z@:@")
+    def windowShouldClose_(self, sender):
+        controller = getattr(self, "controller", None)
+        if controller is not None:
+            controller.guide_closed()
+        return True
+
+
 class GuideWindow:
     """Draws `Guide.view()` and `Guide.rows()`: a step list on the left with a green check for
     each finished step, and the one step on show on the right with its single default button
@@ -196,6 +209,9 @@ class GuideWindow:
         self._shown_step: str | None = None
         self._shown_status: str | None = None
         self.window = _window("Set Up Sayso", GUIDE_WIDTH, GUIDE_HEIGHT)
+        self._delegate = _GuideDelegate.alloc().init()   # the window keeps it weakly
+        self._delegate.controller = controller
+        self.window.setDelegate_(self._delegate)
         self.window.setAutorecalculatesKeyViewLoop_(True)
         self._build()
 
@@ -338,6 +354,7 @@ class GuideWindow:
 
     def _primary(self) -> None:
         if self.controller.guide.primary():
+            self.controller.guide_closed()   # the last button: nobody asks about this closing
             self.window.close()
             return
         self.reload()
@@ -933,15 +950,24 @@ def build_for_selftest() -> list[str]:
                 if not draw_icon(state).isTemplate():
                     problems.append(f"icon {state} is not a template image")
             shell = AppKitShell()
+            closed: list[int] = []
             controller = AppController(_QuietShell(), load_cfg=lambda: Config(),
                                        permissions=permissions, login=MacLoginItem(),
-                                       guide_seen=lambda: True, mark_guide_seen=lambda: None,
+                                       guide_seen=lambda: bool(closed),
+                                       mark_guide_seen=lambda: closed.append(1),
                                        guide_store=guide_mod.MemoryStore())
             shell.bind(controller)
             menu = build_menu(controller.menu(), shell.delegate)
             if menu.numberOfItems() < 8:
                 problems.append("the menu came out too short")
-            problems += _check_guide_window(GuideWindow(controller))
+            window = GuideWindow(controller)
+            problems += _check_guide_window(window)
+            window.window.close()              # what a quit does to an open window
+            if closed:
+                problems.append("the guide counts as closed though nobody closed it")
+            window.window.performClose_(None)  # the red button; the window was never on screen
+            if closed != [1]:
+                problems.append("nobody notices that the guide window was closed")
             # Once more with every step on, Fn in the way and macOS Dictation on: the fullest
             # text and the most buttons each step can show.
             busiest = AppController(_QuietShell(), load_cfg=lambda: Config(),

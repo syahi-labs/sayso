@@ -120,7 +120,7 @@ def test_the_front_page_numbers_are_the_defaults():
 
 def test_the_settings_table_and_the_keys_in_the_guide_are_the_defaults():
     rows = re.findall(r"^\| `(\w+)\.(\w+)` \| `(.+?)` \|", read("docs/settings.md"), re.M)
-    assert len(rows) == 9
+    assert len(rows) == 10
     for section, key, default in rows:
         value = tomllib.loads("value = " + default.replace("\\|", "|"))["value"]
         assert getattr(getattr(Config(), section), key) == value, (section, key)

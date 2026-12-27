@@ -49,14 +49,14 @@ def fake_model(present=True):
 
 
 def make(perms=None, *, cfg=None, login=None, seen=False, source_present=True, load_cfg=None,
-         run_async=run_now, **kw):
+         run_async=run_now, marks=None, **kw):
     shell, state = FakeShell(), AppState()
     engine = FakeEngine(state)
-    marks = []
+    marks = [] if marks is None else marks   # an earlier run's, to stand for a restart
     kw.setdefault("smart", StubSmartHook())   # the real one downloads its model when chosen
     c = ctl.AppController(shell, state=state, engine=engine, permissions=perms or FakePermissions(),
                           login=login or FakeLogin(), load_cfg=load_cfg or (lambda: cfg or Config()),
-                          run_async=run_async, guide_seen=lambda: seen,
+                          run_async=run_async, guide_seen=lambda: seen or bool(marks),
                           mark_guide_seen=lambda: marks.append(1),
                           model_source=fake_model(source_present), **kw)
     return c, shell, engine, state, marks
@@ -86,18 +86,60 @@ def test_a_model_folder_sayso_may_not_open_does_not_stop_the_app(locked_folder, 
     assert c.guide.download.state == download.IDLE
 
 
-def test_a_first_launch_with_nothing_granted_shows_the_guide_once_and_does_not_listen():
+def test_a_first_launch_with_nothing_granted_shows_the_guide_and_does_not_listen():
     c, shell, engine, state, marks = make()
     c.launch()
-    assert shell.events == ["guide"] and marks == [1]
+    assert shell.events == ["guide"] and marks == []   # only closing it marks it as seen
     assert engine.starts == 0 and state.snapshot().phase == "needs_setup"
 
 
-def test_a_second_launch_with_setup_missing_stays_quiet_in_the_menu():
-    c, shell, engine, state, marks = make(seen=True)
+def test_a_later_launch_with_setup_missing_opens_the_guide_again():
+    """macOS offers to quit and reopen Sayso after Input Monitoring, and the guide says the same
+    when a switch still shows as off. Without the guide only the small icon in the menu bar would
+    say that something is missing, and the shortcut would do nothing."""
+    from sayso.app import guide as g
+
+    perms = granted()
+    perms.im = False
+    store = g.MemoryStore({"welcomed": True})
+    c, shell, engine, state, marks = make(perms, seen=True, guide_store=store)
     c.launch()
-    assert shell.events == [] and marks == [] and engine.starts == 0
+    assert shell.events == ["guide"] and marks == [] and engine.starts == 0
     assert c.menu()[0].title == "Finish setting up Sayso"
+    c.guide.resume()   # what the window does when it opens
+    assert c.guide.step == g.INPUT_MONITORING
+
+
+def test_a_permission_macos_took_back_opens_a_finished_guide_again():
+    """An update can lose Accessibility: Sayso cannot paste, so the guide says what to turn on."""
+    from sayso.app import guide as g
+
+    perms = granted()
+    perms.ax = False
+    store = g.MemoryStore({"welcomed": True, "script_chosen": True, "tried": True,
+                           "skipped": ["globe_key"]})
+    c, shell, engine, state, _ = make(perms, seen=True, guide_store=store)
+    c.launch()
+    assert shell.events == ["guide"] and engine.starts == 0
+    c.guide.resume()
+    assert c.guide.step == g.ACCESSIBILITY
+
+
+def test_a_later_launch_with_a_missing_speech_model_opens_the_guide_again():
+    c, shell, engine, state, _ = make(granted(), seen=True, source_present=False)
+    c.launch()
+    assert shell.events == ["guide"] and engine.starts == 0
+
+
+def test_a_later_launch_with_a_mistake_in_the_settings_leaves_the_guide_closed():
+    """The guide cannot mend the file. The menu says what is wrong, as before."""
+    def broken():
+        raise errors.ConfigError("hotkey.mode is 'x'")
+
+    c, shell, engine, state, _ = make(seen=True, load_cfg=broken)
+    c.launch()
+    assert "guide" not in shell.events and engine.starts == 0
+    assert state.snapshot().error.kind == errors.BAD_CONFIG
 
 
 def test_launch_with_everything_granted_starts_listening_and_shows_nothing():
@@ -106,15 +148,33 @@ def test_launch_with_everything_granted_starts_listening_and_shows_nothing():
     assert engine.starts == 1 and shell.events == []
 
 
-def test_a_first_launch_with_everything_granted_still_shows_the_guide_once_and_listens():
+def test_a_first_launch_with_everything_granted_still_shows_the_guide_and_listens():
     """A reinstall where macOS kept the permissions: the guide still offers the Hindi words
-    choice and Try it, once, and the engine starts anyway."""
+    choice and Try it, and the engine starts anyway."""
     from sayso.app import guide as g
 
     c, shell, engine, state, marks = make(granted(), guide_store=g.MemoryStore())
     c.launch()
-    assert engine.starts == 1 and shell.events == ["guide"] and marks == [1]
+    assert engine.starts == 1 and shell.events == ["guide"] and marks == []
     assert c.guide.setup_complete() and not c.guide.finished()
+
+
+def test_the_guide_opens_at_every_start_until_the_person_closes_it():
+    """Quit with the guide open, which macOS does too after Input Monitoring: nobody has said yet
+    that the rest of the guide is not wanted. Once closed, it leaves a working Sayso alone."""
+    from sayso.app import guide as g
+
+    store, marks = g.MemoryStore(), []
+    for _ in range(2):
+        c, shell, engine, *_ = make(granted(), guide_store=store, marks=marks)
+        c.launch()
+        assert shell.events == ["guide"] and engine.starts == 1 and marks == []
+    c.guide_closed()
+    c.guide_closed()                       # opened from the menu and closed again
+    assert marks == [1]
+    c, shell, engine, *_ = make(granted(), guide_store=store, marks=marks)
+    c.launch()
+    assert shell.events == [] and engine.starts == 1
 
 
 def test_a_first_launch_with_a_finished_guide_shows_nothing():
