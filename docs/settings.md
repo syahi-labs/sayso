@@ -3,6 +3,7 @@
 Most settings are in the [Sayso window](guide.md#the-sayso-window): choose Settings… in the menu. This page is about the settings file behind it, and about the choices that only the file has.
 
 - [The settings file](#the-settings-file)
+- [If you dictate only in English](#if-you-dictate-only-in-english)
 - [A different style for each app](#a-different-style-for-each-app)
 - [Your Dictionary file](#your-dictionary-file)
 - [Where speech becomes text](#where-speech-becomes-text)
@@ -33,8 +34,19 @@ Some common settings:
 | `refine.backend` | `"basic"` | The [clean-up](clean-up.md) tier: `basic`, `smart`, `openai` or `none`. |
 | `refine.hindi_script` | `"devanagari"` | `devanagari` or `roman`. |
 | `history.enabled` | `true` | `false` saves no text and no recordings. |
-| `stt.language` | `"hi"` | `hi`: Hindi, English and a mix of both. `en`: only English. `auto`: the speech model guesses the language of every dictation. |
+| `stt.language` | `"hi"` | `hi`: Hindi, English and a mix of both. `en`: [only English](#if-you-dictate-only-in-english). `auto`: the speech model guesses the language of every dictation. |
 | `stt.backend` | `"auto"` | [Where speech becomes text](#where-speech-becomes-text). |
+
+## If you dictate only in English
+
+Sayso expects Hindi and English together. A very short English phrase, such as "Good night", can then come out in Hindi letters. If you never dictate in Hindi, set the language to English:
+
+1. In the Sayso menu choose Settings…, open the Settings page and click Open Settings Folder.
+2. Open the file `config.toml` with TextEdit.
+3. Look for a line that says only `[stt]`. If there is one, type `language = "en"` on a new line right below it. If there is none, type `stt.language = "en"` on a new line at the very top of the file.
+4. Save the file, then quit and reopen Sayso.
+
+To go back to Hindi and English, delete that line, then quit and reopen Sayso.
 
 ## A different style for each app
 
