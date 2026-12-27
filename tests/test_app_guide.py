@@ -59,7 +59,7 @@ def view_text(view):
 
 # ---- the Language display step: on as shipped, since the output follows it -------------------
 
-def test_the_hindi_words_step_is_on_as_shipped():
+def test_the_language_display_step_is_on_as_shipped():
     """The dictation output follows refine.hindi_script (pipeline.wants_roman), so the guide asks
     for it: a guide with everything else done still has this one question."""
     assert g.HINDI_SCRIPT_STEP is True
@@ -74,7 +74,7 @@ def test_the_hindi_words_step_is_on_as_shipped():
     assert guide.status(g.SCRIPT) == "done" and guide.finished()
 
 
-def test_with_the_hindi_words_step_switched_off_nothing_asks_for_it():
+def test_with_the_language_display_step_switched_off_nothing_asks_for_it():
     perms = FakePermissions()
     perms.grant_all()
     guide, _, _ = make(perms, source="present", script_step=False,
@@ -100,7 +100,7 @@ def test_after_the_globe_key_the_guide_asks_about_hindi_words_then_try_it():
     assert guide.step == g.TRY_IT
 
 
-def test_with_the_hindi_words_step_off_globe_key_goes_straight_to_try_it():
+def test_with_the_language_display_step_off_globe_key_goes_straight_to_try_it():
     perms = FakePermissions(globe=2)
     perms.grant_all()
     perms.globe = 2
@@ -112,7 +112,7 @@ def test_with_the_hindi_words_step_off_globe_key_goes_straight_to_try_it():
     assert guide.view().total == len(g.STEPS) - 1
 
 
-def test_the_hindi_words_step_saves_a_setting_the_config_file_accepts():
+def test_the_language_display_step_saves_a_setting_the_config_file_accepts():
     assert ("refine", "hindi_script") in config.CHOICE_KEYS
     guide, _, _ = make(script_step=True)
     assert g.SCRIPT in guide.steps()

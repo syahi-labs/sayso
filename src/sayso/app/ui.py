@@ -204,6 +204,8 @@ def _says_why(view) -> bool:
 
 def _spoken(view) -> str:
     """What VoiceOver hears of a page that comes on show."""
+    if view.script_choice is not None:   # its heading is only a name, and Continue takes the choice
+        return f"{view.heading}. {view.detail or view.message}"
     return f"{view.heading}. {view.message}" if _says_why(view) else view.heading
 
 
@@ -372,8 +374,10 @@ class GuideWindow:
             return
         self.reload()
         after = guide.view()
-        if after == before and after.heading == guide_mod.NOT_RUNNING:
-            self._step_changed(after, animate=True)   # Try Again looked, and it is still the same
+        same = after == before and after.heading == guide_mod.NOT_RUNNING   # Try Again looked
+        unsaved = after.script_choice is not None and after.detail          # Continue tried
+        if same or unsaved:
+            self._step_changed(after, animate=True)
 
     def _back(self) -> None:
         self.controller.guide.back()

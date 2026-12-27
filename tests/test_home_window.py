@@ -17,6 +17,7 @@ from test_home_actions import (NOW, FakeSmart, make, paths,  # noqa: E402,F401  
                                write_history)
 
 from sayso import config  # noqa: E402
+from sayso.app import guide  # noqa: E402
 from sayso.app.home import model as m, text as t  # noqa: E402
 from sayso.app.home import window as w  # noqa: E402
 
@@ -587,6 +588,15 @@ def test_a_broken_settings_file_shows_the_notice_and_the_folder_button_only(path
     settle(window)
     assert home.config_broken() == ""
     assert t.SHORTCUT in [str(x.stringValue()) for x in labels(window.window.contentView())]
+
+
+def test_the_styles_page_shows_the_name_of_the_guides_step_and_what_it_is_about(paths):
+    home, app, _, _ = make(paths)
+    window = build(home, app)
+    window.show_tab(t.TAB_STYLES)
+    settle(window)
+    shown = [str(x.stringValue()) for x in labels(window.window.contentView())]
+    assert guide.TITLES[guide.SCRIPT] in shown and t.SCRIPT_APPLIES in shown
 
 
 @pytest.mark.parametrize("tab, line", [(t.TAB_STYLES, t.STRENGTH_OLLAMA_REMOVED),
