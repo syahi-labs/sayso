@@ -31,7 +31,7 @@ body:
     id: script
     attributes:
       label: How are your Hindi words written?
-      description: See Styles in the Sayso window.
+      description: See Language display on the Styles page of the Sayso window.
       options:
         - Devanagari
         - Roman script
