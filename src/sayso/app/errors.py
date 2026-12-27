@@ -111,7 +111,8 @@ _MESSAGES = {
                     "memory.",
                     ACTION_RETRY, "Try Again"),
     BAD_CONFIG: ("Your settings file has a mistake",
-                 "Open the settings folder, fix or delete config.toml, then choose Try Again.",
+                 "Open the settings folder, fix or delete config.toml, then choose Try Again. "
+                 "If you delete it, choose again in Settings how long Sayso keeps your history.",
                  ACTION_OPEN_SETTINGS_FOLDER, "Open Settings Folder"),
     # For an alert and the guide, which show only the second text.
     SETTINGS_NOT_SAVED: ("Your choice was not saved",

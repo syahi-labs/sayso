@@ -739,6 +739,19 @@ def test_open_setup_guide_after_a_damaged_model_leads_to_the_download():
     assert engine.starts == before + 1 and state.snapshot().error is None
 
 
+@pytest.mark.parametrize("way", [mm.ACT_GUIDE, "Check Setup"])
+def test_every_way_to_the_guide_leads_to_the_download_when_the_model_is_gone(way):
+    """Check Setup says "Choose Setup Guide to download it.", and the guide said "You are ready"."""
+    c, shell, engine, state, _ = make(granted(), seen=True)
+    a_start_that_found_no_model(c, engine, state)
+    before = engine.starts
+    if way == mm.ACT_GUIDE:
+        c.handle(way)
+    c.guide.resume()   # the window does so when it opens, also from Check Setup
+    assert c.guide.step == g.MODEL and c.guide.view().primary == "Download"
+    assert engine.starts == before
+
+
 def test_the_guide_from_the_menu_starts_nothing():
     """Only the button of an error means "put this right"."""
     c, shell, engine, state, _ = make(granted(), seen=True)

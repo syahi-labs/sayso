@@ -200,7 +200,7 @@ def models_folder(path: Path) -> str:
         data = config_module.read_toml(path.read_text(encoding="utf-8"))
         folder = data["stt"]["whispercpp_models_dir"]
         Path(str(folder).strip()).expanduser()
-    # RuntimeError: brackets without end, and "~" with the name of a user this Mac does not have.
+    # RuntimeError: "~" with the name of a user this Mac does not have.
     except (OSError, ValueError, KeyError, TypeError, RuntimeError):
         return ""
     return folder if isinstance(folder, str) else ""
@@ -216,6 +216,11 @@ def _locked(path: Path) -> bool:
     """Whether the file is locked in Finder (Get Info, Locked): macOS then refuses to replace it."""
     flags = getattr(path.stat(), "st_flags", 0) if path.exists() else 0
     return bool(flags & (stat.UF_IMMUTABLE | stat.SF_IMMUTABLE))
+
+
+def _not_saved(name: str, exc: OSError) -> UnsafeSettingsChange:
+    """What to say about a choice that macOS did not let Sayso write."""
+    return (SettingsDiskFull if exc.errno == errno.ENOSPC else SettingsNotWritten)(name)
 
 
 def set_config_value(path: Path, section: str, key: str, value: str | bool | int, *,
@@ -236,8 +241,10 @@ def set_config_value(path: Path, section: str, key: str, value: str | bool | int
     history forever, not for 90 days."""
     name = f"{section}.{key}"
     if path == config_module.DEFAULT_CONFIG_PATH and not only_check:
-        with suppress(OSError):   # said below, in the words for a choice
+        try:
             config_module.seed_if_new(path)
+        except OSError as exc:   # not on without them: there may be room again a moment later
+            raise _not_saved(name, exc) from exc
     path = path.resolve()   # a link (to a file kept with other dotfiles, say) stays one
     if isinstance(value, bool):
         rendered = "true" if value else "false"
@@ -277,8 +284,7 @@ def set_config_value(path: Path, section: str, key: str, value: str | bool | int
     except OSError as exc:
         with suppress(OSError):
             tmp.unlink(missing_ok=True)
-        full = exc.errno == errno.ENOSPC
-        raise (SettingsDiskFull if full else SettingsNotWritten)(name) from exc
+        raise _not_saved(name, exc) from exc
 
 
 class SmartHook(Protocol):

@@ -81,14 +81,14 @@ class ServerAddressError(ValueError):
 # password inside, a query or fragment, and plain http to another computer.
 _REFINE = {
     "empty": "refine.base_url is empty: set it to the server's address, for example "
-             "http://localhost:1234/v1",
-    "unreadable": "refine.base_url is not a valid URL",
-    "scheme": "refine.base_url must start with http:// or https:// and name a host",
+             "http://localhost:1234/v1.",
+    "unreadable": "refine.base_url is not a valid URL.",
+    "scheme": "refine.base_url must start with http:// or https:// and name a host.",
     "password": "refine.base_url must not contain a user name or password; "
-                f"use the {DEFAULT_KEY_ENV} environment variable for a key",
-    "query": "refine.base_url must not carry a query or a fragment",
+                f"use the {DEFAULT_KEY_ENV} environment variable for a key.",
+    "query": "refine.base_url must not carry a query or a fragment.",
     "plain": "refine.base_url uses http to a host that is not on this Mac: your dictated text "
-             "would cross the network unencrypted. Use https://",
+             "would cross the network unencrypted. Use https://.",
 }
 _REMOTE = {
     "empty": "stt.remote_url is empty: set it to the speech server's address, for example "
