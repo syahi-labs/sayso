@@ -12,10 +12,13 @@ from sayso import hotkey, inject, keylayout, pynput_layout
 from sayso.config import Config
 from test_keylayout import ABC, on_another_thread, strict  # noqa: F401 - a fixture
 
+AppKit = pytest.importorskip("AppKit")
 Quartz = pytest.importorskip("Quartz")
 
 from pynput._util import darwin  # noqa: E402 - macOS only
-from pynput.keyboard import Controller, Listener, _darwin as keyboard  # noqa: E402
+from pynput.keyboard import Controller, Key, Listener, _darwin as keyboard  # noqa: E402
+
+from test_hotkey import FN, fn_setup, key_down, key_up  # noqa: E402
 
 ASKING = {"TISCopyCurrentKeyboardInputSource", "TISCopyCurrentASCIICapableKeyboardLayoutInputSource",
           "TISGetInputSourceProperty"}
@@ -43,6 +46,15 @@ def own_keycode_context():
 
 
 OWN = own_keycode_context()
+
+VOLUME_UP, CAPS_LOCK = 0, 4   # NX_KEYTYPE_SOUND_UP and NX_KEYTYPE_CAPS_LOCK
+
+
+def special(number, *, down=True, subtype=8):
+    """The system event of a special key, as macOS makes it. It is not sent."""
+    edge = 0x0A if down else 0x0B
+    return AppKit.NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(
+        14, (0, 0), 0, 0, 0, None, subtype, number << 16 | edge << 8, -1).CGEvent()
 
 
 def test_pynput_as_it_comes_does_ask():
@@ -81,16 +93,72 @@ def test_a_listener_never_makes_an_nsevent(mode, strict, monkeypatch):  # noqa: 
         raise AssertionError("macOS ends the app here")
 
     monkeypatch.setattr(keyboard, "NSEvent", SimpleNamespace(eventWithCGEvent_=end))
-    event = keyboard.CGEventCreateKeyboardEvent(None, 57, True)
-    Quartz.CGEventSetType(event, hotkey.SYSTEM_EVENT)
-    assert hotkey.SYSTEM_EVENT == keyboard.NSSystemDefined == keyboard.CGEventGetType(event)
-    with pytest.raises(AssertionError, match="macOS ends the app"):
-        Listener()._handle_message(None, hotkey.SYSTEM_EVENT, event, None, False)
     session = SimpleNamespace(cfg=Config(), state="IDLE", on_idle=None, toggle=None, cancel=None)
     dispatcher = hotkey.SessionDispatcher(session, start=False)
     keylayout.keep()
     listener = hotkey.build_listener("<ctrl>+<space>", mode, dispatcher, session=session, cfg=Config())
-    on_another_thread(lambda: listener._handle_message(None, hotkey.SYSTEM_EVENT, event, None, False))
+    for event in (special(CAPS_LOCK), special(CAPS_LOCK, down=False), special(VOLUME_UP)):
+        assert hotkey.SYSTEM_EVENT == keyboard.NSSystemDefined == keyboard.CGEventGetType(event)
+        with pytest.raises(AssertionError, match="macOS ends the app"):
+            Listener()._handle_message(None, hotkey.SYSTEM_EVENT, event, None, False)
+        on_another_thread(lambda: listener._handle_message(None, hotkey.SYSTEM_EVENT, event, None, False))
+
+
+def press(listener, number, **kw):
+    for down in (True, False):
+        listener._handle_message(None, hotkey.SYSTEM_EVENT, special(number, down=down, **kw), None, False)
+
+
+HELD = pytest.mark.parametrize("held", [FN, Key.alt_r], ids=["Fn", "right Option"])
+
+
+@HELD
+@pytest.mark.parametrize("ms", [120, 700])
+@pytest.mark.parametrize("number", [VOLUME_UP, 1, 7, 16, 17, 18, 2, 3, 21, 22])
+def test_a_volume_or_play_key_under_the_shortcut_means_no_dictation(number, ms, held):
+    """Right Option with a volume key opens the Sound settings, and where the F keys are standard
+    function keys, Fn with F12 is how the volume is changed. After a short press the microphone
+    stayed open; after a long one Sayso pasted what it had heard."""
+    b, session, clock, _ = fn_setup(listener_factory=hotkey._listener_factory)
+    key_down(b, clock, 0, held)
+    clock.at_ms(60)
+    press(b.listener, number)
+    key_up(b, clock, ms, held)
+    clock.at_ms(ms + 100)
+    b.tick()
+    assert session.calls == ["start", "discard"]
+    assert b.machine.state == "IDLE" and b._down == set()
+
+
+@HELD
+@pytest.mark.parametrize("number, kw", [(CAPS_LOCK, {}), (24, {}), (200, {}), (VOLUME_UP, {"subtype": 7})])
+def test_other_system_events_leave_a_dictation_alone(number, kw, held):
+    """Caps Lock comes as a key of its own. The rest is about no key."""
+    b, session, clock, _ = fn_setup(listener_factory=hotkey._listener_factory)
+    key_down(b, clock, 0, held)
+    clock.at_ms(60)
+    press(b.listener, number, **kw)
+    key_up(b, clock, 700, held)
+    clock.at_ms(800)
+    b.tick()
+    assert session.calls == ["start", ("stop", 0)]
+
+
+@pytest.mark.parametrize("mode", ["auto", "hold", "toggle"])
+def test_a_play_key_can_be_the_shortcut(mode):
+    session = SimpleNamespace(cfg=Config(), state="IDLE", on_idle=None, toggle=None, cancel=None)
+    dispatcher = SimpleNamespace(session=session, submit=lambda job: done.append(job),
+                                 start_recording=lambda *a, **k: done.append("start"),
+                                 stop_recording=lambda *a, **k: None,
+                                 toggle=lambda *a, **k: done.append("toggle"), cancel=lambda: None)
+    done = []
+    assert hotkey.chord_problem("<media_play_pause>", mode) is None
+    listener = hotkey.build_listener("<media_play_pause>", mode, dispatcher, session=session, cfg=Config())
+    press(listener, VOLUME_UP)
+    press(listener, 2)   # a brightness key, for which pynput has no name
+    assert done == []
+    press(listener, 16)
+    assert done
 
 
 def test_the_main_thread_can_look_while_a_listener_runs():
