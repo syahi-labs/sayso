@@ -19,6 +19,8 @@ It is an allowlist, not a blocklist, so a renamed library cannot slip through:
     libllama and its own ggml CPU, base and Metal libraries inside a `llama_cpp` folder;
   - no real PyAV files (av.libs, av-*.dist-info, compiled av modules, an `av` folder that is
     not our stub), and exactly one stub `av` package;
+  - no Windows library or program, by its name or by how every one of them begins, inside a zip
+    too: they are of no use on a Mac, and PortAudio's hold an SDK with a licence of its own;
   - the app icon is Contents/Resources/Sayso.icns, byte for byte the repository's
     packaging/Sayso.icns, and Info.plist names it as CFBundleIconFile;
   - the licence texts are in Contents/Resources: LICENSE, NOTICE, THIRD_PARTY_NOTICES.md and
@@ -33,6 +35,9 @@ It is an allowlist, not a blocklist, so a renamed library cannot slip through:
     build paths (pyobjc, onnxruntime, tokenizers and the Python runtime all do, and on a GitHub
     runner they are /Users/runner/... like the runner's own home), and they name no one who built
     Sayso. Reading the archives needs PyInstaller (the `build` dependency group).
+
+When all is well it also prints the names of the shared libraries in the app, so the log of a build
+can be held against THIRD_PARTY_NOTICES.md.
 """
 from __future__ import annotations
 
@@ -50,19 +55,28 @@ import zipfile
 from pathlib import Path
 from typing import Callable, Iterator, Mapping
 
-# Expected shared libraries, by name with version digits allowed. Add to this list on purpose,
-# after checking what the new library is.
-ALLOWED_DYLIB = re.compile(
-    r"^lib(bz2|crypto|ctranslate2|ffi|lzma|ncursesw|onnxruntime|portaudio|python3\.\d+|readline"
-    r"|sqlite3|ssl|tinfow|z"
-    # whisper.cpp and ggml (MIT), from the pywhispercpp wheel: the CPU, BLAS (Accelerate) and Metal
-    # backends. None of them links a codec library, which the link and byte scans below confirm.
-    r"|whisper|ggml(?:-base|-blas|-cpu|-metal)?"
-    # llama.cpp (MIT), from the llama-cpp-python wheel: the Smart clean-up tier. Its own ggml copy
-    # sits in llama_cpp/lib and has other version numbers than whisper.cpp's, so the two never
-    # share a file name. libmtmd (multimodal) is loaded by the Python wrapper at import.
-    r"|llama|mtmd)(?:\.[\d.]+)?(?:\.dylib)$"
-)
+# Expected shared libraries: the name without "lib" and the version, and words of its notice in
+# THIRD_PARTY_NOTICES.md (a test looks them up). Add to this list on purpose, after checking what
+# the new library is and what its licence asks for. GNU readline (GPL-3.0) is left out on purpose,
+# and so is ncurses, which only came with it.
+LIBRARIES = {
+    r"python3\.\d+": "its own Python (CPython", "crypto": "| OpenSSL 3.0", "ssl": "| OpenSSL 3.0",
+    "sqlite3": "| SQLite 3", "lzma": "| XZ Utils 5.2", "bz2": "bzip2 (bzip2 licence",
+    "z": "zlib (Zlib", "ffi": "libffi (MIT",
+    "ctranslate2": "| ctranslate2 |", "onnxruntime": "| onnxruntime |",
+    "portaudio": "PortAudio by Ross Bencina",
+    # From the pywhispercpp wheel: the CPU, BLAS (Accelerate) and Metal backends. None of them
+    # links a codec library, which the link and byte scans below confirm.
+    "whisper": "### whisper.cpp and ggml",
+    "ggml(?:-base|-blas|-cpu|-metal)?": "### whisper.cpp and ggml",
+    # From the llama-cpp-python wheel: the Smart clean-up tier. Its own ggml copy sits in
+    # llama_cpp/lib and has other version numbers than whisper.cpp's, so the two never share a
+    # file name. libmtmd (multimodal) is loaded by the Python wrapper at import.
+    "llama": "### llama.cpp and ggml", "mtmd": "### llama.cpp and ggml",
+}
+ALLOWED_DYLIB = re.compile(r"^lib(" + "|".join(LIBRARIES) + r")(?:\.[\d.]+)?(?:\.dylib)$")
+WINDOWS_SUFFIXES = {".dll", ".exe", ".pyd"}
+WINDOWS_MAGIC = b"MZ"
 # What a bundle that ships whisper.cpp must contain (`--require-whispercpp`), by file name stem.
 REQUIRED_WHISPERCPP = ("libwhisper", "libggml-metal", "libggml-cpu", "libggml-base", "_pywhispercpp")
 # What a bundle that ships llama.cpp must contain (`--require-llama`), inside a llama_cpp folder.
@@ -369,6 +383,22 @@ def file_hits(path: Path, needles: Mapping[bytes, str]) -> list[str]:
         return []
 
 
+def is_windows_file(path: Path) -> bool:
+    """A Windows library or program: by its name, or by the "MZ" at the start of every one."""
+    if path.suffix.lower() in WINDOWS_SUFFIXES:
+        return True
+    with path.open("rb") as file:
+        return file.read(2) == WINDOWS_MAGIC
+
+
+def shared_libraries(app: Path) -> list[str]:
+    """The names of the shared libraries in the app, each once. Left out: compiled Python modules
+    (.so), which belong to the packages in THIRD_PARTY_NOTICES.md, and the program itself."""
+    program = app / "Contents" / "MacOS"
+    return sorted({p.name for p in app.rglob("*") if p.is_file() and not p.is_symlink()
+                   and p.suffix != ".so" and p.parent != program and is_macho(p)})
+
+
 def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
              require_whispercpp: bool = False, require_llama: bool = False,
              rpaths_of: Callable[[Path], list[str]] = otool_rpaths,
@@ -422,6 +452,9 @@ def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
                     members += 1
                     for label in path_hits(data, needles):
                         found.append(f"{rel} (packed {member}) contains {label}")
+                    if (Path(member).suffix.lower() in WINDOWS_SUFFIXES
+                            or bytes(data[:2]) == WINDOWS_MAGIC):
+                        found.append(f"Windows file in bundle: {rel} (packed {member})")
                 if (expect_archive and not members and path.parent == app / "Contents" / "MacOS"
                         and is_macho(path)):
                     found.append(f"found no PyInstaller archive in {rel}: packed files not scanned")
@@ -432,6 +465,8 @@ def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
                 found.append(f"cannot read the archive {rel}: {exc}")
         if name.lower().endswith(".dylib") and not ALLOWED_DYLIB.match(name):
             found.append(f"unexpected dylib: {rel}")
+        if is_windows_file(path):
+            found.append(f"Windows file in bundle: {rel}")
         if "av" in rel.parts[:-1] and path.suffix in {".so", ".dylib"}:
             found.append(f"compiled module inside an av folder: {rel}")
         if not is_macho(path):
@@ -483,8 +518,10 @@ def main(argv: list[str]) -> int:
         for line in bad:
             print(f"  {line}")
         return 1
-    print("bundle check ok: no PyAV, no unexpected dylib, no codec links or strings, stub av present, "
-          "app icon and licence texts present, no build path, no file built for a newer macOS")
+    print("bundle check ok: no PyAV, no unexpected dylib, no Windows file, no codec links or strings, "
+          "stub av present, app icon and licence texts present, no build path, no file built for a "
+          "newer macOS")
+    print("shared libraries in the app: " + ", ".join(shared_libraries(Path(args[0]))))
     return 0
 
 

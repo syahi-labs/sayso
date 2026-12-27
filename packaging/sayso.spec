@@ -49,6 +49,7 @@ try:
         if len(_f.parts) == 1 and (_f.name.startswith("_pywhispercpp") or _f.name.endswith(".dylib")):
             binaries.append((str(_f.locate()), "."))
     datas += copy_metadata("pywhispercpp")
+    datas += copy_metadata("requests")   # it brings a NOTICE file (Apache-2.0, section 4)
     hiddenimports += ["pywhispercpp", "pywhispercpp.model", "pywhispercpp.constants", "_pywhispercpp"]
     datas += collect_data_files("pywhispercpp")
 except metadata.PackageNotFoundError:
@@ -67,11 +68,18 @@ try:
                 and _f.name.count(".") <= 2):
             binaries.append((str(_f.locate()), "llama_cpp/lib"))
     datas += copy_metadata("llama-cpp-python")
+    datas += copy_metadata("jinja2") + copy_metadata("markupsafe")   # BSD licences, see below
     hiddenimports += ["llama_cpp", "llama_cpp.llama", "llama_cpp._ctypes_extensions"]
 except metadata.PackageNotFoundError:
     pass
 # the app reads its own version from installed metadata (sayso.__version__)
 datas += copy_metadata("syahi-sayso")
+
+# BSD licences ask that their text goes along with a packed copy too. It is in the metadata of each
+# package. (Those of the two extras are copied above: without the extra they are not in the app.)
+for _pkg in ("click", "fsspec", "httpcore", "httpx", "idna", "numpy", "packaging", "protobuf",
+             "psutil", "pycparser"):
+    datas += copy_metadata(_pkg)
 # The licence texts a binary-only download must carry: Sayso's own LICENSE and NOTICE, the
 # third-party notices, and the standard texts they point to (licenses/), for the packages and the
 # whisper.cpp, llama.cpp and ggml libraries that ship no text of their own. They land in
@@ -94,7 +102,12 @@ a = Analysis(
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
-    excludes=["av", "tkinter", "matplotlib", "pytest"],
+    # readline: with some Pythons (Anaconda's) it brings GNU readline, which is GPL-3.0. The app
+    # needs no line editing, and its terminal commands ask with input(), which works without.
+    # From "_pytest" on: tools for tests, colours and installing, which other packages name but
+    # the app never uses.
+    excludes=["av", "tkinter", "matplotlib", "pytest", "readline",
+              "_pytest", "pygments", "setuptools", "_distutils_hack", "distutils"],
     noarchive=False,
 )
 # direct_url.json records where a package was installed from. For Sayso itself (an editable
@@ -102,6 +115,13 @@ a = Analysis(
 # must not ship in a public download. Nothing reads it at run time. check_bundle.py fails if one
 # is left, or if any file holds the builder's home path.
 a.datas = [d for d in a.datas if Path(d[0]).name != "direct_url.json"]
+# The sounddevice wheel holds PortAudio for macOS and for Windows, and PyInstaller's hook for it
+# collects both. The Windows files are of no use on a Mac, and three of them contain Steinberg's
+# ASIO SDK (GPL-3.0, or a licence that Steinberg has to sign), so none of them ships.
+# check_bundle.py fails if one is left.
+WINDOWS = (".dll", ".exe", ".pyd")
+a.datas = [d for d in a.datas if not d[0].lower().endswith(WINDOWS)]
+a.binaries = [b for b in a.binaries if not b[0].lower().endswith(WINDOWS)]
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
