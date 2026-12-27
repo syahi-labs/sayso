@@ -38,8 +38,8 @@ from .stt.base import to_16k
 from .stt.chunking import warm_voice_detection
 from .stt.remote import BUSY_RETRY_MAX_S
 from .styles import StyleResolver
-from .vocabulary import (CHECK_WARN_CHARS, DEFAULT_MAX_PROMPT_CHARS, NOT_TEXT, Vocabulary, build_prompt,
-                         effective_prompt, parse_vocabulary, seed_vocabulary)
+from .vocabulary import (CHECK_WARN_CHARS, DEFAULT_MAX_PROMPT_CHARS, NOT_TEXT, Vocabulary,
+                         effective_prompt, hint_for, parse_vocabulary, seed_vocabulary)
 
 STT_LANGUAGES = ("hi", "en", "auto")
 CHUNK_LANGUAGES = ("auto", "configured")
@@ -703,7 +703,7 @@ def cmd_vocab(args) -> int:
         return 1
     entries = vocabulary.prompt_terms()
     names = NameCorrector.from_vocabulary(vocabulary)
-    prompt, dropped = build_prompt(cfg.stt.initial_prompt, entries)
+    prompt, dropped = hint_for(cfg, entries)
     print(f"prompt terms: {len(entries)}")
     print(f"dropped: {dropped}")
     print(f"prompt length: {len(prompt)} of {DEFAULT_MAX_PROMPT_CHARS} characters")

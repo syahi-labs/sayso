@@ -340,6 +340,10 @@ def test_the_steps_for_only_english_work_as_written(tmp_path, before, typed):
     else:
         file.write_text(f"{top}\n{before}", encoding="utf-8")
     assert load_config(file).stt.language == "en"
+    twice = file.with_name("twice.toml")      # "Sayso cannot read a file that has two"
+    twice.write_text(f"{top}\n{file.read_text(encoding='utf-8')}", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_config(twice)
     settings.set_config_value(file, "stt", "transcribe_while_talking", True)
     settings.set_config_value(file, "refine", "hindi_script", "roman")
     cfg = load_config(file)

@@ -100,6 +100,35 @@ def test_effective_prompt_reports_entry_and_drop_counts(tmp_path):
     assert prompt == f"{cfg.stt.initial_prompt} payment, invoice."
 
 
+def test_with_only_english_the_hindi_words_take_no_room_in_the_hint(tmp_path):
+    """They were taken out after the hint had been filled: of 40 names with their Hindi spelling 23
+    reached the model, and all 40 fit."""
+    p = tmp_path / "vocabulary.txt"
+    p.write_text("".join(f"@Asha Rao{n:02} = आशा राव{n:02}\n" for n in range(40))
+                 + "भेज दो\nबजट client\nclient\n", encoding="utf-8")
+    hint = {}
+    for language in ("hi", "auto", "en"):
+        cfg = load_config(tmp_path / "none.toml", overrides={"stt.vocabulary_path": str(p),
+                                                             "stt.language": language})
+        hint[language], count, dropped = effective_prompt(cfg)
+        assert count == 83 and (dropped == 0) == (language == "en")
+    assert hint["hi"] == hint["auto"] and "आशा राव00" in hint["hi"]
+    assert hint["en"] == ("plan meeting, client call. Let's get started. Okay, done. "
+                          + ", ".join(f"Asha Rao{n:02}" for n in range(40)) + ", client.")
+    p.write_text("".join(f"@Asha Rao{n:02} = आशा राव{n:02}\n" for n in range(80)), encoding="utf-8")
+    prompt, count, dropped = effective_prompt(cfg)
+    assert (count, dropped) == (160, 80 - prompt.count("Asha Rao")) and dropped
+
+
+def test_with_only_english_a_hint_of_hindi_words_alone_is_empty(tmp_path):
+    p = tmp_path / "vocabulary.txt"
+    p.write_text("भेज दो\n", encoding="utf-8")
+    set_ = {"stt.vocabulary_path": str(p), "stt.language": "en", "stt.initial_prompt": "ठीक है।"}
+    assert effective_prompt(load_config(tmp_path / "none.toml", overrides=set_)) == ("", 1, 0)
+    p.write_text("भेज दो\nMeera\n", encoding="utf-8")
+    assert effective_prompt(load_config(tmp_path / "none.toml", overrides=set_)) == ("Meera.", 2, 0)
+
+
 def test_effective_prompt_with_no_vocabulary_file_is_the_bare_base_prompt(tmp_path):
     cfg = load_config(tmp_path / "none.toml",
                       overrides={"stt.vocabulary_path": str(tmp_path / "missing.txt")})

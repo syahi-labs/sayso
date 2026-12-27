@@ -76,11 +76,14 @@ def is_prompt_echo(prompt: str, text: str) -> bool:
     exactly as the local one does, and a guard that existed in only one of them
     would mean the same silence pastes a sentence nobody said depending
     on which box was up.
+
+    A hint of one or two words, a name say, belongs into many sentences: there only the
+    hint alone counts.
     """
     prompt, heard = _squash(prompt), _squash(text)
     if not prompt or not heard:
         return False
-    if heard == prompt or prompt in heard:
+    if heard == prompt or (prompt in heard and len(prompt.split()) >= 3):
         return True  # the prompt came back, alone or with extra text around it
     return heard in prompt and len(heard) >= ECHO_MIN_PROMPT_FRACTION * len(prompt)
 

@@ -119,6 +119,18 @@ def test_posts_multipart_wav_with_model_language_prompt_and_verbose_json(tone_au
         assert w.getframerate() == 16000 and w.getnchannels() == 1
 
 
+def test_with_only_english_the_server_gets_a_hint_without_hindi_words(tone_audio):
+    audio, sr = tone_audio
+    english = "plan meeting, client call. Let's get started. Okay, done."
+    for language, hint in (("en", english), ("hi", PROMPT), ("auto", PROMPT)):
+        post = FakePost()
+        make(post=post).transcribe(audio, sr, language)
+        assert parts_of(*post.calls[0][1:3])["prompt"][1].decode("utf-8") == hint
+    reply = {**CANNED, "text": english, "syahi": {**CANNED["syahi"], "raw": english}}
+    tr = make(FakePost(reply))
+    assert tr.transcribe(audio, sr, "en").text == "" and tr.last_reason == "prompt_echo"
+
+
 def test_posts_mode_and_refine_so_the_server_matches_the_macs_own_refine_config(tone_audio):
     """The Mac's `refine.mode` and `refine.backend = "none"` must travel to the server as
     extra form fields, or a server-finalized dictation silently ignores them (I3)."""
@@ -265,6 +277,14 @@ def test_shared_echo_helper_is_the_one_both_backends_call():
     assert is_prompt_echo(PROMPT, "client call") is False
     assert is_prompt_echo("", PROMPT) is False
     assert is_prompt_echo(PROMPT, "") is False
+
+
+@pytest.mark.parametrize("hint", ["Meera.", "Meera, Asha."])
+def test_a_hint_of_one_or_two_words_takes_no_sentence_away(hint):
+    """What is left with only English, a Hindi hint of one's own and one name in the Dictionary."""
+    assert is_prompt_echo(hint, f"Please send the invoice to {hint}") is False
+    assert is_prompt_echo(hint, hint) is True
+    assert is_prompt_echo("Meera, Asha, Rahul.", "So Meera, Asha, Rahul. Okay.") is True
 
 
 # ---- the fallback ---------------------------------------------------------------------------

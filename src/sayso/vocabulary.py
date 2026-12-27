@@ -417,6 +417,19 @@ def build_prompt(base: str, entries: list[str], max_chars: int = DEFAULT_MAX_PRO
     return base, dropped
 
 
+def hint_for(cfg: "Config", terms: list[str]) -> tuple[str, int]:
+    """The hint for the speech model with these settings, and how many of `terms` do not fit. When
+    only English is spoken it holds no Hindi words, and they take up no room either."""
+    from .stt.guards import latin_only_prompt
+
+    base = cfg.stt.initial_prompt
+    if cfg.stt.language != "en":
+        return build_prompt(base, terms)
+    latin = [term for term in dict.fromkeys(latin_only_prompt(term) for term in terms) if term]
+    prompt, dropped = build_prompt(latin_only_prompt(base), latin)
+    return prompt.strip(), dropped
+
+
 def seed_vocabulary(path: Path) -> bool:
     """Write the seed vocabulary with a comment header, only when `path` does not exist. Other
     accounts on the Mac cannot read it (mode 0600).
@@ -445,5 +458,5 @@ def seed_vocabulary(path: Path) -> bool:
 def effective_prompt(cfg: "Config") -> tuple[str, int, int]:
     """The prompt `make_transcriber` should use, plus the loaded entry count and drop count."""
     entries = load_vocabulary(cfg.stt.vocabulary_path)
-    prompt, dropped = build_prompt(cfg.stt.initial_prompt, entries)
+    prompt, dropped = hint_for(cfg, entries)
     return prompt, len(entries), dropped
