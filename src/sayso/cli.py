@@ -269,7 +269,8 @@ def shutdown(session) -> None:
     stream.stop() and then Pa_Terminate from inside Py_FinalizeEx; on a mic that never
     delivered a frame that blocks, and the user is left with a process that ignores Ctrl+C.
     The stream is open only while a dictation records, and `session.close()` lets go of one that
-    is still open (and puts back a clipboard restore that is still waiting); `cancel` first, so a
+    is still open, waits for one that is still closing, or that handler would close it a second time
+    beside it, and puts back a clipboard restore that is still waiting; `cancel` first, so a
     recording in flight is discarded rather than left half-armed, and it is a no-op unless we are
     RECORDING.
 
@@ -639,7 +640,7 @@ def cmd_record_fixture(args) -> int:
             _time.sleep(0.1)
         audio = rec.stop()
     finally:
-        rec.close()  # covers a start() or a wait that raised; after stop() it is a no-op
+        rec.close()  # covers a start() or a wait that raised; after stop() it waits for the stream
     wav_path = out_dir / f"{args.name}.wav"
     with wave.open(str(wav_path), "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)

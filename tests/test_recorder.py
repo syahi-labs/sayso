@@ -437,6 +437,42 @@ def test_close_gives_the_device_back_now_and_is_safe_twice():
     r.close()
 
 
+def test_close_waits_for_a_stream_that_stop_is_still_letting_go():
+    """stop() closes the stream on a thread of its own. If the program ended meanwhile, sounddevice's
+    exit handler would close the same stream beside it, and that ends the process with an abort."""
+    gate, streams = threading.Event(), []
+    r = Recorder(16000, 10, stream_factory=wedged_first_close(streams, gate))
+    r.start()
+    r.stop()
+    threading.Timer(0.1, gate.set).start()
+    r.close()
+    assert streams[0].closed
+
+
+def test_close_waits_only_briefly_for_streams_that_are_stuck(monkeypatch):
+    """Half a second for all of them together, not for each."""
+    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.2)
+    gate, streams = threading.Event(), []
+
+    class Stuck(FakeStream):
+        def stop(self):
+            gate.wait(10)
+            super().stop()
+
+    def factory(sample_rate, callback):
+        streams.append(Stuck(callback))
+        return streams[-1]
+
+    r = Recorder(16000, 10, stream_factory=factory)
+    for _ in range(4):
+        r.start()
+        r.stop()
+    t0 = time.monotonic()
+    r.close()
+    assert 0.15 < time.monotonic() - t0 < 0.5 and not any(s.closed for s in streams)
+    gate.set()
+
+
 def test_close_tolerates_a_stream_that_already_completed():
     class DeadStream(FakeStream):
         def stop(self):

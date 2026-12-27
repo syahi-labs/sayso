@@ -155,7 +155,8 @@ def _mic_rms():
     unblock. Re-raises any exception the capture itself hit, MicStalled included.
 
     The microphone is opened by `start()` and let go by `stop()`, as for a dictation; the
-    `close()` in the finally covers a capture that raised in between.
+    `close()` in the finally covers a capture that raised in between, and waits until the stream is
+    closed, because `sayso doctor` is over soon after this.
     """
     from .recorder import MIC_STALL_HINT, MicOpenTimeout, MicStalled, Recorder
 
