@@ -821,14 +821,15 @@ def test_run_prints_no_notice_when_nothing_is_processing_at_shutdown(monkeypatch
     assert waited  # still called (it returns instantly when nothing is in flight)
 
 
-def run_with_ctrl_c(session, monkeypatch, tmp_path, loop=lambda chord, mode, s: None):
+def run_with_ctrl_c(session, monkeypatch, tmp_path, loop=lambda chord, mode, s: None,
+                    handler=signal.default_int_handler):
     """`sayso run` with Ctrl+C as a terminal gives it: (its exit code, what handles Ctrl+C after).
     Set here, because a test run in the background starts with Ctrl+C switched off. A Ctrl+C that
     gets out becomes an ordinary failure: pytest would take it for its own and end the whole run."""
     monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
     monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
     monkeypatch.setattr(cli, "run_hotkey_loop", loop)
-    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    before = signal.signal(signal.SIGINT, handler)
     try:
         code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
         return code, signal.getsignal(signal.SIGINT)
@@ -902,8 +903,11 @@ def test_a_closing_that_nobody_reads_goes_on(monkeypatch, tmp_path):
     assert (code, seen) == (0, ["closed", "in the history"])
 
 
-def test_a_second_ctrl_c_before_the_closing_has_begun_is_ignored_too(monkeypatch, tmp_path):
-    """No person presses twice within a few thousandths of a second. A program that ends Sayso may."""
+@pytest.mark.parametrize("first", ["in the loop", "as an error ends the loop"])
+def test_only_the_first_ctrl_c_interrupts_from_the_loop_to_the_end(monkeypatch, tmp_path, first):
+    """No person presses twice within a ten-thousandth of a second. A program that ends Sayso may, and
+    the second one came before the closing had begun: the microphone was not handed back, and the
+    dictation in flight was lost. The same when the first one met an error that ends the run."""
     session, seen, exits = StubSession(), [], []
     session.state = "PROCESSING"
     session.close = lambda: seen.append("closed")
@@ -912,11 +916,42 @@ def test_a_second_ctrl_c_before_the_closing_has_begun_is_ignored_too(monkeypatch
     def press(*args, **kwargs):
         signal.raise_signal(signal.SIGINT)
 
+    class Clock:   # the first to ask for the time is the closing
+        def monotonic(self):
+            monkeypatch.setattr(cli, "time", time)
+            press()
+            return time.monotonic()
+
+    def loop(chord, mode, s):
+        if first == "as an error ends the loop":
+            monkeypatch.setattr(cli, "time", Clock())
+            raise cli.HotkeyPermissionError("Input Monitoring")
+        try:
+            press()
+        finally:
+            press()
+            seen.append("the loop has ended")
+
     monkeypatch.setattr(cli, "max_grace_s", lambda cfg: press() or 1.0)
     monkeypatch.setattr(cli, "force_exit_after", press)
     monkeypatch.setattr(cli.os, "_exit", exits.append)
-    assert run_with_ctrl_c(session, monkeypatch, tmp_path) == (0, signal.default_int_handler)
-    assert (seen, exits) == (["closed", "in the history"], [])
+    code, after = run_with_ctrl_c(session, monkeypatch, tmp_path, loop)
+    ended = ["the loop has ended"] if first == "in the loop" else []
+    assert (seen, exits) == (ended + ["closed", "in the history"], [])
+    assert (code, after) == (0 if ended else 2, signal.default_int_handler)
+
+
+def test_a_run_in_the_background_of_a_script_stays_deaf_to_ctrl_c(monkeypatch, tmp_path):
+    """A shell without job control switches it off for `sayso run &`, so that a Ctrl+C for the script
+    does not reach it."""
+    seen = []
+
+    def loop(chord, mode, s):
+        signal.raise_signal(signal.SIGINT)
+        seen.append("still running")
+
+    assert run_with_ctrl_c(StubSession(), monkeypatch, tmp_path, loop, signal.SIG_IGN) == (0, signal.SIG_IGN)
+    assert seen == ["still running"]
 
 
 def test_ctrl_c_counts_again_after_a_healthy_closing_and_before_the_forced_end():
