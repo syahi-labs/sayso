@@ -5,10 +5,11 @@ Sayso ships as a one-folder PyInstaller app, `Sayso.app`, inside `Sayso.dmg` (mo
 ## Build locally
 
 ```
+uv sync --python /Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11 --group build --extra whispercpp --extra smart
 ./packaging/build_dmg.sh
 ```
 
-It needs `uv` and the Xcode command line tools. It builds with PyInstaller (the `build` dependency group plus the `whispercpp` extra), runs the bundle check, signs ad hoc, makes `dist/Sayso.dmg` with an Applications shortcut and the app icon as its volume icon, and prints the sizes. Build outputs go to `dist/` and `build/`, both gitignored.
+It needs `uv`, the Xcode command line tools and Python 3.11 for macOS from https://www.python.org, which the releases use too. Another Python 3.11 works as well, but not the one that uv installs by itself: it keeps your home folder in its settings, and the bundle check stops there. The script builds with PyInstaller (the `build` dependency group plus the `whispercpp` extra), runs the bundle check, signs ad hoc, makes `dist/Sayso.dmg` with an Applications shortcut and the app icon as its volume icon, and prints the sizes. Build outputs go to `dist/` and `build/`, both gitignored.
 
 Smoke test the result without touching your real config:
 
@@ -26,6 +27,21 @@ HOME=$(mktemp -d) dist/Sayso.app/Contents/MacOS/Sayso selftest --ui
 ```
 
 It builds the menu, the five icons, the setup guide window and the Check Setup window, reads (never requests) the permission statuses, and confirms the PyObjC frameworks (AppKit, AVFoundation, ServiceManagement, ApplicationServices, Quartz) are inside the bundle. CI runs it after the build. It cannot tell you how the windows look or whether a permission prompt works: that needs a person at a Mac.
+
+## Your own version of pynput
+
+pynput is under the LGPL, so you may put a changed version of it into Sayso. `uv run` puts the locked version back unless you tell it not to. In a copy of this repository, run the `uv sync` command from [Build locally](#build-locally). Without the app, `uv sync --extra whispercpp --extra smart` is enough. Then install your version:
+
+```
+uv pip install /path/to/your/pynput
+```
+
+Run Sayso from source with it, or build the app:
+
+```
+uv run --no-sync sayso app
+UV_NO_SYNC=1 ./packaging/build_dmg.sh
+```
 
 ## The menu bar app in the bundle
 
@@ -61,7 +77,7 @@ faster-whisper imports PyAV (`import av`) at module level in `faster_whisper/aud
 
 So the bundle contains `packaging/stubs/av/__init__.py` instead. It lets the import succeed. Any use of `av.<anything>` raises `RuntimeError: audio file decoding is not available in the Sayso app`. The spec excludes the real `av` by name and ships the stub as plain data, so the real package and its dylibs cannot be collected.
 
-`packaging/check_bundle.py` is the guard. It fails the build if the `.app` holds any file from the real PyAV (`av.libs`, `av-*.dist-info`, compiled `av` modules, an `av` folder that is not our stub) or any `libx264`, `libx265` or `libav*` library, and it checks that exactly one stub is present. It fails on any Windows library or program too: the sounddevice package holds PortAudio for every system, three of its Windows files contain an SDK under GPL-3.0 or a paid licence, and `sayso.spec` leaves them all out. It also fails if a file in the app is built for a newer macOS than `LSMinimumSystemVersion` in `sayso.spec` says; the front pages, `docs/install.md`, `docs/developers.md` and `AGENTS.md` name the same version. Run it by hand with `uv run --group build python packaging/check_bundle.py dist/Sayso.app` (the build group brings PyInstaller, which the check uses to read the app's packed archives). It also fails if the licence texts (`LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `licenses/`) are missing from `Contents/Resources` or differ from the repository, or if any file, including those packed inside PyInstaller's archives and zips, holds the checkout path or, off GitHub Actions, the builder's home folder.
+`packaging/check_bundle.py` is the guard. It fails the build if the `.app` holds any file from the real PyAV (`av.libs`, `av-*.dist-info`, compiled `av` modules, an `av` folder that is not our stub) or any `libx264`, `libx265` or `libav*` library, and it checks that exactly one stub is present. It fails on any Windows library or program too: the sounddevice package holds PortAudio for macOS and for Windows, three of the Windows files contain an SDK under GPL-3.0 or a licence that its maker has to sign, and `sayso.spec` leaves them all out. It also fails if a file in the app is built for a newer macOS than `LSMinimumSystemVersion` in `sayso.spec` says; the front pages, `docs/install.md`, `docs/developers.md` and `AGENTS.md` name the same version. Run it by hand with `uv run --group build python packaging/check_bundle.py dist/Sayso.app` (the build group brings PyInstaller, which the check uses to read the app's packed archives). It also fails if the licence texts (`LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `licenses/`) are missing from `Contents/Resources` or differ from the repository, or if any file, including those packed inside PyInstaller's archives and zips, holds the checkout path or, off GitHub Actions, the builder's home folder.
 
 ## whisper.cpp is in the app
 
@@ -113,7 +129,7 @@ Signing is ad hoc only (no Developer ID, no notarisation). Two consequences:
 
 ## Checks
 
-`packaging/check_bundle.py` is an allowlist: every dylib must have an expected name, every Mach-O is run through `otool -L` and scanned for codec strings. If a legitimate new library appears, look at what it is and what its licence asks for, add it to `LIBRARIES` with the name of its project, and name that project in `THIRD_PARTY_NOTICES.md` (a test compares the two). GNU readline (GPL-3.0) stays out. When all is well, the check prints the shared libraries in the app. CI also runs `Sayso selftest --expect-stub --expect-whispercpp` from inside the built app: it imports faster-whisper, confirms `av` is the stub, and confirms pywhispercpp imports with its Metal library. The Info.plist version drops pre-release suffixes (0.1.0.dev0 becomes 0.1.0) because macOS only accepts dotted numbers.
+`packaging/check_bundle.py` is an allowlist: every dylib must have an expected name, every Mach-O is run through `otool -L` and scanned for codec strings. If a legitimate new library appears, look at what it is and what its licence asks for, write its notice into `THIRD_PARTY_NOTICES.md`, and add it to `LIBRARIES` with a few words of that notice (a test looks them up). GNU readline (GPL-3.0) stays out. When all is well, the check prints the shared libraries in the app. CI also runs `Sayso selftest --expect-stub --expect-whispercpp` from inside the built app: it imports faster-whisper, confirms `av` is the stub, and confirms pywhispercpp imports with its Metal library. The Info.plist version drops pre-release suffixes (0.1.0.dev0 becomes 0.1.0) because macOS only accepts dotted numbers.
 
 ## Release checklist (real Mac)
 

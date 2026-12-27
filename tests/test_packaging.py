@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import importlib
+import importlib.metadata
 import importlib.util
 import os
 import plistlib
@@ -15,6 +16,7 @@ import textwrap
 import types
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -253,7 +255,7 @@ PORTAUDIO = "_sounddevice_data/portaudio-binaries/"
 
 
 @pytest.mark.parametrize("name, start", [
-    ("libportaudio64bit-asio.dll", b"MZ\x90"), ("libportaudioarm64.DLL", b""), ("cli-64.exe", b"MZ"),
+    ("libportaudio64bit-asio.dll", b"MZ\x90"), ("libportaudioarm64.DLL", b""), ("cli-64.exe", b""),
     ("module.pyd", b""), ("renamed.bin", b"MZ\x90\x00"),
 ])
 def test_a_windows_file_fails(check, tmp_path, name, start):
@@ -264,6 +266,20 @@ def test_a_windows_file_fails(check, tmp_path, name, start):
     assert check.problems(app) == []
     (folder / name).write_bytes(start)
     assert check.problems(app) == [f"Windows file in bundle: Contents/Resources/{PORTAUDIO}{name}"]
+
+
+@pytest.mark.parametrize("name, data", [("cli-64.exe", b""), ("tool.bin", b"MZ\x90")])
+def test_a_windows_file_inside_a_zip_fails(check, tmp_path, name, data):
+    app = _make_app(tmp_path)
+    file = app / "Contents" / "Resources" / "tools.zip"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(file, "w") as z:
+        z.writestr("readme.txt", "M")
+    assert check.problems(app) == []
+    with zipfile.ZipFile(file, "a") as z:
+        z.writestr(name, data)
+    assert check.problems(app) == [
+        f"Windows file in bundle: Contents/Resources/tools.zip (packed tools.zip:{name})"]
 
 
 def test_the_spec_leaves_the_windows_files_out():
@@ -287,24 +303,58 @@ def test_gnu_readline_stays_out_of_the_app(check, tmp_path):
     lib.write_text("x")
     assert check.problems(app) == ["unexpected dylib: Contents/Frameworks/libreadline.8.dylib"]
     spec = (PACKAGING / "sayso.spec").read_text(encoding="utf-8")
-    excludes, = re.findall(r"^    excludes=(\[.*\]),$", spec, re.M)
-    assert {"readline", "av"} <= set(ast.literal_eval(excludes))
+    excludes, = re.findall(r"^    excludes=(\[.*?\]),$", spec, re.M | re.S)
+    # Behind readline: tools that no notice names, because the app has no use for them.
+    assert {"readline", "av", "pytest", "_pytest", "pygments", "setuptools", "_distutils_hack",
+            "distutils"} <= set(ast.literal_eval(excludes))
 
 
 def test_the_notices_name_every_library_the_app_may_carry(check):
+    """`LIBRARIES` holds a few words of each notice: a bare name also stands in other sections."""
     notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
-    for name, project in check.LIBRARIES.items():
-        assert project in notices, (name, project)
+    for name, words in check.LIBRARIES.items():
+        assert notices.count(words) == 1, (name, words)
         plain = name.split("(")[0].replace(r"\.\d+", ".11")
         assert check.ALLOWED_DYLIB.match(f"lib{plain}.1.dylib"), name
 
 
+@pytest.mark.parametrize("name", ["fsspec", "httpcore", "httpx", "idna", "jinja2", "psutil",
+                                  "requests"])
+def test_the_app_carries_the_licence_files_that_must_go_along(name):
+    spec = (PACKAGING / "sayso.spec").read_text(encoding="utf-8")
+    listed, = re.findall(r'^for pkg in (\("fsspec".*?\)):\n    datas \+= copy_metadata\(pkg\)$', spec,
+                         re.M | re.S)
+    assert name in ast.literal_eval(listed)
+    files = [str(f) for f in importlib.metadata.files(name) or []]
+    assert any("dist-info" in f and "LICENSE" in f.upper() for f in files), files
+
+
+def test_a_release_is_built_with_the_python_that_the_notices_describe():
+    flow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    sync, = re.findall(r"^        run: uv sync .*$", flow, re.M)
+    assert " --python /Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11 " in sync
+
+
+def test_the_notices_lead_to_the_way_to_swap_pynput():
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    assert ("https://github.com/syahi-labs/sayso/blob/main/packaging/README.md"
+            "#your-own-version-of-pynput") in notices
+    page = (PACKAGING / "README.md").read_text(encoding="utf-8")
+    section = page.split("## Your own version of pynput\n")[1].split("\n## ")[0]
+    # Without these, `uv run` puts the locked pynput back.
+    assert "uv run --no-sync sayso app" in section
+    assert "UV_NO_SYNC=1 ./packaging/build_dmg.sh" in section
+
+
 def test_the_licence_of_python_is_the_original_text_and_travels_with_the_app():
-    text = (ROOT / "licenses" / "Python-3.11.txt").read_bytes()
-    assert hashlib.sha256(text).hexdigest() == (
-        "3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf")   # CPython v3.11.9
-    for name in ("THIRD_PARTY_NOTICES.md", "licenses/README.md"):
-        assert "Python-3.11.txt" in (ROOT / name).read_text(encoding="utf-8"), name
+    originals = {   # CPython v3.11.9: LICENSE and Doc/license.rst
+        "Python-3.11.txt": "3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf",
+        "Python-3.11-included-software.rst":
+            "2b734ec5975b21b29ae8b9756a00fc3dfe701abe51687cec4c98a21c51005bca"}
+    for file, digest in originals.items():
+        assert hashlib.sha256((ROOT / "licenses" / file).read_bytes()).hexdigest() == digest
+        for name in ("THIRD_PARTY_NOTICES.md", "licenses/README.md"):
+            assert f"{file}`" in (ROOT / name).read_text(encoding="utf-8"), (name, file)
 
 
 def test_the_log_of_a_build_names_the_shared_libraries(check, tmp_path, capsys):
@@ -319,6 +369,9 @@ def test_the_log_of_a_build_names_the_shared_libraries(check, tmp_path, capsys):
     (lib / "again" / "libz.1.dylib").write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 8)
     (lib / "libssl.dylib").symlink_to("libz.1.dylib")
     (lib / "notes.txt").write_text("not a library", encoding="utf-8")
+    program = app / "Contents" / "MacOS"
+    program.mkdir(exist_ok=True)
+    (program / "Sayso").write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 8)   # no library: the app itself
     assert check.shared_libraries(app) == ["Python", "libz.1.dylib"]
 
 
@@ -770,7 +823,6 @@ def test_an_empty_file_passes_the_path_scan(check, tmp_path):
 
 
 def test_a_path_inside_a_zip_is_found(check, tmp_path):
-    import zipfile
 
     app = _make_app(tmp_path)
     with zipfile.ZipFile(app / "Contents" / "Resources" / "base_library.zip", "w",

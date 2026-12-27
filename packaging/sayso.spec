@@ -72,6 +72,11 @@ except metadata.PackageNotFoundError:
     pass
 # the app reads its own version from installed metadata (sayso.__version__)
 datas += copy_metadata("syahi-sayso")
+
+# These ask that their own licence text goes along with a packed copy too (BSD-3-Clause), and
+# requests brings a NOTICE file (Apache-2.0, section 4). The text is in the package's metadata.
+for pkg in ("fsspec", "httpcore", "httpx", "idna", "jinja2", "psutil", "requests"):
+    datas += copy_metadata(pkg)
 # The licence texts a binary-only download must carry: Sayso's own LICENSE and NOTICE, the
 # third-party notices, and the standard texts they point to (licenses/), for the packages and the
 # whisper.cpp, llama.cpp and ggml libraries that ship no text of their own. They land in
@@ -94,9 +99,12 @@ a = Analysis(
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
-    # readline: with some Pythons (Anaconda's, Homebrew's) it brings GNU readline, which is GPL-3.0.
-    # The app needs no line editing, and its terminal commands ask with input(), which works without.
-    excludes=["av", "tkinter", "matplotlib", "pytest", "readline"],
+    # readline: with some Pythons (Anaconda's) it brings GNU readline, which is GPL-3.0. The app
+    # needs no line editing, and its terminal commands ask with input(), which works without.
+    # From "_pytest" on: tools for tests, colours and installing, which other packages name but
+    # the app never uses.
+    excludes=["av", "tkinter", "matplotlib", "pytest", "readline",
+              "_pytest", "pygments", "setuptools", "_distutils_hack", "distutils"],
     noarchive=False,
 )
 # direct_url.json records where a package was installed from. For Sayso itself (an editable
@@ -104,9 +112,10 @@ a = Analysis(
 # must not ship in a public download. Nothing reads it at run time. check_bundle.py fails if one
 # is left, or if any file holds the builder's home path.
 a.datas = [d for d in a.datas if Path(d[0]).name != "direct_url.json"]
-# The sounddevice wheel holds PortAudio for every system, and its PyInstaller hook collects all of
-# them. The Windows ones are of no use on a Mac, and three of them contain Steinberg's ASIO SDK
-# (GPL-3.0 or a paid licence), so none of them ships. check_bundle.py fails if one is left.
+# The sounddevice wheel holds PortAudio for macOS and for Windows, and PyInstaller's hook for it
+# collects both. The Windows files are of no use on a Mac, and three of them contain Steinberg's
+# ASIO SDK (GPL-3.0, or a licence that Steinberg has to sign), so none of them ships.
+# check_bundle.py fails if one is left.
 WINDOWS = (".dll", ".exe", ".pyd")
 a.datas = [d for d in a.datas if not d[0].lower().endswith(WINDOWS)]
 a.binaries = [b for b in a.binaries if not b[0].lower().endswith(WINDOWS)]
