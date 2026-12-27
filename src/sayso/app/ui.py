@@ -196,6 +196,17 @@ class _GuideDelegate(NSObject):
         return True
 
 
+def _says_why(view) -> bool:
+    """The page says why Sayso does not run, or what it waits for."""
+    return (view.heading == guide_mod.NOT_RUNNING
+            or view.message in (guide_mod.STARTING, guide_mod.STEP_OPEN))
+
+
+def _spoken(view) -> str:
+    """What VoiceOver hears of a page that comes on show."""
+    return f"{view.heading}. {view.message}" if _says_why(view) else view.heading
+
+
 class GuideWindow:
     """Draws `Guide.view()` and `Guide.rows()`: a step list on the left with a green check for
     each finished step, and the one step on show on the right with its single default button
@@ -207,7 +218,7 @@ class GuideWindow:
         self._keep: list = []
         self._step_rows: dict[str, tuple] = {}
         self._shown_step: str | None = None
-        self._shown_status: str | None = None
+        self._shown_words: tuple[str, str, bool] | None = None
         self.window = _window("Set Up Sayso", GUIDE_WIDTH, GUIDE_HEIGHT)
         self._delegate = _GuideDelegate.alloc().init()   # the window keeps it weakly
         self._delegate.controller = controller
@@ -434,15 +445,21 @@ class GuideWindow:
             # the guide could not tell: it reads the Globe key setting only while it is open.
             self.controller.guide_closed()
 
+        # What VoiceOver hears when it changes while the step stays: also why Sayso does not run.
+        words = (view.status, view.heading, view.message if _says_why(view) else "")
         if view.step != self._shown_step:
             first = self._shown_step is None
-            self._shown_step, self._shown_status = view.step, view.status
+            self._shown_step, self._shown_words = view.step, words
             self._step_changed(view, animate=not first)
-        elif view.status != self._shown_status:
-            self._shown_status = view.status
-            if view.status == "done" and self.window.isVisible():
-                # The step finished by itself (a grant, the download, the Try it dictation).
-                _announce(self.window, f"{view.heading}, done")
+        elif words != self._shown_words:
+            finished = view.status == "done" and self._shown_words[0] != "done"
+            told = words[1:] != self._shown_words[1:]
+            self._shown_words = words
+            if (finished or told) and self.window.isVisible():
+                # The step finished by itself (a grant, the download, the Try it dictation), or
+                # Sayso started, did not start, or ended.
+                _announce(self.window, f"{view.heading}, done" if finished
+                          else f"{view.heading}. {view.message}")
 
     def _step_changed(self, view, *, animate: bool) -> None:
         """A new step came on show: fade it in (not with Reduce Motion), tell VoiceOver, and put
@@ -457,16 +474,20 @@ class GuideWindow:
         else:
             self.content.setAlphaValue_(1.0)
         if self.window.isVisible():
-            _announce(self.window, view.heading)
+            _announce(self.window, _spoken(view))
             # Try it: the dictation is pasted where the keyboard focus is, so put it in the box.
             focus = self.box if view.shows_try_box else self.primary
             self.window.makeFirstResponder_(focus)
 
     def show(self) -> None:
+        opens = not self.window.isVisible()
         self.controller.guide.resume()
         self.reload()
         _bring_front(self.window)
-        if self.controller.guide.view().shows_try_box:
+        view = self.controller.guide.view()
+        if opens:   # the page was drawn before anybody could see it, so nothing was said
+            _announce(self.window, _spoken(view))
+        if view.shows_try_box:
             self.window.makeFirstResponder_(self.box)
 
 

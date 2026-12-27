@@ -320,6 +320,87 @@ def test_you_are_ready_counts_as_closing_the_guide():
     assert told == [(g.FINISHED, g.DONE)]
 
 
+def test_voiceover_hears_that_sayso_started_did_not_start_or_ended(monkeypatch):
+    """The step stays on show then. Only "done" was said, so somebody who does not see the page
+    waited for a start that had failed."""
+    pytest.importorskip("AppKit")
+    from sayso.app import guide as g, ui
+
+    heard, window = [], mock.MagicMock(_step_rows={}, radios={}, _shown_step=None)
+    monkeypatch.setattr(ui, "_announce", lambda _window, text: heard.append(text))
+    window.controller.guide.rows.return_value = []
+
+    def draw(heading, message, status=g.TODO, step=g.TRY_IT):
+        heard.clear()
+        window.controller.guide.view.return_value = g.StepView(
+            step=step, number=8, total=9, heading=heading, status=status, message=message)
+        ui.GuideWindow.reload(window)
+        ui.GuideWindow.reload(window)      # drawn again once a second
+        return list(heard)
+
+    draw("Try it", g.STARTING)
+    assert draw(g.NOT_RUNNING, "Your Mac is low on memory.") == [
+        "Sayso is not running. Your Mac is low on memory."]
+    assert draw("Try it", g.STARTING) == ["Try it. Starting…"]
+    assert draw("Try it", "Hold Fn and say something.") == ["Try it. Hold Fn and say something."]
+    assert draw("Try it", "Hold Fn and say something else.") == []
+    assert draw("Try it", g.STEP_OPEN) == [f"Try it. {g.STEP_OPEN}"]      # a permission is off
+    assert draw(g.NOT_RUNNING, "Sayso stopped.") == ["Sayso is not running. Sayso stopped."]
+    assert draw(g.NOT_RUNNING, "Your settings file has a mistake.") == [
+        "Sayso is not running. Your settings file has a mistake."]
+    assert draw("Try it", "It works.", g.DONE) == ["Try it, done"]
+    assert draw("Try it", "It works.", g.TODO) == []
+    window.window.isVisible.return_value = False
+    assert draw(g.NOT_RUNNING, "Your Mac is low on memory.") == []
+    window.window.isVisible.return_value = True
+    assert draw(g.NOT_RUNNING, "Your Mac is low on memory.") == []        # that was long ago
+    assert draw(g.ALMOST_READY, g.STARTING, step=g.FINISHED) == []        # _step_changed tells it
+
+
+@pytest.mark.parametrize("heading, message, heard", [
+    ("Sayso is not running", "Your settings file has a mistake.",
+     "Sayso is not running. Your settings file has a mistake."),
+    ("Try it", "Starting…", "Try it. Starting…"),
+    ("Microphone", "So Sayso can hear you.", "Microphone")])
+def test_voiceover_hears_why_sayso_does_not_run_when_the_page_opens(monkeypatch, heading, message,
+                                                                    heard):
+    """That page can be the first one a person meets. The other pages are read by moving on them."""
+    pytest.importorskip("AppKit")
+    from sayso.app import guide as g, ui
+
+    said = []
+    monkeypatch.setattr(ui, "_announce", lambda _window, text: said.append(text))
+    ui.GuideWindow._step_changed(mock.MagicMock(), g.StepView(
+        step=g.TRY_IT, number=1, total=9, heading=heading, status=g.TODO, message=message),
+        animate=False)
+    assert said == [heard]
+
+
+@pytest.mark.parametrize("on_screen", [False, True])
+def test_voiceover_hears_the_page_once_when_the_guide_opens(monkeypatch, on_screen):
+    """The page is drawn before the window comes to the front, and nothing is said while nobody can
+    see it. So an opening said nothing at all, not even why Sayso does not run."""
+    pytest.importorskip("AppKit")
+    from sayso.app import guide as g, ui
+
+    heard, window = [], mock.MagicMock(_step_rows={}, radios={}, _shown_step=None)
+    window.window.isVisible.return_value = on_screen
+    window.reload = lambda: ui.GuideWindow.reload(window)
+    window._step_changed = lambda view, animate: ui.GuideWindow._step_changed(
+        window, view, animate=animate)
+    window.controller.guide.rows.return_value = []
+    window.controller.guide.view.return_value = g.StepView(
+        step=g.WELCOME, number=1, total=9, heading=g.NOT_RUNNING, status=g.TODO,
+        message="Your settings file has a mistake.")
+    monkeypatch.setattr(ui, "_announce", lambda _window, text: heard.append(text))
+    monkeypatch.setattr(ui, "_bring_front",
+                        lambda front: setattr(front.isVisible, "return_value", True))
+    ui.GuideWindow.show(window)
+    assert heard == ["Sayso is not running. Your settings file has a mistake."]
+    ui.GuideWindow.show(window)               # opened from the menu while it is open
+    assert len(heard) == 1
+
+
 def test_the_last_button_of_the_guide_counts_as_closing_it():
     """The program closes the window then, and macOS asks nobody."""
     pytest.importorskip("AppKit")

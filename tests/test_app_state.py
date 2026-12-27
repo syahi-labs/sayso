@@ -3,6 +3,7 @@ import pytest
 
 from sayso.app.state import (ICON_ERROR, ICON_IDLE, ICON_LISTENING, ICON_SETUP, ICON_WORKING,
                              AppState)
+from sayso.hotkey import HotkeyPermissionError
 from sayso.session import IDLE, PROCESSING, RECORDING
 
 
@@ -65,6 +66,44 @@ def test_a_failed_dictation_leaves_a_ready_engine_ready_but_shows_the_error():
     snap = st.snapshot()
     assert snap.phase == "ready" and snap.icon == ICON_ERROR
     assert snap.error.kind == "out_of_memory"
+    assert snap.last_problem.startswith(snap.error.title)      # Check Setup shows it
+
+
+@pytest.mark.parametrize("record", [{"status": "error", "error": "MemoryError: out of memory"},
+                                    {"status": "ok", "refined": "Theek hai"}])
+def test_a_dictation_that_ends_after_sayso_did_leaves_the_reason_alone(record):
+    """Accessibility was turned off while a dictation was being transcribed. What came of that one
+    took the reason away, so Sayso no longer waited for the permission."""
+    st = AppState("Fn")
+    st.ready()
+    reason = st.fail(HotkeyPermissionError("accessibility"), engine_stopped=True)
+    st.observe_record(record)
+    snap = st.snapshot()
+    assert (snap.phase, snap.error, snap.error_stopped) == ("stopped", reason, True)
+
+
+@pytest.mark.parametrize("phase", ["needs_setup", "starting"])
+def test_a_late_dictation_that_fails_does_not_hold_up_the_setup_or_a_start(phase):
+    """Sayso had ended with the dictation still under way, and the person had clicked the reason
+    already. The guide waited for a permission then, and Sayso took the message for a reason not
+    to start once it was back. Check Setup has it all the same."""
+    st = AppState("Fn")
+    getattr(st, phase)()
+    st.observe_record({"status": "error", "error": "boom"})
+    snap = st.snapshot()
+    assert (snap.phase, snap.error) == (phase, None) and snap.last_problem
+
+
+def test_a_dictation_that_fails_after_sayso_ended_by_itself_is_not_why():
+    st = AppState("Fn")
+    st.ready()
+    st.stopped()
+    for error, kind in (("MemoryError: out of memory", "out_of_memory"), ("boom", "other")):
+        st.observe_record({"status": "error", "error": error})
+        snap = st.snapshot()
+        assert (snap.phase, snap.error.kind, snap.error_stopped) == ("stopped", kind, False)
+    st.observe_record({"status": "ok", "refined": "Theek hai"})
+    assert st.snapshot().error is None
 
 
 def test_the_next_good_dictation_clears_the_error():

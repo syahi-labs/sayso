@@ -60,6 +60,8 @@ class Snapshot:
     # `last_text` has no line in the history file: the write failed, or history was off then.
     last_text_unsaved: bool = False
     last_text_mark: int | None = None   # `History.mark` when it was dictated
+    # `error` is why Sayso does not run. Else it is about one dictation, or the Dictionary.
+    error_stopped: bool = False
 
     @property
     def icon(self) -> str:
@@ -124,6 +126,7 @@ class AppState:
         self._phase = STOPPED
         self._session_state = IDLE
         self._error: FriendlyError | None = None
+        self._error_stopped = False
         self._hotkey_words = hotkey_words
         self._last_problem = ""
         self._no_speech = False
@@ -160,7 +163,8 @@ class AppState:
                 self._transient = ""
             return Snapshot(self._phase, self._session_state, self._error, self._hotkey_words,
                             self._last_problem, self._no_speech, self._last_text, self._notice,
-                            self._transient, self._last_text_unsaved, self._last_text_mark)
+                            self._transient, self._last_text_unsaved, self._last_text_mark,
+                            self._error_stopped)
 
     def forget_text(self, text: str | None = None) -> None:
         """The history was deleted, or the dictation with this `text`: what memory still has of it
@@ -190,17 +194,27 @@ class AppState:
             self._phase, self._session_state = STOPPED, IDLE
 
     def fail(self, problem: BaseException | str | FriendlyError, *,
-             engine_stopped: bool = False) -> FriendlyError:
+             engine_stopped: bool = False, dictation: bool = False) -> FriendlyError:
         """Show an error. `engine_stopped` is for a failure that ended the engine (a startup
-        failure, the hotkey listener dying); a single failed dictation leaves a READY engine
-        READY (see `observe_record`)."""
+        failure, the hotkey listener dying); a single failed `dictation` leaves a READY engine
+        READY (see `observe_record`), and one that fails after the end is not why Sayso ended."""
         err = problem if isinstance(problem, FriendlyError) else friendly_error(problem)
         with self._lock:
-            self._error = err
             self._last_problem = err.title + (f" ({err.detail})" if err.detail else "")
-            if engine_stopped or self._phase != READY:
+            if dictation:   # nor does it hold up a setup or a start that is under way
+                if not self._has_reason() and self._phase not in (NEEDS_SETUP, STARTING):
+                    self._error, self._error_stopped = err, False
+                return err
+            self._error = err
+            self._error_stopped = engine_stopped or self._phase != READY
+            if self._error_stopped:
                 self._phase = STOPPED
         return err
+
+    def _has_reason(self) -> bool:
+        """The error on show says why Sayso does not run. What comes of a dictation that was still
+        under way never takes its place: the reason is what a start waits for. Holds the lock."""
+        return self._error is not None and self._error_stopped
 
     def clear_error(self, kind: str = "") -> None:
         """Take the error away. With `kind`, only an error of that kind."""
@@ -244,14 +258,15 @@ class AppState:
         with self._lock:
             self._transient = ""   # the dictation the busy press waited on has its result
         if status == "error":
-            self.fail(record_error(rec))
+            self.fail(record_error(rec), dictation=True)
             with self._lock:
                 self._no_speech = False
                 self._notice = ""
         elif status == "ok":
-            self.clear_error()
             text = rec.get("refined")
             with self._lock:
+                if not self._has_reason():
+                    self._error = None
                 self._no_speech = False
                 self._notice = notice or ""   # "Copied. Press Command-V to paste", or nothing
                 if isinstance(text, str) and text.strip():

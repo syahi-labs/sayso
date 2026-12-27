@@ -17,7 +17,7 @@ from ..config import Config, SttCfg
 from . import bar_model, errors, menu_model as mm, report, settings
 from .download import ModelDownload, source_for
 from .engine import Engine, prepare_config
-from .guide import FileStore, Guide, GuideStore
+from .guide import SCRIPT, TODO, FileStore, Guide, GuideStore
 from .home.text import TAB_DICTIONARY
 from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissions, Permissions
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
@@ -54,6 +54,7 @@ KEYS_UP_WAIT_S = 1.0
 KEYS_UP_POLL_S = 0.01
 # How often to look for the words of a Dictionary that Sayso could not read.
 WORDS_LOOK_S = 1.0
+ASK_S = 2.0   # how often the app asks for what a start is waiting for
 
 
 class Shell(Protocol):
@@ -143,6 +144,7 @@ class AppController:
         self._sleep, self._clock = sleep, clock
         self.use_original_status = ""
         self._next_look = 0.0   # when to look for missing words (_look_for_words)
+        self._next_ask = 0.0    # when to ask for permissions and the model again (_time_to_ask)
         self._missing = False   # a permission or the model, at the last tick (_brought)
         self._closed_at: int | None = None   # dictations at an early closing (guide_closed)
         self._settings_known = False   # they could be read once in this run
@@ -206,7 +208,7 @@ class AppController:
                      save_script=self.save_hindi_script, store=self._guide_store,
                      run_problem=self._run_problem,
                      settings_known=lambda: self._settings_known,
-                     fix=lambda action: self.handle(mm.ACT_FIX_PREFIX + action),
+                     fix=lambda action: self.handle(mm.ACT_FIX_PREFIX + action, in_guide=True),
                      **self._guide_settings())
 
     def _guide_settings(self) -> dict:
@@ -234,10 +236,13 @@ class AppController:
         return self.guide.setup_complete()
 
     def _run_problem(self) -> errors.FriendlyError | None:
-        """Why Sayso does not run, for the guide. None while it starts or runs: an error is about
-        one dictation then."""
+        """Why Sayso does not run, for the guide. None while it starts or runs. A message about one
+        dictation or the Dictionary stays in the menu when Sayso ends by itself, but it is not why."""
         snap = self.state.snapshot()
-        return (snap.error or errors.make_error(errors.ENDED)) if snap.phase == STOPPED else None
+        if snap.phase != STOPPED:
+            return None
+        return snap.error if snap.error is not None and snap.error_stopped \
+            else errors.make_error(errors.ENDED)
 
     def save_hindi_script(self, script: str) -> None:
         """How Hindi words are written, from the guide's Hindi words step or the Sayso window's
@@ -293,8 +298,10 @@ class AppController:
 
     def _count_early_closing(self) -> None:
         """Closed during the download of the speech model, say, with every other step done. Who
-        dictates after that needs no guide at the next start."""
-        if self._closed_at is not None and self.state.dictation_count() > self._closed_at:
+        dictates after that needs no guide at the next start. Closed before its question about
+        Hindi words, it comes back for that."""
+        if self._closed_at is not None and self.guide.status(SCRIPT) != TODO \
+                and self.state.dictation_count() > self._closed_at:
             self._closed_at = None
             self._mark_guide_seen()
 
@@ -336,16 +343,27 @@ class AppController:
         each time, so a start that fails again is not tried for ever."""
         waits = (snap.error is not None and snap.error.action == errors.ACTION_OPEN_GUIDE
                  and not self.engine.running)
-        if waits:   # nobody else looks while the guide's window is closed, or all the time open
+        if waits and self._time_to_ask():   # nobody else looks while the guide's window is closed
             self.guide.look_again(self._model_download())
         before, self._missing = self._missing, waits and not self.guide.setup_complete()
         return waits and before and not self._missing
+
+    def _time_to_ask(self) -> bool:
+        """The permissions and the model are asked for every ASK_S and not at every tick. Each
+        question is work for macOS, and Sayso can wait all day for somebody to answer. The open
+        guide asks by itself, once a second."""
+        now = self._clock()
+        if now < self._next_ask:
+            return False
+        self._next_ask = now + ASK_S
+        return True
 
     def _start_when_complete(self) -> None:
         """During the setup: start Sayso as soon as nothing is missing any more."""
         if self.cfg is not self._told:   # a click in Settings: another model may be needed now
             self._tell_guide()
-        self.guide.refresh()
+        if self._time_to_ask():
+            self.guide.refresh()
         if self.guide.setup_complete() and self._read_settings_again():
             self.engine.start()
 
@@ -652,13 +670,14 @@ class AppController:
             pass   # an unwritable or unreadable settings file: the place still holds, this run
         self._keep_bar_value("position", edge)
 
-    def handle(self, action: str) -> None:
+    def handle(self, action: str, *, in_guide: bool = False) -> None:
+        """What a click does. `in_guide`: on a button of the setup guide's own page."""
         try:
-            self._handle(action)
+            self._handle(action, in_guide)
         except Exception as exc:  # noqa: BLE001 - a click must never crash the app
             self.shell.alert("Sayso", errors.friendly_error(exc).help)
 
-    def _handle(self, action: str) -> None:
+    def _handle(self, action: str, in_guide: bool = False) -> None:
         if action.startswith(mm.ACT_TIER):
             self._choose_tier(action[len(mm.ACT_TIER):])
         elif action == mm.ACT_SMART_CANCEL:
@@ -694,7 +713,7 @@ class AppController:
                 self.retry()   # so the guide sees what is missing, and Sayso starts once it is there
             self._show_guide()
         elif action == mm.ACT_RETRY or action == mm.ACT_FIX_PREFIX + errors.ACTION_RETRY:
-            self.retry()
+            self.retry(in_guide)
         elif action == mm.ACT_FIX_PREFIX + errors.ACTION_CHECK_SETUP:
             self.check_setup()
         elif action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_SETTINGS_FOLDER:
@@ -704,11 +723,12 @@ class AppController:
         elif action == mm.ACT_QUIT:
             self.quit()
 
-    def retry(self) -> None:
+    def retry(self, in_guide: bool = False) -> None:
         """Try Again. While Sayso runs, only a dictation failed: there is nothing to start, and the
         next press tries again. The guide opens when that would fail too, because a permission was
         taken away or the speech model is gone. The settings file is not read: the running session
-        would not follow it, and the window would show settings that do not run."""
+        would not follow it, and the window would show settings that do not run. `in_guide`: its
+        page has this button only where it says what is wrong, so no alert says it on top."""
         if self.engine.running and self.state.snapshot().phase in (STARTING, READY):
             self.state.clear_error()
             self.guide.clear_problem()
@@ -721,8 +741,9 @@ class AppController:
         if self._read_settings_again():
             if not self.engine.start():
                 self.shell.alert("Sayso", STILL_STOPPING)
-        elif self.state.snapshot().error is not None:
-            self._say_server_address()   # still broken; the menu keeps saying so
+        elif self.state.snapshot().error is not None:   # still broken; the menu keeps saying so
+            if not in_guide:
+                self._say_server_address()
         else:
             self.state.needs_setup()
             self._show_guide()
