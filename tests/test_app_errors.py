@@ -8,7 +8,7 @@ from sayso.stt.models import ModelDownloadError
 
 
 @pytest.mark.parametrize("problem, kind", [
-    (MicStalled("no audio from the microphone in 5s: add your terminal app"), errors.MIC_PERMISSION),
+    (MicStalled("no audio from the microphone in 5s: allow your terminal app"), errors.MIC_PERMISSION),
     ("no audio from the microphone in 5.0s: System Settings", errors.MIC_PERMISSION),
     (HotkeyPermissionError("hotkey never armed: grant this terminal app Accessibility"),
      errors.HOTKEY_PERMISSION),

@@ -38,9 +38,7 @@ uv run python scripts/check_private.py --log
 
 Tests never reach the network, the slow ones included. A test that tries fails with a message that says what it tried and how to use a stand-in (`tests/no_network/sitecustomize.py`).
 
-**Required CI.** The `tests` workflow (`.github/workflows/tests.yml`) runs the gates on a macOS runner. A PR is mergeable when that check is green, both reviews are clean, and the branch is up to date with `main`. Once the repository is public, the check must be green: a red or missing check blocks the merge.
-
-The one exception is when CI cannot run at all, which is the case while the repository is private. Then the validator runs the exact steps of `tests.yml` locally on a Mac, with `uv sync --locked --python 3.11 --extra whispercpp` first, and says so in its report; the merger runs them again on the squashed commit before pushing; and the close comment records that the merge was made on local gates (see [Merge mechanics](#merge-mechanics)).
+**Required CI.** The `tests` workflow (`.github/workflows/tests.yml`) runs the gates on a macOS runner. A PR is mergeable when that check is green, both reviews are clean, and the branch is up to date with `main`. A red or missing check blocks the merge.
 
 **Branches.** Branch from `main` as `<type>/<short-topic>`, for example `feat/mic-readiness-gate`. Agents work in a git worktree under `.worktrees/`, which is gitignored.
 
@@ -97,8 +95,6 @@ gh pr close <n> --comment "Merged as <merge sha>."
 git push origin --delete <branch>                 # skip for a PR from a fork
 git branch -D pr-<n>
 ```
-
-When CI could not run, the close comment says so: `Merged as <merge sha>, on local gates (CI could not run).`
 
 The sha check plays the part of a guarded merge: if anything was pushed after the clean reviews, stop and start a new review round. The tree check proves the squash is exactly the reviewed branch, which is only true when the branch was up to date with `main`. The body is the PR description, edited to say why, with no trailer. Before deleting a branch that another open PR is based on, retarget that PR to `main`, or GitHub closes it. Check that `main` on GitHub shows the new commit before reporting the merge.
 

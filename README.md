@@ -35,9 +35,9 @@ For Macs with an M1 chip or newer, macOS 14 or later.
 2. **Open it, and allow it once.** Apple has not checked Sayso yet, so your Mac stops it the first time. Close the message with Done or Cancel, never with Move to Trash. Then open System Settings > Privacy & Security, scroll down and click **Open Anyway**.
 3. **Follow the guide.** Sayso asks for the Microphone, Accessibility and Input Monitoring, and says why it needs each. It downloads its speech model once (574 MB) and lets you try it.
 
-Now hold the **Fn** key (the Globe key), speak, and let go. To speak without holding, tap Fn, and tap again when you are done. Esc cancels.
+Now hold the **Fn** key (the Globe key), speak, and let go. No Fn key? Use the right Option key. To speak without holding, tap the key, and tap again when you are done. Esc cancels.
 
-Slow or costly internet? `Sayso-offline.dmg` (about 614 MB) has the speech model inside. [Every step in detail](docs/install.md)
+No internet on your Mac? `Sayso-offline.dmg` (about 614 MB) has the speech model inside. [Every step in detail](docs/install.md)
 
 ## What you get
 
@@ -68,13 +68,13 @@ Slow or costly internet? `Sayso-offline.dmg` (about 614 MB) has the speech model
 
 ## Your privacy
 
-Your voice becomes text on your Mac, and both stay there unless you set up a server. The microphone is open only while you dictate, and there is no account, no advertising and no tracking. Sayso keeps your text for 90 days and the recordings for 3 days, in files on your Mac, and you can delete them or turn this off. [Read the full privacy page](PRIVACY.md)
+Your voice becomes text on your Mac, and both stay there unless you set up a server. The microphone is open only while you dictate or test it, and there is no account, no advertising and no tracking. Sayso keeps your text for 90 days and the recordings for 3 days, in files on your Mac, and you can delete them or turn this off. [Read the full privacy page](PRIVACY.md)
 
 ## What you need
 
 - A Mac with an M1 chip or newer. Sayso does not run on [Intel Macs](docs/install.md#intel-macs).
 - macOS 14 or later.
-- Internet once, for the speech model. After that Sayso works offline.
+- Internet once, for the speech model. After that Sayso works offline. `Sayso-offline.dmg` has the model inside.
 
 ## Good to know
 
@@ -90,7 +90,7 @@ Sayso is young. Today:
 
 - Something does not work? Click the small microphone at the top of your screen and choose **Check Setup**. It says what to do.
 - Want to know more? [Using Sayso](docs/guide.md) · [Clean-up and Hindi words](docs/clean-up.md) · [Settings](docs/settings.md)
-- Found a mistake, or have an idea? [Tell us here](https://github.com/syahi-labs/sayso/issues/new/choose). Everyone can read what you write there, so leave out private text and recordings.
+- Found a mistake, or have an idea? [Tell us here](https://github.com/syahi-labs/sayso/issues/new/choose), with a free GitHub account. Everyone can read what you write there, so leave out private text and recordings.
 
 ## For developers
 
