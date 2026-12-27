@@ -455,18 +455,29 @@ def read_toml(text: str) -> dict:
     return data
 
 
+def lost_behind_a_link(path: Path) -> bool:
+    """Whether the file at `path`, or a folder on the way to it, is a link that leads nowhere: the
+    file behind it has moved, or its disk is not there. That is not the same as no file. It can say
+    that nothing is to be kept."""
+    return any(os.path.islink(p) and not os.path.exists(p) for p in (path, *path.parents))
+
+
 def load_config(path: Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
     path = DEFAULT_CONFIG_PATH if path is None else Path(path)
     cfg = Config()
-    if path.exists():
-        data = read_toml(path.read_text(encoding="utf-8"))
-        for section_name, section in data.items():
-            if not isinstance(section, dict):
-                raise ValueError(f"top-level key must be a table: {section_name}")
-            for key, value in section.items():
-                if section_name == "refine" and key in OLLAMA_SETTINGS:
-                    continue
-                cfg = _apply(cfg, section_name, key, value)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:   # only this is a Mac without settings, and not behind a lost link
+        if lost_behind_a_link(path):
+            raise
+        text = ""
+    for section_name, section in read_toml(text).items():
+        if not isinstance(section, dict):
+            raise ValueError(f"top-level key must be a table: {section_name}")
+        for key, value in section.items():
+            if section_name == "refine" and key in OLLAMA_SETTINGS:
+                continue
+            cfg = _apply(cfg, section_name, key, value)
     for dotted, value in (overrides or {}).items():
         section_name, _, key = dotted.partition(".")
         cfg = _apply(cfg, section_name, key, value)

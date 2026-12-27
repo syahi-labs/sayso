@@ -240,6 +240,8 @@ def set_config_value(path: Path, section: str, key: str, value: str | bool | int
     it may not have been able to, and a file with nothing but this choice in it would keep the
     history forever, not for 90 days."""
     name = f"{section}.{key}"
+    if config_module.lost_behind_a_link(path):   # a new file would not hold what the old one says
+        raise SettingsNotRead(name)
     if path == config_module.DEFAULT_CONFIG_PATH and not only_check:
         try:
             config_module.seed_if_new(path)

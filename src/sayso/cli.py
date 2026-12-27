@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import signal
 import sys
 import threading
@@ -389,6 +390,13 @@ def _cfg_from_args(args) -> Config:
     path = Path(args.config) if args.config else config_module.DEFAULT_CONFIG_PATH
     try:
         return load_config(path, overrides)
+    except FileNotFoundError:   # a file that is not there is no mistake, except behind a link
+        named = f" --config {shlex.quote(args.config)}" if args.config else ""
+        raise ValueError(f"{path} is behind a link that leads nowhere. Put the file back or connect "
+                         f"its disk. To start over, delete the link, then run "
+                         f"sayso init{named}") from None   # or the text would be kept for good
+    except UnicodeDecodeError:
+        raise ValueError(f"{path} is not saved as plain text in UTF-8") from None
     except OSError as exc:   # said like a mistake in the file: one line, and exit code 2
         raise ValueError(f"{path} cannot be opened ({exc.strerror}). Check that it is a file and "
                          f"that you may read it") from None

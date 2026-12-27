@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -394,6 +395,60 @@ def test_brackets_or_dots_without_end_are_one_line_not_a_traceback(tmp_path, cap
     assert capsys.readouterr().err == "config error: too many brackets or dots inside each other\n"
 
 
+def test_the_depth_is_counted_in_every_part_of_the_file(tmp_path, capsys):
+    deep = tmp_path / "config.toml"
+    deep.write_text("[history]\nenabled = false\n[stt]\nlanguage" + ".a" * 50 + " = 1\n",
+                    encoding="utf-8")
+    assert cli.main(["stats", "--config", str(deep)]) == 2
+    assert capsys.readouterr().err == "config error: too many brackets or dots inside each other\n"
+
+
+@pytest.mark.parametrize("command", ["run", "stats", "init"])
+@pytest.mark.parametrize("what", ["a link that leads nowhere", "another encoding"])
+def test_a_config_file_that_is_there_but_cannot_be_used_says_what_to_do(
+        tmp_path, capsys, command, what):
+    path = tmp_path / "config.toml"
+    if what == "another encoding":
+        path.write_text("[history]\nenabled = false\n", encoding="utf-16")
+        said = f"{path} is not saved as plain text in UTF-8"
+    else:
+        path.symlink_to(tmp_path / "disk" / "sayso.toml")
+        said = (f"{path} is behind a link that leads nowhere. Put the file back or connect its disk. "
+                f"To start over, delete the link, then run sayso init --config {path}")
+    assert cli.main([command, "--config", str(path)]) == 2
+    assert capsys.readouterr().err == f"config error: {said}\n"
+
+
+@pytest.mark.parametrize("name, typed", [(None, "sayso init"),
+                                         ("my files", "sayso init --config '{path}'")])
+def test_starting_over_after_a_lost_link_keeps_the_usual_limits(
+        tmp_path, monkeypatch, capsys, name, typed):
+    """Without a settings file Sayso keeps the text of every dictation for good. So the line does
+    not only say to delete the link: `sayso init` writes how long to keep what."""
+    path = tmp_path / (name or "usual") / "config.toml"
+    path.parent.mkdir()
+    path.symlink_to(tmp_path / "disk" / "sayso.toml")
+    if name is None:
+        monkeypatch.setattr(config, "DEFAULT_CONFIG_PATH", path)
+    named = [] if name is None else ["--config", str(path)]
+    assert cli.main(["stats", *named]) == 2
+    line = capsys.readouterr().err.strip()
+    command = line.partition("delete the link, then run ")[2]
+    assert command == typed.format(path=path)
+    path.unlink()
+    assert cli.main(shlex.split(command)[1:]) == 0
+    assert config.load_config(path).history.history_days == 90
+
+
+def test_a_file_in_place_of_the_settings_folder_is_not_a_mac_without_settings(tmp_path, capsys):
+    """`ln -s dotfiles/sayso.toml ~/.config/sayso`, one word too short."""
+    (tmp_path / "sayso").write_text("[history]\nenabled = false\n", encoding="utf-8")
+    path = tmp_path / "sayso" / "config.toml"
+    assert cli.main(["stats", "--config", str(path)]) == 2
+    assert capsys.readouterr().err == (f"config error: {path} cannot be opened (Not a directory). "
+                                       "Check that it is a file and that you may read it\n")
+
+
 @pytest.mark.parametrize("command", ["run", "stats", "init"])
 @pytest.mark.parametrize("what", ["no right to read it", "a folder in its place", "a locked folder"])
 def test_a_config_file_that_cannot_be_opened_is_one_line_not_a_traceback(
@@ -411,7 +466,8 @@ def test_a_config_file_that_cannot_be_opened_is_one_line_not_a_traceback(
     finally:
         folder.chmod(0o700)
     said = capsys.readouterr().err
-    assert said.startswith(f"config error: {path} cannot be opened (") and said.count("\n") == 1
+    why = "Is a directory" if what == "a folder in its place" else "Permission denied"
+    assert said.startswith(f"config error: {path} cannot be opened ({why}). ") and said.count("\n") == 1
     assert "Check that it is a file and that you may read it" in said
 
 

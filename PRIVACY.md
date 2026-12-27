@@ -51,7 +51,7 @@ With `history.enabled = false` or `--no-history`, nothing is counted. Turning hi
 
 ### Settings file
 
-`~/.config/sayso/config.toml` holds your settings, with file mode 0600: only your account can open it. It can name a server you use, the apps you gave a style, and your other choices. For a server that needs a key it names only the variable that holds it. Earlier versions made it with mode 0644, which the other accounts on a Mac can read; Sayso changes that one to 0600 the next time it starts. Any other mode stays. So does the mode of a file that you keep in a folder of your own, named with `--config` or reached by a link in the place of the file, of `~/.config/sayso` or of `~/.config`.
+`~/.config/sayso/config.toml` holds your settings, with file mode 0600: only your account can open it. It can name a server you use, the apps you gave a style, and your other choices. For a server that needs a key it names only the variable that holds it. Earlier versions made it with mode 0644, which the other accounts on a Mac can read; Sayso changes that one to 0600 the next time it starts. Any other mode stays. So does the mode of a file that you keep in a folder of your own, named with `--config` or reached by a link in the place of the file, of `~/.config/sayso` or of `~/.config`. If such a link leads nowhere, because the file has moved or its disk is not connected, Sayso does not start and says that it cannot open your settings file. It does not go on with its own settings, which would keep your history.
 
 ### Vocabulary
 
