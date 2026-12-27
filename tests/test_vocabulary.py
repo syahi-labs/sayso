@@ -1,5 +1,7 @@
 import unicodedata
 
+import pytest
+
 from sayso.config import load_config
 from sayso.names import NameCorrector
 from sayso.vocabulary import (
@@ -98,6 +100,46 @@ def test_effective_prompt_reports_entry_and_drop_counts(tmp_path):
     assert entry_count == 2
     assert dropped == 0
     assert prompt == f"{cfg.stt.initial_prompt} payment, invoice."
+
+
+@pytest.mark.parametrize("names", [10, 40, 60])
+def test_with_only_english_the_hindi_words_go_and_no_name_comes_in_for_them(tmp_path, names):
+    """The hint can go to a server: it gets fewer words there, and none it would not get anyway."""
+    p = tmp_path / "vocabulary.txt"
+    p.write_text("client\nप्लान roadmap\n" + "".join(f"@Asha Rao{n:02} = आशा राव{n:02}\n" for n in range(names))
+                 + "भेज दो\nबजट client\n", encoding="utf-8")
+    hint, dropped = {}, {}
+    for language in ("hi", "auto", "en"):
+        cfg = load_config(tmp_path / "none.toml", overrides={"stt.vocabulary_path": str(p),
+                                                             "stt.language": language})
+        hint[language], count, dropped[language] = effective_prompt(cfg)
+        assert count == 2 * names + 4
+    assert hint["hi"] == hint["auto"] and "आशा राव00" in hint["hi"]
+    fit = hint["hi"].count("Asha Rao")
+    assert (fit < names) == (names > 30)
+    assert hint["en"] == ("plan meeting, client call. Let's get started. Okay, done. "
+                          + "client, roadmap, "        # what is English in an entry stays
+                          + ", ".join(f"Asha Rao{n:02}" for n in range(fit)) + ".")
+    assert dropped["en"] == names - fit                # not "client": the hint has it
+
+
+def test_with_only_english_every_name_that_has_room_is_in_the_hint(tmp_path):
+    """Names without a Hindi spelling: with English only there are as many as before."""
+    p = tmp_path / "vocabulary.txt"
+    p.write_text("".join(f"Asha Rao{n:02}\n" for n in range(80)), encoding="utf-8")
+    hints = [effective_prompt(load_config(tmp_path / "none.toml", overrides={
+        "stt.vocabulary_path": str(p), "stt.language": language})) for language in ("hi", "en")]
+    inside, = {hint.count("Asha Rao") for hint, _, _ in hints}
+    assert 0 < inside < 80 and [dropped for *_, dropped in hints] == [80 - inside] * 2
+
+
+def test_with_only_english_a_hint_of_hindi_words_alone_is_empty(tmp_path):
+    p = tmp_path / "vocabulary.txt"
+    p.write_text("भेज दो\n", encoding="utf-8")
+    set_ = {"stt.vocabulary_path": str(p), "stt.language": "en", "stt.initial_prompt": "ठीक है।"}
+    assert effective_prompt(load_config(tmp_path / "none.toml", overrides=set_)) == ("", 1, 0)
+    p.write_text("भेज दो\nMeera\n", encoding="utf-8")
+    assert effective_prompt(load_config(tmp_path / "none.toml", overrides=set_)) == ("Meera.", 2, 0)
 
 
 def test_effective_prompt_with_no_vocabulary_file_is_the_bare_base_prompt(tmp_path):

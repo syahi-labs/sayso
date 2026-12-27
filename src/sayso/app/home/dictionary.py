@@ -24,7 +24,7 @@ from pathlib import Path
 
 from ...names import NameCorrector
 from ...vocabulary import (MARK_WORDS, MARKER, NOT_TEXT, SOURCE_FIX, SOURCE_YOU,
-                           UnreadableVocabulary, build_prompt, from_newer_sayso, has_devanagari,
+                           UnreadableVocabulary, from_newer_sayso, has_devanagari, hint_for,
                            line_canonical, marker, markers, parse_vocabulary, read_lines,
                            seed_vocabulary)
 from . import text as t
@@ -238,7 +238,7 @@ def apply_to_session(session, cfg) -> int:
     if vocabulary.unreadable:
         raise DictionaryUnreadable(cfg.stt.vocabulary_path, vocabulary.unreadable)
     names = NameCorrector.from_vocabulary(vocabulary)
-    prompt, dropped = build_prompt(cfg.stt.initial_prompt, vocabulary.prompt_terms())
+    prompt, dropped = hint_for(cfg, vocabulary.prompt_terms())
     transcriber = getattr(session, "transcriber", None)
     for target in (transcriber, getattr(transcriber, "fallback", None)):
         if target is not None and hasattr(target, "initial_prompt"):

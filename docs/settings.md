@@ -43,7 +43,7 @@ Sayso expects Hindi and English together. A very short English phrase, such as "
 
 1. In the Sayso menu choose Settings…, open the Settings page and click Open Settings Folder.
 2. Open the file `config.toml` with TextEdit.
-3. Look for a line that says only `[stt]`. If there is one, type `language = "en"` on a new line right below it. If there is none, type `stt.language = "en"` on a new line at the very top of the file.
+3. Look for a line that says only `[stt]`. If there is one, type `language = "en"` on a new line right below it. If there is none, type `stt.language = "en"` on a new line at the very top of the file. If the file already has a line that begins with `language =` or `stt.language =`, change that one instead: Sayso cannot read a file that has two.
 4. Save the file, then quit and reopen Sayso.
 
 To go back to Hindi and English, delete that line, then quit and reopen Sayso.

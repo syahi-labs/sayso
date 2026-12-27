@@ -25,6 +25,7 @@ import numpy as np
 from ..connect import is_unverified, open_url, why_failed
 from ..refine.endpoint import validate_remote_url
 from .base import WHISPER_SR, Transcript, is_prompt_echo, to_16k
+from .guards import latin_only_prompt
 
 REMOTE_NAME = "remote"
 FALLBACK_NAME = "whisper(fallback)"
@@ -238,8 +239,9 @@ class RemoteTranscriber:
         self.last_reason = ""
         self.last_busy_retry = False
         self.last_ready_wait = False
+        prompt = latin_only_prompt(self.initial_prompt) if language == "en" else self.initial_prompt
         fields = {"model": self.model, "language": language, "response_format": "verbose_json",
-                  "prompt": self.initial_prompt, "mode": mode or self.mode,
+                  "prompt": prompt, "mode": mode or self.mode,
                   "refine": "true" if self.refine else "false"}
         body, content_type = encode_multipart(fields, "file", "dictation.wav",
                                               encode_wav(audio, sample_rate))
@@ -293,7 +295,7 @@ class RemoteTranscriber:
         # process_audio` runs its own local finalize, exactly as it would offline (I3).
         reply_model = str(data.get("model") or "")
         final = str(data.get("text") or "") if reply_model == DEFAULT_MODEL and self.refine else None
-        if is_prompt_echo(self.initial_prompt, raw):
+        if is_prompt_echo(prompt, raw):
             self.last_reason = "prompt_echo"
             raw = ""
             if final is not None:

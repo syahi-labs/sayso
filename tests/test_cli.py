@@ -1396,6 +1396,15 @@ def test_vocab_subcommand_prints_counts_and_the_effective_prompt(tmp_path, capsy
     assert "payment, invoice." in out
 
 
+def test_vocab_shows_the_hint_that_only_english_gets(tmp_path, capsys):
+    vocab = tmp_path / "vocabulary.txt"
+    vocab.write_text("@Meera = मीरा\nभेज दो\n", encoding="utf-8")
+    assert cli.main(["vocab", "--config", str(tmp_path / "none.toml"),
+                     "--set", f"stt.vocabulary_path={vocab}", "--set", "stt.language=en"]) == 0
+    hint, = [line for line in capsys.readouterr().out.splitlines() if line.startswith("prompt: ")]
+    assert hint == "prompt: plan meeting, client call. Let's get started. Okay, done. Meera."
+
+
 def test_vocab_check_warns_about_long_entries(tmp_path, capsys):
     vocab = tmp_path / "vocabulary.txt"
     long_entry = "this vocabulary entry is definitely a full sentence, not a term"

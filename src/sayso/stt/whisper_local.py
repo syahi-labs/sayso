@@ -438,9 +438,8 @@ class WhisperLocalTranscriber:
         short enough, for a caller that asked for `language="en"`, for a caller that turned
         the VAD off (`vad_filter=False`), or for a long clip the VAD found no usable speech
         to chunk."""
-        # `or None`: an empty string would reach the model as a single space token.
         return self._decode(audio16, language=None if language == "auto" else language,
-                            prompt=prompt or None, vad_filter=vad_filter)
+                            prompt=prompt, vad_filter=vad_filter)
 
     # The two calls below are the whole of the model-specific surface. Everything else in this
     # class (chunking, the guards, the English retry, the language vote) is shared with the
@@ -461,7 +460,7 @@ class WhisperLocalTranscriber:
         a piece no longer wanted is decoded to the end and dropped by the caller."""
         kwargs = dict(
             language=language,
-            initial_prompt=prompt,
+            initial_prompt=prompt or None,   # an empty string would reach it as a space token
             beam_size=self.beam_size,
             vad_filter=vad_filter,
             condition_on_previous_text=False,

@@ -1061,6 +1061,17 @@ def test_configured_chunk_language_passes_none_when_the_caller_asked_for_auto(mo
     assert fake.calls[0][1]["language"] is None
 
 
+def test_a_piece_of_a_long_dictation_gets_no_hint_rather_than_an_empty_one(monkeypatch):
+    """An empty text would reach the model as a word of its own."""
+    chunks = [Chunk(0, 5 * 16000), Chunk(5 * 16000, 10 * 16000)]
+    monkeypatch.setattr(whisper_local, "get_chunks", lambda a, sr: chunks)
+    fake = SequencedFakeModel([([seg("one")], "hi"), ([seg("two")], "hi")])
+    t = WhisperLocalTranscriber("small", "int8", "", 5, device="cuda",
+                               model_factory=lambda s, c, d: fake)
+    t.transcribe(long_audio(), 16000, "hi")
+    assert [call[1]["initial_prompt"] for call in fake.calls] == [None, None]
+
+
 def test_default_chunk_language_is_auto():
     t = WhisperLocalTranscriber("small", "int8", PROMPT, 5, model_factory=lambda s, c, d: FakeModel())
     assert t.chunk_language == "auto"

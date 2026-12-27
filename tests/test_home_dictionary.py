@@ -165,14 +165,16 @@ def test_the_running_session_gets_the_new_prompt_and_names_at_once(vocab):
     assert session.names.correct("call Mira now")[0] == "call Meera now"
 
 
-def test_the_reload_matches_what_a_fresh_start_would_build(vocab):
+@pytest.mark.parametrize("language", ["hi", "en"])
+def test_the_reload_matches_what_a_fresh_start_would_build(vocab, language):
     from sayso.vocabulary import effective_prompt
 
-    cfg = config.Config(stt=config.SttCfg(vocabulary_path=vocab))
+    cfg = config.Config(stt=config.SttCfg(vocabulary_path=vocab, language=language))
     vocab.write_text("@Kavya Labs = कव्या लैब्स\npayment\n", encoding="utf-8")
     session = FakeSession(FakeTranscriber())
     dic.apply_to_session(session, cfg)
     assert session.transcriber.initial_prompt == effective_prompt(cfg)[0]
+    assert ("कव्या" in session.transcriber.initial_prompt) == (language == "hi")
     assert parse_vocabulary(vocab).entries   # the file itself is unchanged and still parses
 
 
