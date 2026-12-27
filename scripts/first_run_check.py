@@ -173,7 +173,7 @@ for turn in range(1, 6):
                         if get(e, "AXRole") == "AXTextArea")
     note(f"paste {turn}: chosen {chosen}, front {front()}, times on the paper: {text.count(TEXT)}")
     if turn == 2:
-        note(f"Sayso's own window: {menu('Open Sayso')}")
+        note(f"Sayso's own window: {menu('Settings…')}")
         time.sleep(3)
         ended("with its own window open")
         note(f"front: {front()}")
