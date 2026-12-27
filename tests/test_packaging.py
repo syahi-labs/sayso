@@ -1557,13 +1557,19 @@ def test_the_build_tries_the_app_as_on_a_mac_without_developer_tools():
 
 # ---- the first run of every build ------------------------------------------------------------------
 
-def test_a_release_waits_for_the_first_run_on_both_systems():
+def test_a_release_waits_for_the_first_run_and_a_person_looks_at_macos_27():
+    """GitHub has few Macs with macOS 27, so a draft doesn't wait for one. Its steps are the same."""
     flow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
-    job = flow.split("\n  first-run:\n")[1].split("\n  release:\n")
-    assert "    needs: build\n" in job[0] and "os: [macos-15, macos-26]" in job[0]
-    assert "    runs-on: ${{ matrix.os }}\n" in job[0]
-    assert "packaging/first_run.py /Applications/Sayso.app" in job[0]
-    assert "    needs: [build, first-run]\n" in job[1]
+    both, rest = flow.split("\n  first-run:\n")[1].split("\n  first-run-27:\n")
+    newest, release = rest.split("\n  release:\n")
+    assert "    needs: build\n" in both and "os: [macos-15, macos-26]\n" in both
+    assert "    runs-on: ${{ matrix.os }}\n    timeout-minutes: 15\n    steps: &first-run\n" in both
+    assert "packaging/first_run.py /Applications/Sayso.app" in both
+    assert [line for line in newest.splitlines() if line.strip() and "#" not in line] == [
+        "    needs: build", "    runs-on: xcode-27", "    timeout-minutes: 15", "    steps: *first-run"]
+    assert "    needs: [build, first-run]\n" in release and "continue-on-error" not in flow
+    page = (ROOT / "docs" / "maintainers.md").read_text(encoding="utf-8")
+    assert "`first-run-27`" in page.split("### 6. Publish\n")[1].split("\n3. With the founder's OK")[0]
 
 
 def test_the_first_run_looks_for_words_that_the_app_says():
@@ -1603,6 +1609,76 @@ def test_the_first_run_knows_an_end_by_force_and_the_one_line_that_does_no_harm(
                  "sayso window: ValueError", "macOS disabled the hotkey tap (x); re-enabled it, or not"):
         assert line and not fine(line), line
     assert fine("2026-12-27 18:40:22.123 Sayso[1234:5678] +[IMKClient subclass]: chose IMKClient_Modern")
+
+
+def test_the_first_run_reads_macos_log_about_this_sayso_alone():
+    """An error in a function that macOS calls is printed nowhere. macOS's log is the only place."""
+    check = (PACKAGING / "first_run.py").read_text(encoding="utf-8")
+    ours = ["2026-12-27 23:53:14.397 E  Sayso[77:42d7f1a] [com.apple.AppKit:General] OC_PythonException <redacted reason>",
+            "2026-12-27 23:53:14.873 E  Sayso[77:42d7f1a] [com.apple.AppKit:Menu] NSMenu: Exception raised in menu delegate menuNeedsUpdate: <NSMenu: 0x1>\n"
+            "    Title:\nException: <class 'ValueError'>: the reason stands in the last line",   # one entry
+            "2026-12-27 23:53:15.012 Df Sayso[77:42d7f1b] [com.apple.AppKit:Window] order window front"]
+    asked, noted = [], []
+
+    def run(command, **_):
+        asked.append(command)
+        return types.SimpleNamespace(stderr="log: something about itself\n", stdout="\n".join([
+            'Filtering the log data using "processID == 77"', "Timestamp  Ty Process[PID:TID]", ours[0],
+            "2026-12-27 23:53:14.500 E  Sayso[770:42d7f1a] OC_PythonException\nabout Sayso[77:1] in its second line", *ours[1:]]))
+
+    part = {"app": types.SimpleNamespace(pid=77), "subprocess": types.SimpleNamespace(run=run), "re": re, "note": noted.append}
+    exec(re.search(r"\ndef in_macos_log\(.*?\n(?=\n\ndef )", check, re.S).group(), part)
+    assert part["in_macos_log"]() == ours
+    assert asked == [["/usr/bin/log", "show", "--last", "30m", "--style", "compact", "--predicate", "processID == 77"]]
+    assert noted == ["macOS's log: log: something about itself"]   # when it can't be asked, that is why
+    end = check.split("\ndef main() -> None:\n")[1]   # both questions come after Quit and before the good word, and both end the check
+    places = [end.index(words) for words in (
+        '    note(f"Quit Sayso ended it in',
+        "    if any(WINDOW_ERROR.search(line) or not HARMLESS.fullmatch(line) for line in what_sayso_printed()):\n        stop(",
+        '        note(f"printed, and harmless: {line}")\n', "    log = in_macos_log()\n    if not log:\n        stop(",
+        "    if any(WINDOW_ERROR.search(entry) for entry in log):\n        stop(", '    note("first run ok")')]
+    assert places == sorted(places)
+
+
+def test_a_first_run_that_stops_ends_sayso_first_and_shows_the_errors_in_macos_log(capsys):
+    check = (PACKAGING / "first_run.py").read_text(encoding="utf-8")
+    done = []
+    sayso = types.SimpleNamespace(poll=lambda: None, kill=lambda: done.append("ended"))
+
+    def in_macos_log():
+        done.append("asked")
+        return ["09:00 Sayso[77:1] an entry about OC_PythonException", "09:01 Sayso[77:1] a harmless entry"]
+
+    part = {"re": re, "sys": sys, "app": sayso, "note": done.append, "what_sayso_printed": lambda: ["a printed line"], "in_macos_log": in_macos_log}
+    for piece in (r"\nWINDOW_ERROR = re\.compile\(.*?\)\n(?=[A-Z])", r"\ndef stop\(.*?\n(?=\n\ndef )"):
+        exec(re.search(piece, check, re.S).group(), part)
+    with pytest.raises(SystemExit) as end:
+        part["stop"]("why it stops")
+    assert end.value.code == 1 and done == ["why it stops", "ended", "asked"]   # were the log the first, a fault there would leave Sayso open
+    shown = capsys.readouterr().out
+    assert "a printed line" in shown and "OC_PythonException" in shown and "harmless" not in shown
+
+
+def test_the_first_run_knows_an_error_of_the_window_code_in_every_form_macos_gives_it():
+    """Seen on macOS 15, 26 and 27: a timer, a function for later, and on 26 and 27 the menu."""
+    check = (PACKAGING / "first_run.py").read_text(encoding="utf-8")
+    part = {"re": re}
+    exec(re.search(r"\nWINDOW_ERROR = re\.compile\(.*?\)\n(?=[A-Z])", check, re.S).group(), part)
+    start = "2026-12-27 20:07:07.892 E  Sayso[1370:1ba5] "
+    for error in ("[com.apple.AppKit:General] <class 'ValueError'>: planted in a timer",   # macOS 15 and 26
+                  "[com.apple.AppKit:General] OC_PythonException <redacted reason>",   # macOS 27
+                  "[com.apple.AppKit:General] NSRangeException <redacted reason>",   # begun in macOS's own code, macOS 27
+                  "[com.apple.AppKit:General] *** -[__NSArray0 objectAtIndex:]: index 5 beyond bounds for empty array",   # the same with its reason
+                  "(Foundation) <class 'ValueError'>: in a function that answers a notice",   # macOS prints this one, too
+                  "[com.apple.hiservices:HIExceptions] FAULT: OC_PythonException: <private>; <private>",   # the first one only
+                  "[com.apple.hiservices:HIExceptions] FAULT: NSInvalidArgumentException: <private>; <private>",
+                  "[com.apple.AppKit:Menu] NSMenu: Exception raised in menu delegate menuNeedsUpdate: <NSMenu: 0x60000035a3c0>"):
+        assert part["WINDOW_ERROR"].search(start + error), error
+    for good in ("[com.apple.launchservices:default] Unable to load Info.plist exceptions (gameModeOverrides)",
+                 "[com.apple.launchservices:default] LSExceptions shared instance invalidated for timeout.",
+                 "[com.apple.CFBundle:loading] dlsym cannot find symbol NSMakeRect in CFBundle 0x6000029882a0 (framework, loaded): <private>",
+                 "[com.apple.AppKit:Window] order window front"):
+        assert not part["WINDOW_ERROR"].search(start + good), good
 
 
 def test_the_first_run_starts_nothing_on_a_persons_own_mac(tmp_path):
