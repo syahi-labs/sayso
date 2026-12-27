@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import string
 from dataclasses import dataclass
 from typing import Protocol
@@ -73,6 +74,12 @@ def _words(text: str) -> set[str]:
     return {word.strip(string.punctuation + "।") for word in text.split()} - {""}
 
 
+def _one_or_two_names(prompt: str) -> bool:
+    """A name has at most four words. More of them are a sentence, three parts a list."""
+    parts = [part.split() for part in re.split("[,.;:!?।]", prompt) if part.strip()]
+    return len(parts) <= 2 and all(len(words) <= 4 for words in parts)
+
+
 def is_prompt_echo(prompt: str, text: str) -> bool:
     """True when the transcript is whisper handing the initial prompt back.
 
@@ -82,13 +89,13 @@ def is_prompt_echo(prompt: str, text: str) -> bool:
     would mean the same silence pastes a sentence nobody said depending
     on which box was up.
 
-    A hint of one or two words, a name say, belongs into many sentences: there it counts
-    only when nothing else was heard, once or several times.
+    A hint of one or two names belongs into many sentences: there it counts only when
+    nothing else was heard, once or several times.
     """
     prompt, heard = _squash(prompt), _squash(text)
     if not prompt or not heard:
         return False
-    if prompt in heard and (len(prompt.split()) >= 3 or _words(heard) <= _words(prompt)):
+    if prompt in heard and (not _one_or_two_names(prompt) or _words(heard) <= _words(prompt)):
         return True  # the prompt came back, alone or with extra text around it
     return heard in prompt and len(heard) >= ECHO_MIN_PROMPT_FRACTION * len(prompt)
 
