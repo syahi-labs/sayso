@@ -46,7 +46,7 @@ from .vocabulary import (CHECK_WARN_CHARS, DEFAULT_MAX_PROMPT_CHARS, NOT_TEXT, V
 STT_LANGUAGES = ("hi", "en", "auto")
 CHUNK_LANGUAGES = ("auto", "configured")
 FORCE_EXIT_SECONDS = 3.0
-# How long `run` may take to close before Ctrl+C ends it at once: twice the wait of Recorder.close.
+# How long after the first Ctrl+C the next one ends `run` at once: twice the wait of Recorder.close.
 SECOND_CTRL_C_S = 1.0
 # Fallback only, for a caller with no config to derive from (see max_grace_s below for the
 # real, per-run value cmd_run actually uses).
@@ -503,11 +503,30 @@ def cmd_run(args) -> int:
         retention_warning(e)
     stop_pruning = start_prune_loop(session.history.prune)
     code = 0
+    began = None   # when this run began to end
+
+    def on_ctrl_c(*_) -> None:
+        """The first Ctrl+C ends the run, and only the first one raises. One right after it is
+        ignored, wherever the run is by then. It would cut short the wait for a stream that is still
+        closing, and the process would end beside it, with an abort; and it would lose the
+        dictation in flight. A later one means that something hangs, such as a paste into an app
+        that does not answer, or that nobody wants to wait for the dictation any more, and ends
+        the process."""
+        nonlocal began
+        if began is None:
+            began = time.monotonic()
+            raise KeyboardInterrupt
+        if time.monotonic() - began > SECOND_CTRL_C_S:
+            exit_now(code)
+
+    before = signal.getsignal(signal.SIGINT)
     # Everything from here on is inside the try whose finally arms the force-exit and hands the
     # microphone back. Opening the stream is part of that on purpose: its own failure path
     # closes a device that never delivered a frame, and an early `return 2` would have left
     # `shutdown` to run with no fallback armed, on the main thread where Ctrl+C is gone.
     try:
+        if before is not signal.SIG_IGN:   # a script that runs Sayso in the background switches it off
+            signal.signal(signal.SIGINT, on_ctrl_c)
         # The microphone opens on each press and closes after it. This only loads the audio
         # library and reads the device list, so the first press pays for its stream alone.
         session.recorder.prepare()
@@ -553,15 +572,11 @@ def cmd_run(args) -> int:
         raise
     finally:
         # Every way out, including an exception on its way up: the mic must be handed back, and a
-        # dictation in flight must get into the history. A second Ctrl+C right after the first is
-        # ignored, from the first line of the closing on. It would cut short the wait for a stream
-        # that is still closing, and the process would end beside it, with an abort; and it would
-        # lose the dictation. A later one means that something hangs, such as a paste into an app
-        # that does not answer, or that nobody wants to wait for the dictation any more, and ends
-        # the process.
-        began = time.monotonic()
-        ctrl_c = signal.signal(signal.SIGINT, lambda *_: (
-            exit_now(code) if time.monotonic() - began > SECOND_CTRL_C_S else None))
+        # dictation in flight must get into the history. No Ctrl+C can come between any more.
+        try:
+            began = began or time.monotonic()
+        except KeyboardInterrupt:   # the first one, in this very moment: on_ctrl_c has the time
+            pass
         try:
             # Both grace windows below share one value, derived from this run's own config: how
             # long a dictation that is still within a normal request's own budget (the remote
@@ -593,7 +608,7 @@ def cmd_run(args) -> int:
             if wait_idle is not None:
                 wait_idle(grace_s)
         finally:
-            signal.signal(signal.SIGINT, ctrl_c)
+            signal.signal(signal.SIGINT, before)
     return code
 
 
