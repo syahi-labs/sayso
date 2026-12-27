@@ -309,6 +309,7 @@ def test_input_monitoring_requests_first_then_opens_the_pane():
     guide, perms, _ = make()
     guide.go_to(g.INPUT_MONITORING)
     assert "shortcut" in guide.view().message
+    assert guide.view().link == (g.LEARN_MORE, g.UNSIGNED_LINK)
     guide.primary()
     guide.primary()
     assert perms.calls == ["request_im", f"open:{PANE_INPUT_MONITORING}"]

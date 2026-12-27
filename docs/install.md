@@ -65,13 +65,13 @@ Notes:
 - On macOS 15 (Sequoia) and later, Control-click then Open no longer works for this. Use `Open Anyway`.
 - After you do this once, you can open Sayso by double-clicking it as normal.
 - **If macOS says that Sayso is "not responding" at this step,** it is its own check of the app that is stuck. On macOS 27 a click on Use Password in the Touch ID window can do that: macOS then loses its own question and waits for an answer that never comes. Restart your Mac, open Sayso again, and use your finger.
-- If your account is not an administrator of this Mac, macOS asks for the name and password of one, here and again for Accessibility and Input Monitoring.
+- If your account is not an administrator of this Mac, macOS asks for the name and password of one: when you drag Sayso to Applications, here, and again for Accessibility and Input Monitoring.
 
 ## 5. The setup guide
 
 Sayso has no Dock icon. A small microphone appears in the menu bar, and a window called Set Up Sayso opens the first time.
 
-The guide shows one step at a time. The list on the left gets a green check for each step that is done. Each step has one blue button: press Return or click it. Back goes to the step before. You can close the window at any point. While Sayso still needs something, the guide opens again where you stopped the next time you start Sayso.
+The guide shows one step at a time. The list on the left gets a green check for each step that is done. Each step has one blue button: press Return or click it. Back goes to the step before. You can close the window at any point. While Sayso still needs something, the guide opens again where you stopped the next time you start Sayso. Once it has everything, the guide stays closed after you close it.
 
 1. **Welcome.** What Sayso does, with an example. Click Continue.
 2. **Microphone.** So Sayso can hear you. Click Allow Microphone, then Allow in the macOS prompt. The microphone is open only while you dictate or test it, so between dictations nothing is captured and the macOS microphone indicator is off.

@@ -133,19 +133,38 @@ def test_a_later_launch_with_a_missing_speech_model_opens_the_guide_again():
     assert shell.events == ["guide"] and engine.starts == 0
 
 
-@pytest.mark.parametrize("seen", [True, False], ids=["closed before", "never closed"])
 @pytest.mark.parametrize("mistake", [errors.ConfigError("hotkey.mode is 'x'"),
                                      errors.ServerAddress("stt.remote_url needs https.")])
-def test_a_launch_with_a_mistake_in_the_settings_leaves_the_guide_closed(mistake, seen):
-    """The guide cannot mend the file, and nothing starts before it is right: Try it would say
-    "Starting…" for good. The menu says what is wrong, and for a server address an alert too."""
+def test_a_launch_with_a_mistake_in_the_settings_opens_the_guide_until_it_is_closed(mistake):
+    """The guide cannot mend the file, but Try it says what is wrong. Later the menu says it, and
+    for a server address an alert too."""
     def broken():
         raise mistake
 
-    c, shell, engine, state, _ = make(granted(), seen=seen, load_cfg=broken)
+    store, marks = g.MemoryStore(), []
+    c, shell, engine, state, _ = make(granted(), load_cfg=broken, guide_store=store, marks=marks)
+    c.launch()
+    assert shell.events[-1] == "guide" and engine.starts == 0
+    c.guide.go_to(g.TRY_IT)
+    assert c.guide.view().message.startswith(state.snapshot().error.title)
+    c.guide_closed()
+    c, shell, engine, state, _ = make(granted(), load_cfg=broken, guide_store=store, marks=marks)
     c.launch()
     assert "guide" not in shell.events and engine.starts == 0
     assert state.snapshot().error.kind == errors.BAD_CONFIG
+
+
+def test_a_new_mac_with_a_locked_settings_folder_shows_the_guide(locked_folder, monkeypatch):
+    """A program that ran with sudo can leave ~/.config to root. Without the guide only the small
+    icon in the menu bar would show that Sayso was started at all."""
+    monkeypatch.setattr(config, "DEFAULT_CONFIG_PATH", locked_folder / "sayso" / "config.toml")
+    c, shell, engine, *_ = make(granted(), load_cfg=prepare_config, guide_store=g.MemoryStore())
+    c.launch()
+    assert shell.events == ["guide"] and engine.starts == 0
+    c.guide.go_to(g.TRY_IT)
+    view = c.guide.view()
+    assert view.message.startswith("Sayso cannot open your settings file")
+    assert view.secondary == "Open Settings Folder"
 
 
 def test_an_engine_that_fails_at_once_does_not_hide_the_guide():
@@ -188,6 +207,32 @@ def test_the_guide_opens_at_every_start_until_the_person_closes_it():
     c, shell, engine, *_ = make(granted(), guide_store=store, marks=marks)
     c.launch()
     assert shell.events == [] and engine.starts == 1
+
+
+def test_closing_the_guide_too_early_does_not_lose_its_last_steps():
+    """Closed while Input Monitoring is missing. The next day the guide is back, the person allows
+    it and macOS restarts Sayso: Globe key, Hindi words and Try it are still to come."""
+    perms, store, marks = granted(), g.MemoryStore(), []
+    perms.im = False
+    c, *_ = make(perms, guide_store=store, marks=marks)
+    c.launch()
+    c.guide_closed()
+    assert marks == []
+    perms.im = True
+    c, shell, engine, *_ = make(perms, guide_store=store, marks=marks)
+    c.launch()
+    assert shell.events == ["guide"] and engine.starts == 1
+    c.guide_closed()
+    assert marks == [1]
+
+
+@pytest.mark.parametrize("start", ["takes a while", "fails at once"])
+def test_a_guide_closed_long_ago_stays_closed_while_the_engine_starts(start):
+    c, shell, engine, state, _ = make(granted(), seen=True, guide_store=g.MemoryStore())
+    engine.start = state.starting if start == "takes a while" else (
+        lambda: state.fail(RuntimeError("no speech model"), engine_stopped=True))
+    c.launch()
+    assert shell.events == []
 
 
 def test_a_first_launch_with_a_finished_guide_shows_nothing():
