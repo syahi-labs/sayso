@@ -484,7 +484,7 @@ def test_voiceover_hears_a_reason_once_when_the_start_fails_while_the_page_is_dr
         ui.GuideWindow._primary(window)
     else:
         ui.GuideWindow.show(window)
-    window.reload()                              # the next look, 0.2 seconds later
+    window.reload()                              # the next look, about a second later
     window.reload()
     assert heard == [f"Try it. {g.STARTING}", "Sayso is not running. Your Mac is low on memory."]
 
