@@ -10,12 +10,14 @@ permissions:
 
 jobs:
   first-run:
+    # Builds that had the faults, to see the check notice them.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-15, build: "52085341148"}
-          - {os: macos-26, build: "52085341148"}
+          - {os: macos-15, build: "51967020229", had: "no download without developer tools"}
+          - {os: macos-15, build: "52063311076", had: "ended at Caps Lock"}
+          - {os: macos-15, build: "52066000592", had: "a volume key counted as a dictation"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -32,11 +34,4 @@ jobs:
           hdiutil attach dmg/Sayso.dmg -mountpoint "$PWD/vol" -nobrowse -quiet
           ditto vol/Sayso.app /Applications/Sayso.app
       - name: A first run
-        run: |
-          sw_vers
-          uv run python scripts/first_run_check.py /Applications/Sayso.app
-      - name: Pictures and crash reports
-        if: always()
-        run: |
-          true
-          for f in ~/Library/Logs/DiagnosticReports/Sayso*; do echo "$f"; head -c 5000 "$f"; done || true
+        run: uv run python packaging/first_run.py /Applications/Sayso.app
