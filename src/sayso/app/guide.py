@@ -94,6 +94,7 @@ TRY_AGAIN = "Try Again"
 OPEN_SYSTEM_SETTINGS = "Open System Settings"
 OPEN_KEYBOARD_SETTINGS = "Open Keyboard Settings"
 OPEN_DICTATION_SETTINGS = "Open Dictation Settings"
+OPEN_SETTINGS_FOLDER = "Open Settings Folder"
 
 # The two ways to write the Hindi words of a dictation, in the order they are offered. The value
 # goes to `refine.hindi_script` in config.toml.
@@ -232,6 +233,7 @@ class Guide:
                  script_step: bool | None = None,
                  on_server: bool = False,
                  run_problem: Callable[[], errors.FriendlyError | None] = lambda: None,
+                 settings_known: Callable[[], bool] = lambda: True,
                  fix: Callable[[str], None] = lambda _action: None) -> None:
         self.permissions = permissions
         self.download = download           # None when no local model is needed
@@ -245,6 +247,7 @@ class Guide:
         self._dictation_count = dictation_count
         self._save_script = save_script
         self._run_problem = run_problem     # why Sayso does not run; None while it runs or starts
+        self._settings_known = settings_known   # False until the settings file could be read
         self._fix = fix                     # does what the button of a problem says (errors.ACTION_)
         self.store = store or MemoryStore()
         self.script_choice = script if script in HINDI_SCRIPTS else HINDI_SCRIPT_DEVANAGARI
@@ -377,7 +380,11 @@ class Guide:
         return self._run_problem() if self.setup_complete() else None
 
     def _problem_here(self) -> errors.FriendlyError | None:
-        """The same on Try it and Ready. The other steps can be done without a Sayso that runs."""
+        """The same on Try it and Ready. The other steps can be done without a Sayso that runs, but
+        not without the settings: they would ask for what the person does not need, and write over
+        what is in the file."""
+        if not self._settings_known():
+            return self._run_problem()
         return self._why_not_running() if self.step in (TRY_IT, FINISHED) else None
 
     def finished(self) -> bool:
@@ -455,7 +462,7 @@ class Guide:
         self._go(self._next_step())
 
     def can_back(self) -> bool:
-        return self.steps().index(self.step) > 0
+        return self._settings_known() and self.steps().index(self.step) > 0
 
     def back(self) -> None:
         if self.can_back():
@@ -464,7 +471,7 @@ class Guide:
 
     def can_skip(self) -> bool:
         # Also when it was skipped before: another look at the step needs a button that leads on.
-        return self.step in SKIPPABLE and self.status(self.step) != DONE
+        return self._settings_known() and self.step in SKIPPABLE and self.status(self.step) != DONE
 
     def skip(self) -> None:
         if self.can_skip():
@@ -531,13 +538,16 @@ class Guide:
         return False
 
     def secondary(self) -> None:
-        """The plain second button: on the Globe key step, open the Dictation settings. When Sayso
-        does not run, what helps with that."""
+        """The plain second button: on the Globe key step, open the Dictation settings, and on Hindi
+        words the folder of a choice that could not be saved. When Sayso does not run, what helps
+        with that."""
         problem = self._problem_here()
         if problem is not None and _second_button(problem):
             self._fix(problem.action)
         elif self.step == GLOBE_KEY and self._dictation is not False:
             self.permissions.open_pane(PANE_DICTATION)
+        elif self.step == SCRIPT and self._problem:
+            self._fix(errors.ACTION_OPEN_SETTINGS_FOLDER)
 
     def _request(self, step: str) -> None:
         if step == MICROPHONE:
@@ -671,6 +681,7 @@ class Guide:
             return StepView(**base, message=message, primary=OPEN_KEYBOARD_SETTINGS, **dictation)
         if step == SCRIPT:
             return StepView(**base, message=SCRIPT_MESSAGE, detail=self._problem,
+                            secondary=OPEN_SETTINGS_FOLDER if self._problem else "",
                             script_choice=self.script_choice)
         if step == TRY_IT:
             # A try of last week says nothing about a Sayso that does not run now.
