@@ -31,7 +31,8 @@ QUIT_GRACE_S = 8.0
 def prepare_config(config_path: Path | None = None) -> Config:
     """Load the settings. On a true fresh install (no config, no history, no data folder) write
     the starter config with the privacy retention defaults, as `sayso run` does. A mistake in the
-    file or in a value raises errors.ConfigError with one sentence."""
+    file or in a value raises errors.ConfigError with one sentence, and so does a file that cannot
+    be opened or made."""
     from ..cli import config_problem
 
     path = Path(config_path) if config_path else config_module.DEFAULT_CONFIG_PATH
@@ -44,8 +45,10 @@ def prepare_config(config_path: Path | None = None) -> Config:
                 cfg = load_config(path)
     except ServerAddressError as exc:   # its sentence says what to do, and holds no address
         raise errors.ServerAddress(str(exc)) from None
-    except ValueError as exc:   # includes TOMLDecodeError
+    except (ValueError, RecursionError) as exc:   # TOMLDecodeError is one; brackets without end
         raise errors.ConfigError(str(exc)) from None
+    except OSError as exc:
+        raise errors.SettingsUnreadable(type(exc).__name__) from None
     problem = config_problem(cfg)
     if problem:
         raise errors.ConfigError(problem)

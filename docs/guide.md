@@ -191,7 +191,7 @@ The shortcut and where speech runs are read when Sayso starts, and the window sa
 
 A server on another computer needs an address that starts with `https://`, in the window and in the settings file. A server on this Mac may use `http://`.
 
-If the settings file has a mistake, the Styles and Settings pages say so and offer only Open Settings Folder until it is fixed.
+If the settings file has a mistake or cannot be opened, the Styles and Settings pages say so and offer only Open Settings Folder until it is fixed.
 
 If the file can no longer be read while Sayso is running (a quote or a bracket is missing, or a section is there twice), your next change to it here or in the menu is not saved: Sayso says so and leaves the file as it was.
 

@@ -562,12 +562,26 @@ def test_a_broken_settings_file_shows_the_notice_and_the_folder_button_only(path
     from sayso.app import errors
 
     home, app, _, _ = make(paths)
-    app.state.fail(errors.ConfigError("hotkey.mode is 'x'"))
     window = build(home, app)
     window.show_tab(t.TAB_SETTINGS)
+    for problem, says in ((errors.ConfigError("hotkey.mode is 'x'"), "has a mistake, so these"),
+                          (errors.SettingsUnreadable("PermissionError"), "disk is not full")):
+        app.state.fail(problem)
+        window.reload()
+        settle(window)
+        shown = [str(x.stringValue()) for x in labels(window.window.contentView())]
+        assert home.config_broken() in shown and says in home.config_broken()
+        assert t.SHORTCUT not in shown
+    # The Dictionary is a file of its own, and a failed dictation says nothing about the settings.
+    window.show_tab(t.TAB_DICTIONARY)
     settle(window)
-    shown = [str(x.stringValue()) for x in labels(window.window.contentView())]
-    assert t.CONFIG_BROKEN in shown and t.SHORTCUT not in shown
+    assert home.config_broken() not in [str(x.stringValue())
+                                        for x in labels(window.window.contentView())]
+    app.state.fail("no microphone")
+    window.show_tab(t.TAB_SETTINGS)
+    settle(window)
+    assert home.config_broken() == ""
+    assert t.SHORTCUT in [str(x.stringValue()) for x in labels(window.window.contentView())]
 
 
 @pytest.mark.parametrize("tab, line", [(t.TAB_STYLES, t.STRENGTH_OLLAMA_REMOVED),

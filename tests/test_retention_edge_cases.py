@@ -465,6 +465,15 @@ def test_forever_chosen_in_the_middle_of_a_prune_deletes_nothing(tmp_path):
     assert len(h.path.read_text(encoding="utf-8").splitlines()) == 1
 
 
+def test_forever_chosen_while_a_prune_waits_for_the_lock_deletes_nothing(tmp_path, monkeypatch):
+    """The days are read once the lock is held. Read before that, they would be the old ones."""
+    h = History(tmp_path / "history.jsonl", history_days=30)
+    h.append({"n": 0, "ts": "2026-01-01T09:00:00+00:00"})
+    monkeypatch.setattr(h, "_flock", lambda fd, deadline: setattr(h, "history_days", 0))
+    assert h.purge_history(datetime.fromisoformat("2026-12-01T09:00:00+00:00").timestamp()) == 0
+    assert len(h.path.read_text(encoding="utf-8").splitlines()) == 1
+
+
 def test_a_history_prune_waits_for_another_process_holding_the_lock(tmp_path):
     now = time.time()
     h = History(tmp_path / "history.jsonl", history_days=90)
@@ -563,6 +572,22 @@ def test_seed_config_never_follows_a_dangling_symlink(tmp_path):
     link.symlink_to(target)
     assert seed_config(link) is False
     assert not target.exists() and link.is_symlink()
+
+
+def test_seed_config_leaves_no_file_it_could_not_write(monkeypatch, tmp_path):
+    """A full disk. An empty file would count as the person's own settings from then on, and those
+    keep the history forever and not for 90 days."""
+    path = tmp_path / "config.toml"
+
+    def cannot_be_written(name, flags):
+        return os.open(name, os.O_CREAT | os.O_RDONLY, 0o600)
+
+    with monkeypatch.context() as m:
+        m.setattr(config, "open_private", cannot_be_written)
+        with pytest.raises(OSError):
+            seed_config(path)
+    assert not path.exists()
+    assert seed_config(path) is True and load_config(path).history.history_days == 90
 
 
 def test_seed_config_creates_the_file_exclusively(monkeypatch, tmp_path):

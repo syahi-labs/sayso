@@ -1,5 +1,6 @@
 """The engine thread: start-up order, failures as friendly errors, live tier switch, quit."""
 import dataclasses
+import os
 import threading
 
 import numpy as np
@@ -297,6 +298,43 @@ def test_prepare_config_turns_a_typo_into_a_config_error(tmp_path):
     broken.write_text("[hotkey\n", encoding="utf-8")
     with pytest.raises(errors.ConfigError):
         eng.prepare_config(broken)
+
+
+    deep = tmp_path / "e.toml"
+    deep.write_text("[hotkey]\nmode = " + "[" * 5000, encoding="utf-8")   # a RecursionError
+    with pytest.raises(errors.ConfigError):
+        eng.prepare_config(deep)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may open every file")
+@pytest.mark.parametrize("closed", ["the file", "its folder"])
+def test_prepare_config_turns_a_file_it_cannot_open_into_a_config_error(tmp_path, closed):
+    """It was a PermissionError, which stopped the app at launch without a word."""
+    folder = tmp_path / "sayso"
+    folder.mkdir()
+    path = folder / "config.toml"
+    path.write_text('[hotkey]\nmode = "hold"\n', encoding="utf-8")
+    shut = path if closed == "the file" else folder
+    shut.chmod(0)
+    try:
+        with pytest.raises(errors.ConfigError) as raised:
+            eng.prepare_config(path)
+    finally:
+        shut.chmod(0o700)
+    said = errors.friendly_error(raised.value)
+    assert said.title == "Sayso cannot open your settings file" and "config.toml" in said.help
+    assert said.detail == "PermissionError" and str(tmp_path) not in said.help
+    assert eng.prepare_config(path).hotkey.mode == "hold"
+
+
+def test_prepare_config_turns_a_full_disk_at_the_first_launch_into_a_config_error(monkeypatch):
+    def full(path):
+        raise OSError(28, "No space left on device", str(path))
+
+    monkeypatch.setattr(eng, "seed_config", full)
+    with pytest.raises(errors.ConfigError) as raised:
+        eng.prepare_config()
+    assert "the disk is not full" in errors.friendly_error(raised.value).help
 
 
 def test_prepare_config_takes_an_old_file_that_asks_for_ollama(tmp_path):

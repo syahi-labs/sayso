@@ -242,5 +242,4 @@ RETENTION_TITLES = {"off": "Off", "7": "7 days", "30": "30 days", "90": "90 days
                     "forever": "Forever"}
 RETENTION_OTHER = "{days} days"
 OPEN_SETTINGS_FOLDER = "Open Settings Folder"
-CONFIG_BROKEN = ("Your settings file has a mistake, so these settings cannot be changed here. "
-                 "Open the settings folder to fix it.")
+CONFIG_BROKEN = "{title}, so these settings cannot be changed here. {help}"
