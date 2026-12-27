@@ -434,8 +434,10 @@ class GuideWindow:
             # the guide could not tell: it reads the Globe key setting only while it is open.
             self.controller.guide_closed()
 
-        # What VoiceOver hears when it changes while the step stays.
-        words = (view.status, view.heading, view.message == guide_mod.STARTING)
+        # What VoiceOver hears when it changes while the step stays: also why Sayso does not run.
+        says_why = (view.heading == guide_mod.NOT_RUNNING
+                    or view.message in (guide_mod.STARTING, guide_mod.STEP_OPEN))
+        words = (view.status, view.heading, view.message if says_why else "")
         if view.step != self._shown_step:
             first = self._shown_step is None
             self._shown_step, self._shown_words = view.step, words

@@ -330,10 +330,10 @@ def test_voiceover_hears_that_sayso_started_did_not_start_or_ended(monkeypatch):
     monkeypatch.setattr(ui, "_announce", lambda _window, text: heard.append(text))
     window.controller.guide.rows.return_value = []
 
-    def draw(heading, message, status=g.TODO):
+    def draw(heading, message, status=g.TODO, step=g.TRY_IT):
         heard.clear()
         window.controller.guide.view.return_value = g.StepView(
-            step=g.TRY_IT, number=8, total=9, heading=heading, status=status, message=message)
+            step=step, number=8, total=9, heading=heading, status=status, message=message)
         ui.GuideWindow.reload(window)
         ui.GuideWindow.reload(window)      # drawn again once a second
         return list(heard)
@@ -344,10 +344,17 @@ def test_voiceover_hears_that_sayso_started_did_not_start_or_ended(monkeypatch):
     assert draw("Try it", g.STARTING) == ["Try it. Starting…"]
     assert draw("Try it", "Hold Fn and say something.") == ["Try it. Hold Fn and say something."]
     assert draw("Try it", "Hold Fn and say something else.") == []
+    assert draw("Try it", g.STEP_OPEN) == [f"Try it. {g.STEP_OPEN}"]      # a permission is off
+    assert draw(g.NOT_RUNNING, "Sayso stopped.") == ["Sayso is not running. Sayso stopped."]
+    assert draw(g.NOT_RUNNING, "Your settings file has a mistake.") == [
+        "Sayso is not running. Your settings file has a mistake."]
     assert draw("Try it", "It works.", g.DONE) == ["Try it, done"]
     assert draw("Try it", "It works.", g.TODO) == []
     window.window.isVisible.return_value = False
     assert draw(g.NOT_RUNNING, "Your Mac is low on memory.") == []
+    window.window.isVisible.return_value = True
+    assert draw(g.NOT_RUNNING, "Your Mac is low on memory.") == []        # that was long ago
+    assert draw(g.ALMOST_READY, g.STARTING, step=g.FINISHED) == []        # _step_changed tells it
 
 
 def test_the_last_button_of_the_guide_counts_as_closing_it():
