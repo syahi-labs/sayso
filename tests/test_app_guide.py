@@ -772,6 +772,65 @@ def test_try_it_says_starting_until_the_engine_listens():
     assert view.message == "Starting…" and view.shows_try_box and not view.primary_enabled
 
 
+def not_running(kind, step):
+    """A guide on `step`, everything is done, and Sayso does not run. `pressed` gets what its
+    buttons ask for."""
+    perms, pressed = FakePermissions(), []
+    perms.grant_all()
+    guide, _, _ = make(perms, source="present", fix=pressed.append,
+                       store=g.MemoryStore({"welcomed": True, "script_chosen": True, "tried": True}),
+                       run_problem=lambda: errors.make_error(kind) if kind else None)
+    guide.go_to(step)
+    return guide, pressed
+
+
+@pytest.mark.parametrize("step", [g.TRY_IT, g.FINISHED])
+def test_the_last_steps_say_why_sayso_does_not_run_and_offer_try_again(step):
+    """Try it said "Starting…" for good, Ready said "You are ready", and only the menu knew."""
+    guide, pressed = not_running(errors.OUT_OF_MEMORY, step)
+    view = guide.view()
+    assert view.heading == "Sayso is not running" and view.status == g.TODO
+    assert view.message.startswith("Your Mac is low on memory. Close a few apps")
+    assert view.primary == "Try Again" and view.primary_enabled
+    # The box stays: it has the keyboard, and the first dictation after Try Again lands in it.
+    assert view.shows_try_box == (step == g.TRY_IT)
+    assert statuses(guide)[g.FINISHED] == g.TODO and not guide.finished()
+    assert guide.primary() is False and pressed == [errors.ACTION_RETRY] and guide.step == step
+
+
+@pytest.mark.parametrize("kind", errors._MESSAGES)
+def test_the_second_button_is_the_one_the_problem_names(kind):
+    """Except Try Again, which is always the default button, and the setup guide, which is open."""
+    guide, pressed = not_running(kind, g.TRY_IT)
+    problem = errors.make_error(kind)
+    button = "" if problem.action_label in ("Try Again", "Open Setup Guide") else problem.action_label
+    assert guide.view().secondary == button
+    assert "Open Setup Guide" not in view_text(guide.view())
+    guide.secondary()
+    assert pressed == ([problem.action] if button else [])
+    pressed.clear()
+    assert guide.view().primary == "Try Again" and guide.primary() is False
+    assert pressed == [errors.ACTION_RETRY]
+
+
+@pytest.mark.parametrize("step", [s for s in g.STEPS if s not in (g.TRY_IT, g.FINISHED)])
+def test_the_other_steps_say_nothing_of_a_sayso_that_does_not_run(step):
+    guide, pressed = not_running(errors.OUT_OF_MEMORY, step)
+    assert guide.view() == not_running(None, step)[0].view()
+    guide.primary()
+    guide.secondary()
+    assert pressed == []
+
+
+def test_a_step_that_is_open_comes_before_a_sayso_that_does_not_run():
+    guide, pressed = not_running(errors.HOTKEY_PERMISSION, g.FINISHED)
+    guide.permissions.ax = False
+    guide.poll()
+    assert guide.view().message.startswith("A step still needs you.")
+    guide.primary()
+    assert pressed == [] and guide.step == g.ACCESSIBILITY
+
+
 def test_try_it_names_the_shortcut_the_example_and_all_three_gestures():
     guide, _, _ = try_guide()
     guide.go_to(g.TRY_IT)
