@@ -561,35 +561,32 @@ def cmd_run(args) -> int:
         # thread -- that is what the wait_idle call below is for.
         force_exit_after(FORCE_EXIT_SECONDS, code, max_grace_s=grace_s,
                          still_working=lambda: getattr(session, "state", None) == PROCESSING)
-        # Every way out, including an exception on its way up: the mic must be handed back. A second
-        # Ctrl+C right after the first is ignored: it would cut short the wait for a stream that is
-        # still closing, and the process would end beside it, with an abort. A later one means that
-        # something hangs, such as a paste into an app that does not answer, and ends the process.
+        # Every way out, including an exception on its way up: the mic must be handed back, and a
+        # dictation in flight must get into the history. A second Ctrl+C right after the first is
+        # ignored. It would cut short the wait for a stream that is still closing, and the process
+        # would end beside it, with an abort; and it would lose the dictation. A later one means
+        # that something hangs, such as a paste into an app that does not answer, or that nobody
+        # wants to wait for the dictation any more, and ends the process.
+        if getattr(session, "state", None) == PROCESSING:
+            print("finishing the dictation in flight (Ctrl+C again to abandon)",
+                  file=sys.stderr, flush=True)
         began = time.monotonic()
         ctrl_c = signal.signal(signal.SIGINT, lambda *_: (
             exit_now(code) if time.monotonic() - began > SECOND_CTRL_C_S else None))
         try:
             shutdown(session)
+            # A daemon pipeline thread is killed outright the instant the interpreter starts
+            # finalizing the process, before its own `finally` (the one that writes the history
+            # record) gets to run. `cmd_run` returning here, right after a Ctrl+C landed mid
+            # dictation, used to be exactly that instant, even though the server had already
+            # finished and logged the request (see Session.wait_idle). Blocks the thread that is
+            # about to let the process die until the worker has actually finished, bounded so a
+            # genuinely wedged pipeline still lets the process go.
+            wait_idle = getattr(session, "wait_idle", None)
+            if wait_idle is not None:
+                wait_idle(grace_s)
         finally:
             signal.signal(signal.SIGINT, ctrl_c)
-        # A daemon pipeline thread is killed outright the instant the interpreter starts
-        # finalizing the process, before its own `finally` (the one that writes the history
-        # record) gets to run. `cmd_run` returning here, right after a Ctrl+C landed mid
-        # dictation, used to be exactly that instant, even though the server had already
-        # finished and logged the request (see Session.wait_idle). Blocks the thread that is
-        # about to let the process die until the worker has actually finished, bounded so a
-        # genuinely wedged pipeline still lets the process go.
-        wait_idle = getattr(session, "wait_idle", None)
-        if wait_idle is not None:
-            if getattr(session, "state", None) == PROCESSING:
-                print("finishing the dictation in flight (Ctrl+C again to abandon)",
-                      file=sys.stderr, flush=True)
-            try:
-                wait_idle(grace_s)
-            except KeyboardInterrupt:
-                # A second Ctrl+C means abandon the wait, not crash with a traceback: the user
-                # asked once already and is asking more insistently, not reporting a bug.
-                pass
     return code
 
 

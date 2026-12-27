@@ -14,6 +14,7 @@ from fakes import with_own_server
 
 from sayso import cli, config, hotkey
 from sayso.cli import force_exit_after as real_force_exit_after  # bound before conftest
+from sayso.recorder import RELEASE_JOIN_SECONDS
 from sayso.refine.base import RefineResult
 from sayso.sounds import NullSounds
 from sayso.stt.base import Transcript
@@ -788,89 +789,72 @@ def test_run_prints_no_notice_when_nothing_is_processing_at_shutdown(monkeypatch
     assert waited  # still called (it returns instantly when nothing is in flight)
 
 
-def test_a_second_ctrl_c_during_the_wait_is_caught_quietly(monkeypatch, tmp_path, capsys):
-    """A second Ctrl+C while cmd_run is waiting for an in-flight dictation must abandon the
-    wait, not propagate a traceback out of cmd_run. The cli.main call is wrapped in its own
-    try/except here, and a caught escape turned into pytest.fail, so a regression (the
-    KeyboardInterrupt escaping cmd_run) reports as an ordinary FAILED test rather than
-    propagating out of the test function: pytest's own runner treats an escaped
-    KeyboardInterrupt as "the user asked to stop", which would abort the whole run instead of
-    just failing this one test."""
-    session = StubSession()
-    session.state = "PROCESSING"
-
-    def wait_idle(timeout):
-        raise KeyboardInterrupt
-
-    session.wait_idle = wait_idle
+def run_with_ctrl_c(session, monkeypatch, tmp_path, loop=lambda chord, mode, s: None):
+    """`sayso run` with Ctrl+C as a terminal gives it: (its exit code, what handles Ctrl+C after).
+    Set here, because a test run in the background starts with Ctrl+C switched off. A Ctrl+C that
+    gets out becomes an ordinary failure: pytest would take it for its own and end the whole run."""
     monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
     monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
-    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: None)
+    monkeypatch.setattr(cli, "run_hotkey_loop", loop)
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
         code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
+        return code, signal.getsignal(signal.SIGINT)
     except KeyboardInterrupt:
-        pytest.fail("a second Ctrl+C during wait_idle escaped cmd_run instead of being caught")
-    assert code == 0
-    assert "finishing the dictation in flight" in capsys.readouterr().err
+        pytest.fail("Ctrl+C got out of the closing, with a traceback")
+    finally:
+        signal.signal(signal.SIGINT, before)
 
 
-def test_a_second_ctrl_c_does_not_cut_short_the_closing_of_the_microphone(monkeypatch, tmp_path):
+def test_a_quick_second_ctrl_c_ends_neither_the_closing_nor_the_dictation_in_flight(monkeypatch,
+                                                                                    tmp_path, capsys):
     """Closing takes about a quarter of a second, long enough for a second Ctrl+C. Were it to end
-    the wait, the process would end beside the closing stream, with an abort. After that it counts
-    again: the wait for a dictation in flight must stay one that the user can leave."""
+    the wait, the process would end beside the closing stream, with an abort. And whoever presses
+    twice in a row has not given the dictation up: it was lost, and nothing was in the history."""
     session = StubSession()
     session.state = "PROCESSING"
-    seen = []
+    seen, exits = [], []
 
     def close():
+        seen.append("finishing the dictation in flight (Ctrl+C again to abandon)"
+                    in capsys.readouterr().err)   # told before anything can hang
         signal.raise_signal(signal.SIGINT)
         seen.append("closed")
 
     def wait_idle(timeout):
-        seen.append("waits")
         signal.raise_signal(signal.SIGINT)
-        seen.append("not reached")
+        seen.append("in the history")
 
     session.close, session.wait_idle = close, wait_idle
-    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
-    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
-    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: None)
-    # Set here, because a test run in the background starts with Ctrl+C switched off.
-    before = signal.signal(signal.SIGINT, signal.default_int_handler)
-    try:
-        code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
-        after = signal.getsignal(signal.SIGINT)
-    except KeyboardInterrupt:   # see the test above for why this is not left to pytest
-        pytest.fail("a second Ctrl+C cut the closing of the microphone short")
-    finally:
-        signal.signal(signal.SIGINT, before)
-    assert (code, seen, after) == (0, ["closed", "waits"], signal.default_int_handler)
+    monkeypatch.setattr(cli.os, "_exit", exits.append)
+    assert run_with_ctrl_c(session, monkeypatch, tmp_path) == (0, signal.default_int_handler)
+    assert (seen, exits) == ([True, "closed", "in the history"], [])
 
 
-def test_ctrl_c_ends_a_shutdown_that_hangs(monkeypatch, tmp_path):
+@pytest.mark.parametrize("hangs", ["close", "wait_idle"])
+def test_a_later_ctrl_c_ends_a_closing_that_hangs(monkeypatch, tmp_path, hangs):
     """Closing first lets a paste finish, and when the app that owns the clipboard does not answer,
-    that can take minutes. Ctrl+C did nothing all that time."""
+    that can take minutes. A dictation in flight can take as long. Ctrl+C ends both, with the exit
+    code that is due, here that of a missing permission."""
     session, exits, seen = StubSession(), [], []
 
-    def close():
+    def hang(*timeout):
         time.sleep(0.06)
         signal.raise_signal(signal.SIGINT)
         seen.append(list(exits))
 
-    session.close = close
+    def loop(chord, mode, s):
+        raise cli.HotkeyPermissionError("Input Monitoring")
+
+    setattr(session, hangs, hang)
     monkeypatch.setattr(cli, "SECOND_CTRL_C_S", 0.05)
     monkeypatch.setattr(cli.os, "_exit", exits.append)
-    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
-    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
-    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: None)
-    before = signal.signal(signal.SIGINT, signal.default_int_handler)
-    try:
-        cli.main(["run", "--config", str(tmp_path / "none.toml")])
-    except KeyboardInterrupt:
-        pytest.fail("Ctrl+C ended the closing with a traceback")
-    finally:
-        signal.signal(signal.SIGINT, before)
-    assert seen == [[0]]
+    assert run_with_ctrl_c(session, monkeypatch, tmp_path, loop)[0] == 2
+    assert seen == [[2]]
+
+
+def test_ctrl_c_counts_again_after_a_healthy_closing_and_before_the_forced_end():
+    assert RELEASE_JOIN_SECONDS < cli.SECOND_CTRL_C_S < cli.FORCE_EXIT_SECONDS
 
 
 def test_run_derives_the_same_grace_for_force_exit_and_wait_idle_from_config(monkeypatch,
