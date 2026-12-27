@@ -288,6 +288,7 @@ def test_a_hint_of_one_or_two_words_takes_no_sentence_away(hint):
         assert is_prompt_echo(hint, again) is True
     assert is_prompt_echo(hint, "Meera! Meera!") is False             # somebody calls her
     assert is_prompt_echo("Meera, Asha, Rahul.", "So Meera, Asha, Rahul. Okay.") is True
+    assert is_prompt_echo("ठीक है।", "ठीक है, ठीक है।") is True         # the danda is no word
 
 
 # ---- the fallback ---------------------------------------------------------------------------

@@ -374,7 +374,7 @@ CHOICES = {
                          ("light", "basic"), "[refine]\nstrength = \"off\"\n"),
     "Smart in the menu": (lambda home, app: app.handle(mm.ACT_TIER + "smart"),
                           lambda app, s: s.refiner.name, "smart"),
-    "Hindi words": (lambda home, app: home.act(m.A_SCRIPT, "roman"),
+    "Language display": (lambda home, app: home.act(m.A_SCRIPT, "roman"),
                     lambda app, s: s.cfg.refine.hindi_script, "roman"),
     "sound effects off": (lambda home, app: home.act(m.A_SOUNDS, False),
                           lambda app, s: s.sounds.enabled, False),

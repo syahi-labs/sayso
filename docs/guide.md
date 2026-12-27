@@ -162,10 +162,10 @@ The words and names in your [Dictionary file](settings.md#your-dictionary-file).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/styles-dark.png">
-  <img alt="The Styles page: Hindi words in Roman script or Devanagari, clean-up Off, Light or Polished, and per-app styles" src="images/styles-light.png" width="760">
+  <img alt="The Styles page: Language display, with Hindi words in Roman script or Devanagari, clean-up Off, Light or Polished, and per-app styles" src="images/styles-light.png" width="760">
 </picture>
 
-Hindi words in: Roman script, like you text (kal milte hain), or Devanagari (कल मिलते हैं, the default); see [Hindi words: Devanagari or Roman script](clean-up.md#hindi-words-devanagari-or-roman-script).
+Language display: Hindi words in Roman script, like you text (kal milte hain), or in Devanagari (कल मिलते हैं, the default); see [Hindi words: Devanagari or Roman script](clean-up.md#hindi-words-devanagari-or-roman-script).
 
 Then the clean-up strength and the [per-app styles](settings.md#a-different-style-for-each-app) you have set, each under the app's name (point at a name to see its bundle id).
 

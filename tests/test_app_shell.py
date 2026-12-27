@@ -376,6 +376,59 @@ def test_voiceover_hears_why_sayso_does_not_run_when_the_page_opens(monkeypatch,
     assert said == [heard]
 
 
+@pytest.mark.parametrize("on_screen", [False, True])
+def test_voiceover_hears_the_page_once_when_the_guide_opens(monkeypatch, on_screen):
+    """The page is drawn before the window comes to the front, and nothing is said while nobody can
+    see it. So an opening said nothing at all, not even why Sayso does not run."""
+    pytest.importorskip("AppKit")
+    from sayso.app import guide as g, ui
+
+    heard, window = [], mock.MagicMock(_step_rows={}, radios={}, _shown_step=None)
+    window.window.isVisible.return_value = on_screen
+    window.reload = lambda: ui.GuideWindow.reload(window)
+    window._step_changed = lambda view, animate: ui.GuideWindow._step_changed(
+        window, view, animate=animate)
+    window.controller.guide.rows.return_value = []
+    window.controller.guide.view.return_value = g.StepView(
+        step=g.WELCOME, number=1, total=9, heading=g.NOT_RUNNING, status=g.TODO,
+        message="Your settings file has a mistake.")
+    monkeypatch.setattr(ui, "_announce", lambda _window, text: heard.append(text))
+    monkeypatch.setattr(ui, "_bring_front",
+                        lambda front: setattr(front.isVisible, "return_value", True))
+    ui.GuideWindow.show(window)
+    assert heard == ["Sayso is not running. Your settings file has a mistake."]
+    ui.GuideWindow.show(window)               # opened from the menu while it is open
+    assert len(heard) == 1
+
+
+def test_a_try_again_that_finds_the_same_shows_that_it_looked():
+    """The settings file is still wrong, so the page stays as it is, and the button seemed dead."""
+    pytest.importorskip("AppKit")
+    from sayso.app import guide as g, ui
+
+    def page(message, heading=g.NOT_RUNNING):
+        return g.StepView(step=g.WELCOME, number=1, total=9, heading=heading, status=g.TODO,
+                          message=message)
+
+    def click(before, after):
+        views, shown = iter([before, after]), []
+        window = types.SimpleNamespace(
+            controller=types.SimpleNamespace(guide=types.SimpleNamespace(
+                primary=lambda: False, view=lambda: next(views))),
+            reload=lambda: shown.append("drawn"),
+            _step_changed=lambda view, animate: shown.append((view.message, animate)))
+        ui.GuideWindow._primary(window)
+        return shown
+
+    wrong = "Your settings file has a mistake."
+    assert click(page(wrong), page(wrong)) == ["drawn", (wrong, True)]
+    # Another reason, or none any more: drawing the page says so already.
+    assert click(page(wrong), page("Your Mac is low on memory.")) == ["drawn"]
+    assert click(page(wrong), page("What Sayso does.", "Welcome")) == ["drawn"]
+    # A page that only waits, for the prompt of macOS say.
+    assert click(page("Allow it.", "Microphone"), page("Allow it.", "Microphone")) == ["drawn"]
+
+
 def test_the_last_button_of_the_guide_counts_as_closing_it():
     """The program closes the window then, and macOS asks nobody."""
     pytest.importorskip("AppKit")
@@ -384,7 +437,8 @@ def test_the_last_button_of_the_guide_counts_as_closing_it():
     done, happened = [False], []
     window = types.SimpleNamespace(
         controller=types.SimpleNamespace(
-            guide=types.SimpleNamespace(primary=lambda: done[0]),
+            guide=types.SimpleNamespace(primary=lambda: done[0], view=lambda: types.SimpleNamespace(
+                heading="You are ready")),
             guide_closed=lambda: happened.append("seen")),
         window=types.SimpleNamespace(close=lambda: happened.append("closed")),
         reload=lambda: happened.append("drawn"))
