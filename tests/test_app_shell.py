@@ -427,11 +427,10 @@ def test_a_try_again_that_finds_the_same_shows_that_it_looked():
                           message=message)
 
     def click(before, after):
-        views, shown = iter([before, after]), []
+        shown = []
         window = types.SimpleNamespace(
-            controller=types.SimpleNamespace(guide=types.SimpleNamespace(
-                primary=lambda: False, view=lambda: next(views))),
-            reload=lambda: shown.append("drawn"),
+            controller=types.SimpleNamespace(guide=types.SimpleNamespace(primary=lambda: False)),
+            _drawn=before, reload=lambda: (shown.append("drawn"), setattr(window, "_drawn", after)),
             _step_changed=lambda view, animate: shown.append((view.message, animate)))
         ui.GuideWindow._primary(window)
         return shown
@@ -454,6 +453,42 @@ def test_a_try_again_that_finds_the_same_shows_that_it_looked():
     assert click(page("Set.", "Globe key"), asks) == ["drawn"]      # the step before leads here
 
 
+@pytest.mark.parametrize("by", ["Try Again", "opening the guide"])
+def test_voiceover_hears_a_reason_once_when_the_start_fails_while_the_page_is_drawn(monkeypatch, by):
+    """With too little memory a start fails within a moment. The page then still says that Sayso
+    is starting, and the next look at it says why it does not run."""
+    pytest.importorskip("AppKit")
+    from sayso.app import guide as g, ui
+
+    def page(heading, message):
+        return g.StepView(step=g.TRY_IT, number=8, total=9, heading=heading, status=g.TODO,
+                          message=message)
+
+    low, starts = page(g.NOT_RUNNING, "Your Mac is low on memory."), page("Try it", g.STARTING)
+    heard, now = [], [low]
+    window = mock.MagicMock(_step_rows={}, radios={}, _shown_step=None)
+    window.window.isVisible.return_value = by == "Try Again"
+    window.reload = lambda: ui.GuideWindow.reload(window)
+    window._step_changed = lambda view, animate: ui.GuideWindow._step_changed(
+        window, view, animate=animate)
+    guide = window.controller.guide
+    guide.view.side_effect = lambda: now[0]
+    guide.primary.side_effect = guide.resume.side_effect = lambda: now.__setitem__(0, starts)
+    guide.rows.side_effect = lambda: now.__setitem__(0, low) or []      # fails while it is drawn
+    monkeypatch.setattr(ui, "_announce", lambda _window, text: heard.append(text))
+    monkeypatch.setattr(ui, "_bring_front",
+                        lambda front: setattr(front.isVisible, "return_value", True))
+    window.reload()                              # the page as it stands before the click
+    heard.clear()
+    if by == "Try Again":
+        ui.GuideWindow._primary(window)
+    else:
+        ui.GuideWindow.show(window)
+    window.reload()                              # the next look, 0.2 seconds later
+    window.reload()
+    assert heard == [f"Try it. {g.STARTING}", "Sayso is not running. Your Mac is low on memory."]
+
+
 def test_the_last_button_of_the_guide_counts_as_closing_it():
     """The program closes the window then, and macOS asks nobody."""
     pytest.importorskip("AppKit")
@@ -462,9 +497,9 @@ def test_the_last_button_of_the_guide_counts_as_closing_it():
     done, happened = [False], []
     window = types.SimpleNamespace(
         controller=types.SimpleNamespace(
-            guide=types.SimpleNamespace(primary=lambda: done[0], view=lambda: types.SimpleNamespace(
-                heading="You are ready", script_choice=None)),
+            guide=types.SimpleNamespace(primary=lambda: done[0]),
             guide_closed=lambda: happened.append("seen")),
+        _drawn=types.SimpleNamespace(heading="You are ready", script_choice=None),
         window=types.SimpleNamespace(close=lambda: happened.append("closed")),
         reload=lambda: happened.append("drawn"))
     ui.GuideWindow._primary(window)

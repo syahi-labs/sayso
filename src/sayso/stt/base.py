@@ -74,9 +74,15 @@ def _words(text: str) -> set[str]:
     return {word.strip(string.punctuation + "।") for word in text.split()} - {""}
 
 
+# Where a part of a hint ends. A full stop ends one only behind three letters and before a space:
+# "M. S. Iyer", "Dr. Rao" and "www.example.in" are one part each.
+_PART_ENDS = re.compile(r"[,;:!?।]|(?<=[^\s.]{3})\.(?!\S)")
+
+
 def _one_or_two_names(prompt: str) -> bool:
-    """A name has at most four words. More of them are a sentence, three parts a list."""
-    parts = [part.split() for part in re.split("[,.;:!?।]", prompt) if part.strip()]
+    """A name has at most four words. More of them are a sentence, three parts a list. A short
+    sentence counts as a name too: some echo in the text is better than a lost dictation."""
+    parts = [part.split() for part in _PART_ENDS.split(prompt) if part.strip()]
     return len(parts) <= 2 and all(len(words) <= 4 for words in parts)
 
 
