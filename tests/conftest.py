@@ -195,6 +195,16 @@ def no_force_exit(monkeypatch):
     monkeypatch.setattr(cli, "force_exit_after", lambda seconds, code, **kw: None)
 
 
+@pytest.fixture(autouse=True, scope="session")
+def no_silent_end():
+    """os._exit(0) inside a test ends the whole run without a summary, and the run counts as passed.
+    Here it counts as failed."""
+    real = os._exit
+    os._exit = lambda code: real(code or 70)
+    yield
+    os._exit = real
+
+
 @pytest.fixture(autouse=True)
 def isolate_vocabulary_default(monkeypatch, tmp_path):
     """SttCfg.vocabulary_path defaults to the user's real, live

@@ -1,4 +1,8 @@
+import signal
+import sys
+import threading
 import time
+import types
 
 import numpy as np
 import pytest
@@ -633,6 +637,47 @@ def test_the_mic_probe_is_over_only_when_the_microphone_is_closed(monkeypatch):
     monkeypatch.setattr(recorder, "_default_input_device", lambda: 41)
     monkeypatch.setattr(recorder, "_refresh_portaudio_devices", lambda: None)
     assert doctor._mic_rms() == pytest.approx(0.5) and len(closed) == 1
+
+
+@pytest.mark.parametrize("ends", ["after its time", "with Ctrl+C"])
+def test_the_mic_probe_leaves_no_exit_handler_beside_a_stuck_microphone(monkeypatch, ends):
+    """macOS has not decided about the microphone yet, so the probe never comes back. `sayso doctor`
+    ends beside it, and sounddevice's exit handler would abort the process."""
+    from sayso import doctor, recorder
+
+    gate, inside, taken_out = threading.Event(), threading.Event(), []
+    audio = types.ModuleType("sounddevice")
+    audio._exit_handler = object()
+
+    class Stuck:
+        def __init__(self, *a, **kw):
+            pass
+
+        def start(self):
+            inside.set()
+            gate.wait(10)
+            raise OSError("over")
+
+        def close(self):
+            pass
+
+    monkeypatch.setitem(sys.modules, "sounddevice", audio)
+    monkeypatch.setattr(recorder, "Recorder", Stuck)
+    monkeypatch.setattr(recorder.atexit, "unregister", taken_out.append)
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        if ends == "with Ctrl+C":
+            me = threading.main_thread().ident
+            threading.Timer(0.1, signal.pthread_kill, (me, signal.SIGINT)).start()
+            with pytest.raises(KeyboardInterrupt):
+                doctor._mic_rms()
+        else:
+            monkeypatch.setattr(doctor, "MIC_PROBE_TIMEOUT_S", 0.1)
+            assert doctor._mic_rms() is doctor.MIC_PROBE_TIMEOUT
+        assert inside.is_set() and taken_out == [audio._exit_handler]
+    finally:
+        signal.signal(signal.SIGINT, before)
+        gate.set()
 
 
 @pytest.mark.parametrize("backend", ["openai", "smart"])

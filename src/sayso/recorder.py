@@ -193,6 +193,12 @@ def _refresh_portaudio_devices() -> None:
         sd._initialize()
 
 
+def drop_exit_handler() -> None:
+    """For a process that ends while a thread is still inside PortAudio. sounddevice's exit handler
+    beside that thread would abort the process, and macOS takes the device back anyway."""
+    atexit.unregister(getattr(sys.modules.get("sounddevice"), "_exit_handler", None))
+
+
 def _note(message: str) -> None:
     try:
         print(f"recorder: {message}", file=sys.stderr, flush=True)
@@ -625,7 +631,7 @@ class Recorder:
         for thread in busy:
             thread.join(max(0.0, deadline - time.monotonic()))
         if any(t.is_alive() for t in busy):
-            atexit.unregister(getattr(sys.modules.get("sounddevice"), "_exit_handler", None))
+            drop_exit_handler()
 
     def _detach(self):
         """Give up ownership of the stream under the lock, and hand it to the caller to end."""

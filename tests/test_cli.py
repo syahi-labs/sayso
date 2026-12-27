@@ -1,8 +1,10 @@
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
+import time
 import wave
 
 import numpy as np
@@ -587,6 +589,15 @@ def test_force_exit_after_hard_exits_with_the_return_code(monkeypatch):
     assert len(flushed) == 2  # stdout and stderr both flushed before the hard exit
 
 
+def test_a_stream_that_is_closed_already_does_not_stop_the_exit(monkeypatch):
+    exits, closed = [], open(os.devnull, "w")
+    closed.close()
+    monkeypatch.setattr(cli.os, "_exit", exits.append)
+    monkeypatch.setattr(cli.sys, "stdout", closed)
+    cli.exit_now(3)
+    assert exits == [3]
+
+
 # ---- force_exit_after's still_working grace (the history-gap fix) ------------------
 # A dictation the server had already finished and logged never reached the Mac's
 # history.jsonl at all: force_exit_after fired at a flat 3 s with no idea a worker thread was
@@ -811,6 +822,32 @@ def test_a_second_ctrl_c_does_not_cut_short_the_closing_of_the_microphone(monkey
     assert (code, seen, after) == (0, ["closed", "waits"], signal.default_int_handler)
 
 
+def test_ctrl_c_ends_a_shutdown_that_hangs(monkeypatch, tmp_path):
+    """Closing first lets a paste finish, and when the app that owns the clipboard does not answer,
+    that can take minutes. Ctrl+C did nothing all that time."""
+    session, exits, seen = StubSession(), [], []
+
+    def close():
+        time.sleep(0.06)
+        signal.raise_signal(signal.SIGINT)
+        seen.append(list(exits))
+
+    session.close = close
+    monkeypatch.setattr(cli, "SECOND_CTRL_C_S", 0.05)
+    monkeypatch.setattr(cli.os, "_exit", exits.append)
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: session)
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, s: None)
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        cli.main(["run", "--config", str(tmp_path / "none.toml")])
+    except KeyboardInterrupt:
+        pytest.fail("Ctrl+C ended the closing with a traceback")
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert seen == [[0]]
+
+
 def test_run_derives_the_same_grace_for_force_exit_and_wait_idle_from_config(monkeypatch,
                                                                              tmp_path):
     captured = {}
@@ -944,6 +981,18 @@ def test_only_run_arms_the_force_exit_fallback(monkeypatch, tmp_path, capsys):
               f"history.path={tmp_path / 'h.jsonl'}"])
     capsys.readouterr()
     assert armed == []  # only `run` opens an audio stream, so only `run` needs the guarantee
+
+
+def test_a_test_run_that_ends_itself_counts_as_failed(tmp_path):
+    """os._exit(0) in the middle of it leaves no summary, and pytest's exit code was 0: passed."""
+    (tmp_path / "test_ends.py").write_text("import os\n\n\ndef test_it():\n    os._exit(0)\n")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(
+        [os.path.dirname(__file__), os.environ.get("PYTHONPATH", "")])}
+    env.pop("PYTEST_ADDOPTS", None)
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "conftest", "-p",
+                           "no:cacheprovider", "--rootdir", str(tmp_path), "test_ends.py"],
+                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=55)
+    assert done.returncode == 70, done.stdout + done.stderr
 
 
 def test_the_autouse_fixture_keeps_run_tests_from_arming_a_real_hard_exit(monkeypatch, tmp_path):

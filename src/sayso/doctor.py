@@ -159,7 +159,8 @@ def _mic_rms():
     `close()` in the finally covers a capture that raised in between, and waits until the stream is
     closed, because `sayso doctor` is over soon after this.
     """
-    from .recorder import MIC_STALL_HINT, MicOpenTimeout, MicStalled, Recorder
+    from .recorder import (MIC_STALL_HINT, MicOpenTimeout, MicStalled, Recorder,
+                           drop_exit_handler)
 
     result: dict = {}
 
@@ -188,8 +189,13 @@ def _mic_rms():
 
     thread = threading.Thread(target=_capture, daemon=True)
     thread.start()
-    thread.join(MIC_PROBE_TIMEOUT_S)
+    try:
+        thread.join(MIC_PROBE_TIMEOUT_S)
+    except KeyboardInterrupt:   # `sayso doctor` ends now, and the thread may be inside PortAudio
+        drop_exit_handler()
+        raise
     if thread.is_alive():
+        drop_exit_handler()
         return MIC_PROBE_TIMEOUT
     if "error" in result:
         raise result["error"]
