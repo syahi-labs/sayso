@@ -123,6 +123,16 @@ def test_with_only_english_the_hindi_words_go_and_no_name_comes_in_for_them(tmp_
     assert dropped["en"] == names - fit                # not "client": the hint has it
 
 
+def test_with_only_english_every_name_that_has_room_is_in_the_hint(tmp_path):
+    """Names without a Hindi spelling: with English only there are as many as before."""
+    p = tmp_path / "vocabulary.txt"
+    p.write_text("".join(f"Asha Rao{n:02}\n" for n in range(80)), encoding="utf-8")
+    hints = [effective_prompt(load_config(tmp_path / "none.toml", overrides={
+        "stt.vocabulary_path": str(p), "stt.language": language})) for language in ("hi", "en")]
+    inside, = {hint.count("Asha Rao") for hint, _, _ in hints}
+    assert 0 < inside < 80 and [dropped for *_, dropped in hints] == [80 - inside] * 2
+
+
 def test_with_only_english_a_hint_of_hindi_words_alone_is_empty(tmp_path):
     p = tmp_path / "vocabulary.txt"
     p.write_text("भेज दो\n", encoding="utf-8")
