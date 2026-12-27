@@ -92,11 +92,24 @@ def test_add_refuses_a_duplicate_in_any_case(vocab):
     assert str(err.value) == t.WORD_EXISTS.format(word="kavya labs")
 
 
-def test_adding_a_starter_word_claims_it_without_a_second_line(vocab):
+def test_adding_a_starter_word_moves_it_to_the_newest_without_a_second_line(vocab):
+    """The last words of the file are the ones the speech model surely hears of."""
     dic.add_word(vocab, "Koramangala", today=DAY)
     dic.add_word(vocab, "invoice", today=DAY)
-    assert vocab.read_text(encoding="utf-8").count("\ninvoice\n") == 1
-    assert [w.word for w in dic.read_words(vocab)] == ["invoice", "Koramangala"]
+    text = vocab.read_text(encoding="utf-8")
+    assert text.count("invoice") == 1
+    assert text.endswith("Koramangala\n# sayso: added by you 2026-12-21\ninvoice\n")
+    assert [w.word for w in dic.read_words(vocab)] == ["Koramangala", "invoice"]
+
+
+def test_however_long_the_list_a_word_just_added_is_in_the_hint(vocab):
+    cfg = config.Config(stt=config.SttCfg(vocabulary_path=vocab))
+    for word in (*(f"Meera{n:02}" for n in range(60)), "invoice"):
+        dic.add_word(vocab, word, today=DAY)
+        session = FakeSession(FakeTranscriber())
+        dic.apply_to_session(session, cfg)
+        assert session.transcriber.initial_prompt.endswith(f" {word}.")
+        assert session.transcriber.initial_prompt.startswith(cfg.stt.initial_prompt)
 
 
 def test_remove_takes_the_word_its_aliases_and_its_marker(vocab):

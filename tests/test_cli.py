@@ -1490,12 +1490,15 @@ def test_run_warns_on_stderr_when_vocabulary_entries_are_dropped(monkeypatch, tm
     monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
     monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
     vocab = tmp_path / "vocabulary.txt"
-    lines = "\n".join(f"{'x' * 96}{i:04d}" for i in range(10))  # 10 distinct 100-char entries
-    vocab.write_text(lines + "\n", encoding="utf-8")  # ~1000 chars, well past the 700 cap
+    vocab.write_text("".join(f"Meera{n:02}\n" for n in range(60)), encoding="utf-8")
     code = cli.main(["run", "--config", str(tmp_path / "none.toml"),
                      "--set", f"stt.vocabulary_path={vocab}"])
     assert code == 0
-    assert "dropped" in capsys.readouterr().err
+    left_out = 60 - cli.effective_prompt(cli.load_config(overrides={
+        "stt.vocabulary_path": str(vocab)}))[0].count("Meera")
+    assert left_out > 0 and (f"vocabulary: dropped {left_out} entries of {vocab}: the speech model "
+                             "cannot read them all, so the last ones in it count\n"
+                             ) in capsys.readouterr().err
 
 
 def test_vocab_subcommand_prints_counts_and_the_effective_prompt(tmp_path, capsys):
@@ -1507,6 +1510,7 @@ def test_vocab_subcommand_prints_counts_and_the_effective_prompt(tmp_path, capsy
     out = capsys.readouterr().out
     assert "prompt terms: 2" in out
     assert "dropped: 0" in out
+    assert "characters, about 80 word pieces (the speech model reads the last 223)" in out
     assert "payment, invoice." in out
 
 

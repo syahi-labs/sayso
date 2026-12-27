@@ -40,8 +40,8 @@ from .stt.base import to_16k
 from .stt.chunking import warm_voice_detection
 from .stt.remote import BUSY_RETRY_MAX_S
 from .styles import StyleResolver
-from .vocabulary import (CHECK_WARN_CHARS, DEFAULT_MAX_PROMPT_CHARS, NOT_TEXT, Vocabulary,
-                         effective_prompt, hint_for, parse_vocabulary, seed_vocabulary)
+from .vocabulary import (CHECK_WARN_CHARS, MODEL_READS, NOT_TEXT, Vocabulary, effective_prompt,
+                         hint_for, parse_vocabulary, seed_vocabulary, word_pieces)
 
 STT_LANGUAGES = ("hi", "en", "auto")
 CHUNK_LANGUAGES = ("auto", "configured")
@@ -470,8 +470,9 @@ def cmd_run(args) -> int:
     _, _, vocab_dropped = effective_prompt(cfg)
     if vocab_dropped:
         entry_word = "entry" if vocab_dropped == 1 else "entries"
-        print(f"vocabulary: dropped {vocab_dropped} {entry_word} to fit the "
-              f"{cfg.stt.vocabulary_path} prompt cap", file=sys.stderr, flush=True)
+        print(f"vocabulary: dropped {vocab_dropped} {entry_word} of {cfg.stt.vocabulary_path}: "
+              f"the speech model cannot read them all, so the last ones in it count",
+              file=sys.stderr, flush=True)
     vocab_problems = len(read_vocabulary(cfg).problems)
     if vocab_problems:
         # The count only: a problem message can quote vocabulary text, `vocab --check` shows them.
@@ -730,7 +731,8 @@ def cmd_vocab(args) -> int:
     prompt, dropped = hint_for(cfg, entries)
     print(f"prompt terms: {len(entries)}")
     print(f"dropped: {dropped}")
-    print(f"prompt length: {len(prompt)} of {DEFAULT_MAX_PROMPT_CHARS} characters")
+    print(f"prompt length: {len(prompt)} characters, about {word_pieces(prompt):.0f} word pieces "
+          f"(the speech model reads the last {MODEL_READS})")
     if names:
         print(f"aliases: {names.alias_count} (names: {names.name_count}, "
               f"ordinary words: {names.word_count})")

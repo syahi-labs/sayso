@@ -381,7 +381,7 @@ def test_kept_in_devanagari_is_what_the_dictionary_page_shows_as_kept(tmp_path):
     with path.open("a", encoding="utf-8") as f:
         f.write("@Meera Iyer = मीरा अय्यर\nशुक्रिया\n")
     shown = [w.word for w in dic.read_words(path) if w.heard == t.KEPT_IN_DEVANAGARI]
-    assert shown == ["भेज दिए", "सत्संग", "शुक्रिया"]   # file order: a claimed seed stays put
+    assert shown == ["सत्संग", "भेज दिए", "शुक्रिया"]   # file order: a claimed seed moves to the end
     assert list(parse_vocabulary(path).kept_in_devanagari()) == shown
 
 
