@@ -178,11 +178,12 @@ def test_the_code_inside_compiled_packages_is_the_one_that_the_wheels_name():
             assert part in (page.split("used unmodified")[-1].replace("/", " ")
                             if licence == "MPL-2.0" else texts), part
     files = page.split("\n### Files with a licence of their own\n")[1].split("\n## ")[0]
-    rows = re.findall(r"^\| (?!Library|-)(.+?) \| (.+?) \| .+? \| (.+?) \| .+ \|$", files, re.M)
-    assert len(rows) == 8
-    for part, where, licence in rows:   # a new version of a library: look at the file again
+    rows = re.findall(r"^\| (?!Library|-)(.+?) \| (.+?) \| (.+?) \| (.+?) \| .+ \|$", files, re.M)
+    assert len(rows) == 10
+    for part, where, names, licence in rows:   # a new version of a library: look at the file again
         assert all(part in said[package] for package in (said if where == "both" else [where])), part
-        assert licence in ("MIT", "Apache-2.0") or f"\n{part}: " in texts, part
+        titles = " ".join(re.findall(rf"^{re.escape(part)}: (.+)$", texts, re.M))
+        assert licence in ("MIT", "Apache-2.0") or all(n in titles for n in re.findall("`(.+?)`", names)), part
 
     if (sys.platform, platform.machine()) != ("darwin", "arm64"):
         return   # the wheels for other computers hold other parts
@@ -191,9 +192,9 @@ def test_the_code_inside_compiled_packages_is_the_one_that_the_wheels_name():
         wheel = metadata.distribution(package)
         # The lists in the wheels leave Rust's own libraries out. The compiled file names their sources.
         code, = [f for f in wheel.files if f.name.endswith(".so")]
-        own = set(re.findall(rb"/rust/deps/([a-z0-9-]+)-(\d+\.\d+\.\d+)/", code.locate().read_bytes()))
+        own = set(re.findall(rb"/rust/deps/([a-z0-9_-]+)-(\d+\.\d+\.\d+)/", code.locate().read_bytes()))
         assert own == {(n.encode(), v.encode()) for n, v in
-                       re.findall(r"([a-z0-9-]+) (\d+\.\d+\.\d+)", itself)}, package
+                       re.findall(r"([a-z0-9_-]+) (\d+\.\d+\.\d+)", itself)}, package
         file, = [f for f in wheel.files if f.name.endswith(".cyclonedx.json")]
         assert f"`{file.as_posix()}`" in rust
         inside = {f"{c['name']} {c['version']}": " AND ".join(

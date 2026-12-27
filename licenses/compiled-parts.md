@@ -97,11 +97,13 @@ Rust's standard library is compiled into both as well, and the lists in the whee
 
 ### Files with a licence of their own
 
-Some of the libraries above have files by somebody else in them, with a licence of their own. These were found by looking through every source file of these libraries for copyright lines, and by holding each line against the licence file of the library itself. Files that these wheels do not compile in, such as code for browsers, are left out.
+Some of the libraries above have files by somebody else in them, with a licence of their own. These were found by looking through every source file of these libraries, scripts and assembler code included, for copyright lines, and by holding each line against the licence file of the library itself. Files that these wheels do not compile in, such as code for browsers, are left out.
 
 | Library | In | File | Licence | Copyright |
 |---|---|---|---|---|
 | aws-lc-rs 1.16.2 | hf-xet | the files taken from ring, such as `src/aead.rs` | ISC | Copyright 2015-2022 Brian Smith; Copyright 2018 Trent Clarke; Portions Copyright (c) 2016, Google Inc. |
+| aws-lc-sys 0.39.0 | hf-xet | `chacha20_poly1305_armv8.pl` and `aesv8-gcm-armv8.pl`, which make assembler code | ISC | Copyright (c) 2020, CloudFlare Ltd.; Copyright (c) 2022, ARM Inc. |
+| aws-lc-sys 0.39.0 | hf-xet | `jitterentropy-gcd.c` and `jitterentropy-health.c` | BSD-3-Clause | Copyright (C) 2021 - 2025, Joshua E. Hill; Copyright (C) 2021 - 2025, Stephan Mueller |
 | futures-channel 0.3.32 | both | `src/mpsc/queue.rs` | BSD-2-Clause | Copyright (c) 2010-2011 Dmitry Vyukov. All rights reserved. |
 | redb 3.1.1 | hf-xet | `src/tree_store/page_store/xxh3.rs` | MIT | Copyright (c) 2022 Christopher Berner |
 | regex-syntax 0.8.10 | both | the tables in `src/unicode_tables` | Unicode, Inc. License Agreement | Copyright © 1991-2018 Unicode, Inc. All rights reserved. |
