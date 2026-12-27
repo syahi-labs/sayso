@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import shlex
 import signal
@@ -551,32 +552,35 @@ def cmd_run(args) -> int:
         code = 1  # the traceback is still on its way up; the fallback must not exit 0 for it
         raise
     finally:
-        # Both grace windows below share one value, derived from this run's own config: how
-        # long a dictation that is still within a normal request's own budget (the remote
-        # path's worst-case timeout, plus the refiner's) might legitimately still be running.
-        stop_pruning.set()
-        grace_s = max_grace_s(cfg)
-        # Armed BEFORE shutdown, not after it. shutdown -> Session.close -> Recorder.close ->
-        # Pa_StopStream is the call that can block, and it runs here on the main thread where
-        # Ctrl+C is no longer delivered: a fallback armed after it could never rescue it. This
-        # covers a *hung* shutdown; it does not by itself stop this function from returning
-        # (and the process exiting) while a dictation is still PROCESSING on the pipeline
-        # thread -- that is what the wait_idle call below is for.
-        force_exit_after(FORCE_EXIT_SECONDS, code, max_grace_s=grace_s,
-                         still_working=lambda: getattr(session, "state", None) == PROCESSING)
         # Every way out, including an exception on its way up: the mic must be handed back, and a
         # dictation in flight must get into the history. A second Ctrl+C right after the first is
-        # ignored. It would cut short the wait for a stream that is still closing, and the process
-        # would end beside it, with an abort; and it would lose the dictation. A later one means
-        # that something hangs, such as a paste into an app that does not answer, or that nobody
-        # wants to wait for the dictation any more, and ends the process.
-        if getattr(session, "state", None) == PROCESSING:
-            print("finishing the dictation in flight (Ctrl+C again to abandon)",
-                  file=sys.stderr, flush=True)
+        # ignored, from the first line of the closing on. It would cut short the wait for a stream
+        # that is still closing, and the process would end beside it, with an abort; and it would
+        # lose the dictation. A later one means that something hangs, such as a paste into an app
+        # that does not answer, or that nobody wants to wait for the dictation any more, and ends
+        # the process.
         began = time.monotonic()
         ctrl_c = signal.signal(signal.SIGINT, lambda *_: (
             exit_now(code) if time.monotonic() - began > SECOND_CTRL_C_S else None))
         try:
+            # Both grace windows below share one value, derived from this run's own config: how
+            # long a dictation that is still within a normal request's own budget (the remote
+            # path's worst-case timeout, plus the refiner's) might legitimately still be running.
+            stop_pruning.set()
+            grace_s = max_grace_s(cfg)
+            # Armed BEFORE shutdown, not after it. shutdown -> Session.close -> Recorder.close ->
+            # Pa_StopStream is the call that can block, and it runs here on the main thread where
+            # Ctrl+C is no longer delivered: a fallback armed after it could never rescue it. This
+            # covers a *hung* shutdown; it does not by itself stop this function from returning
+            # (and the process exiting) while a dictation is still PROCESSING on the pipeline
+            # thread -- that is what the wait_idle call below is for.
+            force_exit_after(FORCE_EXIT_SECONDS, code, max_grace_s=grace_s,
+                             still_working=lambda: getattr(session, "state", None) == PROCESSING)
+            if getattr(session, "state", None) == PROCESSING:
+                # With `2>&1 | tee log`, Ctrl+C has ended tee too, and nobody reads this any more.
+                with contextlib.suppress(OSError, ValueError):
+                    print("finishing the dictation in flight (Ctrl+C again to abandon)",
+                          file=sys.stderr, flush=True)
             shutdown(session)
             # A daemon pipeline thread is killed outright the instant the interpreter starts
             # finalizing the process, before its own `finally` (the one that writes the history
