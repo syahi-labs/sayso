@@ -57,7 +57,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-from . import status
+from . import pynput_layout, status
 from .keylayout import KVK_ANSI_V, KeycodeResolution, fallback_resolution, resolve_paste_keycode
 
 __all__ = ["KVK_ANSI_V", "MacClipboard", "MacPasteboard", "PynputPaster", "Injector", "Focus",
@@ -416,6 +416,7 @@ class PynputPaster:
     def paste(self) -> None:
         from pynput.keyboard import Controller, Key, KeyCode
 
+        pynput_layout.install()   # `Controller()` asks for the layout too
         v_key = KeyCode.from_vk(self._resolution().keycode)
         kb = Controller()
         with kb.pressed(Key.cmd):

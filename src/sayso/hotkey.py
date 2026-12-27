@@ -21,6 +21,7 @@ from typing import Callable
 from pynput import keyboard
 from pynput.keyboard import Key, KeyCode
 
+from . import pynput_layout
 from .activation import HELD, HOLDING, IDLE, RELEASE_PENDING, ActivationMachine, Effect
 from .config import Config
 from .dispatch import SessionDispatcher
@@ -965,6 +966,7 @@ def build_listener(chord: str, mode: str, dispatcher, session=None, cfg: Config 
 
     `toggle` runs on pynput's GlobalHotKeys, which never sees Fn, so a chord with `<fn>` is
     refused there rather than left to never fire. `cmd_run` refuses it at start-up first."""
+    pynput_layout.install()
     if mode == "toggle":
         problem = chord_problem(chord, mode)
         if problem:

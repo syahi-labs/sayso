@@ -1,3 +1,11 @@
+import re
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
 from sayso import keylayout
@@ -180,3 +188,92 @@ def test_the_paste_still_looks_for_v():
     import inspect
 
     assert inspect.signature(keylayout._carbon_lookup).parameters["char"].default == "v"
+
+
+# ---- which thread asks macOS ---------------------------------------------------------------------
+
+ABC, DVORAK = keylayout.Layout("ABC - India", 91, b"abc"), keylayout.Layout("Dvorak", 91, b"dvo")
+
+
+def on_another_thread(fn):
+    with ThreadPoolExecutor(1) as pool:
+        return pool.submit(fn).result(timeout=10)
+
+
+@pytest.fixture()
+def strict(monkeypatch):
+    """macOS once a window of the app has had the keyboard: a question from any other thread than the
+    main one is the end of the app. Its `now` is the layout in use."""
+    macos = SimpleNamespace(now=ABC, asked=0)
+
+    def read():
+        assert threading.current_thread() is threading.main_thread(), "macOS ends the app here"
+        macos.asked += 1
+        return macos.now
+
+    monkeypatch.setattr(keylayout, "_read_layout", read)
+    monkeypatch.setattr(keylayout, "_kept", None)
+    return macos
+
+
+def test_another_thread_gets_what_the_main_thread_read_last(strict):
+    keylayout.keep()
+    assert on_another_thread(keylayout.layout) is ABC and strict.asked == 1
+    strict.now = DVORAK
+    assert on_another_thread(keylayout.layout) is ABC   # nobody has looked since
+    keylayout.keep()
+    assert on_another_thread(keylayout.layout) is DVORAK and strict.asked == 2
+
+
+def test_the_main_thread_gets_the_layout_of_this_moment(strict):
+    keylayout.keep()
+    strict.now = DVORAK
+    assert keylayout.layout() is DVORAK
+
+
+@pytest.mark.parametrize("ask", [keylayout.layout, keylayout.keep])
+def test_without_an_app_every_thread_may_ask_but_only_one_at_a_time(ask, monkeypatch):
+    """`sayso run` in a terminal: nobody calls `keep` there, but it holds for both."""
+    inside, most = [], []
+
+    def read():
+        inside.append(1)
+        most.append(len(inside))
+        time.sleep(0.002)
+        inside.pop()
+        return ABC
+
+    monkeypatch.setattr(keylayout, "_read_layout", read)
+    monkeypatch.setattr(keylayout, "_kept", None)
+    with ThreadPoolExecutor(8) as pool:
+        got = list(pool.map(lambda _: ask(), range(24)))
+    assert got == [ABC if ask is keylayout.layout else None] * 24 and most == [1] * 24
+
+
+def test_a_layout_that_cannot_be_read_is_the_ansi_key_and_never_an_error(monkeypatch, capsys):
+    def boom():
+        raise OSError("no Carbon here")
+
+    monkeypatch.setattr(keylayout, "_read_layout", boom)
+    monkeypatch.setattr(keylayout, "_kept", None)
+    keylayout.keep()
+    got = on_another_thread(resolve_paste_keycode)
+    assert got.keycode == KVK_ANSI_V and got.fallback_used and got.source_name == "unknown (OSError)"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the layout of this Mac")
+def test_the_key_found_in_the_kept_layout_is_the_one_found_by_asking(monkeypatch):
+    monkeypatch.setattr(keylayout, "_kept", None)
+    asked = {char: keylayout._carbon_lookup(char) for char in "vz7"}
+    keylayout.keep()
+    monkeypatch.setattr(keylayout, "_read_layout", None)   # nobody may ask from here on
+    assert {char: on_another_thread(lambda: keylayout._carbon_lookup(char))
+            for char in "vz7"} == asked
+    assert asked["v"][1] is not None
+
+
+def test_only_this_module_asks_macos_for_the_layout():
+    source = Path(keylayout.__file__).parent
+    asking = {str(p.relative_to(source)) for p in source.rglob("*.py")
+              if re.search(r"\bTIS[A-Z]\w+", p.read_text(encoding="utf-8"))}
+    assert asking == {"keylayout.py"}

@@ -16,12 +16,20 @@ The same scan answers for any letter or digit (`keycode_for`): the menu bar app'
 shortcut registers the key that types its letter, so Control-Command-Z is the key that types Z on
 an AZERTY or Dvorak layout too.
 
+Once a window of the app has had the keyboard, macOS takes the question for the layout on the main
+thread only: it ends the app when another thread asks. A paste runs on another thread, and so does
+the key listener. So the app reads the layout on its main thread, again and again (`keep`), and the
+others get what it read last. A `sayso run` in a terminal has no window. There every thread may ask,
+one at a time.
+
 The ctypes setup lives inside the default lookup, so importing this module costs nothing and
 works on a machine with no Carbon framework at all (Linux CI, a test run).
 """
 from __future__ import annotations
 
+import functools
 import sys
+import threading
 from dataclasses import dataclass
 from typing import Callable, Optional, Tuple
 
@@ -64,6 +72,40 @@ class KeycodeResolution:
     source_name: str
     keycode: int
     fallback_used: bool
+
+
+@dataclass(frozen=True)
+class Layout:
+    """The layout that Command shortcuts are matched against, as macOS gave it: the name of its input
+    source, the type of the keyboard, and the data `UCKeyTranslate` reads (None when there is none)."""
+
+    name: str
+    keyboard_type: int
+    data: bytes | None
+
+
+_kept: Layout | None = None   # what the app's main thread read last
+_asking = threading.Lock()    # two threads that ask at the same moment also end the app
+
+
+def keep() -> None:
+    """Read the layout for the threads that may not ask for it. For the main thread of the app, before
+    anything else and then with every tick: it takes a few microseconds, and a switch of the
+    layout is picked up."""
+    global _kept
+    try:
+        with _asking:
+            _kept = _read_layout()
+    except Exception as e:  # noqa: BLE001 - no layout means the ANSI key, not an app that ends
+        _kept = Layout(f"unknown ({type(e).__name__})", 0, None)
+
+
+def layout() -> Layout:
+    """The layout now, or the one the app's main thread read last when another of its threads asks."""
+    if _kept is not None and threading.current_thread() is not threading.main_thread():
+        return _kept
+    with _asking:
+        return _read_layout()
 
 
 _warned = False
@@ -121,14 +163,9 @@ def _pick_source(carbon, cf, getters, layout_data_key):
     return fallback, None
 
 
-def _carbon_lookup(char: str = "v") -> tuple[str, int | None]:
-    """Ask Carbon for the active keyboard layout's name and the keycode that types `char` (a
-    lower-case letter or digit; `v` for the paste).
-
-    Returns `(name, None)` when the input source carries no `kTISPropertyUnicodeKeyLayoutData`
-    (it can be null) or when no keycode in range produces `char`. Raises if the frameworks are
-    not there at all, which the caller turns into the same fallback.
-    """
+@functools.cache
+def _frameworks():
+    """Carbon and CoreFoundation, with the types of what is called in them."""
     import ctypes
 
     carbon = ctypes.cdll.LoadLibrary(
@@ -140,6 +177,7 @@ def _carbon_lookup(char: str = "v") -> tuple[str, int | None]:
         getattr(carbon, getter).restype = ctypes.c_void_p
     carbon.TISGetInputSourceProperty.restype = ctypes.c_void_p
     carbon.TISGetInputSourceProperty.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    carbon.LMGetKbdType.restype = ctypes.c_uint8
     carbon.UCKeyTranslate.restype = ctypes.c_int32
     # The last four are UniCharCount, which is UInt32, not a machine word: declaring them
     # c_ulong passes 8 bytes where Carbon reads 4, and reads the length back out of the wrong
@@ -151,55 +189,72 @@ def _carbon_lookup(char: str = "v") -> tuple[str, int | None]:
         ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint16)]
     cf.CFDataGetBytePtr.restype = ctypes.c_void_p
     cf.CFDataGetBytePtr.argtypes = [ctypes.c_void_p]
+    cf.CFDataGetLength.restype = ctypes.c_long
+    cf.CFDataGetLength.argtypes = [ctypes.c_void_p]
     cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long,
                                       ctypes.c_uint32]
     cf.CFStringGetCString.restype = ctypes.c_bool
     cf.CFRelease.argtypes = [ctypes.c_void_p]
+    return carbon, cf
 
+
+def _read_layout() -> Layout:
+    """Ask Carbon. The data is None when neither the ASCII-capable layout nor the current one has a
+    `kTISPropertyUnicodeKeyLayoutData`. Raises if the frameworks are not there at all."""
+    import ctypes
+
+    carbon, cf = _frameworks()
     layout_data_key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyUnicodeKeyLayoutData")
     name_key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyLocalizedName")
 
     source, data = _pick_source(carbon, cf, SOURCE_GETTERS, layout_data_key)
     if not source:
-        return "unknown", None
+        return Layout("unknown", carbon.LMGetKbdType(), None)
     try:
         name_ref = carbon.TISGetInputSourceProperty(source, name_key)
         buf = ctypes.create_string_buffer(256)
         name = ""
         if name_ref and cf.CFStringGetCString(name_ref, buf, 256, _CF_STRING_ENCODING_UTF8):
             name = buf.value.decode("utf-8", errors="replace")
-        name = name or "unknown"
-
-        if not data:
-            # Neither the ASCII-capable layout nor the current one carried layout data
-            # (_pick_source already tried both), so there is nothing to translate: say so and
-            # let the caller fall back.
-            return name, None
-        layout = cf.CFDataGetBytePtr(data)
-        if not layout:
-            return name, None
-
-        dead_keys = ctypes.c_uint32(0)
-        length = ctypes.c_uint32(0)  # UniCharCount
-        chars = (ctypes.c_uint16 * 4)()
-        # The ANSI key first (9 for `v`): on the many layouts where more than one key can yield
-        # the character, the ANSI one is the one a user means by "Cmd+V". Then the rest,
-        # ascending.
-        first = ANSI_KEYCODES.get(char, KVK_ANSI_V)
-        candidates = [first] + [vk for vk in range(_MAX_KEYCODE) if vk != first]
-        for keycode in candidates:
-            # Command first: on a layout where Cmd remaps the key (Cmd+Dvorak-Qwerty does
-            # exactly this) the Command-modified answer is the one Cmd+V will actually send.
-            for modifiers in (_CMD_MODIFIER, _NO_MODIFIER):
-                dead_keys.value = 0
-                status = carbon.UCKeyTranslate(
-                    layout, keycode, _KEY_ACTION_DOWN, modifiers, _KEYBOARD_TYPE, 0,
-                    ctypes.byref(dead_keys), 4, ctypes.byref(length), chars)
-                if status == 0 and length.value == 1 and chars[0] == ord(char):
-                    return name, keycode
-        return name, None
+        start = cf.CFDataGetBytePtr(data) if data else None
+        return Layout(name or "unknown", carbon.LMGetKbdType(),
+                      ctypes.string_at(start, cf.CFDataGetLength(data)) if start else None)
     finally:
         cf.CFRelease(source)
+
+
+def _carbon_lookup(char: str = "v") -> tuple[str, int | None]:
+    """The name of the keyboard layout and the keycode that types `char` on it (a lower-case letter
+    or digit; `v` for the paste).
+
+    Returns `(name, None)` when the layout has no data or no keycode in range produces `char`. Raises
+    if the frameworks are not there at all, which the caller turns into the same fallback.
+    """
+    import ctypes
+
+    seen = layout()
+    if not seen.data:
+        return seen.name, None
+    carbon, _cf = _frameworks()
+    dead_keys = ctypes.c_uint32(0)
+    length = ctypes.c_uint32(0)  # UniCharCount
+    chars = (ctypes.c_uint16 * 4)()
+    # The ANSI key first (9 for `v`): on the many layouts where more than one key can yield
+    # the character, the ANSI one is the one a user means by "Cmd+V". Then the rest,
+    # ascending.
+    first = ANSI_KEYCODES.get(char, KVK_ANSI_V)
+    candidates = [first] + [vk for vk in range(_MAX_KEYCODE) if vk != first]
+    for keycode in candidates:
+        # Command first: on a layout where Cmd remaps the key (Cmd+Dvorak-Qwerty does
+        # exactly this) the Command-modified answer is the one Cmd+V will actually send.
+        for modifiers in (_CMD_MODIFIER, _NO_MODIFIER):
+            dead_keys.value = 0
+            status = carbon.UCKeyTranslate(
+                seen.data, keycode, _KEY_ACTION_DOWN, modifiers, _KEYBOARD_TYPE, 0,
+                ctypes.byref(dead_keys), 4, ctypes.byref(length), chars)
+            if status == 0 and length.value == 1 and chars[0] == ord(char):
+                return seen.name, keycode
+    return seen.name, None
 
 
 def resolve_paste_keycode(lookup: Lookup | None = None) -> KeycodeResolution:
