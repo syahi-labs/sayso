@@ -1,6 +1,9 @@
 """The public docs say what the code does, and stay inside house style."""
 import dataclasses
+import json
+import platform
 import re
+import sys
 import tomllib
 import unicodedata
 from pathlib import Path
@@ -136,6 +139,57 @@ def test_the_notices_name_the_versions_of_the_lock_file():
     assert {"pynput", "av", "pywhispercpp", "llama-cpp-python", "pyinstaller", "sounddevice", "numpy",
             "pyobjc-core", "tqdm"} <= set(said) and len(said) >= 50
     assert {name: versions for name, versions in said.items() if versions != locked.get(name)} == {}
+
+
+def test_the_code_inside_compiled_packages_is_the_one_that_the_wheels_name():
+    """The wheels of tokenizers and hf-xet bring a list of what is compiled into them. An update
+    changes it, and nobody thinks of this page."""
+    from importlib import metadata
+
+    page, texts = read("licenses/compiled-parts.md"), read("licenses/compiled-parts-notices.txt")
+    locked = {(p["name"], p["version"]) for p in tomllib.loads(read("uv.lock"))["package"]}
+    headings = re.findall(r"^## (.+)", page, re.M)
+    named = [m for line in headings for m in re.findall(r"([a-z][a-z0-9-]+) (\d+(?:\.\d+)+)", line)]
+    assert len(named) == 6 and set(named) <= locked
+
+    rust = page.split("\n## ")[1].split("\n### C and C++ ")[0]
+    apache, rest = rust.split("\n### MIT\n")
+    mit, others = rest.split("\n### Others\n")
+    said: dict[str, dict[str, str]] = {"tokenizers": {}, "hf-xet": {}}
+
+    def say(where, parts, licence):
+        for package in said if where == "both" else [where]:
+            for part in parts.split(", "):
+                assert part not in said[package], (package, part)
+                said[package][part] = licence
+
+    for where, parts in re.findall(r"^\*\*In (.+?):\*\* (.+)\.$", apache, re.M):
+        say(where, parts, "Apache-2.0")
+    row = r"^\| (?!Library|-)(.+?) \| (.+?) \| (.+) \|$"
+    for parts, where, copyright_line in re.findall(row, mit, re.M):
+        say(where, parts, "MIT")
+        assert re.search(r"(?i)copyright|©|written by", copyright_line), parts
+    for parts, where, licence in re.findall(row, others, re.M):
+        say(where, parts, licence)
+        for part in parts.split(", "):
+            assert part in (page.split("used unmodified")[-1].replace("/", " ")
+                            if licence == "MPL-2.0" else texts), part
+
+    if (sys.platform, platform.machine()) != ("darwin", "arm64"):
+        return   # the wheels for other computers hold other parts
+    for package, parts in said.items():
+        wheel = metadata.distribution(package)
+        file, = [f for f in wheel.files if f.name.endswith(".cyclonedx.json")]
+        assert f"`{file.as_posix()}`" in rust
+        inside = {f"{c['name']} {c['version']}": " AND ".join(
+                      x.get("expression") or x["license"].get("id") for x in c["licenses"])
+                  for c in json.loads(file.read_text(encoding="utf-8"))["components"]
+                  if c.get("scope") != "excluded"}
+        assert set(parts) == set(inside), package
+        for part, licence in parts.items():
+            offered = re.sub(r"\s+", " ", inside[part])
+            assert licence == offered or (licence in re.split(r" (?:OR|WITH) ", offered)
+                                          and " AND " not in offered), (part, licence, offered)
 
 
 def test_the_pages_name_the_steps_and_the_setting_as_the_app_does():
