@@ -148,6 +148,7 @@ Before a release is published, on an Apple Silicon Mac, from the draft release (
 - The start-up log shows no second load of `ggml-base` (no duplicate ggml backend loading).
 - Install `Sayso.dmg` on a clean account: first run downloads the model once, checks its SHA256, and dictation works.
 - On that account, allow Input Monitoring in the setup guide and let macOS quit and reopen Sayso. The guide opens again at the next step.
+- After that restart, all of this in one run of the app, without quitting it in between: finish the setup guide and dictate into its Try it page; open the Sayso window and dictate into another app; press Caps Lock twice with the Sayso window in front; choose another shortcut in Settings and dictate with it. macOS is stricter with an app from the moment one of its windows has had the keyboard, and has ended Sayso at such steps. The tests do not see that.
 - The DMGs run only on Apple Silicon (built on a `macos-15` arm64 runner with arm64 Python and wheels). A source install does not work on an Intel Mac either: the locked onnxruntime has no build for it.
 - A source install without the extras (`uv sync`) falls back to faster-whisper with the one-line log and a `stt_fallback` warning in `doctor`.
 - Measure both DMGs from the release build and update README.md, README.hi.md, docs/install.md and packaging/README.md together.

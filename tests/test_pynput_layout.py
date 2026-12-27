@@ -1,5 +1,5 @@
-"""pynput must never ask macOS for the keyboard layout itself: once a window of the app has had the
-keyboard, that question ends the app on any other thread than the main one."""
+"""pynput must never ask macOS for the keyboard layout itself, nor make an NSEvent of Caps Lock: once a
+window of the app has had the keyboard, both end the app on any other thread than the main one."""
 import ast
 import inspect
 import subprocess
@@ -12,10 +12,10 @@ from sayso import hotkey, inject, keylayout, pynput_layout
 from sayso.config import Config
 from test_keylayout import ABC, on_another_thread, strict  # noqa: F401 - a fixture
 
-pytest.importorskip("Quartz")
+Quartz = pytest.importorskip("Quartz")
 
 from pynput._util import darwin  # noqa: E402 - macOS only
-from pynput.keyboard import Controller, _darwin as keyboard  # noqa: E402
+from pynput.keyboard import Controller, Listener, _darwin as keyboard  # noqa: E402
 
 ASKING = {"TISCopyCurrentKeyboardInputSource", "TISCopyCurrentASCIICapableKeyboardLayoutInputSource",
           "TISGetInputSourceProperty"}
@@ -72,6 +72,32 @@ def test_a_listener_on_its_own_thread_never_asks(mode, strict, monkeypatch):  # 
     listener = hotkey.build_listener("<ctrl>+<space>", mode, dispatcher, session=session, cfg=Config())
     on_another_thread(listener._run)
     assert seen == [(ABC.keyboard_type, ABC.data)]
+
+
+@pytest.mark.parametrize("mode", ["auto", "hold", "toggle"])
+def test_a_listener_never_makes_an_nsevent(mode, strict, monkeypatch):  # noqa: F811
+    """Caps Lock comes as a key and as a system event. For the second one pynput asks AppKit."""
+    def end(event):
+        raise AssertionError("macOS ends the app here")
+
+    monkeypatch.setattr(keyboard, "NSEvent", SimpleNamespace(eventWithCGEvent_=end))
+    event = keyboard.CGEventCreateKeyboardEvent(None, 57, True)
+    Quartz.CGEventSetType(event, hotkey.SYSTEM_EVENT)
+    assert hotkey.SYSTEM_EVENT == keyboard.NSSystemDefined == keyboard.CGEventGetType(event)
+    with pytest.raises(AssertionError, match="macOS ends the app"):
+        Listener()._handle_message(None, hotkey.SYSTEM_EVENT, event, None, False)
+    session = SimpleNamespace(cfg=Config(), state="IDLE", on_idle=None, toggle=None, cancel=None)
+    dispatcher = hotkey.SessionDispatcher(session, start=False)
+    keylayout.keep()
+    listener = hotkey.build_listener("<ctrl>+<space>", mode, dispatcher, session=session, cfg=Config())
+    on_another_thread(lambda: listener._handle_message(None, hotkey.SYSTEM_EVENT, event, None, False))
+
+
+def test_the_main_thread_can_look_while_a_listener_runs():
+    """A listener keeps the context open for as long as it listens."""
+    with pynput_layout.keycode_context():
+        assert keylayout._asking.acquire(blocking=False)
+    keylayout._asking.release()
 
 
 def test_a_second_time_changes_nothing():

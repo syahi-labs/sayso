@@ -127,6 +127,12 @@ TAP_DISABLED_BY_TIMEOUT = 0xFFFFFFFE
 TAP_DISABLED_BY_USER_INPUT = 0xFFFFFFFF
 TAP_DISABLED_EVENTS = (TAP_DISABLED_BY_TIMEOUT, TAP_DISABLED_BY_USER_INPUT)
 
+# The volume and play keys come as system events, and so does Caps Lock, beside its own key event.
+# pynput makes an NSEvent of each, on the listener's thread. For Caps Lock macOS takes that on the main
+# thread only while a window of the app is in front, and ends the app (the same check as in
+# keylayout.py). Sayso needs none of these events, so pynput never gets them.
+SYSTEM_EVENT = 14   # NSEventTypeSystemDefined
+
 TAP_DISABLED_REASON = {
     TAP_DISABLED_BY_TIMEOUT: "callback too slow",
     TAP_DISABLED_BY_USER_INPUT: "user input",
@@ -154,7 +160,9 @@ class TapRecovery:
     0xFFFFFFFF: they fall through to the modifier branch and are reported as a stray release,
     which is exactly why the hotkey stayed dead after macOS killed the tap. Intercepting them
     here re-enables the tap and drops the event. The tap is listen-only, so `_handler`'s return
-    value is ignored by macOS; returning None matches what pynput itself does."""
+    value is ignored by macOS; returning None matches what pynput itself does.
+
+    It also keeps the system events away from pynput (see SYSTEM_EVENT)."""
 
     _tap = None
 
@@ -166,6 +174,8 @@ class TapRecovery:
     def _handle_message(self, proxy, event_type, event, refcon, *rest):
         if event_type in TAP_DISABLED_EVENTS:
             self._tap_disabled(event_type)
+            return None
+        if event_type == SYSTEM_EVENT:
             return None
         return super()._handle_message(proxy, event_type, event, refcon, *rest)
 
@@ -359,6 +369,8 @@ _ONE_SIDED_RE = re.compile(r"<(?:alt|ctrl|shift|cmd)_[lr]>|<alt_gr>", re.IGNOREC
 
 TOGGLE_FIX = 'set hotkey.chord = "<ctrl>+<shift>+<space>"'
 
+_MEDIA_RE = re.compile(r"<media_\w+>", re.IGNORECASE)   # they come as system events only
+
 
 def chord_problem(chord: str, mode: str) -> str | None:
     """Why `chord` cannot work in `mode`, as one line for a startup refusal, or None."""
@@ -366,6 +378,9 @@ def chord_problem(chord: str, mode: str) -> str | None:
         parse_chords(chord)
     except ValueError as e:
         return f"hotkey.chord {chord!r} cannot be parsed ({e})"
+    media = _MEDIA_RE.search(chord)
+    if media:
+        return f"hotkey.chord {chord!r} uses {media.group(0)}, a key Sayso cannot see; {TOGGLE_FIX}"
     if mode != "toggle":
         return None
     if chord_has_fn(chord):

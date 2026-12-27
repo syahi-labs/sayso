@@ -251,7 +251,10 @@ def test_without_an_app_every_thread_may_ask_but_only_one_at_a_time(ask, monkeyp
 
 
 def test_a_layout_that_cannot_be_read_is_the_ansi_key_and_never_an_error(monkeypatch, capsys):
+    asked = []
+
     def boom():
+        asked.append(threading.current_thread() is threading.main_thread())
         raise OSError("no Carbon here")
 
     monkeypatch.setattr(keylayout, "_read_layout", boom)
@@ -259,6 +262,32 @@ def test_a_layout_that_cannot_be_read_is_the_ansi_key_and_never_an_error(monkeyp
     keylayout.keep()
     got = on_another_thread(resolve_paste_keycode)
     assert got.keycode == KVK_ANSI_V and got.fallback_used and got.source_name == "unknown (OSError)"
+    assert asked == [True]   # an error is no reason for another thread to ask
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the layout of this Mac")
+def test_the_layout_is_kept_whole_with_the_type_of_the_keyboard(monkeypatch):
+    carbon, cf, *names = keylayout._frameworks()
+    lengths = []
+
+    class Cf:
+        def __getattr__(self, name):
+            return getattr(cf, name)
+
+        def CFDataGetLength(self, data):   # noqa: N802 - macOS's name
+            lengths.append(cf.CFDataGetLength(data))
+            return lengths[-1]
+
+    monkeypatch.setattr(keylayout, "_frameworks", lambda: (carbon, Cf(), *names))
+    seen = keylayout._read_layout()
+    assert [len(seen.data)] == lengths   # UCKeyTranslate reads to its end
+    assert seen.keyboard_type == carbon.LMGetKbdType()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the layout of this Mac")
+def test_the_names_in_carbon_are_looked_up_once():
+    """The app looks at the layout five times a second, and finding a name takes most of a look."""
+    assert keylayout._frameworks() is keylayout._frameworks()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="the layout of this Mac")

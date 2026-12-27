@@ -401,7 +401,8 @@ class PynputPaster:
     the old hardcoded 9 did not, and falls back to 9 when the layout cannot answer.
 
     Resolution happens on every paste, not once at start-up: it is a scan of 128 keycodes in
-    microseconds, and it means switching input source mid-session just works.
+    microseconds, and it means switching input source mid-session just works. (In the app it scans the
+    layout that its main thread read last, a fifth of a second ago at most: `keylayout.keep`.)
     """
 
     def __init__(self, resolve_keycode: Callable[[], KeycodeResolution] | None = None) -> None:

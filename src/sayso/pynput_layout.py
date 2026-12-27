@@ -3,7 +3,9 @@
 It asks on the thread it happens to run on: a listener when it starts, and a controller, which types
 the Command-V of a paste, when it is made. Once a window of the app has had the keyboard, that
 question from any other thread than the main one ends the app (see keylayout.py). With the setup
-guide open, the start of the shortcut was enough."""
+guide open, the start of the shortcut was enough.
+
+A press of Caps Lock had the same end by another way: hotkey.TapRecovery keeps it from pynput."""
 from __future__ import annotations
 
 import contextlib
