@@ -20,6 +20,7 @@ DEFAULT_CONFIG_PATH = Path("~/.config/sayso/config.toml").expanduser()
 DEFAULT_VOCABULARY_PATH = Path("~/.config/sayso/vocabulary.txt").expanduser()
 
 RETENTION_KEYS = ("recordings_days", "history_days")
+MAX_TOML_DEPTH = 20   # tables and lists inside each other; Sayso's own settings need two
 # What only the clean-up with Ollama read, up to the version that still had it. An old settings file
 # may name them, and they do nothing.
 OLLAMA_SETTINGS = ("host", "keep_alive", "num_ctx", "ollama_num_parallel",
@@ -437,12 +438,20 @@ def _apply(cfg: Config, section_name: str, key: str, value: Any) -> Config:
 
 def read_toml(text: str) -> dict:
     """tomllib's reader. Hundreds of brackets that nobody closes, or of dots in one name, are a
-    mistake in the file like any other."""
+    mistake in the file like any other. Counted here, because every Python has a limit of its own
+    for the dots."""
+    too_deep = ValueError("too many brackets or dots inside each other")
     try:
         data = tomllib.loads(text)
-        repr(data)   # tomllib takes the dots, but no message could show such a value
     except RecursionError:
-        raise ValueError("too many brackets or dots inside each other") from None
+        raise too_deep from None
+    level = [data]
+    for _ in range(MAX_TOML_DEPTH):
+        level = [value for part in level
+                 for value in (part.values() if isinstance(part, dict) else part)
+                 if isinstance(value, dict | list)]
+    if level:
+        raise too_deep
     return data
 
 
