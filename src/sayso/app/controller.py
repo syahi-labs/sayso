@@ -23,7 +23,7 @@ from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissio
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_NOT_PASTED,
                        PASTED)
-from .. import original as original_module, status
+from .. import keylayout, original as original_module, status
 from .state import NEEDS_SETUP, READY, STARTING, AppState
 
 LOGIN_APPROVAL = ("To finish, turn on Sayso in System Settings > General > Login Items & "
@@ -242,6 +242,7 @@ class AppController:
     def launch(self) -> None:
         """Called once when the app is up. Starts listening when setup is done, and shows the
         guide while there is something left to do in it."""
+        keylayout.keep()   # before the engine starts: its threads may not ask for the layout
         self._say_server_address()
         # With a mistake in the settings nothing can start: the menu says so, and the guide could
         # only wait. Read before the engine starts, whose own failure must not hide the guide.
@@ -280,8 +281,10 @@ class AppController:
     # ---- the main-thread timer ---------------------------------------------------------------
 
     def tick(self) -> None:
-        """About every 200 ms: copy the session state to the icon, start the engine when the guide
-        has just finished, and look for the words of a Dictionary that Sayso could not read."""
+        """About every 200 ms: keep the keyboard layout for the engine's threads, copy the session
+        state to the icon, start the engine when the guide has just finished, and look for the
+        words of a Dictionary that Sayso could not read."""
+        keylayout.keep()
         self.state.observe_session(self.engine.session_state())
         snap = self.state.snapshot()
         if snap.phase == NEEDS_SETUP and snap.error is None:
