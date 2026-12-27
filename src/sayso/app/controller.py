@@ -24,7 +24,7 @@ from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_NOT_PASTED,
                        PASTED)
 from .. import keylayout, original as original_module, status
-from .state import NEEDS_SETUP, READY, STARTING, AppState
+from .state import NEEDS_SETUP, READY, STARTING, STOPPED, AppState
 
 LOGIN_APPROVAL = ("To finish, turn on Sayso in System Settings > General > Login Items & "
                   "Extensions.")
@@ -200,6 +200,8 @@ class AppController:
                      engine_running=lambda: self.engine.running and self.state.snapshot().phase == "ready",
                      dictation_count=self.state.dictation_count,
                      save_script=self.save_hindi_script, store=self._guide_store,
+                     run_problem=self._run_problem,
+                     fix=lambda action: self.handle(mm.ACT_FIX_PREFIX + action),
                      **self._guide_settings())
 
     def _guide_settings(self) -> dict:
@@ -225,6 +227,12 @@ class AppController:
             return False   # the file is no good; the guide goes on with what it knows
         self._tell_guide()
         return self.guide.setup_complete()
+
+    def _run_problem(self) -> errors.FriendlyError | None:
+        """Why Sayso does not run, for the guide. None while it starts or runs: an error is about
+        one dictation then."""
+        snap = self.state.snapshot()
+        return (snap.error or errors.make_error(errors.ENDED)) if snap.phase == STOPPED else None
 
     def save_hindi_script(self, script: str) -> None:
         """How Hindi words are written, from the guide's Hindi words step or the Sayso window's
