@@ -114,7 +114,7 @@ HELD = pytest.mark.parametrize("held", [FN, Key.alt_r], ids=["Fn", "right Option
 
 @HELD
 @pytest.mark.parametrize("ms", [120, 700])
-@pytest.mark.parametrize("number", [VOLUME_UP, 1, 7, 16, 17, 18, 2, 3, 21, 22])
+@pytest.mark.parametrize("number", sorted(set(range(24)) - {CAPS_LOCK}))
 def test_a_volume_or_play_key_under_the_shortcut_means_no_dictation(number, ms, held):
     """Right Option with a volume key opens the Sound settings, and where the F keys are standard
     function keys, Fn with F12 is how the volume is changed. After a short press the microphone
