@@ -1,6 +1,11 @@
+import http.server
 import os
+import shutil
+import ssl
 import stat
+import subprocess
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 
@@ -254,6 +259,43 @@ def tone_audio():
     sr = 16000
     t = np.arange(sr, dtype=np.float32) / sr
     return (0.3 * np.sin(2 * np.pi * 440 * t)).astype(np.float32), sr
+
+
+@pytest.fixture
+def server_nobody_vouches_for(tmp_path):
+    """A real https server on this Mac with a certificate made a moment ago. It gives `answer` to
+    everything."""
+    if not shutil.which("openssl"):
+        pytest.skip("no openssl to make a certificate with")
+    key, certificate = tmp_path / "key.pem", tmp_path / "certificate.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+                    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                    "-keyout", str(key), "-out", str(certificate)], check=True, capture_output=True)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _give(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(server.answer)))
+            self.end_headers()
+            self.wfile.write(server.answer)
+
+        do_GET = do_POST = _give
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.answer = b"{}"
+    server.address, server.certificate = f"https://localhost:{server.server_address[1]}", str(certificate)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    server.handle_error = lambda request, address: None   # a client that hangs up is the point
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.shutdown()
+    server.server_close()
 
 
 @pytest.fixture(params=["wiped twice", "deleted by hand"])

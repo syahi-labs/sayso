@@ -176,8 +176,8 @@ def friendly_download_error(exc: BaseException, source: ModelSource, disk_full: 
         return "The download was damaged, so Sayso deleted it. Try again."
     if "certificate" in low:
         # A clock that is wrong, or a network that reads the connections of everybody in it.
-        return ("Sayso could not make sure that it reached the right server, so it did not download "
-                "anything. Check the date and time of this Mac, or try another network.")
+        return ("Sayso could not make sure that it reached the right server, so it stopped the "
+                "download. Check the date and time of this Mac, or try another network.")
     status = getattr(exc, "status", None)
     if (isinstance(status, int) and 400 <= status < 500) or "server redirected" in low:
         # The server is up and said no (404, 403 ...) or sent us elsewhere, which is refused: not

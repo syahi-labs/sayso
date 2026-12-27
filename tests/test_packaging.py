@@ -1441,6 +1441,8 @@ def test_the_app_brings_its_own_list_of_certificate_authorities():
 
     named, trusted = _after_the_app_entry()
     assert named == certifi.where() and trusted > 100
+    # An empty variable names no list, and Python would then find none.
+    assert _after_the_app_entry(SSL_CERT_FILE="", SSL_CERT_DIR="") == (named, trusted)
 
 
 def test_a_list_that_the_person_has_named_stays(tmp_path):
@@ -1457,21 +1459,34 @@ def test_a_list_that_the_person_has_named_stays(tmp_path):
 mac_only = pytest.mark.skipif(sys.platform != "darwin", reason="sandbox-exec is part of macOS")
 
 
-@mac_only
-def test_the_smoke_tests_do_not_see_the_python_that_built_the_app(tmp_path):
+def _on_a_plain_mac(*command):
+    """What a command says that may read what the smoke tests let the app read."""
     import subprocess
 
-    (tmp_path / ".venv").mkdir()
-    (tmp_path / ".venv" / "tool").write_text("made here", encoding="utf-8")
-    (tmp_path / "file").write_text("of the person", encoding="utf-8")
+    ran = subprocess.run(["sandbox-exec", "-f", str(PACKAGING / "plain_mac.sb"), *map(str, command)],
+                         capture_output=True, text=True)
+    return ran.returncode, ran.stdout, ran.stderr
 
-    def read(name):
-        ran = subprocess.run(["sandbox-exec", "-f", str(PACKAGING / "plain_mac.sb"), "/bin/cat",
-                              str(tmp_path / name)], capture_output=True, text=True)
-        return ran.returncode, ran.stdout
 
-    assert read("file") == (0, "of the person")
-    assert read(".venv/tool") == (1, "")
+@mac_only
+def test_the_smoke_tests_do_not_see_the_python_that_built_the_app(tmp_path):
+    for place in (".venv", ".local/share/uv/python", "uv-python-dir/cpython-3.11", "home"):
+        (tmp_path / place).mkdir(parents=True)
+        (tmp_path / place / "tool").write_text("made here", encoding="utf-8")
+        code, read, why = _on_a_plain_mac("/bin/cat", tmp_path / place / "tool")
+        if place == "home":
+            assert (code, read) == (0, "made here")
+        else:
+            assert (code, read) == (1, "") and "Operation not permitted" in why
+
+
+@mac_only
+@pytest.mark.parametrize("folder", ["/Library/Frameworks/Python.framework", "/opt", "/usr/local"])
+def test_the_smoke_tests_do_not_see_where_developers_tools_are_installed(folder):
+    if not os.path.isdir(folder):
+        pytest.skip(f"no {folder} on this Mac")
+    code, seen, why = _on_a_plain_mac("/bin/ls", folder)
+    assert (code, seen) == (1, "") and "Operation not permitted" in why
 
 
 def _smoke_download(tmp_path, app: str):
@@ -1515,6 +1530,15 @@ def test_the_download_check_is_content_with_the_first_megabyte_and_ends_the_app(
 def test_the_download_check_shows_what_an_app_that_cannot_fetch_says(tmp_path, app):
     code, said, _here = _smoke_download(tmp_path, app)
     assert code == 1 and "could not fetch its speech model" in said and "(URLError)" in said
+
+
+@mac_only
+def test_the_download_check_hides_the_developers_tools_from_the_app(tmp_path):
+    """Else it would pass on the machine of whoever builds Sayso and fail on every other."""
+    (tmp_path / ".venv").mkdir()
+    (tmp_path / ".venv" / "authorities.pem").write_text("made here", encoding="utf-8")
+    code, said, _here = _smoke_download(tmp_path, f'exec /bin/cat "{tmp_path}/.venv/authorities.pem"')
+    assert code == 1 and "Operation not permitted" in said and "made here" not in said
 
 
 def test_the_build_tries_the_app_as_on_a_mac_without_developer_tools():

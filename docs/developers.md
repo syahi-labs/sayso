@@ -12,7 +12,7 @@ Start with [AGENTS.md](../AGENTS.md) for a short orientation and the layout of t
 
 ## Install from source
 
-You need an Apple Silicon Mac with macOS 14 or later, Python 3.11 or 3.12, and [uv](https://docs.astral.sh/uv/).
+You need an Apple Silicon Mac with macOS 14 or later, Python 3.11 or 3.12, and [uv](https://docs.astral.sh/uv/). If your Python comes from python.org, run its `Install Certificates.command` once, or no download works.
 
     git clone https://github.com/syahi-labs/sayso.git
     cd sayso

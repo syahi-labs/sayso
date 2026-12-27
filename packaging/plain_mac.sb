@@ -4,7 +4,8 @@
 (allow default)
 (deny file-read*
   (subpath "/Library/Frameworks/Python.framework")
-  (subpath "/opt/homebrew")
+  (subpath "/opt")
   (subpath "/usr/local")
   (regex #"/\.venv/")
-  (regex #"/\.local/share/uv/"))
+  (regex #"/\.local/share/uv/")
+  (regex #"/uv-python-dir/"))
