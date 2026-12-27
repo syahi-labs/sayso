@@ -43,7 +43,7 @@ Both install the same app and work the same way after setup.
 Sayso is signed ad hoc. Apple has not checked it (it is not "notarised", which needs a paid developer account). So macOS blocks the first open. This is expected.
 
 1. Open `Sayso` from Applications (double-click it).
-2. macOS shows a message that Sayso cannot be verified or opened. Close the message with Done or Cancel; the name of the button depends on your macOS. Never choose Move to Trash.
+2. macOS shows a message. In recent versions its title is **“Sayso.app” Not Opened**, and it says: "Apple could not verify “Sayso.app” is free of malware that may harm your Mac or compromise your privacy." Every app that Apple has not checked gets this message. It does not mean that something was found. Close it with Done or Cancel; the name of the button depends on your macOS. Never choose Move to Trash.
 
 <!-- screenshot: the Gatekeeper dialog shown on first open of Sayso, with its buttons -->
 
@@ -54,16 +54,18 @@ This is Apple's own way to open an app from a developer it does not know. Apple 
 1. Open System Settings from the Apple menu.
 2. Click Privacy & Security in the sidebar, then scroll down to the Security section.
 3. Next to the message about Sayso, click `Open Anyway`.
-4. Enter your login password and confirm. If macOS asks once more, click `Open`.
+4. macOS asks once more. Click `Open Anyway` again (in some versions the button is `Open`), and confirm that it is you. The two can come in either order. If macOS asks for Touch ID, use your finger and not the button Use Password (see the note below). A Mac without Touch ID asks for your login password right away.
 
 <!-- screenshot: System Settings > Privacy & Security > Security section with the Sayso message and the Open Anyway button -->
-<!-- screenshot: the final confirmation dialog with the Open button -->
+<!-- screenshot: the last question, with its Open Anyway button -->
 
 Notes:
 
 - The `Open Anyway` button only shows up after you have tried to open the app once. Apple says it stays for about an hour. If it is gone, open Sayso again to bring it back.
 - On macOS 15 (Sequoia) and later, Control-click then Open no longer works for this. Use `Open Anyway`.
 - After you do this once, you can open Sayso by double-clicking it as normal.
+- **If macOS says that Sayso is "not responding" at this step,** it is its own check of the app that is stuck. On macOS 27 a click on Use Password in the Touch ID window can do that: macOS then loses its own question and waits for an answer that never comes. Restart your Mac, open Sayso again, and use your finger.
+- If your account is not an administrator of this Mac, macOS asks for the name and password of one, here and again for Accessibility and Input Monitoring.
 
 ## 5. The setup guide
 
@@ -106,7 +108,7 @@ To allow Sayso again, open System Settings > Privacy & Security:
 3. Input Monitoring: the same, with the minus and the plus button.
 4. Look at the setup guide: every step with a green check is done. It is in the Sayso menu too.
 
-macOS may also block the first open of the new version. [Open Anyway](#4-open-anyway) works as before.
+macOS also blocks the first open of the new version, because to macOS it is a new app. Use [Open Anyway](#4-open-anyway) once more.
 
 ## Where Sayso keeps things
 
