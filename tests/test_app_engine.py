@@ -8,7 +8,7 @@ import pytest
 
 from app_fakes import run_now
 from fakes import FakeRecorder, FakeRefiner, FakeTranscriber, build as real_session
-from sayso import cli
+from sayso import cli, config
 from sayso.app import engine as eng, errors
 from sayso.app.state import AppState
 from sayso.config import Config
@@ -282,7 +282,6 @@ def test_prepare_config_never_seeds_an_explicit_path(tmp_path):
 
 
 def test_prepare_config_on_a_fresh_default_writes_the_starter_file():
-    from sayso import config
     assert not config.DEFAULT_CONFIG_PATH.exists()
     eng.prepare_config()
     assert config.DEFAULT_CONFIG_PATH.exists()
@@ -298,8 +297,6 @@ def test_prepare_config_turns_a_typo_into_a_config_error(tmp_path):
     broken.write_text("[hotkey\n", encoding="utf-8")
     with pytest.raises(errors.ConfigError):
         eng.prepare_config(broken)
-
-
     deep = tmp_path / "e.toml"
     deep.write_text("[hotkey]\nmode = " + "[" * 5000, encoding="utf-8")   # a RecursionError
     with pytest.raises(errors.ConfigError):
@@ -331,7 +328,7 @@ def test_prepare_config_turns_a_full_disk_at_the_first_launch_into_a_config_erro
     def full(path):
         raise OSError(28, "No space left on device", str(path))
 
-    monkeypatch.setattr(eng, "seed_config", full)
+    monkeypatch.setattr(config, "seed_config", full)
     with pytest.raises(errors.ConfigError) as raised:
         eng.prepare_config()
     assert "the disk is not full" in errors.friendly_error(raised.value).help

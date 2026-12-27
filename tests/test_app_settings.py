@@ -292,11 +292,70 @@ def test_a_file_that_others_cannot_read_stays_that_way(tmp_path):
 
 
 def test_a_new_text_left_from_an_earlier_try_does_not_stop_a_change(tmp_path):
-    path, left = tmp_path / "config.toml", tmp_path / "config.toml.tmp"
+    path, left = tmp_path / "own.toml", tmp_path / "own.toml.tmp"
     left.write_text("[history]\nena", encoding="utf-8")
     left.chmod(0o400)
     set_config_value(path, "history", "enabled", False)
-    assert read(path) == {"history": {"enabled": False}} and os.listdir(tmp_path) == ["config.toml"]
+    assert read(path) == {"history": {"enabled": False}} and os.listdir(tmp_path) == ["own.toml"]
+
+
+# ---- the first choice on a new Mac ---------------------------------------------------------------
+
+CHOICES = pytest.mark.parametrize("choice", [("refine", "hindi_script", "roman"),
+                                             ("audio", "sound_effects", False),
+                                             ("history", "enabled", False)], ids=lambda c: c[1])
+
+
+@CHOICES
+def test_a_choice_that_makes_the_settings_file_keeps_the_starter_settings(choice):
+    """The first launch writes the starter settings. When it could not (a full disk, say), the first
+    choice made a file with nothing else in it, and the history was kept forever."""
+    path = config.DEFAULT_CONFIG_PATH
+    section, key, value = choice
+    set_config_value(path, *choice)
+    starter = tomllib.loads(config.SEED_CONFIG)
+    assert read(path) == {**starter, section: {**starter.get(section, {}), key: value}}
+    cfg = config.load_config(path)
+    assert (cfg.history.history_days, cfg.history.recordings_days) == (90, 3)
+    assert mode(path) == 0o600
+
+
+@pytest.mark.parametrize("there", ["the history", "its folder"])
+def test_a_choice_brings_no_starter_settings_to_somebody_who_used_sayso_before(there):
+    """They had no settings file, so their history is kept forever. That is not changed behind
+    their back: it would delete what is older than 90 days."""
+    history = config.HistoryCfg().path
+    history.parent.mkdir(parents=True)
+    if there == "the history":
+        history.write_text("", encoding="utf-8")
+    set_config_value(config.DEFAULT_CONFIG_PATH, "audio", "sound_effects", False)
+    assert read(config.DEFAULT_CONFIG_PATH) == {"audio": {"sound_effects": False}}
+
+
+def test_a_choice_that_is_only_checked_makes_no_file():
+    set_config_value(config.DEFAULT_CONFIG_PATH, "refine", "backend", "smart", only_check=True)
+    assert not config.DEFAULT_CONFIG_PATH.exists()
+
+
+def test_a_file_that_somebody_emptied_stays_theirs():
+    config.DEFAULT_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    config.DEFAULT_CONFIG_PATH.write_text("", encoding="utf-8")
+    set_config_value(config.DEFAULT_CONFIG_PATH, "audio", "sound_effects", False)
+    assert read(config.DEFAULT_CONFIG_PATH) == {"audio": {"sound_effects": False}}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_a_choice_on_a_new_mac_that_cannot_be_saved_says_so_and_leaves_nothing(monkeypatch, tmp_path):
+    path = tmp_path / "shut" / "config.toml"
+    monkeypatch.setattr(config, "DEFAULT_CONFIG_PATH", path)
+    path.parent.mkdir()
+    path.parent.chmod(0o500)
+    try:
+        with pytest.raises(errors.SettingsNotWritten):
+            set_config_value(path, "audio", "sound_effects", False)
+    finally:
+        path.parent.chmod(0o700)
+    assert os.listdir(path.parent) == []
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")

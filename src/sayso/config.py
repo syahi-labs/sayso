@@ -421,7 +421,8 @@ def _apply(cfg: Config, section_name: str, key: str, value: Any) -> Config:
     # Negative retention is rejected once, at config load, for every command.
     if section_name == "history" and key in RETENTION_KEYS and coerced is not None and coerced < 0:
         raise ValueError(f"{where} must be 0 or more, got {coerced}")
-    if (section_name, key) == ("stt", "whispercpp_models_dir"):   # kept as text, used as a folder
+    # Kept as text, used as a folder.
+    if section_name == "stt" and key in ("whispercpp_models_dir", "whisper_weights"):
         try:
             Path(coerced.strip()).expanduser()
         except RuntimeError:
@@ -433,11 +434,20 @@ def _apply(cfg: Config, section_name: str, key: str, value: Any) -> Config:
     return dataclasses.replace(cfg, **{section_name: new_section})
 
 
+def read_toml(text: str) -> dict:
+    """tomllib's reader. Hundreds of brackets that nobody closes are a mistake in the file like any
+    other."""
+    try:
+        return tomllib.loads(text)
+    except RecursionError:
+        raise ValueError("too many brackets inside each other") from None
+
+
 def load_config(path: Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
     path = DEFAULT_CONFIG_PATH if path is None else Path(path)
     cfg = Config()
     if path.exists():
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = read_toml(path.read_text(encoding="utf-8"))
         for section_name, section in data.items():
             if not isinstance(section, dict):
                 raise ValueError(f"top-level key must be a table: {section_name}")
@@ -524,3 +534,12 @@ def seed_config(path: Path | None = None) -> bool:
         target.unlink(missing_ok=True)
         raise
     return True
+
+
+def seed_if_new(path: Path, history: Path | None = None) -> bool:
+    """Write the starter config on a true fresh install: no config, no history file, no data folder.
+    Return True if it was written."""
+    history = HistoryCfg().path if history is None else history
+    if any(os.path.lexists(p) for p in (path, history, history.parent)):
+        return False
+    return seed_config(path)

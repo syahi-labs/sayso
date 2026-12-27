@@ -415,13 +415,10 @@ def cmd_run(args) -> int:
     cfg = _cfg_from_args(args)
     # Seed only on a true fresh install: no config file, no history file, and no data folder.
     # An explicit --config is never seeded; sayso init still seeds on request.
-    if (not config_path_arg and not os.path.lexists(config_path)
-            and not os.path.lexists(cfg.history.path)
-            and not os.path.lexists(cfg.history.path.parent)):
-        if seed_config(config_path):
-            print(f"seeded default config at {config_path} with privacy retention defaults "
-                  f"(recordings 3 days, history 90 days)", flush=True)
-            cfg = _cfg_from_args(args)
+    if not config_path_arg and config_module.seed_if_new(config_path, cfg.history.path):
+        print(f"seeded default config at {config_path} with privacy retention defaults "
+              f"(recordings 3 days, history 90 days)", flush=True)
+        cfg = _cfg_from_args(args)
     free = free_ram_gb()
     if free < cfg.safety.min_free_ram_gb:
         print(f"refusing to start: {free:.1f} GB free RAM, need {cfg.safety.min_free_ram_gb:.1f} GB. "

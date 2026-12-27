@@ -12,7 +12,6 @@ import re
 import shutil
 import stat
 import sys
-import tomllib
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -188,8 +187,8 @@ def _reads_as(text: str, wanted: dict) -> bool:
         return json.dumps(data, sort_keys=True, default=repr)
 
     try:
-        return exact(tomllib.loads(text)) == exact(wanted)
-    except tomllib.TOMLDecodeError:
+        return exact(config_module.read_toml(text)) == exact(wanted)
+    except ValueError:
         return False
 
 
@@ -198,7 +197,8 @@ def models_folder(path: Path) -> str:
     another setting. "" when it is not there, when it is what is wrong, or when the file cannot be
     read at all."""
     try:
-        folder = tomllib.loads(path.read_text(encoding="utf-8"))["stt"]["whispercpp_models_dir"]
+        data = config_module.read_toml(path.read_text(encoding="utf-8"))
+        folder = data["stt"]["whispercpp_models_dir"]
         Path(str(folder).strip()).expanduser()
     # RuntimeError: brackets without end, and "~" with the name of a user this Mac does not have.
     except (OSError, ValueError, KeyError, TypeError, RuntimeError):
@@ -229,8 +229,15 @@ def set_config_value(path: Path, section: str, key: str, value: str | bool | int
     when Sayso may not read it (`SettingsNotRead`), when it or its folder cannot be written to
     (`SettingsNotWritten`) and when the disk is full (`SettingsDiskFull`).
 
-    With `only_check` nothing changes, and what would stop the change is raised all the same."""
+    With `only_check` nothing changes, and what would stop the change is raised all the same.
+
+    On a true fresh install the starter settings are written first. The first launch does that, but
+    it may not have been able to, and a file with nothing but this choice in it would keep the
+    history forever, not for 90 days."""
     name = f"{section}.{key}"
+    if path == config_module.DEFAULT_CONFIG_PATH and not only_check:
+        with suppress(OSError):   # said below, in the words for a choice
+            config_module.seed_if_new(path)
     path = path.resolve()   # a link (to a file kept with other dotfiles, say) stays one
     if isinstance(value, bool):
         rendered = "true" if value else "false"
@@ -241,7 +248,7 @@ def set_config_value(path: Path, section: str, key: str, value: str | bool | int
         # CR on its own, and that is needed: Sayso can read such a file, but TOML does not allow it.
         text = path.read_bytes().decode("utf-8") if path.exists() else ""
         text = re.sub(r"\r(?!\n)", "\n", text)
-        data = tomllib.loads(text)
+        data = config_module.read_toml(text)
     except ValueError as exc:   # not UTF-8, or not TOML
         raise UnsafeSettingsChange(name) from exc
     except OSError as exc:
