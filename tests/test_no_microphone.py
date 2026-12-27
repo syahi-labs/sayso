@@ -25,9 +25,13 @@ class InputStream:
 '''
 
 MISTAKES = '''
+import importlib
+import sys
+
 import pytest
 
 from sayso import doctor
+from sayso import recorder as module
 from sayso.recorder import Recorder, _default_stream_factory
 
 
@@ -81,6 +85,39 @@ def test_the_function_by_its_name():
         _default_stream_factory(16000, None)
     except OSError:
         pass
+
+
+def reaches_for_it():
+    from sayso.recorder import Recorder
+    try:
+        Recorder(16000, 1.0).start()
+    except OSError:
+        pass
+
+
+def test_that_loads_the_module_again():
+    importlib.reload(module)
+
+
+def test_after_the_module_was_loaded_again():
+    reaches_for_it()
+
+
+def test_that_leaves_a_stand_in_behind():
+    module._default_stream_factory = lambda *args: Stream()
+
+
+def test_after_a_stand_in_was_left_behind():
+    reaches_for_it()
+
+
+def test_that_throws_the_module_out():
+    del sys.modules["sayso.recorder"]
+    importlib.import_module("sayso.recorder")
+
+
+def test_after_the_module_was_thrown_out():
+    reaches_for_it()
 
 
 def test_a_stand_in():
@@ -145,15 +182,23 @@ def test_a_test_that_reaches_for_the_microphone_ends_there_and_says_what_to_do(m
 
 @pytest.mark.parametrize("name", [
     "code_that_catches_everything", "a_fixture_of_the_whole_file",
-    "after_the_stand_ins_are_taken_back", "the_function_by_its_name"])
-def test_a_try_that_would_go_unnoticed_fails_the_test_too(mistakes, name):
-    assert NO_MICROPHONE in mistakes[f"test_{name}"]
+    "after_the_stand_ins_are_taken_back", "the_function_by_its_name",
+    "after_the_module_was_loaded_again", "after_a_stand_in_was_left_behind",
+    "after_the_module_was_thrown_out"])
+def test_a_try_that_would_go_unnoticed_fails_the_test_too_and_says_where_it_was(mistakes, name):
+    said = mistakes[f"test_{name}"]
+    where = {"a_fixture_of_the_whole_file": "of_the_whole_file"}.get(name, f"test_{name}")
+    assert NO_MICROPHONE in said and f"in {where}\n" in said
 
 
-def test_a_stand_in_for_the_stream_is_no_mistake(mistakes):
-    assert mistakes["test_a_stand_in"] == ""
+@pytest.mark.parametrize("name", [
+    "a_stand_in", "that_loads_the_module_again", "that_leaves_a_stand_in_behind",
+    "that_throws_the_module_out"])
+def test_a_test_that_does_not_reach_for_the_microphone_is_no_mistake(mistakes, name):
+    assert mistakes[f"test_{name}"] == ""
 
 
 def test_a_try_after_the_last_test_fails_the_run(tmp_path):
     done = run_pytest(tmp_path, AFTER_THE_LAST_TEST)
     assert "1 passed" in done.stdout and NO_MICROPHONE in done.stdout and done.returncode == 1
+    assert "in cleans_up\n" in done.stdout
