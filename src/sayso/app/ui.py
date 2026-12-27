@@ -563,6 +563,9 @@ class _Delegate(NSObject):
 
     def menuNeedsUpdate_(self, menu):
         self.shell.rebuild_menu(menu)
+        PLANTED["menu"] += 1
+        if PLANTED["menu"] == 5:
+            raise ValueError("planted: the menu was built, and the function fails after it")
 
     @objc.IBAction
     def menuAction_(self, sender):
@@ -571,12 +574,22 @@ class _Delegate(NSObject):
     @objc.IBAction
     def tick_(self, timer):
         self.shell.tick()
+        PLANTED["tick"] += 1
+        if PLANTED["tick"] == 40:
+            AppHelper.callAfter(planted_error)
 
     @objc.typedSelector(b"Z@:@Z")
     def applicationShouldHandleReopen_hasVisibleWindows_(self, app, has_visible):
         # Sayso opened again while it runs (from Finder, Launchpad or Spotlight): show its window.
         self.shell.controller.handle(mm.ACT_HOME)
         return False
+
+
+PLANTED = {"menu": 0, "tick": 0}   # a trial: two errors that macOS catches and nobody sees
+
+
+def planted_error() -> None:
+    raise ValueError("planted: a function for later that fails")
 
 
 def install_main_menu(delegate: "_Delegate") -> "NSMenu":

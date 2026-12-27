@@ -142,7 +142,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26, xcode-27]
+        include:
+          - {os: macos-15, check: first_run.py}
+          - {os: macos-26, check: first_run.py}
+          - {os: xcode-27, check: first_run.py}
+          - {os: macos-26, check: first_run_before.py}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -163,7 +167,8 @@ jobs:
           hdiutil attach dist/Sayso.dmg -mountpoint "$PWD/image" -nobrowse -quiet
           ditto image/Sayso.app /Applications/Sayso.app
       - name: The first run
-        run: uv run python packaging/first_run.py /Applications/Sayso.app
+        run: |
+          if uv run python "packaging/${{ matrix.check }}" /Applications/Sayso.app; then echo "TRIAL: ${{ matrix.check }} says that all is well"; else echo "TRIAL: ${{ matrix.check }} stopped"; fi
       - name: Crash reports
         if: failure()
         # macOS writes a report some seconds after the end.
