@@ -1580,8 +1580,10 @@ def test_the_first_run_looks_for_words_that_the_app_says():
 
 
 def test_the_first_run_starts_nothing_on_a_persons_own_mac(tmp_path):
-    """It would press keys there and open the microphone."""
-    env = {**os.environ, "HOME": str(tmp_path)}
+    """It would press keys there and open the microphone. It leaves nothing behind either."""
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    env = {**os.environ, "HOME": str(tmp_path), "TMPDIR": str(temporary)}
     env.pop("GITHUB_ACTIONS", None)
     app = tmp_path / "Sayso.app/Contents/MacOS/Sayso"
     app.parent.mkdir(parents=True)
@@ -1590,7 +1592,7 @@ def test_the_first_run_starts_nothing_on_a_persons_own_mac(tmp_path):
     done = subprocess.run([sys.executable, str(PACKAGING / "first_run.py"), str(tmp_path / "Sayso.app")],
                           env=env, capture_output=True, text=True, timeout=30)
     assert done.returncode == 1 and "--on-this-mac" in done.stderr
-    assert not (tmp_path / "started").exists()
+    assert not (tmp_path / "started").exists() and not list(temporary.iterdir())
 
 
 # ---- huggingface_hub: telemetry and a saved token --------------------------------------------------

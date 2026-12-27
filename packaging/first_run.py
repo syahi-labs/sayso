@@ -39,9 +39,6 @@ CAPS_LOCK, SPECIAL_KEYS = 4, {"volume up": 0, "mute": 7, "play": 16, "brightness
 ESCAPE, RIGHT_OPTION = 53, 61
 STARTED = time.monotonic()
 
-home = Path(tempfile.mkdtemp())
-said = home / "said.txt"
-
 
 def note(what: str) -> None:
     print(f"{time.monotonic() - STARTED:6.1f} s  {what}", flush=True)
@@ -278,6 +275,8 @@ if __name__ == "__main__":
     if os.environ.get("GITHUB_ACTIONS") != "true" and "--on-this-mac" not in sys.argv:
         sys.exit("This moves the pointer, presses keys and lets Sayso listen. It is meant for GitHub's "
                  "Macs. On one of your own, add --on-this-mac and leave the Mac alone until it ends.")
+    home = Path(tempfile.mkdtemp())   # Sayso's home folder, new and empty
+    said = home / "said.txt"
     with open(said, "wb") as out:
         app = subprocess.Popen(["sandbox-exec", "-f", str(Path(__file__).with_name("plain_mac.sb")),
                                 str(Path(sys.argv[1]).resolve() / "Contents/MacOS/Sayso")],
