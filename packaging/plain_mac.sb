@@ -1,0 +1,10 @@
+; For sandbox-exec: a machine that builds Sayso looks to the app like the Mac of somebody who has
+; never installed a developer's tool. What the app needs has to be in the app.
+(version 1)
+(allow default)
+(deny file-read*
+  (subpath "/Library/Frameworks/Python.framework")
+  (subpath "/opt/homebrew")
+  (subpath "/usr/local")
+  (regex #"/\.venv/")
+  (regex #"/\.local/share/uv/"))

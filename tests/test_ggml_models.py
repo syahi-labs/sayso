@@ -1,15 +1,21 @@
 """Model management for the whisper.cpp backend: the registry, the folder, and the download.
 
 No network: `ensure_model` is handed a fake opener that serves made-up bytes, and the registry is
-patched to a tiny model whose size and SHA256 match them."""
+patched to a tiny model whose size and SHA256 match them. Only the test about certificates starts a
+server of its own, on this Mac."""
 import dataclasses
 import errno
 import hashlib
+import http.server
 import io
 import os
+import shutil
+import ssl
+import subprocess
 import threading
 import urllib.request
 
+import certifi
 import pytest
 
 from sayso.stt import models
@@ -233,6 +239,53 @@ def test_a_network_error_is_one_clean_line_with_no_url(tmp_path):
         ensure_model("tiny-test", tmp_path, opener=net, free_bytes=roomy)
     assert "OSError" in str(err.value) and "token" not in str(err.value)
     assert "secret" not in str(err.value) and err.value.__cause__ is None
+
+
+@pytest.fixture()
+def server_nobody_vouches_for(tmp_path):
+    """A real https server on this Mac with a certificate made a moment ago: (address, certificate)."""
+    if not shutil.which("openssl"):
+        pytest.skip("no openssl to make a certificate with")
+    key, certificate = tmp_path / "key.pem", tmp_path / "certificate.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+                    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                    "-keyout", str(key), "-out", str(certificate)], check=True, capture_output=True)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):   # noqa: N802 - the name http.server asks for
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(PAYLOAD)))
+            self.end_headers()
+            self.wfile.write(PAYLOAD)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    server.handle_error = lambda request, address: None   # a client that hangs up is the point
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"https://localhost:{server.server_address[1]}/ggml-tiny-test.bin", certificate
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_server_whose_certificate_cannot_be_verified_is_refused_in_words(
+        server_nobody_vouches_for, tmp_path, monkeypatch):
+    address, certificate = server_nobody_vouches_for
+    monkeypatch.setitem(models.MODELS, "tiny-test",
+                        dataclasses.replace(models.MODELS["tiny-test"], url=address))
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    monkeypatch.setenv("SSL_CERT_FILE", certifi.where())
+    with pytest.raises(ModelDownloadError) as err:
+        ensure_model("tiny-test", tmp_path / "models", free_bytes=roomy)
+    assert "the certificate of the server could not be verified" in str(err.value)
+    assert not list((tmp_path / "models").glob("*.part"))
+    # The same server, once the person vouches for it.
+    monkeypatch.setenv("SSL_CERT_FILE", str(certificate))
+    assert ensure_model("tiny-test", tmp_path / "models", free_bytes=roomy).read_bytes() == PAYLOAD
 
 
 def test_not_enough_disk_is_refused_before_any_request(tmp_path):
