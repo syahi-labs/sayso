@@ -1561,23 +1561,55 @@ def test_a_release_waits_for_the_first_run_on_both_systems():
     flow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
     job = flow.split("\n  first-run:\n")[1].split("\n  release:\n")
     assert "    needs: build\n" in job[0] and "os: [macos-15, macos-26]" in job[0]
+    assert "    runs-on: ${{ matrix.os }}\n" in job[0]
     assert "packaging/first_run.py /Applications/Sayso.app" in job[0]
     assert "    needs: [build, first-run]\n" in job[1]
 
 
 def test_the_first_run_looks_for_words_that_the_app_says():
     """Else a new word in the app would show in a build, after half an hour, and not here."""
+    from sayso.config import SEED_CONFIG
     check = (PACKAGING / "first_run.py").read_text(encoding="utf-8")
     app = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "src/sayso/app").glob("*.py"))
     for words in ("Set Up Sayso", "Try it box", "Download", "Skip", "Continue", "Settings…",
-                  "Paste Last Transcript"):
+                  "Paste Last Transcript", "Try Again", "Quit Sayso"):
         assert f'"{words}"' in check and f'"{words}"' in app, words
     assert '"Listening" not in' in check and 'LINE_LISTENING = "Listening…"' in app
+    assert '"Hold " in page' in check and "message = (f'Hold {keys} and say something" in app
+    assert '"\\nhistory_days = 90\\n"' in check and "\nhistory_days = 90\n" in SEED_CONFIG
+    for words in ("connection dropped", "could not send"):
+        assert f'"{words}" not in whole' in check and words in app, words
+
+
+def test_the_first_run_knows_an_end_by_force_and_the_one_line_that_does_no_harm(monkeypatch, capsys):
+    from sayso import hotkey
+    from sayso.app import engine
+    check = (PACKAGING / "first_run.py").read_text(encoding="utf-8")
+    assert f"\nQUIT_BY_FORCE_S = {engine.QUIT_FORCE_EXIT_S}   # QUIT_FORCE_EXIT_S in " in check
+    harmless = {}
+    exec(re.search(r"\nHARMLESS = re\.compile\(.*?\n(?=STARTED)", check, re.S).group(), {"re": re}, harmless)
+    fine = harmless["HARMLESS"].fullmatch
+
+    listener = hotkey.TapRecovery.__new__(hotkey.TapRecovery)
+    listener._tap = object()
+    monkeypatch.setattr(hotkey, "enable_tap", lambda tap: None)
+    for reason in (*hotkey.TAP_DISABLED_REASON, 0):
+        listener._tap_disabled(reason)
+    said = capsys.readouterr().err.splitlines()
+    assert len(said) == len(hotkey.TAP_DISABLED_REASON) + 1 and all(fine(line) for line in said)
+    listener._tap = None
+    listener._tap_disabled(0)
+    for line in (capsys.readouterr().err.strip(), "recording bar: AttributeError", "Traceback (most recent call last):",
+                 "sayso window: ValueError", "macOS disabled the hotkey tap (x); re-enabled it, or not"):
+        assert line and not fine(line), line
+    assert fine("2026-12-27 18:40:22.123 Sayso[1234:5678] +[IMKClient subclass]: chose IMKClient_Modern")
 
 
 def test_the_first_run_starts_nothing_on_a_persons_own_mac(tmp_path):
-    """It would press keys there and open the microphone."""
-    env = {**os.environ, "HOME": str(tmp_path)}
+    """It would press keys there and open the microphone. It leaves nothing behind either."""
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    env = {**os.environ, "HOME": str(tmp_path), "TMPDIR": str(temporary)}
     env.pop("GITHUB_ACTIONS", None)
     app = tmp_path / "Sayso.app/Contents/MacOS/Sayso"
     app.parent.mkdir(parents=True)
@@ -1586,7 +1618,7 @@ def test_the_first_run_starts_nothing_on_a_persons_own_mac(tmp_path):
     done = subprocess.run([sys.executable, str(PACKAGING / "first_run.py"), str(tmp_path / "Sayso.app")],
                           env=env, capture_output=True, text=True, timeout=30)
     assert done.returncode == 1 and "--on-this-mac" in done.stderr
-    assert not (tmp_path / "started").exists()
+    assert not (tmp_path / "started").exists() and not list(temporary.iterdir())
 
 
 # ---- huggingface_hub: telemetry and a saved token --------------------------------------------------

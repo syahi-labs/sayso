@@ -9,8 +9,10 @@ lets Sayso listen for a moment.
 It goes through the setup guide as a person does and lets Sayso download its speech model. Once
 Sayso listens, it pastes the last dictation into the guide's own Try it box, opens the Sayso window
 and presses Caps Lock there, holds the shortcut, alone and with volume, mute, play and brightness
-keys, and pastes three times into TextEdit. It ends with 1 and says why when Sayso ends, or when a
-step does not come. The app does not see this machine's Python (plain_mac.sb).
+keys, pastes three times into TextEdit, holds the shortcut once more, and chooses Quit Sayso. It
+ends with 1 and says why when Sayso ends before that, when a step does not come, when only Sayso's
+emergency exit ends it, or when Sayso printed anything: in a good first run it prints nothing. The
+app does not see this machine's Python (plain_mac.sb).
 
 No other test runs the whole app with a window in front, and macOS is stricter from that moment on: a
 question for the keyboard layout from a background thread ended Sayso there, at the end of the setup
@@ -21,10 +23,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 
 import ApplicationServices as ax
@@ -35,21 +39,27 @@ TEXT = "Meeting kal subah gyarah baje hai."
 GUIDE, WINDOW = "Set Up Sayso", "Sayso"
 CAPS_LOCK, SPECIAL_KEYS = 4, {"volume up": 0, "mute": 7, "play": 16, "brightness up": 2}
 ESCAPE, RIGHT_OPTION = 53, 61
+QUIT_BY_FORCE_S = 3.0   # QUIT_FORCE_EXIT_S in sayso/app/engine.py: it ends a Sayso that hangs, with 0 too
+# What Sayso may print in a good first run: that macOS switched its key listener off and Sayso
+# switched it on again. And lines that macOS itself writes, which begin with a date and the program.
+HARMLESS = re.compile(r"macOS disabled the hotkey tap \(.+\); re-enabled it"
+                      r"|\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ Sayso\[.*")
 STARTED = time.monotonic()
-
-home = Path(tempfile.mkdtemp())
-said = home / "said.txt"
 
 
 def note(what: str) -> None:
     print(f"{time.monotonic() - STARTED:6.1f} s  {what}", flush=True)
 
 
+def what_sayso_printed() -> list[str]:
+    return [line for line in said.read_text(encoding="utf-8", errors="replace").splitlines()
+            if line.strip()]
+
+
 def stop(why: str) -> None:
     note(why)
-    text = said.read_text(encoding="utf-8", errors="replace").strip()
-    if text:
-        print("Sayso said:\n" + text[-3000:])
+    if what_sayso_printed():
+        print("Sayso printed:\n" + "\n".join(what_sayso_printed()), flush=True)
     if app.poll() is None:
         app.kill()
     sys.exit(1)
@@ -143,6 +153,7 @@ def menu(choose: str = "") -> str:
     first = label(rows[0]) if rows else ""
     row = next((r for r in rows if choose and label(r) == choose and get(r, "AXEnabled")), None)
     if row is not None:
+        menu.chosen = time.monotonic()
         ax.AXUIElementPerformAction(row, "AXPress")
         return first
     press(ESCAPE)
@@ -174,11 +185,41 @@ def through_the_guide() -> bool:
     if try_box(guide) is not None:
         return "Hold " in page
     buttons = {label(b): b for b in all_of(guide, "AXButton") if get(b, "AXEnabled")}
+    if "Try Again" in buttons:
+        # A connection that drops is no fault of Sayso, and the download goes on from there. A
+        # damaged file or a certificate that is not right may be gone at the second try, too, but
+        # people would meet it.
+        whole = " ".join(label(e) for e in all_of(guide, "AXStaticText"))
+        if "connection dropped" not in whole and "could not send" not in whole:
+            stop(f"Try Again came for another reason than the connection: {page}")
+        through_the_guide.again += 1
+        if through_the_guide.again > 3:
+            stop(f"the download stopped a fourth time: {page}")
+        time.sleep(10)
+        click(buttons["Try Again"])
+        return False
     # Skip comes before Continue: on the Globe key page, Continue would open System Settings.
     wanted = next((n for n in ("Download", "Skip", "Continue") if n in buttons), None)
     if wanted:
         click(buttons[wanted])
     return False
+
+
+def in_front(title: str) -> bool:
+    """Whether Sayso is the app in front, and this its window with the keyboard."""
+    return bool(get(sayso, "AXFrontmost")) and window(title) is not None \
+        and get(get(sayso, "AXFocusedWindow"), "AXTitle") == title
+
+
+def listens(when: str, usual: str) -> None:
+    """Right Option alone starts a dictation. Opening the menu shows it, and closing it ends it."""
+    press(RIGHT_OPTION, 0.12)
+    time.sleep(0.5)
+    now = status()
+    note(f"right Option, short, {when}: {now!r}, before it {usual!r}")
+    if "Listening" not in now:
+        stop(f"right Option {when} did not start a dictation")
+    wait_for("the end of that dictation", lambda: status() == usual, 20)
 
 
 def on_the_paper() -> int:
@@ -205,19 +246,13 @@ def main() -> None:
 
     wait_for("Settings in the menu", lambda: menu("Settings…"), 20)
     click(all_of(wait_for("the Sayso window", lambda: window(WINDOW), 20), "AXStaticText")[0])
-    time.sleep(1)
+    wait_for("the Sayso window in front", lambda: in_front(WINDOW), 10)
     press_special(CAPS_LOCK)
     time.sleep(1)
     note("pressed Caps Lock with the Sayso window in front")
 
     usual = status()
-    press(RIGHT_OPTION, 0.12)
-    time.sleep(0.5)
-    now = status()
-    note(f"right Option, short: {now!r}, before it {usual!r}")
-    if "Listening" not in now:
-        stop("right Option did not start a dictation, so the next step would show nothing")
-    wait_for("the end of that dictation", lambda: status() == usual, 20)
+    listens("before the special keys", usual)   # else the next step would show nothing
     for name, number in SPECIAL_KEYS.items():
         for seconds in (0.12, 0.7):
             press(RIGHT_OPTION, seconds, number)
@@ -226,6 +261,7 @@ def main() -> None:
             if now != usual:
                 stop(f"right Option for {seconds} s with {name} counted as a dictation: {now!r}")
     note("a volume, mute, play or brightness key under right Option is no dictation")
+    listens("after the special keys", usual)    # else a shortcut that died there would look fine
 
     paper = home / "paper.txt"
     paper.write_text("", encoding="utf-8")
@@ -233,17 +269,32 @@ def main() -> None:
         subprocess.run(["open", "-a", "TextEdit", str(paper)], check=True)   # in front again
         time.sleep(3 if turn == 1 else 1.5)
         paste_last(f"TextEdit, {turn} of 3", lambda: on_the_paper() == turn)
-    if app.poll() is not None:
-        stop(f"Sayso ended after the pastes: exit code {app.returncode}")
-    app.terminate()
+    listens("after the pastes", status())
+
+    wait_for("Quit Sayso in the menu", lambda: menu("Quit Sayso"), 20)
+    try:
+        code = app.wait(20)
+    except subprocess.TimeoutExpired:
+        stop("Quit Sayso did not end it within 20 seconds")
+    took = time.monotonic() - menu.chosen
+    if code != 0:
+        stop(f"Quit Sayso ended it with exit code {code}")
+    if took >= QUIT_BY_FORCE_S:
+        stop(f"Sayso did not end by itself after Quit Sayso, its emergency exit did, after {took:.1f} s")
+    note(f"Quit Sayso ended it in {took:.1f} s")
+    if any(not HARMLESS.fullmatch(line) for line in what_sayso_printed()):
+        stop("Sayso printed what it does not print in a good first run")
     note("first run ok")
 
 
-through_the_guide.last = ""
+menu.chosen = 0.0   # when the last row was chosen
+through_the_guide.last, through_the_guide.again = "", 0
 if __name__ == "__main__":
     if os.environ.get("GITHUB_ACTIONS") != "true" and "--on-this-mac" not in sys.argv:
         sys.exit("This moves the pointer, presses keys and lets Sayso listen. It is meant for GitHub's "
                  "Macs. On one of your own, add --on-this-mac and leave the Mac alone until it ends.")
+    home = Path(tempfile.mkdtemp())   # Sayso's home folder, new and empty
+    said = home / "said.txt"
     with open(said, "wb") as out:
         app = subprocess.Popen(["sandbox-exec", "-f", str(Path(__file__).with_name("plain_mac.sb")),
                                 str(Path(sys.argv[1]).resolve() / "Contents/MacOS/Sayso")],
@@ -251,4 +302,8 @@ if __name__ == "__main__":
     sayso = ax.AXUIElementCreateApplication(app.pid)
     if not ax.AXIsProcessTrusted():
         stop("this program may not click and read windows here (Accessibility)")
-    main()
+    try:
+        main()
+    except Exception:  # noqa: BLE001 - what Sayso printed belongs beside it, and Sayso has to end
+        traceback.print_exc()
+        stop("the check itself went wrong, see above")

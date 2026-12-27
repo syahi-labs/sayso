@@ -165,7 +165,8 @@ jobs:
         run: uv run python packaging/first_run.py /Applications/Sayso.app
       - name: Crash reports
         if: failure()
-        run: cat ~/Library/Logs/DiagnosticReports/Sayso* || true
+        # macOS writes a report some seconds after the end.
+        run: sleep 15; cat ~/Library/Logs/DiagnosticReports/Sayso* || true
 
   release:
     # Tags only. Creates a DRAFT release; nothing is ever published from here.
