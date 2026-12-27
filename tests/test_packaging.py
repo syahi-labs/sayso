@@ -1626,9 +1626,27 @@ def test_the_first_run_reads_macos_log_about_this_sayso_alone():
     exec(re.search(r"\ndef in_macos_log\(.*?\n(?=\n\ndef )", check, re.S).group(), part)
     assert part["in_macos_log"]() == ours
     assert asked[0][:2] == ["/usr/bin/log", "show"] and asked[0][-1] == "processID == 77"
-    assert '\nWINDOW_ERROR = "OC_PythonException"\n' in check
     end = check.split("\ndef main() -> None:\n")[1]   # both questions come before the good word
-    assert end.index("    if not log:\n") < end.index("    if any(WINDOW_ERROR in line for line in log):\n") < end.index('"first run ok"')
+    assert end.index("    if not log:\n") < end.index("    if any(WINDOW_ERROR.search(line) for line in log):\n") < end.index('"first run ok"')
+
+
+def test_the_first_run_knows_an_error_of_the_window_code_in_every_form_macos_gives_it():
+    """Written down by macOS 15, 26 and 27, for a timer, a function for later and the menu."""
+    check = (PACKAGING / "first_run.py").read_text(encoding="utf-8")
+    part = {"re": re}
+    exec(re.search(r"\nWINDOW_ERROR = re\.compile\(.*?\)\n", check, re.S).group(), part)
+    start = "2026-12-27 20:07:07.892 E  Sayso[1370:1ba5] "
+    for error in ("[com.apple.AppKit:General] <class 'ValueError'>: planted in a timer",   # macOS 15 and 26
+                  "[com.apple.AppKit:General] OC_PythonException <redacted reason>",   # macOS 27
+                  "[com.apple.hiservices:HIExceptions] FAULT: OC_PythonException: <private>; <private>",   # the first one only
+                  "[com.apple.hiservices:HIExceptions] FAULT: NSInvalidArgumentException: <private>; <private>",
+                  "[com.apple.AppKit:Menu] NSMenu: Exception raised in menu delegate menuNeedsUpdate: <NSMenu: 0x60000035a3c0>"):
+        assert part["WINDOW_ERROR"].search(start + error), error
+    for good in ("[com.apple.launchservices:default] Unable to load Info.plist exceptions (gameModeOverrides)",
+                 "[com.apple.launchservices:default] LSExceptions shared instance invalidated for timeout.",
+                 "[com.apple.CFBundle:loading] dlsym cannot find symbol NSMakeRect in CFBundle 0x6000029882a0 (framework, loaded): <private>",
+                 "[com.apple.AppKit:Window] order window front"):
+        assert not part["WINDOW_ERROR"].search(start + good), good
 
 
 def test_the_first_run_starts_nothing_on_a_persons_own_mac(tmp_path):

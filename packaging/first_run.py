@@ -45,10 +45,11 @@ QUIT_BY_FORCE_S = 3.0   # QUIT_FORCE_EXIT_S in sayso/app/engine.py: it ends a Sa
 # switched it on again. And lines that macOS itself writes, which begin with a date and the program.
 HARMLESS = re.compile(r"macOS disabled the hotkey tap \(.+\); re-enabled it"
                       r"|\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ Sayso\[.*")
-# When macOS calls a function of Sayso (a timer, a click, something to be drawn) and that one fails,
-# macOS catches the error. Nothing is printed: macOS writes this name into its own log, with the time
-# and without the reason.
-WINDOW_ERROR = "OC_PythonException"
+# When macOS calls a function of Sayso (a timer, a click, the menu about to open) and that one fails,
+# macOS catches the error. Nothing is printed. The only trace is in macOS's own log, in one of these
+# forms. macOS 15 and 26 write the reason down too, macOS 27 leaves it out.
+WINDOW_ERROR = re.compile(r"OC_PythonException|HIExceptions\] FAULT: |AppKit:General\] <class '"
+                          r"|Exception raised in ")
 STARTED = time.monotonic()
 
 
@@ -72,7 +73,7 @@ def stop(why: str) -> None:
     note(why)
     if what_sayso_printed():
         print("Sayso printed:\n" + "\n".join(what_sayso_printed()), flush=True)
-    errors = [line for line in in_macos_log() if WINDOW_ERROR in line]
+    errors = [line for line in in_macos_log() if WINDOW_ERROR.search(line)]
     if errors:
         print("Errors in the window code, from macOS's log:\n" + "\n".join(errors), flush=True)
     if app.poll() is None:
@@ -304,7 +305,7 @@ def main() -> None:
     log = in_macos_log()
     if not log:
         stop("macOS's log says nothing about Sayso, so an error in the window code would go unseen")
-    if any(WINDOW_ERROR in line for line in log):
+    if any(WINDOW_ERROR.search(line) for line in log):
         stop("a function that macOS called went wrong, and macOS caught the error")
     note(f"no error of the window code in the {len(log)} lines of macOS's log")
     note("first run ok")
