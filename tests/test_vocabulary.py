@@ -1,5 +1,7 @@
 import unicodedata
 
+import pytest
+
 from sayso.config import load_config
 from sayso.names import NameCorrector
 from sayso.vocabulary import (
@@ -100,24 +102,24 @@ def test_effective_prompt_reports_entry_and_drop_counts(tmp_path):
     assert prompt == f"{cfg.stt.initial_prompt} payment, invoice."
 
 
-def test_with_only_english_the_hindi_words_take_no_room_in_the_hint(tmp_path):
-    """They were taken out after the hint had been filled: of 40 names with their Hindi spelling 23
-    reached the model, and all 40 fit."""
+@pytest.mark.parametrize("names", [10, 40, 60])
+def test_with_only_english_the_hindi_words_go_and_no_name_comes_in_for_them(tmp_path, names):
+    """The hint can go to a server: it gets fewer words there, and none it would not get anyway."""
     p = tmp_path / "vocabulary.txt"
-    p.write_text("".join(f"@Asha Rao{n:02} = आशा राव{n:02}\n" for n in range(40))
-                 + "भेज दो\nबजट client\nclient\n", encoding="utf-8")
-    hint = {}
+    p.write_text("client\n" + "".join(f"@Asha Rao{n:02} = आशा राव{n:02}\n" for n in range(names))
+                 + "भेज दो\nबजट client\n", encoding="utf-8")
+    hint, dropped = {}, {}
     for language in ("hi", "auto", "en"):
         cfg = load_config(tmp_path / "none.toml", overrides={"stt.vocabulary_path": str(p),
                                                              "stt.language": language})
-        hint[language], count, dropped = effective_prompt(cfg)
-        assert count == 83 and (dropped == 0) == (language == "en")
+        hint[language], count, dropped[language] = effective_prompt(cfg)
+        assert count == 2 * names + 3
     assert hint["hi"] == hint["auto"] and "आशा राव00" in hint["hi"]
-    assert hint["en"] == ("plan meeting, client call. Let's get started. Okay, done. "
-                          + ", ".join(f"Asha Rao{n:02}" for n in range(40)) + ", client.")
-    p.write_text("".join(f"@Asha Rao{n:02} = आशा राव{n:02}\n" for n in range(80)), encoding="utf-8")
-    prompt, count, dropped = effective_prompt(cfg)
-    assert (count, dropped) == (160, 80 - prompt.count("Asha Rao")) and dropped
+    fit = hint["hi"].count("Asha Rao")
+    assert (fit < names) == (names > 30)
+    assert hint["en"] == ("plan meeting, client call. Let's get started. Okay, done. client, "
+                          + ", ".join(f"Asha Rao{n:02}" for n in range(fit)) + ".")
+    assert dropped["en"] == names - fit                # not "client": the hint has it
 
 
 def test_with_only_english_a_hint_of_hindi_words_alone_is_empty(tmp_path):
