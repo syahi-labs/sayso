@@ -207,7 +207,7 @@ class GuideWindow:
         self._keep: list = []
         self._step_rows: dict[str, tuple] = {}
         self._shown_step: str | None = None
-        self._shown_status: str | None = None
+        self._shown_words: tuple[str, str, bool] | None = None
         self.window = _window("Set Up Sayso", GUIDE_WIDTH, GUIDE_HEIGHT)
         self._delegate = _GuideDelegate.alloc().init()   # the window keeps it weakly
         self._delegate.controller = controller
@@ -434,15 +434,21 @@ class GuideWindow:
             # the guide could not tell: it reads the Globe key setting only while it is open.
             self.controller.guide_closed()
 
+        # What VoiceOver hears when it changes while the step stays.
+        words = (view.status, view.heading, view.message == guide_mod.STARTING)
         if view.step != self._shown_step:
             first = self._shown_step is None
-            self._shown_step, self._shown_status = view.step, view.status
+            self._shown_step, self._shown_words = view.step, words
             self._step_changed(view, animate=not first)
-        elif view.status != self._shown_status:
-            self._shown_status = view.status
-            if view.status == "done" and self.window.isVisible():
-                # The step finished by itself (a grant, the download, the Try it dictation).
-                _announce(self.window, f"{view.heading}, done")
+        elif words != self._shown_words:
+            finished = view.status == "done" and self._shown_words[0] != "done"
+            told = words[1:] != self._shown_words[1:]
+            self._shown_words = words
+            if (finished or told) and self.window.isVisible():
+                # The step finished by itself (a grant, the download, the Try it dictation), or
+                # Sayso started, did not start, or ended.
+                _announce(self.window, f"{view.heading}, done" if finished
+                          else f"{view.heading}. {view.message}")
 
     def _step_changed(self, view, *, animate: bool) -> None:
         """A new step came on show: fade it in (not with Reduce Motion), tell VoiceOver, and put

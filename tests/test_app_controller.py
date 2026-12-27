@@ -1,5 +1,6 @@
 """The controller: what each click does, when the engine starts, and that nothing prompts."""
 import dataclasses
+import itertools
 import os
 from pathlib import Path
 
@@ -57,6 +58,7 @@ def make(perms=None, *, cfg=None, login=None, seen=False, source_present=True, l
     engine = FakeEngine(state)
     marks = [] if marks is None else marks   # an earlier run's, to stand for a restart
     kw.setdefault("smart", StubSmartHook())   # the real one downloads its model when chosen
+    kw.setdefault("clock", itertools.count(0, ctl.ASK_S).__next__)   # so every tick asks
     c = ctl.AppController(shell, state=state, engine=engine, permissions=perms or FakePermissions(),
                           login=login or FakeLogin(), load_cfg=load_cfg or (lambda: cfg or Config()),
                           run_async=run_async, guide_seen=lambda: seen or bool(marks),
@@ -852,6 +854,32 @@ def test_a_permission_that_comes_back_starts_sayso_with_no_window_open():
     assert engine.starts == before + 1 and state.snapshot().error is None
 
 
+@pytest.mark.parametrize("when", ["during the setup", "after a start that failed"])
+def test_waiting_for_a_permission_asks_macos_only_now_and_then(when, monkeypatch):
+    """At every tick, two of the three questions kept macOS's own service for them busy all day, on
+    a Mac where nobody answers. What the open guide has seen counts at the next tick."""
+    now, asked, permissions = [0.0], [], granted()
+    permissions.ax = when != "during the setup"
+    c, shell, engine, state, _ = make(permissions, seen=True, clock=lambda: now[0])
+    c.launch()
+    if when != "during the setup":
+        permissions.ax = engine.running = False
+        state.fail(HotkeyPermissionError("accessibility"), engine_stopped=True)
+    monkeypatch.setattr(permissions, "accessibility_trusted",
+                        lambda: asked.append(now[0]) or permissions.ax)
+    for _ in range(100):                      # twenty seconds
+        c.tick()
+        now[0] += 0.2
+    assert 9 <= len(asked) <= 11 and engine.starts == (when != "during the setup")
+    now[0] = c._next_ask - 1.0                # not yet time to ask again
+    permissions.ax = True
+    c.tick()
+    before = engine.starts
+    c.guide.poll()                            # the open window does so once a second
+    c.tick()
+    assert engine.starts == before + 1
+
+
 def test_an_open_guide_learns_that_the_speech_model_is_gone():
     """Try it is on show while a start finds the model damaged. Nobody looked at the file again, so
     the page did not lead to the download."""
@@ -859,8 +887,9 @@ def test_an_open_guide_learns_that_the_speech_model_is_gone():
     a_start_that_found_no_model(c, engine, state)
     c.guide.go_to(g.TRY_IT)
     c.tick()
-    assert c.guide.view().message == "Finish the steps before this one first."
-    assert c.guide.current_step() == g.MODEL
+    assert c.guide.view().message == g.STEP_OPEN and c.guide.view().primary_enabled
+    assert not c.guide.primary()
+    assert c.guide.step == g.MODEL and c.guide.view().primary == "Download"
 
 
 def test_a_start_by_itself_goes_by_the_settings_as_they_are_now():
@@ -1257,11 +1286,30 @@ def test_the_guide_says_why_sayso_could_not_start_and_its_button_starts_it():
     assert c.guide.view().message == "Starting…"
     state.fail(MemoryError("0.5 GB free"), engine_stopped=True)
     assert c.guide.view().message.startswith("Your Mac is low on memory.")
+    assert c.guide.view().can_skip
+    state.needs_setup()          # the last moment of the first setup
+    assert c.guide.view().message == "Starting…"
+    state.fail(MemoryError("0.5 GB free"), engine_stopped=True)
     assert not c.guide.primary()
     assert engine.starts == 1 and c.guide.step == g.TRY_IT
     assert c.guide.view().message.startswith("Hold ")
     state.fail("no microphone")   # while it runs, an error is about one dictation
     assert c.guide.view().message.startswith("Hold ")
+
+
+def test_an_old_message_is_not_why_sayso_stopped():
+    """The shortcut listener ends by itself after a dictation that failed, or with a Dictionary that
+    Sayso cannot read. The menu goes on saying that, but Sayso ended for another reason."""
+    c, shell, engine, state, _ = make(granted())
+    c.launch()
+    c.guide.go_to(g.TRY_IT)
+    state.fail(errors.make_error(errors.DICTIONARY_UNREADABLE))
+    assert c.guide.view().message.startswith("Hold ")
+    state.stopped()
+    assert c.guide.view().message == "Sayso stopped. Choose Try Again to start it."
+    assert state.snapshot().error.kind == errors.DICTIONARY_UNREADABLE
+    state.fail(errors.make_error(errors.OUT_OF_MEMORY))   # nothing runs: this one is why
+    assert c.guide.view().message.startswith("Your Mac is low on memory.")
 
 
 def test_the_guide_offers_try_again_when_sayso_stopped_with_nothing_wrong():

@@ -320,6 +320,36 @@ def test_you_are_ready_counts_as_closing_the_guide():
     assert told == [(g.FINISHED, g.DONE)]
 
 
+def test_voiceover_hears_that_sayso_started_did_not_start_or_ended(monkeypatch):
+    """The step stays on show then. Only "done" was said, so somebody who does not see the page
+    waited for a start that had failed."""
+    pytest.importorskip("AppKit")
+    from sayso.app import guide as g, ui
+
+    heard, window = [], mock.MagicMock(_step_rows={}, radios={}, _shown_step=None)
+    monkeypatch.setattr(ui, "_announce", lambda _window, text: heard.append(text))
+    window.controller.guide.rows.return_value = []
+
+    def draw(heading, message, status=g.TODO):
+        heard.clear()
+        window.controller.guide.view.return_value = g.StepView(
+            step=g.TRY_IT, number=8, total=9, heading=heading, status=status, message=message)
+        ui.GuideWindow.reload(window)
+        ui.GuideWindow.reload(window)      # drawn again once a second
+        return list(heard)
+
+    draw("Try it", g.STARTING)
+    assert draw(g.NOT_RUNNING, "Your Mac is low on memory.") == [
+        "Sayso is not running. Your Mac is low on memory."]
+    assert draw("Try it", g.STARTING) == ["Try it. Starting…"]
+    assert draw("Try it", "Hold Fn and say something.") == ["Try it. Hold Fn and say something."]
+    assert draw("Try it", "Hold Fn and say something else.") == []
+    assert draw("Try it", "It works.", g.DONE) == ["Try it, done"]
+    assert draw("Try it", "It works.", g.TODO) == []
+    window.window.isVisible.return_value = False
+    assert draw(g.NOT_RUNNING, "Your Mac is low on memory.") == []
+
+
 def test_the_last_button_of_the_guide_counts_as_closing_it():
     """The program closes the window then, and macOS asks nobody."""
     pytest.importorskip("AppKit")

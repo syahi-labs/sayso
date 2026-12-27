@@ -127,6 +127,10 @@ MODEL_BESIDE_SERVER = "Sayso uses it when your speech server does not answer."
 # In place of the heading of Try it and Ready when Sayso could not start, or ended by itself. The
 # reason stands below it.
 NOT_RUNNING = "Sayso is not running"
+# On Try it and Ready until Sayso can listen, which takes a few seconds. Ready has a heading of its
+# own meanwhile.
+STARTING, ALMOST_READY = "Starting…", "Almost ready"
+STEP_OPEN = "A step still needs you. Click Continue to go to it."
 # What the person can do while the speech model downloads.
 WHILE_DOWNLOADING = "You can go on to the next steps while it downloads."
 
@@ -493,7 +497,7 @@ class Guide:
             return False
         if step == FINISHED:
             if self.finished():
-                return True
+                return self._engine_running()
             self._go(self.current_step())
             return False
         if step == WELCOME:
@@ -511,7 +515,7 @@ class Guide:
                 return False
             self._mark("script_chosen")
             self._advance()
-        elif self.status(step) == DONE:
+        elif self.status(step) == DONE or (step == TRY_IT and not self.setup_complete()):
             self._advance()
         elif step in (MICROPHONE, ACCESSIBILITY, INPUT_MONITORING):
             self._request(step)
@@ -669,10 +673,9 @@ class Guide:
                 return StepView(**base, message="It works. Sayso types the same way in any app.",
                                 shows_try_box=True, **done_continue)
             if not self.setup_complete():
-                return StepView(**base, message="Finish the steps before this one first.",
-                                primary_enabled=False)
+                return StepView(**base, message=STEP_OPEN)
             if not self._engine_running():
-                return StepView(**base, message="Starting…", primary_enabled=False,
+                return StepView(**base, message=STARTING, primary_enabled=False,
                                 shows_try_box=True)
             message, detail = self._try_lines()
             return StepView(**base, message=message, detail=detail, primary_enabled=False,
@@ -680,7 +683,11 @@ class Guide:
         # FINISHED
         if not self.finished():
             # Something was undone after the last step (a permission turned off): go to it.
-            return StepView(**base, message="A step still needs you. Click Continue to go to it.")
+            return StepView(**base, message=STEP_OPEN)
+        if not self._engine_running():
+            # Right after Try Again too, where a second click must not be one on Done.
+            return StepView(**{**base, "heading": ALMOST_READY, "status": TODO}, message=STARTING,
+                            primary=DONE_BUTTON, primary_enabled=False)
         return StepView(**base, message=f"Hold {self.hotkey_words} in any app and speak. Sayso "
                                         f"lives in the menu bar at the top of your screen.",
                         detail="To see these steps again, choose Setup Guide… from the Sayso "

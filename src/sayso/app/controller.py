@@ -54,6 +54,7 @@ KEYS_UP_WAIT_S = 1.0
 KEYS_UP_POLL_S = 0.01
 # How often to look for the words of a Dictionary that Sayso could not read.
 WORDS_LOOK_S = 1.0
+ASK_S = 2.0   # how often the app asks for what a start is waiting for
 
 
 class Shell(Protocol):
@@ -143,6 +144,7 @@ class AppController:
         self._sleep, self._clock = sleep, clock
         self.use_original_status = ""
         self._next_look = 0.0   # when to look for missing words (_look_for_words)
+        self._next_ask = 0.0    # when to ask for permissions and the model again (_time_to_ask)
         self._missing = False   # a permission or the model, at the last tick (_brought)
         self.cfg = self._read_cfg()
         self.engine.bar_shows = lambda: self.cfg.recording_bar.show != bar_model.SHOW_OFF
@@ -230,10 +232,13 @@ class AppController:
         return self.guide.setup_complete()
 
     def _run_problem(self) -> errors.FriendlyError | None:
-        """Why Sayso does not run, for the guide. None while it starts or runs: an error is about
-        one dictation then."""
+        """Why Sayso does not run, for the guide. None while it starts or runs. A message about one
+        dictation or the Dictionary stays in the menu when Sayso ends by itself, but it is not why."""
         snap = self.state.snapshot()
-        return (snap.error or errors.make_error(errors.ENDED)) if snap.phase == STOPPED else None
+        if snap.phase != STOPPED:
+            return None
+        return snap.error if snap.error is not None and snap.error_stopped \
+            else errors.make_error(errors.ENDED)
 
     def save_hindi_script(self, script: str) -> None:
         """How Hindi words are written, from the guide's Hindi words step or the Sayso window's
@@ -313,16 +318,27 @@ class AppController:
         each time, so a start that fails again is not tried for ever."""
         waits = (snap.error is not None and snap.error.action == errors.ACTION_OPEN_GUIDE
                  and not self.engine.running)
-        if waits:   # nobody else looks while the guide's window is closed, or all the time open
+        if waits and self._time_to_ask():   # nobody else looks while the guide's window is closed
             self.guide.look_again(self._model_download())
         before, self._missing = self._missing, waits and not self.guide.setup_complete()
         return waits and before and not self._missing
+
+    def _time_to_ask(self) -> bool:
+        """The permissions and the model are asked for every ASK_S and not at every tick. Each
+        question is work for macOS, and Sayso can wait all day for somebody to answer. The open
+        guide asks by itself, once a second."""
+        now = self._clock()
+        if now < self._next_ask:
+            return False
+        self._next_ask = now + ASK_S
+        return True
 
     def _start_when_complete(self) -> None:
         """During the setup: start Sayso as soon as nothing is missing any more."""
         if self.cfg is not self._told:   # a click in Settings: another model may be needed now
             self._tell_guide()
-        self.guide.refresh()
+        if self._time_to_ask():
+            self.guide.refresh()
         if self.guide.setup_complete() and self._read_settings_again():
             self.engine.start()
 

@@ -60,6 +60,8 @@ class Snapshot:
     # `last_text` has no line in the history file: the write failed, or history was off then.
     last_text_unsaved: bool = False
     last_text_mark: int | None = None   # `History.mark` when it was dictated
+    # `error` is why Sayso does not run. Else it is about one dictation, or the Dictionary.
+    error_stopped: bool = False
 
     @property
     def icon(self) -> str:
@@ -124,6 +126,7 @@ class AppState:
         self._phase = STOPPED
         self._session_state = IDLE
         self._error: FriendlyError | None = None
+        self._error_stopped = False
         self._hotkey_words = hotkey_words
         self._last_problem = ""
         self._no_speech = False
@@ -160,7 +163,8 @@ class AppState:
                 self._transient = ""
             return Snapshot(self._phase, self._session_state, self._error, self._hotkey_words,
                             self._last_problem, self._no_speech, self._last_text, self._notice,
-                            self._transient, self._last_text_unsaved, self._last_text_mark)
+                            self._transient, self._last_text_unsaved, self._last_text_mark,
+                            self._error_stopped)
 
     def forget_text(self, text: str | None = None) -> None:
         """The history was deleted, or the dictation with this `text`: what memory still has of it
@@ -198,7 +202,8 @@ class AppState:
         with self._lock:
             self._error = err
             self._last_problem = err.title + (f" ({err.detail})" if err.detail else "")
-            if engine_stopped or self._phase != READY:
+            self._error_stopped = engine_stopped or self._phase != READY
+            if self._error_stopped:
                 self._phase = STOPPED
         return err
 
