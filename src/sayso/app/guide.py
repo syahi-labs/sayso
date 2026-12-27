@@ -5,9 +5,9 @@
 One step at a time, each with one default button:
 
 Welcome, Microphone, Accessibility (to paste), Input Monitoring (for the shortcut), Speech model,
-Globe key, Hindi words (Roman script or Devanagari), Try it, Ready.
+Globe key, Language display (Roman script or Devanagari), Try it, Ready.
 
-The Hindi words step saves `refine.hindi_script`, which the dictation output follows (see
+The Language display step saves `refine.hindi_script`, which the dictation output follows (see
 `pipeline.wants_roman`). A choice made on the Styles page of the Sayso window finishes the step
 too, even one that keeps the script already set (`script_saved`). Setting `HINDI_SCRIPT_STEP` to
 False hides the step and the Styles row.
@@ -50,7 +50,7 @@ SKIPPABLE = (GLOBE_KEY, TRY_IT)
 
 TODO, DONE, SKIPPED = "todo", "done", "skipped"
 
-# The Hindi words step asks Roman script or Devanagari and saves `refine.hindi_script`, which the
+# The Language display step asks Roman script or Devanagari and saves `refine.hindi_script`, which the
 # dictation output follows in every clean-up tier (pipeline.py). The Styles page offers the same
 # choice while this is on (home/model.py, script_supported).
 HINDI_SCRIPT_STEP = True
@@ -63,7 +63,7 @@ TITLES = {
     INPUT_MONITORING: "Input Monitoring",
     MODEL: "Speech model",
     GLOBE_KEY: "Globe key",
-    SCRIPT: "Hindi words",
+    SCRIPT: "Language display",   # for any language; the text below it names the one it is about
     TRY_IT: "Try it",
     FINISHED: "Ready",
 }
@@ -75,7 +75,7 @@ HEADINGS = {
     INPUT_MONITORING: "Input Monitoring",
     MODEL: "Speech model",
     GLOBE_KEY: "Globe key",
-    SCRIPT: "How should Hindi words look?",
+    SCRIPT: "Language display",
     TRY_IT: "Try it",
     FINISHED: "You are ready",
 }
@@ -211,7 +211,7 @@ class StepView:
     progress: dl.DownloadView | None = None
     link: tuple[str, str] | None = None        # (title, url) of a quiet link button
     secondary: str = ""                        # a second, plain button ("" for none)
-    script_choice: str | None = None           # set on the Hindi words step only
+    script_choice: str | None = None           # set on the Language display step only
     shows_try_box: bool = False                # the text box the Try it dictation lands in
 
 
@@ -241,7 +241,7 @@ class Guide:
         self.hotkey_mode = hotkey_mode
         self.uses_fn = uses_fn              # the Globe key step only applies to a chord with Fn
         self.on_server = on_server          # speech goes to a server; the model here is its spare
-        # The Hindi words step: HINDI_SCRIPT_STEP unless a test asks for it either way.
+        # The Language display step: HINDI_SCRIPT_STEP unless a test asks for it either way.
         self.script_step = HINDI_SCRIPT_STEP if script_step is None else script_step
         self._engine_running = engine_running
         self._dictation_count = dictation_count
@@ -260,7 +260,7 @@ class Guide:
         self._dictation: bool | None = False  # macOS Dictation on; None when it cannot be read
         self._requested: set[str] = set()   # steps whose system prompt was already shown once
         self._baseline = 0                   # the dictation count when Try it came on show
-        self._problem = ""                   # a failed save on the Hindi words step
+        self._problem = ""                   # a failed save on the Language display step
         self.step = WELCOME
         # No Globe key read here: the guide is built at app start, and those settings are read
         # only when the window opens (`resume()`) and while it is on screen (`poll()`).
@@ -332,7 +332,7 @@ class Guide:
 
     def applies(self, step: str) -> bool:
         """False for a step that has nothing to do on this Mac: no local model to fetch, a
-        shortcut without Fn, or the Hindi words step while it is off."""
+        shortcut without Fn, or the Language display step while it is off."""
         if step == MODEL:
             return self.download is not None
         if step == GLOBE_KEY:
@@ -425,7 +425,7 @@ class Guide:
     def settings_read(self, download: dl.ModelDownload | None, *, hotkey_words: str,
                       hotkey_mode: str, uses_fn: bool, script: str, on_server: bool) -> None:
         """The settings changed, or were read again because Sayso is about to start: go on with
-        what they say now. A choice on the Hindi words step that is not saved yet stays."""
+        what they say now. A choice on the Language display step that is not saved yet stays."""
         self.hotkey_words, self.hotkey_mode, self.uses_fn = hotkey_words, hotkey_mode, uses_fn
         self.on_server = on_server
         if not self._script_picked:
@@ -485,7 +485,7 @@ class Guide:
 
     def script_saved(self, script: str) -> None:
         """How Hindi words are written was chosen somewhere else (the Styles page of the Sayso
-        window), saved or kept as it was: the Hindi words step is done too, with that choice on
+        window), saved or kept as it was: the Language display step is done too, with that choice on
         show."""
         if script in HINDI_SCRIPTS:
             self.script_choice, self._script_picked = script, False

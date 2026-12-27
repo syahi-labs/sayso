@@ -595,7 +595,7 @@ class Home:
         if script != self.cfg.refine.hindi_script:
             self.app.save_hindi_script(script)   # the guide's writer; the session follows it
         else:
-            # Keeping the script already set is a choice too: the guide's Hindi words step is
+            # Keeping the script already set is a choice too: the guide's Language display step is
             # done, with nothing to write.
             self.app.guide.script_saved(script)
 

@@ -132,10 +132,10 @@ DICTIONARY_NEWER_NOT_CHANGED = ("Nothing was changed, because your Dictionary is
 # Styles.
 STYLES_TITLE = "Styles"
 STYLES_SUBTITLE = "Choose how your words are written in each app."
-HINDI_WORDS_IN = "Hindi words in"
+LANGUAGE_DISPLAY = "Language display"   # the setup guide has a step of this name
 SCRIPT_ROMAN_EXAMPLE, SCRIPT_ROMAN_NOTE = "kal milte hain", "Roman script, like you text"
 SCRIPT_DEVANAGARI_EXAMPLE, SCRIPT_DEVANAGARI_NOTE = "कल मिलते हैं", "Devanagari for Hindi words"
-SCRIPT_APPLIES = "Applies to new dictations."
+SCRIPT_APPLIES = "How Sayso writes Hindi words. Applies to new dictations."
 CLEANUP = "Clean-up"
 STRENGTH_TITLES = {"off": "Off", "light": "Light", "polished": "Polished"}
 STRENGTH_NOTES = {
