@@ -44,31 +44,13 @@ class Runner(NSObject):
         frame = PANEL.frame()
         at = AppKit.NSEvent.mouseLocation()
         inside = AppKit.NSPointInRect(at, frame)
-        note(f"= {frame.size.width:.0f}x{frame.size.height:.0f} {'in' if inside else 'out'} "
-             f"{picture()}")
+        note(f"= {frame.size.width:.0f}x{frame.size.height:.0f} {'in' if inside else 'out'}")
 
     def shell_(self, timer):
         BAR.sync(CFG)
 
     def next_(self, timer):
         script()
-
-
-def picture() -> str:
-    """What is on the screen of the bar's own window: how wide it is and how much of it is bright."""
-    image = Quartz.CGWindowListCreateImage(
-        Quartz.CGRectNull, Quartz.kCGWindowListOptionIncludingWindow, PANEL.windowNumber(),
-        Quartz.kCGWindowImageBoundsIgnoreFraming | Quartz.kCGWindowImageNominalResolution)
-    if image is None:
-        return "no picture"
-    w, h, row = (Quartz.CGImageGetWidth(image), Quartz.CGImageGetHeight(image),
-                 Quartz.CGImageGetBytesPerRow(image))
-    data = bytes(Quartz.CGDataProviderCopyData(Quartz.CGImageGetDataProvider(image)))
-    middle = data[(h // 2) * row:(h // 2) * row + 4 * w]
-    solid = sum(1 for i in range(0, len(middle), 4) if middle[i + 3] > 120)
-    bright = sum(1 for y in range(h) for i in range(y * row, y * row + 4 * w, 4)
-                 if data[i + 3] > 200 and data[i] > 140)
-    return f"solid {solid} of {w}x{h} bright {bright}"
 
 
 CFG = SimpleNamespace(show=bm.SHOW_ALWAYS, position=bm.EDGE_CENTRE, hide_from_screen_sharing=False)
@@ -95,7 +77,15 @@ def moved(frame, duration):
     move(frame, duration)
 
 
-BAR.set_hover, BAR._move = set_hover, moved
+def drawn(bounds):
+    note(f"draws {BAR.current.shape} at {bounds.size.width:.0f}x{bounds.size.height:.0f}")
+    draw(bounds)
+
+
+draw = BAR.draw
+BAR.set_hover, BAR._move, BAR.draw = set_hover, moved, drawn
+print("Reduce Motion here:", BAR.reduce_motion())
+BAR.reduce_motion = lambda: False   # as on the Mac of most people: the bar grows and shrinks
 hand = subprocess.Popen([sys.executable, "-c", HAND], stdin=subprocess.PIPE, text=True)
 runner = Runner.alloc().init()
 HEIGHT = AppKit.NSScreen.screens()[0].frame().size.height
@@ -119,12 +109,15 @@ def scenes():
     cx, cy, away = x0 + w / 2, y0 + h / 2, (x0 + w / 2 + 40, y0 + 260)
     note(f"screen {HEIGHT:.0f} high, the small bar at {x0:.0f},{y0:.0f} is {w:.0f}x{h:.0f}")
     for name, at in (("on the middle", (cx, cy)), ("on the top row", (cx, y0 + h - 1.5)),
-                     ("on the bottom row", (cx, y0 + 0.5)), ("on the left edge", (x0 + 0.5, cy)),
                      ("on the right edge", (x0 + w - 1.5, cy))):
-        yield name, line(away, at) + [(at[0], at[1], 1.6)], 2.6
-        yield "away again", line(at, away), 1.2
-    yield "along it, slowly", line((x0 - 90, cy), (x0 + w + 90, cy), 120), 3.0
-    yield "away again", line((x0 + w + 90, cy), away), 1.2
+        still = [(at[0], at[1], 1.2)]
+        shaking = [(at[0] + i % 2, at[1] - i // 2 % 2, 0.02) for i in range(60)]
+        yield f"{name}, still", line(away, at, 8) + still, 2.5
+        yield "away again", line(at, away, 8), 1.5
+        yield f"{name}, a hand that shakes", line(away, at, 8) + shaking, 3.0
+        yield "away again", line(at, away, 8), 1.5
+    yield "along it, slowly", line((x0 - 90, cy), (x0 + w + 90, cy), 60), 3.5
+    yield "away again", line((x0 + w + 90, cy), away, 8), 1.5
 
 
 STEPS = None
