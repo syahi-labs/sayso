@@ -188,6 +188,13 @@ def test_ordinary_events_still_reach_the_backend_handler():
     assert lst.handled == [10]
 
 
+def test_system_events_never_reach_the_backend():
+    """The volume and play keys, and Caps Lock a second time: see SYSTEM_EVENT."""
+    lst = RecoveringFake()
+    assert lst._handle_message("proxy", hotkey.SYSTEM_EVENT, "event", None, False) is None
+    assert lst.handled == []
+
+
 @pytest.mark.parametrize("event_type, why", [(TAP_DISABLED_BY_TIMEOUT, "callback too slow"),
                                             (TAP_DISABLED_BY_USER_INPUT, "user input")])
 def test_a_disabled_tap_is_re_enabled_and_the_event_is_dropped(monkeypatch, capsys, event_type, why):
@@ -1033,6 +1040,16 @@ def test_chord_problem_and_chord_has_fn():
     assert hotkey.chord_problem("<fn>|<alt_r>", "hold") is None
     assert "toggle cannot see" in hotkey.chord_problem("<fn>|<alt_r>", "toggle")
     assert "cannot be parsed" in hotkey.chord_problem("<nokey>", "auto")
+
+
+@pytest.mark.parametrize("mode", ["auto", "hold", "toggle"])
+@pytest.mark.parametrize("chord", ["<media_play_pause>", "<fn>|<ctrl>+<MEDIA_NEXT>"])
+def test_a_media_key_is_refused_because_its_events_are_left_out(chord, mode):
+    problem = hotkey.chord_problem(chord, mode)
+    assert "<media_" in problem.lower() and "a key Sayso cannot see" in problem
+    assert 'set hotkey.chord = "<ctrl>+<shift>+<space>"' in problem
+    assert hotkey.chord_problem("<ctrl>+<shift>+<space>", mode) is None
+    assert hotkey.chord_problem("<caps_lock>", mode) is None   # its own key event still comes
 
 
 @pytest.mark.parametrize("chord, words", [

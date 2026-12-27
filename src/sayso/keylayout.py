@@ -165,7 +165,9 @@ def _pick_source(carbon, cf, getters, layout_data_key):
 
 @functools.cache
 def _frameworks():
-    """Carbon and CoreFoundation, with the types of what is called in them."""
+    """Carbon and CoreFoundation, with the types of what is called in them, and the names of the two
+    properties of an input source that are read: its layout and what it is called. All of it is looked
+    up once: finding a name in Carbon takes a hundred times as long as the question itself."""
     import ctypes
 
     carbon = ctypes.cdll.LoadLibrary(
@@ -195,7 +197,8 @@ def _frameworks():
                                       ctypes.c_uint32]
     cf.CFStringGetCString.restype = ctypes.c_bool
     cf.CFRelease.argtypes = [ctypes.c_void_p]
-    return carbon, cf
+    return (carbon, cf, ctypes.c_void_p.in_dll(carbon, "kTISPropertyUnicodeKeyLayoutData"),
+            ctypes.c_void_p.in_dll(carbon, "kTISPropertyLocalizedName"))
 
 
 def _read_layout() -> Layout:
@@ -203,10 +206,7 @@ def _read_layout() -> Layout:
     `kTISPropertyUnicodeKeyLayoutData`. Raises if the frameworks are not there at all."""
     import ctypes
 
-    carbon, cf = _frameworks()
-    layout_data_key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyUnicodeKeyLayoutData")
-    name_key = ctypes.c_void_p.in_dll(carbon, "kTISPropertyLocalizedName")
-
+    carbon, cf, layout_data_key, name_key = _frameworks()
     source, data = _pick_source(carbon, cf, SOURCE_GETTERS, layout_data_key)
     if not source:
         return Layout("unknown", carbon.LMGetKbdType(), None)
@@ -235,7 +235,7 @@ def _carbon_lookup(char: str = "v") -> tuple[str, int | None]:
     seen = layout()
     if not seen.data:
         return seen.name, None
-    carbon, _cf = _frameworks()
+    carbon = _frameworks()[0]
     dead_keys = ctypes.c_uint32(0)
     length = ctypes.c_uint32(0)  # UniCharCount
     chars = (ctypes.c_uint16 * 4)()
