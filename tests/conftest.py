@@ -4,8 +4,10 @@ import shutil
 import ssl
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
+import traceback
 import uuid
 from pathlib import Path
 
@@ -13,7 +15,7 @@ import numpy as np
 import pytest
 from no_network import sitecustomize as network_guard
 
-from sayso import cli
+from sayso import cli, recorder
 
 # No test reaches the network: a connection to another computer, or a name lookup for one, ends the
 # test with a message that says what it tried. This starts here, so that it also holds while pytest
@@ -28,13 +30,35 @@ for _name in [name for name in os.environ if name.lower().endswith("_proxy")]:
     del os.environ[_name]
 os.environ["no_proxy"] = "*"
 
+# No test opens the microphone: this stands in the place of the only function of Sayso that does.
+# From here on, so that it also holds while pytest reads the test files, in a fixture of a whole
+# file and in a thread that outlives its test. A test that gets as far fails, also when its code
+# caught the error, and says where the try came from. Three ways are not covered: sounddevice used
+# without Sayso, a Python process that a test starts, and the rest of a test that has loaded
+# sayso.recorder again.
+NO_MICROPHONE = "A test tried to open the microphone. Give its Recorder a `stream_factory`."
+_tried_the_microphone: list[str] = []
+
+
+def _no_microphone(*args):
+    _tried_the_microphone.append("".join(traceback.format_stack(limit=8)[:-1]))
+    raise OSError(NO_MICROPHONE)
+
+
+def _shut_the_microphone():
+    """In both modules, when a test has loaded sayso.recorder again."""
+    for module in {recorder, sys.modules.get("sayso.recorder", recorder)}:
+        module._default_stream_factory = _no_microphone
+
+
+_shut_the_microphone()
+
 # The real home, captured at import: before any fixture moves HOME. Only ever READ, to prove at the
 # end of the session that nothing in the suite touched the data a real user keeps there. Tests get
 # it with `from conftest import REAL_HOME` (pytest imports this file as the module `conftest`).
 REAL_HOME = Path(os.path.expanduser("~"))
 REAL_HF_HOME = REAL_HOME / ".cache" / "huggingface"
 GUARDED_DIRS = (REAL_HOME / ".local" / "share" / "sayso", REAL_HOME / ".config" / "sayso")
-NO_MICROPHONE = "A test tried to open the microphone. Give its Recorder a `stream_factory`."
 
 
 def snapshot_real_data() -> dict[str, int]:
@@ -75,6 +99,9 @@ def pytest_sessionfinish(session, exitstatus):
         print("\n\nTHE TEST SUITE TOUCHED THE REAL DATA DIRECTORY (HOME is meant to be a temp dir "
               "for every test):\n  " + "\n  ".join(damage[:20]), flush=True)
         session.exitstatus = 1
+    if _tried_the_microphone:   # after the last test: a fixture of a whole file, or a thread
+        print(f"\n\n{NO_MICROPHONE}\n{_tried_the_microphone[0]}", flush=True)
+        session.exitstatus = 1
 
 
 @pytest.hookimpl(wrapper=True)
@@ -92,23 +119,19 @@ def pytest_runtest_makereport(item, call):
 
 @pytest.fixture(autouse=True)
 def no_real_audio_devices(monkeypatch):
-    """The recorder's default device probe talks to CoreAudio, the refresh talks to PortAudio, and
-    the default stream is the real microphone. None may run in the suite; tests that care pass
-    their own fakes. A test that gets as far as the microphone fails, also when its code caught
-    the error."""
-    from sayso import recorder
-    tried = []
-
-    def no_microphone(*args):
-        tried.append(args)
-        raise OSError(NO_MICROPHONE)
-
+    """The recorder's default device probe talks to CoreAudio, and the refresh talks to PortAudio.
+    Neither may run in the suite; tests that care pass their own fakes. Who got as far as the
+    microphone since the test before fails here (_no_microphone). It is shut anew around every test:
+    one that loads the module again, or leaves a stand-in behind, opens nothing for the next."""
+    _shut_the_microphone()
     monkeypatch.setattr(recorder, "_default_input_device", lambda: None)
     monkeypatch.setattr(recorder, "_refresh_portaudio_devices", lambda: None)
-    monkeypatch.setattr(recorder, "_default_stream_factory", no_microphone)
     yield
-    if tried:
-        pytest.fail(NO_MICROPHONE)
+    _shut_the_microphone()
+    if _tried_the_microphone:
+        first = _tried_the_microphone[0]
+        _tried_the_microphone.clear()
+        pytest.fail(f"{NO_MICROPHONE}\n{first}")
 
 
 @pytest.fixture(autouse=True)

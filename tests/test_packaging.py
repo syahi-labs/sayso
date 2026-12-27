@@ -269,7 +269,7 @@ def test_a_windows_file_fails(check, tmp_path, name, start):
     assert check.problems(app) == [f"Windows file in bundle: Contents/Resources/{PORTAUDIO}{name}"]
 
 
-@pytest.mark.parametrize("name, data", [("cli-64.exe", b""), ("tool.bin", b"MZ\x90")])
+@pytest.mark.parametrize("name, data", [("cli-64.exe", b""), ("SETUP.EXE", b""), ("tool.bin", b"MZ\x90")])
 def test_a_windows_file_inside_a_zip_fails(check, tmp_path, name, data):
     app = _make_app(tmp_path)
     file = app / "Contents" / "Resources" / "tools.zip"
@@ -296,13 +296,17 @@ def test_the_spec_leaves_the_windows_files_out():
     assert a.datas == [readme] and a.binaries == [mac]
 
 
-def test_gnu_readline_stays_out_of_the_app(check, tmp_path):
-    """GPL-3.0. Some Pythons for the Mac bring it."""
+@pytest.mark.parametrize("name", ["libreadline.8.dylib", "libncursesw.6.dylib", "libtinfow.6.dylib"])
+def test_gnu_readline_and_what_comes_with_it_stay_out_of_the_app(check, tmp_path, name):
+    """GPL-3.0. Some Pythons for the Mac bring it, with the libraries it needs."""
     app = _make_app(tmp_path)
-    lib = app / "Contents" / "Frameworks" / "libreadline.8.dylib"
+    lib = app / "Contents" / "Frameworks" / name
     lib.parent.mkdir()
     lib.write_text("x")
-    assert check.problems(app) == ["unexpected dylib: Contents/Frameworks/libreadline.8.dylib"]
+    assert check.problems(app) == [f"unexpected dylib: Contents/Frameworks/{name}"]
+
+
+def test_the_spec_leaves_out_what_no_notice_names():
     spec = (PACKAGING / "sayso.spec").read_text(encoding="utf-8")
     excludes, = re.findall(r"^    excludes=(\[.*?\]),$", spec, re.M | re.S)
     # Behind readline: tools that no notice names, because the app has no use for them.
@@ -357,6 +361,7 @@ def test_the_notices_lead_to_the_way_to_swap_pynput():
     # Without these, `uv run` puts the locked pynput back.
     assert "uv run --no-sync sayso app" in section
     assert "UV_NO_SYNC=1 ./packaging/build_dmg.sh" in section
+    assert "uv pip install /path/to/your/pynput" in section
 
 
 def test_the_licence_of_python_is_the_original_text_and_travels_with_the_app():

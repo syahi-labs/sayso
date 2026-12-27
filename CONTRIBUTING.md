@@ -38,7 +38,7 @@ uv run python scripts/check_private.py --log
 
 Tests never reach the network, the slow ones included. A test that tries fails with a message that says what it tried and how to use a stand-in (`tests/no_network/sitecustomize.py`).
 
-**Required CI.** The `tests` workflow (`.github/workflows/tests.yml`) runs the gates on a macOS runner. A PR is mergeable when that check is green, both reviews are clean, and the branch is up to date with `main`. A red or missing check blocks the merge.
+**Required CI.** The `tests` workflow (`.github/workflows/tests.yml`) runs the gates on a macOS runner. A PR is mergeable when that check is green, both reviews are clean, and the branch is up to date with `main`. A red or missing check blocks the merge. On `main` the tests run with Python 3.12 as well. No merge waits for that run, but a red one is looked at first, and one that got no Mac is started again.
 
 **Branches.** Branch from `main` as `<type>/<short-topic>`, for example `feat/mic-readiness-gate`. Agents work in a git worktree under `.worktrees/`, which is gitignored.
 
