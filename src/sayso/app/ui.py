@@ -429,6 +429,10 @@ class GuideWindow:
         self.cancel.setHidden_(not view.can_cancel)
         self.primary.setTitle_(view.primary)
         self.primary.setEnabled_(view.primary_enabled)
+        if view.step == guide_mod.FINISHED and view.status == guide_mod.DONE:
+            # Nothing is left to come back for, also when the person quits Sayso here. At a start
+            # the guide could not tell: it reads the Globe key setting only while it is open.
+            self.controller.guide_closed()
 
         if view.step != self._shown_step:
             first = self._shown_step is None

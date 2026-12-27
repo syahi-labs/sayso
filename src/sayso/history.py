@@ -3,8 +3,8 @@
 The file holds everything ever dictated in plaintext, so it is created 0600. The recordings
 directory beside it is 0700 and each wav in it is 0600, for the same reason: a bad transcript
 is only diagnosable if you can still hear what was actually said, and what was said is private.
-Retention is bounded (`history.recordings_days` and `history.history_days`, purged when `run`
-starts and every hour while it is up). See PRIVACY.md for exactly what is kept, where, and for
+Retention is bounded (`history.recordings_days` and `history.history_days`, purged once Sayso is
+ready to dictate and then every hour). See PRIVACY.md for exactly what is kept, where, and for
 how long."""
 from __future__ import annotations
 

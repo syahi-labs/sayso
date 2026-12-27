@@ -131,15 +131,28 @@ def test_a_later_launch_with_a_missing_speech_model_opens_the_guide_again():
     assert shell.events == ["guide"] and engine.starts == 0
 
 
-def test_a_later_launch_with_a_mistake_in_the_settings_leaves_the_guide_closed():
-    """The guide cannot mend the file. The menu says what is wrong, as before."""
+@pytest.mark.parametrize("seen", [True, False], ids=["closed before", "never closed"])
+@pytest.mark.parametrize("mistake", [errors.ConfigError("hotkey.mode is 'x'"),
+                                     errors.ServerAddress("stt.remote_url needs https.")])
+def test_a_launch_with_a_mistake_in_the_settings_leaves_the_guide_closed(mistake, seen):
+    """The guide cannot mend the file, and nothing starts before it is right: Try it would say
+    "Starting…" for good. The menu says what is wrong, and for a server address an alert too."""
     def broken():
-        raise errors.ConfigError("hotkey.mode is 'x'")
+        raise mistake
 
-    c, shell, engine, state, _ = make(seen=True, load_cfg=broken)
+    c, shell, engine, state, _ = make(granted(), seen=seen, load_cfg=broken)
     c.launch()
     assert "guide" not in shell.events and engine.starts == 0
     assert state.snapshot().error.kind == errors.BAD_CONFIG
+
+
+def test_an_engine_that_fails_at_once_does_not_hide_the_guide():
+    from sayso.app import guide as g
+
+    c, shell, engine, state, _ = make(granted(), guide_store=g.MemoryStore())
+    engine.start = lambda: state.fail(RuntimeError("no speech model"), engine_stopped=True)
+    c.launch()
+    assert shell.events == ["guide"] and state.snapshot().error is not None
 
 
 def test_launch_with_everything_granted_starts_listening_and_shows_nothing():

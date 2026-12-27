@@ -74,7 +74,7 @@ Your voice becomes text on your Mac, and both stay there unless you set up a ser
 
 - A Mac with an M1 chip or newer. Sayso does not run on [Intel Macs](docs/install.md#intel-macs).
 - macOS 14 or later.
-- Internet once, for the speech model. After that Sayso works offline.
+- Internet once, for the speech model. After that Sayso works offline. `Sayso-offline.dmg` has the model inside.
 
 ## Good to know
 

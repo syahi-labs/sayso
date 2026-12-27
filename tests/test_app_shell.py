@@ -7,6 +7,7 @@ import subprocess
 import sys
 import types
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -243,7 +244,7 @@ def test_the_spec_is_a_menu_bar_app_with_the_usage_strings():
     assert "NSMicrophoneUsageDescription" in spec
     assert "only while you hold" not in spec
     assert "keeps the microphone open" not in spec and "thrown away" not in spec
-    assert "only while you dictate" in spec   # its meaning is checked against PRIVACY.md
+    assert "only while you dictate or test it" in spec   # held to PRIVACY.md in test_app_guide.py
     assert '"NSSupportsAutomaticTermination": False' in spec
     for framework in ("AppKit", "AVFoundation", "ServiceManagement", "ApplicationServices", "Quartz",
                       "CoreFoundation"):
@@ -293,6 +294,30 @@ def test_closing_the_guide_window_tells_the_app():
     text = (APP_DIR / "ui.py").read_text(encoding="utf-8")
     guide_window = text[text.index("class GuideWindow"):text.index("class ReportWindow")]
     assert "self.window.setDelegate_(self._delegate)" in guide_window
+    assert "self._delegate.controller = controller" in guide_window
+
+
+def test_you_are_ready_counts_as_closing_the_guide():
+    """Nothing is left to come back for, also when the person quits Sayso on that page. At the next
+    start the guide could not tell: it reads the Globe key setting only while it is open."""
+    pytest.importorskip("AppKit")
+    from sayso.app import guide as g, ui
+
+    told = []
+
+    def draw(step, status):
+        window = mock.MagicMock(_step_rows={}, radios={})
+        window.controller.guide.rows.return_value = []
+        window.controller.guide.view.return_value = g.StepView(
+            step=step, number=1, total=1, heading="", status=status, message="")
+        window.controller.guide_closed = lambda: told.append((step, status))
+        ui.GuideWindow.reload(window)
+
+    draw(g.TRY_IT, g.DONE)
+    draw(g.FINISHED, g.TODO)       # "A step still needs you."
+    assert told == []
+    draw(g.FINISHED, g.DONE)
+    assert told == [(g.FINISHED, g.DONE)]
 
 
 def test_the_last_button_of_the_guide_counts_as_closing_it():
@@ -324,7 +349,7 @@ def test_the_guide_window_has_a_default_button_voiceover_labels_and_reduce_motio
     assert guide_window.count("setAccessibilityLabel_") >= 4
     assert "NSAccessibilityAnnouncementRequestedNotification" in text
     assert "makeFirstResponder_(self.box)" in guide_window   # Try it pastes into the box
-    assert "problems += _check_guide_window(window)" in text
+    assert text.count("problems += _check_guide_window(window)") == 2   # plain, and at its fullest
     assert "_fit(" not in guide_window                       # one size: the window never jumps
     assert "setAccessibilityRole_(NSAccessibilityGroupRole)" in guide_window
     assert "radio.setTag_(index)" in guide_window            # one radio group, one action

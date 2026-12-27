@@ -124,6 +124,8 @@ def test_the_settings_table_and_the_keys_in_the_guide_are_the_defaults():
     for section, key, default in rows:
         value = tomllib.loads("value = " + default.replace("\\|", "|"))["value"]
         assert getattr(getattr(Config(), section), key) == value, (section, key)
+    from sayso.vocabulary import SEED_ENTRIES
+    assert f"already holds {len(SEED_ENTRIES)} starter words" in read("docs/settings.md")
     assert Config().hotkey.chord == "<fn>|<alt_r>"
     guide = read("docs/guide.md")
     assert "| Hold Fn (the Globe key) |" in guide and "use the right Option key the same way" in guide

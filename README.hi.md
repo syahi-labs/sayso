@@ -74,7 +74,7 @@ M1 या उससे नए chip वाले Mac के लिए, macOS 14 �
 
 - M1 या उससे नए chip वाला Mac। [Intel Mac](docs/install.md#intel-macs) पर Sayso नहीं चलता।
 - macOS 14 या उसके बाद।
-- एक बार internet, speech model के लिए। उसके बाद Sayso बिना internet के चलता है।
+- एक बार internet, speech model के लिए। उसके बाद Sayso बिना internet के चलता है। `Sayso-offline.dmg` में model पहले से है।
 
 ## पहले से जान लीजिए
 
