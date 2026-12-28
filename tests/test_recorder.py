@@ -1026,6 +1026,24 @@ def test_every_microphone_has_room_for_half_a_second_and_is_waited_for(microphon
     assert first < session.FIRST_FRAME_FLOOR_S
 
 
+@pytest.mark.parametrize("rate", [8000, 22050, 44100, 48000, 96000])
+def test_another_sample_rate_opens_the_microphone_as_before(microphone, rate):
+    """What Sayso asks PortAudio for fits 16,000 samples a second only. At 48,000 it would cost an
+    old headset a third of the sound."""
+    r = as_shipped().Recorder(rate, 10, device_probe=lambda: None, refresh_devices=lambda: None)
+    r.start()
+    (stream,) = microphone[1]
+    callback = stream.settings.pop("callback")
+    assert stream.settings == {"samplerate": rate, "channels": 1, "dtype": "float32"}
+    sound = np.arange(1, rate + 1, dtype=np.float32)
+    for at in range(0, rate, 4096):
+        callback(sound[at:at + 4096, None], len(sound[at:at + 4096]), None, None)
+    r.catch_up(30)                                  # it comes at once or not at all: no wait
+    assert np.array_equal(r.stop(), sound)
+    until(lambda: stream.calls == ["start", "stop", "close"])
+    assert not stream.looks                         # nobody fetches
+
+
 def test_sounddevice_still_has_the_exit_handler_that_close_takes_out():
     """Read, not imported: importing it starts PortAudio."""
     source = pathlib.Path(importlib.util.find_spec("sounddevice").origin).read_text("utf-8")

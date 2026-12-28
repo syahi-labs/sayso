@@ -21,7 +21,8 @@ Keeping every other word. The thread on which macOS hands over sound runs PortAu
 nothing of ours: that puts the sound into a buffer, and a thread of ours fetches it from there and
 calls the callback (`_Microphone` says why). Below, "the audio thread" is this thread of ours. What
 is said reaches the recording a moment later, so a stop that wants all of it calls `catch_up()`
-first.
+first. This holds for the usual 16,000 samples a second. With another `audio.sample_rate` there is
+no such buffer (`_default_stream_factory` says why).
 
 The duration cap is enforced from inside the callback, which stops appending once max_frames
 is reached and fires `on_limit` once, on a fresh thread. The callback never touches the stream:
@@ -155,13 +156,15 @@ class _OpenAttempt:
 # while the news waits for the stream. On GitHub's Macs both hung for good, and no microphone opened
 # in that process any more. It is a known fault of PortAudio (its issue 1174), cured in its source in
 # October 2026 but in no release so far. PortAudio asks for the same step at every open, which changes
-# nothing after the first one. So every stream of Sayso uses these two numbers: don't make them depend
-# on the microphone or on the recording.
+# nothing after the first one. So all streams at 16,000 samples a second use the same two numbers:
+# don't make them depend on the microphone or on the recording.
 #
-# Both are chosen for 16,000 samples a second, what Sayso records at. With an `audio.sample_rate`
-# of 44,100 or 48,000 the buffer lasts for less time (0.37 and 0.34 s), and the steps are longer.
+# Both are chosen for 16,000 samples a second, what Sayso records at, and are only used there. At
+# 48,000 the buffer would last 0.34 s, and an old headset hands over up to 0.51 s at a time. With
+# another `audio.sample_rate` the microphone opens as it did before (`_default_stream_factory`).
 LATENCY_S = 0.13
 BLOCK_SAMPLES = 160
+BUFFERED_RATE = 16000
 
 # How often the thread that fetches the sound looks for more.
 FETCH_EVERY_S = 0.01
@@ -266,7 +269,14 @@ def _stay_awake() -> Callable[[], None] | None:
 
 
 def _default_stream_factory(sample_rate: int, callback):
-    return _Microphone(sample_rate, callback)
+    if sample_rate == BUFFERED_RATE:
+        return _Microphone(sample_rate, callback)
+    # The way it was before the buffer: PortAudio chooses the step and calls us on macOS's thread.
+    # That can lose sound on a busy Mac (`_Microphone` says why), but the buffer would be too small
+    # here: with an old headset up to a third of the sound would be lost on any Mac (#171).
+    import sounddevice as sd
+
+    return sd.InputStream(samplerate=sample_rate, channels=1, dtype="float32", callback=callback)
 
 
 def _default_audio_init() -> None:

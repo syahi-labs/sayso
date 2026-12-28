@@ -30,8 +30,8 @@ for _name in [name for name in os.environ if name.lower().endswith("_proxy")]:
     del os.environ[_name]
 os.environ["no_proxy"] = "*"
 
-# No test opens the microphone: this stands in the place of the only class of Sayso that does, and
-# of the function that every Recorder gets it from. From here on, so that it also holds while pytest
+# No test opens the microphone: this stands in the place of the function that every Recorder gets it
+# from, and of the class behind that function. From here on, so that it also holds while pytest
 # reads the test files, in a fixture of a whole file and in a thread that outlives its test. A test
 # that gets as far fails, also when its code caught the error, and says where the try came from.
 # Three ways are not covered: sounddevice used without Sayso, a Python process that a test starts,
