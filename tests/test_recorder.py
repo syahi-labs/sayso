@@ -838,13 +838,19 @@ def test_what_a_microphone_gave_before_it_went_away_is_kept(microphone):
     assert len(r.stop()) == 800
 
 
-def test_an_error_while_fetching_ends_the_fetching_not_the_recording(microphone, capsys):
+def test_an_error_while_fetching_ends_the_fetching_not_the_recording(monkeypatch, microphone, capsys):
     r, streams = microphone
+    monkeypatch.setitem(sys.modules, "Foundation", busy := Foundation(streams))
     r.start()
     streams[0].arrive(np.ones(800, np.float32))
     until(lambda: r._frames == 800)
+    stop = waiting(r.catch_up, 30)
+    until(r._stream._asked.is_set)
     streams[0].calls.append("broken")
+    stop.join(5)
+    assert not stop.is_alive()                      # a stop that waits at that moment goes on
     until(lambda: not r._stream._fetcher.is_alive())
+    assert busy.seen and not busy.busy              # and macOS may slow Sayso down again
     began = time.monotonic()
     r.catch_up(30)                                  # nobody waits for a thread that is gone
     assert time.monotonic() - began < 5
