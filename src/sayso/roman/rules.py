@@ -288,6 +288,28 @@ def romanize(word: str) -> str | None:
     if units is None:
         return None
     _drop_schwas(units)
+    return _write(units)
+
+
+def unwritten(word: str) -> tuple[str, str] | None:
+    """`word` with none and with all of the vowels between two consonants that Hindi doesn't write:
+    जिगनेश is "jignesh" and "jiganesh". The half letter of शर्त says that there is no vowel, so it
+    is "shrt" and "shart", never "sharat". None when `romanize` has none."""
+    units = parse(word)
+    if units is None:
+        return None
+    last = units[-1]
+    if last.cons is not None and last.vowel == A and not last.nasal and len(units) > 1:
+        last.vowel = None
+    most = _write(units)
+    for u, after in zip(units, units[1:]):
+        if u.cons is not None and u.vowel == A and not u.nasal and after.cons is not None:
+            u.vowel = None
+    least = _write(units)
+    return None if least is None or most is None else (least, most)
+
+
+def _write(units: list[Unit]) -> str | None:
     out: list[str] = []
     n = len(units)
     for i, u in enumerate(units):

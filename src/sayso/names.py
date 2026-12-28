@@ -19,6 +19,20 @@ Hindi word (ज्ञान, डाक, कमल) and is corrected only when an
 on. The honorific is rewritten to `ji` only after a name this module actually corrected, and a
 standalone जी anywhere else is never touched.
 
+After the alias lines comes a rule that needs none: a Dictionary word in English letters is the
+same word when it is heard in Hindi ones, so with "Sagar" listed सागर becomes Sagar (`_by_sound`,
+with the sounds in roman/sound.py). Two or three words together can be one name too (राम पुर,
+Rampur). What it leaves as it was said:
+
+- an everyday word that sounds like the name (रही and Rahi), unless जी follows it directly
+  (roman/everyday.py), and a name written apart that ordinary words could be too;
+- a word the Dictionary has in Hindi letters, on either side of a line: that line says how the
+  person wants it;
+- a word that sounds like two names of the Dictionary, or like letters in it: ईद is no ID;
+- a greeting: "जय श्री राम", "राम राम";
+- a piece of a longer word (सागरको) or of a compound (सागर-तट), an address, and code;
+- every word where the clean-up mode is `hindi`, which asks for all of them in Devanagari.
+
 Devanagari is never matched with `\\w` or `\\b`: tokens are cut by Unicode category, and text
 between tokens (spaces, punctuation, the danda) is copied through byte for byte.
 
@@ -32,6 +46,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
+from .roman import sound
+from .roman.convert import copied
 from .roman.rules import compose
 from .vocabulary import Vocabulary, VocabEntry, has_devanagari, parse_vocabulary
 
@@ -48,6 +64,11 @@ JI_IDIOM_NEXT = frozenset({"जान", "भर", "हाँ", "हां", "न
 # Whitespace that keeps a name and its honorific (or the words of a two-word name) together.
 # A newline, a comma or a quote between them means they are not one phrase.
 _HSPACE = " \t\u00a0"  # space, tab, no-break space
+# A name in Hindi letters is looked for in this many words together at most: राम पुर, Rampur.
+MAX_WORDS = 3
+# What stands before the name in a greeting, which names no person: "जय श्री राम", "हे राम".
+GREETS = frozenset({"जय", "हे", "हरे"})
+_VIRAMA = "\u094d"
 
 _NUKTA = "\u093c"
 # Zero-width non-joiner and joiner: they shape a conjunct or split a word visually and
@@ -171,7 +192,8 @@ class _Alias:
 
 
 class NameCorrector:
-    def __init__(self, entries: tuple[VocabEntry, ...] = (), kept: tuple[str, ...] = ()) -> None:
+    def __init__(self, entries: tuple[VocabEntry, ...] = (), kept: tuple[str, ...] = (),
+                 either_script: tuple[str, ...] = ()) -> None:
         self._entries = tuple(entries)
         # The Dictionary's own Devanagari words (Vocabulary.kept_in_devanagari). This module never
         # changes them; with Hindi words in Roman script the Roman script step leaves them as
@@ -187,12 +209,21 @@ class NameCorrector:
         self._fuzzy: list[_Alias] = []
         self._max_len = 0
         self._compile()
+        # The words in English letters that are the same word in Hindi ones
+        # (Vocabulary.either_script), by how they sound. None: two of them sound the same. The
+        # second finds a name without its a's between consonants, all the names that share the rest.
+        self._sounds: dict[str, str | None] = {}
+        self._bare_sounds: dict[str, list[str]] = {}
+        # How many words the names of more than one word have, those with a capital on each.
+        self._full_names = {len(word.split()) for word in either_script if _capitals(word)} - {1}
+        self._compile_sounds(either_script)
 
     # ---- construction -----------------------------------------------------------------------
 
     @classmethod
     def from_vocabulary(cls, vocabulary: Vocabulary) -> "NameCorrector":
-        corrector = cls(vocabulary.entries, vocabulary.kept_in_devanagari())
+        corrector = cls(vocabulary.entries, vocabulary.kept_in_devanagari(),
+                        vocabulary.either_script())
         corrector.problems = vocabulary.problems + corrector.problems
         return corrector
 
@@ -244,10 +275,21 @@ class NameCorrector:
                                     f"!fuzzy (needs {MIN_UNITS} base letters)")
         self.problems = tuple(problems)
 
+    def _compile_sounds(self, words: tuple[str, ...]) -> None:
+        for word in words:
+            form = sound.of_name(word)
+            if not form:
+                continue
+            self._sounds[form] = None if form in self._sounds else word
+            if key := sound.bare(form):
+                self._bare_sounds.setdefault(key, []).append(form)
+        if self._sounds:
+            sound.load()
+
     # ---- inspection -------------------------------------------------------------------------
 
     def __bool__(self) -> bool:
-        return bool(self._exact)
+        return bool(self._exact or self._sounds)
 
     @property
     def alias_count(self) -> int:
@@ -290,19 +332,18 @@ class NameCorrector:
         while (i + run < len(tokens) and run < self._max_len
                and _attached(tokens, i + run - 1, i + run)):
             run += 1
-        for length in range(run, 1, -1):
-            window = tokens[i:i + length]
-            keys = tuple(t.key for t in window)
-            alias = self._exact.get(keys)
-            if alias is None:
-                skels = tuple(skeleton(t.text) for t in window)
-                alias = self._loose.get(skels)
+        for length in range(run, 0, -1):
+            alias = self._alias_of(tokens[i:i + length])
             if alias is not None and self._in_context(text, tokens, i, i + length - 1, alias):
                 return alias, length
-        alias = self._lookup_one(tokens[i])
-        if alias is not None and self._in_context(text, tokens, i, i, alias):
-            return alias, 1
         return None
+
+    def _alias_of(self, window: list[_Token]) -> _Alias | None:
+        """The alias that these words are, whatever stands around them."""
+        if len(window) == 1:
+            return self._lookup_one(window[0])
+        return (self._exact.get(tuple(t.key for t in window))
+                or self._loose.get(tuple(skeleton(t.text) for t in window)))
 
     @staticmethod
     def _in_context(text: str, tokens: list[_Token], first: int, last: int, alias: _Alias) -> bool:
@@ -321,13 +362,37 @@ class NameCorrector:
                     return alias
         return None
 
-    def correct(self, text: str) -> tuple[str, int]:
+    def correct(self, text: str, *, either_script: bool = True) -> tuple[str, int]:
         """(corrected text, number of names corrected). The text is returned as it came when
-        nothing matched; the count never includes an honorific."""
+        nothing matched; the count never includes an honorific. `either_script` False leaves out
+        `_by_sound`: only the alias lines count."""
         if not text or not self:
             return text, 0
         tokens = _tokenize(text)
+        edits, count, taken = self._by_alias(text, tokens)
+        if either_script and self._sounds:
+            try:
+                more, found = self._by_sound(text, tokens, taken)
+            except Exception:  # noqa: BLE001 - a bug here must never cost a dictation its text
+                more, found = [], 0
+            edits, count = sorted(edits + more), count + found
+        if not edits:
+            return text, 0
+        out: list[str] = []
+        cursor = 0
+        for start, end, replacement in edits:
+            out.append(text[cursor:start])
+            out.append(replacement)
+            cursor = end
+        out.append(text[cursor:])
+        return "".join(out), count
+
+    def _by_alias(self, text: str,
+                  tokens: list[_Token]) -> tuple[list[tuple[int, int, str]], int, set[int]]:
+        """What the alias lines change: (start, end, replacement), how many names, and the tokens
+        that are done with."""
         edits: list[tuple[int, int, str]] = []
+        taken: set[int] = set()
         count = 0
         i = 0
         while i < len(tokens):
@@ -340,6 +405,7 @@ class NameCorrector:
                     glued = None   # no context to judge in a glued word (`cloudji`): leave it
                 if glued is not None:
                     edits.append((tokens[i].start, tokens[i].end, f"{glued.canonical} ji"))
+                    taken.add(i)
                     count += 1
                 i += 1
                 continue
@@ -353,6 +419,7 @@ class NameCorrector:
             if not (alias.name or honorific):
                 i += 1   # an ordinary Hindi word with no honorific after it: left exactly as said
                 continue
+            taken.update(range(i, last + 1 + honorific))
             original = text[tokens[i].start:tokens[last].end]
             if original == alias.canonical:
                 i += length
@@ -364,16 +431,98 @@ class NameCorrector:
                 i = last + 2
             else:
                 i += length
-        if not edits:
-            return text, 0
-        out: list[str] = []
-        cursor = 0
-        for start, end, replacement in edits:
-            out.append(text[cursor:start])
-            out.append(replacement)
-            cursor = end
-        out.append(text[cursor:])
-        return "".join(out), count
+        return edits, count, taken
+
+    # ---- the same word in Hindi letters -------------------------------------------------------
+
+    def _by_sound(self, text: str, tokens: list[_Token],
+                  taken: set[int]) -> tuple[list[tuple[int, int, str]], int]:
+        """What a Dictionary word in English letters changes, where it stands in Hindi ones: (start,
+        end, replacement) and how many names. `taken`: the tokens an alias line has seen to."""
+        hindi = [i not in taken and sound.in_hindi(t.text) for i, t in enumerate(tokens)]
+        if not any(hindi):
+            return [], 0
+        left = copied(text, self.devanagari_words)
+        hindi = [yes and not any(left[t.start:t.end]) and not _in_compound(text, t.start, t.end)
+                 and not _in_greeting(tokens, i)
+                 for i, (yes, t) in enumerate(zip(hindi, tokens))]
+        memo: dict[str, sound.Heard] = {}   # for this text only
+
+        def heard(token: _Token) -> sound.Heard:
+            return memo.get(token.text) or memo.setdefault(token.text, sound.Heard(token.text))
+
+        edits: list[tuple[int, int, str]] = []
+        count = i = 0
+        while i < len(tokens):
+            run = 0
+            while (run < MAX_WORDS and i + run < len(tokens) and hindi[i + run]
+                   and (not run or _attached(tokens, i + run - 1, i + run))):
+                run += 1
+            for length in range(run, 0, -1):
+                last = i + length - 1
+                after = tokens[last + 1] if last + 1 < len(tokens) else None
+                ji = (after is not None and after.key in HONORIFICS and last + 1 not in taken
+                      and _attached(tokens, last, last + 1) and not any(left[after.start:after.end])
+                      and not _in_compound(text, after.start, after.end)
+                      and not _idiom_follows(tokens, last + 1))
+                name = self._name_of(tokens[i:last + 1], heard, ji)
+                if name is not None:
+                    edits.append((tokens[i].start, tokens[last].end, name))
+                    if ji:
+                        edits.append((after.start, after.end, HONORIFICS[after.key]))
+                    count += 1
+                    i = last + 1 + ji
+                    break
+            else:
+                name = self._name_with_ji(tokens, i, heard) if run else None
+                if name is not None:
+                    edits.append((tokens[i].start, tokens[i].end, f"{name} ji"))
+                    count += 1
+                i += 1
+        return edits, count
+
+    def _name_of(self, window: list[_Token], heard, ji: bool) -> str | None:
+        """The Dictionary word these Hindi words are, or None. `ji`: जी comes right after them."""
+        words = list(map(heard, window))
+        everyday = [word.everyday for word in words]
+        # Everyday words only: one is a name with जी after it, several when the Dictionary has a
+        # name of as many words, each with its capital (आशा रानी, Asha Rani). None of the small
+        # ones ever is ("हाँ जी" is a yes).
+        ordinary, small = all(everyday), any(word.small for word in words)
+        if ordinary and (small or not (ji if len(words) == 1 else len(words) in self._full_names)):
+            return None
+        said = "".join(word.roman for word in words)
+        if not all(word.roman for word in words):
+            return None
+        name = self._sounding_like("".join(word.word for word in words),
+                                   sound.together(word.sound for word in words))
+        if name is None or ("z" in said and "z" not in name.casefold()):   # राज़ is not Raj
+            return None
+        if len(words) > 1:
+            if len(name.split()) == len(words):
+                if ordinary and not _capitals(name):
+                    return None
+            # One name written apart. Ordinary words can look the same: "कृति का" is no Kritika,
+            # "मनीष आ गया" no Manisha. Only the first piece may be an everyday word (हर प्रीत).
+            elif small or any(everyday[1:]) or sound.is_everyday("".join(w.word for w in words)):
+                return None
+        return None if self._alias_of(window) is not None else name
+
+    def _sounding_like(self, word: str, form: str) -> str | None:
+        """The one Dictionary word that sounds like the Hindi `word`, whose form is `form`."""
+        if form in self._sounds:
+            return self._sounds[form]
+        near = {f for f in self._bare_sounds.get(sound.bare(form), ()) if sound.may_be(word, f)}
+        return self._sounds[near.pop()] if len(near) == 1 else None
+
+    def _name_with_ji(self, tokens: list[_Token], i: int, heard) -> str | None:
+        """The name in a word with जी written on it (सागरजी), or None."""
+        token = tokens[i]
+        stem = token.text.removesuffix("जी")
+        if (stem in ("", token.text) or stem.endswith(_VIRAMA) or heard(token).everyday
+                or _idiom_follows(tokens, i)):
+            return None
+        return self._name_of([token._replace(text=stem, key=_key(stem))], heard, True)
 
 
 def _gap_is_space(gap: str) -> bool:
@@ -389,6 +538,29 @@ def _attached(tokens: list[_Token], a: int, b: int) -> bool:
 _JOINERS = "-\u2010\u2011\u2012\u2013_/"
 
 
+def _in_greeting(tokens: list[_Token], i: int) -> bool:
+    """True when token i is what a greeting names (`GREETS`), or is said twice: "राम राम" is a
+    hello, and what else Hindi says twice is no name (धीरे धीरे, घर घर)."""
+    first = i
+    while first and _attached(tokens, first - 1, first):
+        first -= 1
+        if tokens[first].key != "श्री":
+            break
+    return ((first < i and tokens[first].key in GREETS)
+            or any(0 <= k < len(tokens) and tokens[k].key == tokens[i].key
+                   and _attached(tokens, min(i, k), max(i, k)) for k in (i - 1, i + 1)))
+
+
+def _capitals(name: str) -> bool:
+    return all(part[0].isupper() for part in name.split())
+
+
+def _in_compound(text: str, start: int, end: int) -> bool:
+    """True when a joiner glues this part of the text to its neighbour."""
+    return ((start > 0 and text[start - 1] in _JOINERS)
+            or (end < len(text) and text[end] in _JOINERS))
+
+
 def _context_ok(text: str, tokens: list[_Token], first: int, last: int, alias: _Alias) -> bool:
     """A context-limited alias is rewritten only when the next word is in `alias.before` or the
     previous word is in `alias.after` (either one suffices), the neighbour being separated from
@@ -397,8 +569,7 @@ def _context_ok(text: str, tokens: list[_Token], first: int, last: int, alias: _
     neighbour by a hyphen (also U+2010, the non-breaking hyphen U+2011, the figure dash U+2012 and
     the en dash U+2013), an underscore or a slash (`in-cloud code`) is part of a compound and is
     left alone."""
-    start, end = tokens[first].start, tokens[last].end
-    if (start > 0 and text[start - 1] in _JOINERS) or (end < len(text) and text[end] in _JOINERS):
+    if _in_compound(text, tokens[first].start, tokens[last].end):
         return False
     if (alias.before and last + 1 < len(tokens) and _attached(tokens, last, last + 1)
             and tokens[last + 1].key in alias.before):

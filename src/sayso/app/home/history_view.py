@@ -49,8 +49,15 @@ class Dictation:
     def note(self) -> str:
         """`clean_up_note` for this dictation, worked out the first time it is asked for."""
         try:
-            heard = self.names.correct(self.original)[0] if self.names else self.original
-            return clean_up_note(self.text, heard)
+            if self.names is None:
+                return clean_up_note(self.text, self.original)
+            note = clean_up_note(self.text, self.names.correct(self.original)[0])
+            if note == t.CLEAN_UP_CHANGED:
+                # A name may be there in Hindi letters: the `hindi` mode leaves it in them, and so
+                # did a dictation from before the name was in the Dictionary.
+                note = clean_up_note(self.text,
+                                     self.names.correct(self.original, either_script=False)[0])
+            return note
         except Exception:  # noqa: BLE001 - no line about clean-up is worth losing the page
             return ""
 

@@ -1,8 +1,9 @@
 """Custom vocabulary: a plain text file whose entries ride along in whisper's guide prompt, and
 whose alias lines tell `names.py` which transcribed forms to turn back into a canonical name.
 
-One entry per line, Hindi or English, `#` comments allowed. A plain line is a prompt term and
-nothing else, exactly as before. A line with `=` declares a canonical spelling (left) and the
+One entry per line, Hindi or English, `#` comments allowed. A plain line is a prompt term, and one
+in English letters is the same word when whisper writes it in Hindi ones
+(`Vocabulary.either_script`). A line with `=` declares a canonical spelling (left) and the
 spellings whisper tends to write for it (right, comma separated):
 
     @Rinki = रिंकी, रिन्की !fuzzy
@@ -150,6 +151,15 @@ class Vocabulary:
         script they are still written exactly as listed."""
         return tuple(e.canonical for e in self.entries
                      if not e.aliases and has_devanagari(e.canonical) and not self.is_starter(e))
+
+    def either_script(self) -> tuple[str, ...]:
+        """The Dictionary's own words in English letters, which are the same word when the speech
+        model writes them in Hindi ones (names.py): a plain word, and a name (`@`) with no Hindi
+        spelling on its line. Such a spelling says which one is meant, and a line with `=` and no
+        `@` that its word is an ordinary one. Not a starter word nobody has added."""
+        return tuple(e.canonical for e in self.entries
+                     if not any(map(has_devanagari, e.terms()))
+                     and (e.name or not (e.aliases or self.is_starter(e))))
 
     def corrector_only_alias_count(self) -> int:
         """How many distinct aliases are kept out of the prompt: those with no Devanagari whose

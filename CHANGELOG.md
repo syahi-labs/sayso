@@ -13,6 +13,7 @@ The first version for everyone.
 - Speech becomes text on your Mac. After the speech model is there, no internet is needed.
 - Clean-up in two tiers: Basic, built in, and Smart, an optional download.
 - Ranges and minus signs stay in numbers: 5-6, -5.
+- A name in your Dictionary keeps its spelling in a Hindi sentence too: सागर becomes Sagar. [Which words stay](docs/settings.md#your-dictionary-file).
 - Use Original brings back the words before the clean-up.
 - The Sayso window: History with search, your Dictionary, Styles and Settings.
 - A recording bar that shows when Sayso listens, works, and is done.

@@ -734,7 +734,7 @@ def cmd_vocab(args) -> int:
     print(f"dropped: {dropped}")
     print(f"prompt length: {len(prompt)} characters, about {word_pieces(prompt):.0f} word pieces "
           f"(the speech model reads the last {MODEL_READS})")
-    if names:
+    if names.alias_count:
         print(f"aliases: {names.alias_count} (names: {names.name_count}, "
               f"ordinary words: {names.word_count})")
     # Latin aliases are mishearings: they correct but never enter the prompt (vocabulary.py).

@@ -55,6 +55,13 @@ def wants_roman(cfg: RefineCfg) -> bool:
     return getattr(cfg, "hindi_script", "") == HINDI_SCRIPT_ROMAN and cfg.mode != "hindi"
 
 
+def name_step(text: str, cfg: RefineCfg, names: NameCorrector | None) -> tuple[str, int]:
+    """`text` with the Dictionary's names put right (names.py), and how many there were. In the
+    `hindi` mode, which asks for every word in Devanagari, a name heard in Hindi letters stays in
+    them, and only an alias line changes one."""
+    return names.correct(text, either_script=cfg.mode != "hindi") if names else (text, 0)
+
+
 def script_step(text: str, cfg: RefineCfg, names: NameCorrector | None,
                 capitalize: bool) -> tuple[str, Romanized | None]:
     """The words in the script this dictation asks for, and what the Roman script step did: None
@@ -95,20 +102,16 @@ def finalize(raw: str, cfg: RefineCfg, refiner,
              names: NameCorrector | None = None) -> Finalized:
     backend = getattr(refiner, "name", "?")
 
-    def named(text: str) -> tuple[str, int]:
-        # Applied to whatever text is about to be normalized, on every path that returns one
-        # (short-clean, refined, refiner fallback, "none" backend), and never to the
-        # text the refiner is asked about: the model sees exactly what whisper wrote. Run it
-        # before normalize, so the final danda or full stop is chosen after a name is fixed.
-        return names.correct(text) if names else (text, 0)
-
     def finish(text: str, capitalize: bool) -> tuple[str, int, dict]:
-        # Names, then the script step, then normalize: the same order on every path, and
-        # never on the text the refiner is asked about (its guards compare scripts). Capitals
-        # only where a clean-up tier had the text, as that tier capitalises a Latin word: after
-        # a clean-up, and on the short-clean skip, where the tier judged the line already clean.
+        # Names, then the script step, then normalize: the same order on every path that returns
+        # a text (short-clean, refined, refiner fallback, "none" backend), and never on the text
+        # the refiner is asked about: the model sees exactly what whisper wrote, and its guards
+        # compare scripts. The names come before normalize, so the final danda or full stop is
+        # chosen after a name is fixed. Capitals only where a clean-up tier had the text, as that
+        # tier capitalises a Latin word: after a clean-up, and on the short-clean skip, where the
+        # tier judged the line already clean.
         # Returns the text, the names count and the Finalized fields of the Roman script step.
-        text, corrected = named(text)
+        text, corrected = name_step(text, cfg, names)
         text, roman = script_step(text, cfg, names, capitalize)
         fields = {} if roman is None else {"romanized": roman.words, "roman_reason": roman.reason}
         return normalize(text, roman=roman is not None), corrected, fields
