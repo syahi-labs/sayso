@@ -89,7 +89,7 @@ Sayso अभी नया है। आज की बात यह है:
 
 ## मदद और सवाल
 
-- कुछ काम नहीं कर रहा? Screen के ऊपर छोटे microphone पर click कीजिए और **Check Setup** चुनिए। वहाँ लिखा होगा कि क्या करना है।
+- कुछ काम नहीं कर रहा? Screen के ऊपर छोटे microphone पर click कीजिए और **Check Setup** चुनिए। वहाँ लिखा होगा कि क्या करना है। Sayso खुल ही नहीं रहा? [यहाँ देखिए](docs/install.md#4-open-anyway) (English में)।
 - और जानना है? [Sayso कैसे चलाएँ](docs/guide.md) · [सफ़ाई और हिन्दी शब्द](docs/clean-up.md) · [Settings](docs/settings.md) (तीनों English में)
 - कोई गलती मिली, या कोई idea है? [हमें यहाँ बताइए](https://github.com/syahi-labs/sayso/issues/new/choose), हिन्दी में भी चलेगा। इसके लिए GitHub का free account चाहिए। वहाँ लिखी बात सब पढ़ सकते हैं, इसलिए अपनी निजी बातें या recordings न डालें।
 
