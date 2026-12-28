@@ -13,6 +13,9 @@ import time
 import sounddevice as sd
 
 sys.path.insert(0, "src")
+sys.path.insert(0, "trial")
+from where import jumps, macos_said, wall  # noqa: E402
+
 from sayso import recorder  # noqa: E402
 
 CA = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
@@ -52,13 +55,14 @@ LOADS = {"quiet": [], "python busy": [busy], "held 30 ms, 4 times a second": [he
 
 
 def take(way, load, seconds):
-    got, first, last, calls = 0, None, None, 0
+    got, first, last, calls, seen = 0, None, None, 0, []
 
     def cb(block, frames, when, status):
         nonlocal got, first, last, calls
         now = time.monotonic()
         first = now if first is None else first
         got, last, calls = got + frames, now, calls + 1
+        seen.append((now, got))
 
     stop = threading.Event()
     s = WAYS[way](cb)
@@ -78,6 +82,10 @@ def take(way, load, seconds):
     s.close()
     closed = time.monotonic() - t0
     span = (last or 0) - (first or 0)
+    gone = jumps(seen)
+    print(json.dumps(dict(way=way, load=load, left_out=len(gone), left_out_ms=sum(g[1] for g in gone), first_ones=gone[:8], began=wall(first or t0))), flush=True)
+    if way != "as in main":
+        print("  macOS says:", macos_said(first or t0, last or t0)[:12], flush=True)
     return dict(way=way, load=load, step=step and step[0], calls_a_second=round(calls / span) if span else 0,
                 lost_ms_a_second=round(1000 * (span - got / 16000) / span, 1) if span else None, close_ms=round(closed * 1000))
 
@@ -85,16 +93,18 @@ def take(way, load, seconds):
 def ends(load, wait, times, tail=0.0):
     """How much of the sound that could have been there when a recording is stopped is missing from it, in
     ms: `times` recordings, stopped at any moment. `wait`: with catch_up(), as Sayso stops."""
-    missing, waits, stop = [], [], threading.Event()
+    missing, waits, stop, began, odd = [], [], threading.Event(), time.monotonic(), []
     threads = [threading.Thread(target=t, args=(stop,), daemon=True) for t in LOADS[load]]
     for t in threads:
         t.start()
     r = recorder.Recorder(16000, 120)
     for n in range(times):
         seen = [0, 1e9]     # samples so far, the earliest moment the first one can have come
+        came = []
 
-        def tap(block, seen=seen):
+        def tap(block, seen=seen, came=came):
             seen[0] += len(block)
+            came.append((time.monotonic(), seen[0]))
             seen[1] = min(seen[1], time.monotonic() - seen[0] / 16000)
 
         r.level_tap = tap
@@ -108,10 +118,19 @@ def ends(load, wait, times, tail=0.0):
         waits.append(time.monotonic() - asked)
         got = len(r.stop())
         missing.append(1000 * (asked - seen[1] - got / 16000))
+        gone = jumps(came)
+        if wait and came and (missing[-1] > 2 or gone):
+            odd.append(dict(n=n, missing_ms=round(missing[-1], 1), left_out=gone, stopped_after_s=round(asked - came[0][0], 2), wait_ms=round(1000 * waits[-1]), asked=wall(asked),
+                            last=[[round(1000 * (t - asked)), k - before] for (t, k), (_, before) in list(zip(came[1:], came))[-5:]]))
     stop.set()
     for t in threads:
         t.join()
     r.close()
+    if wait:
+        for o in odd:
+            print("  odd:", json.dumps(o), flush=True)
+        said = macos_said(began, time.monotonic())
+        print("  macOS says:", len(said), said[:40], flush=True)
     missing.sort()
     waits.sort()
     return dict(load=load, waits_for_the_last_sound=wait, stops=times, missing_ms_middle=round(missing[times // 2], 1),
@@ -184,7 +203,7 @@ if __name__ == "__main__":
             print(json.dumps(take(way, more[0], 8)), flush=True)
     elif part == "ends":
         for wait in (False, True):
-            print(json.dumps(ends(more[0], wait, 40)), flush=True)
+            print(json.dumps(ends(more[0], wait, int(more[1]) if len(more) > 1 and wait else 40)), flush=True)
     elif part == "many":
         many("fetched", 100)
     elif part == "fresh":

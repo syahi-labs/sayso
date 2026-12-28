@@ -20,10 +20,15 @@ def run(*args, limit=100, quiet=False, program="trial/mic_trial.py"):
 
 
 began = time.monotonic()
+PART = sys.argv[1]
 run("about", limit=30)
-for load in ("quiet", "python busy", "held 30 ms, 4 times a second", "held 300 ms every second"):
-    run("take", load, limit=60)
-    run("ends", load, limit=150)
+if PART == "ends":
+    for load in ("quiet", "python busy", "held 30 ms, 4 times a second", "held 300 ms every second"):
+        for _ in range(2):
+            run("take", load, limit=150)
+        run("ends", load, "80", limit=290)
+    print("over after", round(time.monotonic() - began), "s", flush=True)
+    sys.exit()
 run("many", limit=120)
 for way in ("as now", "as in main"):
     print("fresh programs,", way, dict(collections.Counter(run("fresh", way, limit=25, quiet=True) for _ in range(80))), flush=True)

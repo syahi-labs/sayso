@@ -11,7 +11,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26, xcode-27]
+        include:
+          - {os: macos-15, part: ends}
+          - {os: macos-15, part: rest}
+          - {os: macos-26, part: ends}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:
@@ -21,4 +24,4 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-      - run: uv run --no-project --python 3.11 --with sounddevice==0.5.6 --with numpy python -u trial/all.py
+      - run: uv run --no-project --python 3.11 --with sounddevice==0.5.6 --with numpy python -u trial/all.py ${{ matrix.part }}
