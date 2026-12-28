@@ -148,9 +148,10 @@ def test_a_longer_abbreviation_is_not_cut_in_two(dictionary, name, text):
     (["DM"], "डी एम के पास जाओ", "DM के पास जाओ"), (["BP"], "माता जी बी पी की दवा लेती हैं", "माता जी BP की दवा लेती हैं"),
     (["UP", "UPI"], "यू पी आई से पैसे भेज दो", "UPI से पैसे भेज दो"),
     (["PM", "CM", "DM"], "पी एम, सी एम, डी एम सब आए", "PM, CM, DM सब आए"),
-    # A जी after a name is its first letter only when the Dictionary has the whole of it.
-    (["Sagar", "GST"], "सागर जी एस टी भरो", "Sagar GST भरो"), (["Khushi", "GST"], "खुशी जी एस टी भरो", "खुशी GST भरो"),
-    (["Sagar", "IT"], "सागर जी आई टी में हैं", "Sagar ji IT में हैं"), (["Sagar", "GI"], "सागर जी आई थीं", "Sagar ji आई थीं")])
+    # A जी after a name is the polite one, also when it could be the first letter of the next word.
+    (["Sagar", "GST"], "सागर जी एसटी से आएँगे", "Sagar ji एसटी से आएँगे"),
+    (["Sagar", "GIT", "IT"], "सागर जी आईटी में हैं", "Sagar ji IT में हैं"),
+    (["Khushi", "GB"], "खुशी जी बी ब्लॉक में रहती हैं", "Khushi ji बी ब्लॉक में रहती हैं")])
 def test_an_abbreviation_said_letter_by_letter_ends_where_a_word_begins(dictionary, names, text, written):
     assert dictionary(*names).correct(text)[0] == written
 
@@ -463,8 +464,10 @@ def test_a_greeting_or_a_festival_of_the_gods_stays_whole(dictionary):
     (["Neha"], "हे नेहा, सुनो", "हे Neha, सुनो"), (["Sagar"], "सागर सागर सुनो", "Sagar Sagar सुनो"),
     (["Sitaram"], "सीता राम को बुलाओ", "Sitaram को बुलाओ"), (["Ram"], "राम ने पूजा की", "Ram ने पूजा की"),
     (["Ram Kapoor"], "जय राम कपूर", "जय Ram Kapoor"), (["Sriram"], "श्रीराम को बुलाओ", "Sriram को बुलाओ"),
-    # वंदना is worship too. Where it is a person, the next one is as well.
+    # वंदना is worship too. Where it is a person, the one right after it is as well.
     (["Vandana", "Siya"], "वंदना सिया को बुलाओ", "Vandana Siya को बुलाओ"),
+    (["Vandana", "Ram"], "वंदना राम को पूजा में बुलाओ", "Vandana Ram को पूजा में बुलाओ"),
+    (["Vandana", "Ram"], "वंदना श्री राम की गाओ", "Vandana श्री राम की गाओ"),
     (["Vandana", "Ram"], "वंदना राम नवमी पर आएगी", "Vandana राम नवमी पर आएगी"),
     (["Sagar", "Ram"], "सागर बोला जय श्री राम", "Sagar बोला जय श्री राम"),
     (["@Jay = जय", "Ram"], "जय श्री राम", "Jay श्री राम")])
@@ -474,6 +477,7 @@ def test_a_person_may_be_greeted(dictionary, words, text, written):
 
 def test_a_fixed_phrase_holds_after_a_name_too(dictionary):
     assert dictionary("Rudra", "Abhishek").correct("आज रुद्र अभिषेक है")[0].endswith(" अभिषेक है")
+    assert dictionary("Sagar", "Hardik").correct("सागर हार्दिक शुभकामनाएँ") == ("Sagar हार्दिक शुभकामनाएँ", 1)
 
 
 def test_short_words_in_capitals_are_letters(dictionary):
@@ -806,8 +810,6 @@ def note(tmp_path, dictionary):
     ([], "कार्तिक और रहमान आए", "Karthik और Rahman आए।"), ([], "श्रीनिवास, सोनिया और राव", "Srinivas, Sonia और Rao"),
     ([], "जयदीप और सौरभ आए", "Jaideep और Sourabh आए।"), ([], "कोरमंगला में मिलो", "Koramangala में मिलो।"),
     ([], "हर प्रीत राम पुर गई", "Harpreet Rampur गई।"), ([], "केपीआई भेजो", "KPI भेजो।"),
-    ([], "जी एस टी भरो", "GST भरो।"), ([], "कल भेजो के पी आई", "कल भेजो KPI।"), ([], "अल अमीन आए", "Al-Amin आए।"),
-    ([], "ए बी सी डी ई एफ और राम मोहन", "ABCDEF और Rammohan।"),
     # Of two names that sound different from their Hindi spelling, one is listed since then.
     (["@Banerjee = बनर्जी", "@Verma = वर्मा"], "बनर्जी और वर्मा आए", "Banerjee और वर्मा आए।"),
     # Spelled in another way since then.
@@ -820,7 +822,6 @@ def test_history_calls_no_name_put_right_a_change(note, names, heard, pasted):
 
 @pytest.mark.parametrize("names, heard, pasted", [
     ([], "मीरा आई", "Mira गई।"), ([], "मीरा आई", "Neha आई।"), (["Mira"], "मीरा कल आई", "Mira आज आई।"),
-    ([], "जी एस टी भरो", "GSP भरो।"), ([], "एस टी भरो", "GST भरो।"), ([], "जी एस टी भरो", "GST भरा।"),
     (["Sagar"], "सागर ने बोला", "Sagar ने भेजा।"), (["Rampur", "@Meera = मीरा"], "मीरा राम पुर गई", "Meera Rampur आई।"),
     ([], "I got it off him", "I got it of him."), ([], "Mira came", "Meera came."),      # English words: as written
 ])
@@ -831,8 +832,6 @@ def test_history_still_tells_a_real_change(note, names, heard, pasted):
 def test_history_still_names_a_word_taken_out_beside_a_name(note):
     for names in ([], ["Mira"], ["Meera"], ["@Mira = मीरा"]):
         assert note(names, "अम्म मीरा आई", "Mira आई।") == CLEAN_UP_REMOVED.format(words="अम्म")
-    for heard in ("अम्म जी एस टी भरो", "जी एस टी अम्म भरो"):
-        assert note([], heard, "GST भरो।") == CLEAN_UP_REMOVED.format(words="अम्म")
 
 
 # ---- a fault, and a long Dictionary --------------------------------------------------------------

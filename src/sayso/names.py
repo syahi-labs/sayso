@@ -501,12 +501,10 @@ class NameCorrector:
             for length in range(run, 0, -1):
                 last = i + length - 1
                 after = tokens[last + 1] if last + 1 < len(tokens) else None
-                # Not the जी of "सागर जी एस टी भरो": that one is the first letter of GST.
                 ji = (after is not None and after.key in HONORIFICS and last + 1 not in taken
                       and _attached(tokens, last, last + 1) and not any(left[after.start:after.end])
                       and not _in_compound(text, after.start, after.end)
-                      and not _idiom_follows(tokens, last + 1)
-                      and self._spelled_out(tokens, last + 1, hindi, heard) is None)
+                      and not _idiom_follows(tokens, last + 1))
                 name = self._name_of(tokens[i:last + 1], heard, ji)
                 if name is not None and not _in_set_phrase(tokens, i, last, edits):
                     edits.append((tokens[i].start, tokens[last].end, name))
@@ -621,7 +619,8 @@ def _in_set_phrase(tokens: list[_Token], first: int, last: int,
                    edits: list[tuple[int, int, str]]) -> bool:
     """True when tokens first to last name nobody because of the words around them: "जय श्री राम",
     "राम नवमी", "हार्दिक शुभकामनाएँ" (`sound.names_nobody`). `edits`: the names put right so far.
-    One of them is no worship to the next: in "वंदना सिया को बुलाओ" both are people."""
+    One of them is no worship to a name right after it: in "वंदना सिया को बुलाओ" both are people,
+    in "वंदना श्री राम की गाओ" neither is."""
     start = first
     while start and _attached(tokens, start - 1, start):
         start -= 1
@@ -633,7 +632,7 @@ def _in_set_phrase(tokens: list[_Token], first: int, last: int,
         if not _attached(tokens, i - 1, i):
             break
         after.append(tokens[i].text)
-    person = bool(edits) and edits[-1][1] == tokens[start].end
+    person = bool(edits) and edits[-1][1] == tokens[first - 1].end
     return sound.names_nobody([t.text for t in tokens[first:last + 1]], before, after, person)
 
 

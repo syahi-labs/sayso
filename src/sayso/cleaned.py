@@ -10,8 +10,7 @@ Set aside, because none of it is a change of words:
 - capitals, and the marks around a word or inside it (don't and dont, p.m. and pm);
 - where the spaces are (web site and website, "ok.Then" and "Ok. Then");
 - script: a Hindi word in Roman script is the word it was in Devanagari (`to_roman`, the step that
-  writes it), and so is a name the Dictionary spells in its own way (`sound.loose`): मीरा and Mira,
-  जी एस टी and GST.
+  writes it), and so is a name the Dictionary spells in its own way (`sound.loose`): मीरा and Mira.
   Two words that are both in Devanagari must be spelled the same: कि and की are one word in Roman
   script only. So must two that are both in English letters: off is not of.
 
@@ -24,7 +23,6 @@ import re
 import unicodedata
 from operator import attrgetter
 
-from .names import MAX_SPELLED
 from .roman import sound, to_roman
 
 # Devanagari letters and signs, with the two joiners, which have no sound. Not the dandas, the
@@ -103,15 +101,6 @@ def _step(heard: list[_Word], i: int, kept: list[_Word], j: int, form) -> tuple[
     return i + 1, j + 1
 
 
-def _in_pieces(heard: list[_Word], i: int, kept: list[_Word], j: int) -> tuple[int, int] | None:
-    """`_step` for a name whose pieces sound another way than the one word they make: जी एस टी is
-    GST, अल अमीन is Al-Amin."""
-    for end in range(i + 2, min(i + MAX_SPELLED, len(heard)) + 1):
-        if sound.loose("".join(word.key for word in heard[i:end])) == kept[j].sound:
-            return end, j + 1
-    return None
-
-
 def _missing(heard: list[_Word], kept: list[_Word], *, scripts: bool) -> list[str] | None:
     """`left_out` for two lists of words. `scripts`: also compare across the two scripts."""
     out: dict[str, str] = {}
@@ -123,8 +112,7 @@ def _missing(heard: list[_Word], kept: list[_Word], *, scripts: bool) -> list[st
             if step is None and scripts and not (heard[i].devanagari and kept[j].devanagari):
                 step = _step(heard, i, kept, j, attrgetter("roman"))
                 if step is None and heard[i].devanagari != kept[j].devanagari:
-                    step = (_step(heard, i, kept, j, attrgetter("sound"))
-                            or _in_pieces(heard, i, kept, j))
+                    step = _step(heard, i, kept, j, attrgetter("sound"))
         if step is None:
             out.setdefault(heard[i].key, heard[i].text)
             i += 1
