@@ -372,7 +372,7 @@ class RecordingBar:
         listening = inp.session == bm.SESSION_RECORDING
         if listening and not self.meter.active:
             self.smoother.reset()
-            self.meter.take()   # drop anything from before this recording
+            self.meter.reset()   # drop anything from before this recording
         self.meter.active = listening
         if listening:
             self.smoother.push(self.meter.take())

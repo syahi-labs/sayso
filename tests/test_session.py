@@ -17,7 +17,7 @@ from fakes import (
 
 from sayso.config import Config, load_config
 from sayso.recorder import Recorder
-from sayso.session import MIC_NO_SOUND_HINT, MIC_STALL_HINT, Session
+from sayso.session import LAST_SOUND_WAIT_S, MIC_NO_SOUND_HINT, MIC_STALL_HINT, Session
 from sayso.stt.base import Transcript
 
 READY_S = Config().audio.stall_seconds   # how long a press waits for the first block
@@ -914,6 +914,81 @@ def test_esc_inside_the_post_release_buffer_abandons_it_within_one_slice():
     assert p["recorder"].stopped == 1          # the cancel stopped it; the buffer did not again
     assert p["injector"].texts == []           # and nothing was transcribed or pasted
     assert p["history"].records[-1]["status"] == "cancelled"
+
+
+def catching_up(s, p, meanwhile=lambda: None):
+    """Give the session's recorder a last bit of sound to wait for. Returns what happened, in order."""
+    seen, stop = [], p["recorder"].stop
+
+    def takes_the_lock(got):
+        got.append(s._lock.acquire(timeout=5))
+        if got[0]:
+            s._lock.release()
+
+    def catch_up(timeout):
+        free = []                               # can anybody else take the session's lock?
+        other = threading.Thread(target=takes_the_lock, args=(free,))
+        other.start()
+        other.join()
+        seen.append(("wait", timeout, s.state, free))
+        meanwhile()
+
+    p["recorder"].catch_up = catch_up
+    p["recorder"].stop = lambda: seen.append("stop") or stop()
+    return seen
+
+
+def test_a_stop_waits_for_the_last_sound_first():
+    """What was said until the key came up, Done was clicked or the chord was tapped again."""
+    s, p = build()
+    for stop in (lambda: s.stop_recording(post_release_ms=0), s.toggle):
+        seen = catching_up(s, p)
+        s.start_recording()
+        stop()
+        assert seen == [("wait", LAST_SOUND_WAIT_S, "RECORDING", [True]), "stop"]
+    assert p["injector"].texts == ["Hello there."] * 2
+
+
+def test_the_last_sound_is_waited_for_after_the_post_release_buffer():
+    clock = FakeClock()
+
+    def sleep(seconds):
+        clock.t += seconds
+        seen.append("sleep")
+
+    s, p = build(clock=clock, sleep=sleep)
+    seen = catching_up(s, p)
+    s.start_recording()
+    s.stop_recording(post_release_ms=50)
+    assert [step if isinstance(step, str) else step[0] for step in seen] == [
+        "sleep", "sleep", "wait", "stop"]
+
+
+def test_esc_does_not_wait_for_the_last_sound():
+    s, p = build()
+    seen = catching_up(s, p)
+    s.start_recording()
+    s.cancel()
+    assert seen == ["stop"]
+
+
+def test_esc_during_that_wait_abandons_the_recording():
+    s, p = build()
+    esc = []
+    seen = catching_up(s, p, meanwhile=lambda: esc.append(1))
+    s.start_recording()
+    s.stop_recording(post_release_ms=0, should_abort=lambda: bool(esc))
+    assert s.state == "RECORDING" and "stop" not in seen     # the queued Esc ends it, as above
+    s.cancel()
+    assert p["injector"].texts == [] and p["history"].records[-1]["status"] == "cancelled"
+
+
+def test_a_cancel_during_that_wait_has_ended_the_recording():
+    s, p = build()
+    seen = catching_up(s, p, meanwhile=lambda: s.cancel())
+    s.start_recording()
+    s.stop_recording(post_release_ms=0)
+    assert seen[1:] == ["stop"] and p["injector"].texts == []
 
 
 def test_a_stop_with_no_buffer_never_sleeps():

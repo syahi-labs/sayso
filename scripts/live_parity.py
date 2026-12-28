@@ -33,8 +33,8 @@ For every clip, every language in `--languages` (`hi` and `auto` by default) and
 - Today's path: the whole clip is transcribed after key-up (`transcribe`), `--today-runs` times
   (3 by default), timed (`today s` is the median).
 - A baseline playback: the clip is played in real time with no background decoder while a ticker
-  thread wakes every 5 ms, as the audio callback would. How late it woke is the machine's own
-  noise.
+  thread wakes every 5 ms, twice as often as the recorder looks for sound. How late it woke is the
+  machine's own noise.
 - The new path, `--on-runs` times (3 by default), each a row of the table: the clip is played
   into the background decoder in real time, block by block, as a recording arrives (`--speed 2`
   plays it twice as fast), with the same ticker. Key-up comes at the end of the clip: `finish`

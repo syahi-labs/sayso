@@ -23,6 +23,7 @@ States, in the order a dictation goes through them:
 """
 from __future__ import annotations
 
+import contextlib
 import math
 from collections import deque
 import time
@@ -455,18 +456,30 @@ def accessible_actions(view: BarView) -> list[tuple[str, str]]:
 # The level is the loudest half millisecond. The recorder's blocks differ in length, and measured
 # over a whole one, speech would look about 6 dB quieter.
 LEVEL_SAMPLES = 8
+# What is said between two looks of the bar. A MacBook's microphone gives less at a time, a headset
+# up to an eighth of a second: the bar shows that over the looks until the next block.
+LOOK_SAMPLES = 533
+# So many looks in a row may find nothing new before the level is 0: blocks are not always on time.
+LOOKS_WITHOUT_SOUND = 3
 
 
 class LevelMeter:
     """The level the bars follow. `feed` runs on the audio thread for every block: a few
-    microseconds while the bar is listening, one attribute read otherwise. It keeps the loudest
-    `LEVEL_SAMPLES` since the main thread last asked, as a plain float, so neither side ever waits
-    for the other. Nothing is stored beyond that one number, and no reference to the block is
-    kept: it is only valid during the callback."""
+    microseconds while the bar is listening, one attribute read otherwise. It keeps one level for
+    each look of the bar that the block covers, the loudest `LEVEL_SAMPLES` of that stretch. What
+    the bar hasn't shown when the next block comes counts for that block's first level, so nothing
+    loud is missed and the bar is never more than a block behind. A deque, so neither side ever
+    waits for the other. Nothing else is stored, and no reference to the block is kept: it is only
+    valid during the callback."""
 
     def __init__(self) -> None:
         self.active = False   # set by the main thread while a recording shows
-        self._peak = 0.0      # mean square of the loudest samples since the last take()
+        self.reset()
+
+    def reset(self) -> None:
+        """Forget what came before. Main thread, while not `active`."""
+        self._levels: deque[float] = deque()    # mean squares the bar hasn't shown, oldest first
+        self._last, self._without = 0.0, 0
 
     def feed(self, block) -> None:
         if not self.active:
@@ -476,16 +489,26 @@ class LevelMeter:
             size = min(LEVEL_SAMPLES, len(x))
             if size:
                 pieces = x[:len(x) - len(x) % size].reshape(-1, size)
-                ms = float((pieces * pieces).sum(axis=1).max()) / size
-                if ms > self._peak:
-                    self._peak = ms
+                loud = (pieces * pieces).sum(axis=1) / size
+                looks, n = math.ceil(len(x) / LOOK_SAMPLES), len(loud)
+                levels = [float(loud[n * i // looks:n * (i + 1) // looks].max())
+                          for i in range(looks)]
+                with contextlib.suppress(IndexError):    # the bar may take the last one meanwhile
+                    while True:
+                        levels[0] = max(levels[0], self._levels.popleft())
+                self._levels.extend(levels)
         except Exception:  # noqa: BLE001 - the audio thread must never see an exception
             pass
 
     def take(self) -> float:
-        """The RMS of the loudest samples since the last call, and start again. Main thread."""
-        peak, self._peak = self._peak, 0.0
-        return math.sqrt(peak) if peak > 0 else 0.0
+        """The RMS to show at this look of the bar. Main thread."""
+        try:
+            self._last, self._without = self._levels.popleft(), 0
+        except IndexError:
+            self._without += 1
+            if self._without > LOOKS_WITHOUT_SOUND:
+                self._last = 0.0
+        return math.sqrt(self._last)
 
 
 # The design's bar heights, in points: the shape the live bars are scaled by, and what Reduce

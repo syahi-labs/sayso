@@ -1,3 +1,4 @@
+import contextlib
 import importlib.util
 import math
 import pathlib
@@ -10,7 +11,7 @@ import types
 import numpy as np
 import pytest
 
-from sayso import recorder
+from sayso import recorder, session
 from sayso.recorder import Recorder
 from sayso.recorder import mic_authorization as real_mic_authorization  # conftest stubs the module's
 
@@ -591,12 +592,13 @@ def test_a_program_ends_without_portaudio_while_a_stream_is_stuck(takes, said):
 
 class PortAudioStream:
     """sounddevice's InputStream without a callback: the sound waits in PortAudio's buffer until it
-    is read, and what doesn't fit is gone. As in PortAudio, nobody may touch it once it stopped."""
+    is read, and what doesn't fit is gone. As in PortAudio, nobody may touch it once it stopped, and
+    a microphone that goes away raises nothing: there is just no more sound."""
 
     ROOM = 8192
 
     def __init__(self, **settings):
-        self.settings, self.calls = settings, []
+        self.settings, self.calls, self.looks = settings, [], 0
         self._waiting, self._lost, self._lock = np.zeros(0, np.float32), False, threading.Lock()
 
     def arrive(self, sound):
@@ -613,6 +615,7 @@ class PortAudioStream:
     @property
     def read_available(self):
         self._running()
+        self.looks += 1
         return len(self._waiting)
 
     def read(self, frames):
@@ -633,16 +636,21 @@ class PortAudioStream:
         self.calls.append("close")
 
 
+def as_shipped():
+    """The module in a copy of its own: conftest.py shuts the microphone in the one everybody uses."""
+    spec = importlib.util.spec_from_file_location("recorder_as_shipped", recorder.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.fixture
 def microphone(monkeypatch):
     """The recorder as it ships, on a made-up sounddevice: (recorder, the streams it opened)."""
     streams, audio = [], types.ModuleType("sounddevice")
     audio.InputStream = lambda **settings: streams.append(PortAudioStream(**settings)) or streams[-1]
     monkeypatch.setitem(sys.modules, "sounddevice", audio)
-    # A copy of its own: conftest.py shuts the microphone in the module everybody else uses.
-    spec = importlib.util.spec_from_file_location("recorder_as_shipped", recorder.__file__)
-    shipped = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(shipped)
+    shipped = as_shipped()
     r = shipped.Recorder(16000, 10, device_probe=lambda: None, refresh_devices=lambda: None)
     yield r, streams
     r.close()
@@ -659,7 +667,104 @@ def test_the_sound_thread_never_runs_python(microphone):
     """macOS gives it a few milliseconds, and Python can be held up for longer."""
     r, streams = microphone
     r.start()
-    assert "callback" not in streams[0].settings
+    asked = streams[0].settings
+    assert "callback" not in asked
+    assert (asked["samplerate"], asked["channels"], asked["dtype"]) == (16000, 1, "float32")
+
+
+def test_the_fetching_does_not_keep_a_program_that_ends_alive(microphone):
+    r, _ = microphone
+    r.start()
+    assert r._stream._fetcher.daemon
+
+
+class Foundation(types.ModuleType):
+    """macOS's list of what an app is busy with."""
+    NSActivityUserInitiatedAllowingIdleSystemSleep, NSActivityLatencyCritical = 0xEFFFFF, 0xFF00000000
+
+    def __init__(self, streams, broken=False):
+        super().__init__("Foundation")
+        self.NSProcessInfo, self.busy, self.seen = self, [], []
+        self._streams, self._broken = streams, broken
+
+    def processInfo(self):
+        return self
+
+    def beginActivityWithOptions_reason_(self, options, reason):
+        if self._broken:
+            raise RuntimeError("no such thing")
+        self.busy.append((options, reason))
+        self.seen.append(list(self._streams[-1].calls))
+        return self.busy[-1]
+
+    def endActivity_(self, activity):
+        self.busy.remove(activity)
+        self.seen.append(list(self._streams[-1].calls))
+
+
+def test_macos_does_not_slow_sayso_down_while_it_records(monkeypatch, microphone):
+    """With the recording bar off Sayso shows no window, and macOS lets such an app nap: a short wait
+    can then last for seconds."""
+    r, streams = microphone
+    monkeypatch.setitem(sys.modules, "Foundation", busy := Foundation(streams))
+    for n in range(2):
+        r.start()
+        until(lambda: busy.busy == [(0xFF00EFFFFF, "Recording")])
+        r.stop()
+        until(lambda: not busy.busy)
+        assert busy.seen == [["start"], ["start"]] * (n + 1)
+
+
+@pytest.mark.parametrize("how", ["fails", "hangs"])
+@pytest.mark.parametrize("where", ["start", "stop", "close"])
+def test_a_microphone_that_breaks_does_not_keep_the_app_awake(monkeypatch, microphone, how, where):
+    """macOS can hang for good while a microphone opens or closes, and nobody would ever tell it that
+    the recording is over."""
+    r, streams = microphone
+    monkeypatch.setitem(sys.modules, "Foundation", busy := Foundation(streams))
+    over, reached = threading.Event(), threading.Event()
+
+    def broken(self):
+        self.calls.append(where)
+        reached.set()
+        if how == "fails":
+            raise OSError("no such device")
+        over.wait(10)
+
+    monkeypatch.setattr(PortAudioStream, where, broken)
+    mic = r._factory(16000, lambda *args: None)
+
+    def one_recording():
+        with contextlib.suppress(OSError):
+            mic.start()
+            until(lambda: busy.busy)
+            mic.stop()
+            mic.close()
+
+    recording = waiting(one_recording)
+    try:
+        assert reached.wait(5) and not busy.busy
+        assert len(busy.seen) == (0 if where == "start" else 2)
+    finally:
+        over.set()
+        recording.join(15)
+
+
+@pytest.mark.parametrize("loaded", [False, True])
+def test_it_records_without_that_promise_too(monkeypatch, microphone, loaded):
+    """In a terminal nothing has loaded Foundation, and loading it would hold up the first press."""
+    r, streams = microphone
+    searched = []
+    monkeypatch.setattr(sys, "meta_path", [
+        types.SimpleNamespace(find_spec=lambda name, *_: searched.append(name)), *sys.meta_path])
+    if loaded:
+        monkeypatch.setitem(sys.modules, "Foundation", Foundation(streams, broken=True))
+    else:
+        monkeypatch.delitem(sys.modules, "Foundation", raising=False)
+    r.start()
+    streams[0].arrive(np.ones(160, np.float32))
+    until(lambda: r._frames == 160)
+    assert len(r.stop()) == 160 and "Foundation" not in searched
 
 
 def test_nothing_is_lost_while_sayso_is_held_up_for_less_than_half_a_second(microphone):
@@ -698,6 +803,18 @@ def test_a_stop_ends_the_fetching_before_it_ends_the_stream(microphone):
         until(lambda stream=stream: stream.calls == ["start", "stop", "close"])
 
 
+def test_a_stop_before_the_fetching_has_begun_still_ends_the_stream(microphone):
+    r, streams = microphone
+    mic = r._factory(16000, lambda *args: None)
+    mic._stream.start()
+    mic._fetcher = threading.Thread(target=mic._fetch)
+    mic.stop()
+    mic.close()
+    mic._fetcher.start()                    # late: it finds that all is over
+    mic._fetcher.join(5)
+    assert streams[0].calls == ["start", "stop", "close"] and not mic._fetcher.is_alive()
+
+
 def test_sound_that_is_lost_all_the_same_is_noted_once_a_recording(microphone, capsys):
     r, streams = microphone
     r.start()
@@ -710,16 +827,144 @@ def test_sound_that_is_lost_all_the_same_is_noted_once_a_recording(microphone, c
     assert capsys.readouterr().err.count("sound is missing") == 1
 
 
-def test_a_microphone_that_goes_away_ends_the_fetching_not_the_recording(microphone, capsys):
+def test_what_a_microphone_gave_before_it_went_away_is_kept(microphone):
     r, streams = microphone
     r.start()
     streams[0].arrive(np.ones(800, np.float32))
     until(lambda: r._frames == 800)
-    streams[0].calls.append("gone")
-    until(lambda: "used while not running" in streams[0].calls)
+    looks = streams[0].looks
+    until(lambda: streams[0].looks > looks + 2)     # nothing more comes, and nothing is wrong
+    r.catch_up(0.05)
     assert len(r.stop()) == 800
-    assert "the microphone stopped" in capsys.readouterr().err
 
+
+def test_an_error_while_fetching_ends_the_fetching_not_the_recording(microphone, capsys):
+    r, streams = microphone
+    r.start()
+    streams[0].arrive(np.ones(800, np.float32))
+    until(lambda: r._frames == 800)
+    streams[0].calls.append("broken")
+    until(lambda: not r._stream._fetcher.is_alive())
+    began = time.monotonic()
+    r.catch_up(30)                                  # nobody waits for a thread that is gone
+    assert time.monotonic() - began < 5
+    assert len(r.stop()) == 800
+    assert capsys.readouterr().err.count("the microphone stopped") == 1
+
+
+def test_the_fetching_rests_while_there_is_nothing(microphone):
+    """It would keep a core busy for the whole recording."""
+    r, streams = microphone
+    r.start()
+    before, began = streams[0].looks, time.monotonic()
+    time.sleep(0.2)
+    looks, passed = streams[0].looks - before, time.monotonic() - began
+    assert looks <= passed / recorder.FETCH_EVERY_S + 2
+
+
+# ---- the end of a recording ------------------------------------------------------------------------
+
+def waiting(wait, *args):
+    thread = threading.Thread(target=wait, args=args, daemon=True)
+    thread.start()
+    return thread
+
+
+def test_the_recording_ends_with_the_sound_of_the_moment_it_is_stopped(microphone):
+    """The device works in steps: what was said since the last one is still on its way."""
+    r, streams = microphone
+    r.start()
+    streams[0].arrive(np.ones(160, np.float32))
+    until(lambda: r._frames == 160)
+    wait = waiting(r.catch_up, 30)
+    wait.join(0.1)
+    assert wait.is_alive()
+    streams[0].arrive(np.ones(160, np.float32))
+    wait.join(5)
+    assert not wait.is_alive() and len(r.stop()) == 320
+
+
+def test_what_piled_up_while_sayso_was_held_up_is_not_yet_the_last_of_it(microphone):
+    r, streams = microphone
+    r.start()
+    stream, blocks = streams[0], [np.full(160, n, np.float32) for n in range(1, 15)]
+    for first in (0, 7):                    # and the same again: each wait is for its own moment
+        with r._lock:                       # the thread is stuck with the first of these blocks
+            stream.arrive(blocks[first])
+            until(lambda: not len(stream._waiting))
+            for block in blocks[first + 1:first + 6]:
+                stream.arrive(block)
+            wait = waiting(r._stream.catch_up, 30)
+            until(r._stream._asked.is_set)
+        until(lambda first=first: r._frames == 160 * (first + 6))
+        wait.join(0.1)
+        assert wait.is_alive()
+        stream.arrive(blocks[first + 6])
+        wait.join(5)
+        assert not wait.is_alive()
+    np.testing.assert_array_equal(r.stop(), np.concatenate(blocks))
+
+
+def test_a_microphone_that_gives_nothing_more_does_not_hold_up_the_stop(microphone):
+    r, _ = microphone
+    r.start()
+    began = time.monotonic()
+    r.catch_up(0.05)
+    assert 0.05 <= time.monotonic() - began < 5
+
+
+def test_a_hold_up_longer_than_the_wait_costs_nothing(microphone):
+    """Python can be held up for the whole wait. The thread then gets its turn before the stop."""
+    r, streams = microphone
+    r.start()
+    until(lambda: streams[0].looks)
+    asked = []
+
+    class HeldUp(threading.Event):
+        def wait(self, timeout=None):
+            asked.append(timeout)
+            if len(asked) == 1:             # the time is up, and nobody has had a turn yet
+                return False
+            r._lock.release()
+            until(lambda: r._frames == 480)
+            r._lock.acquire()
+            return False
+
+    r._stream._caught_up = HeldUp()
+    with r._lock:                           # the thread can't hand over what it has
+        streams[0].arrive(np.ones(480, np.float32))
+        r._stream.catch_up(0.3)
+    assert asked[0] == 0.3 and 0 < asked[1] < 0.1
+    assert len(r.stop()) == 480
+
+
+def test_a_recording_that_is_cancelled_ends_the_wait(microphone):
+    r, _ = microphone
+    r.start()
+    wait = waiting(r.catch_up, 30)
+    until(r._stream._asked.is_set)
+    r.stop()
+    wait.join(5)
+    assert not wait.is_alive()
+
+
+def test_there_is_nothing_to_wait_for_at_the_cap_or_without_a_recording(microphone):
+    r, streams = microphone
+    other = make_recorder([])               # a stream of another kind: it has nothing on its way
+    other.start()
+    began = time.monotonic()
+    other.catch_up(30)
+    r.catch_up(30)
+    r.max_frames = 320
+    r.start()
+    streams[0].arrive(np.ones(480, np.float32))
+    until(lambda: r._limit_fired)
+    r.catch_up(30)
+    assert time.monotonic() - began < 5
+    assert len(r.stop()) == 320
+
+
+# ---- what Sayso asks PortAudio for ---------------------------------------------------------------
 
 # How PortAudio makes two sizes out of what Sayso asks for: the step in which the device works, in
 # the device's samples (pa_mac_core.c, CalculateOptimalBufferSize), and the buffer that is read, in
@@ -733,17 +978,18 @@ def portaudio_sizes(settings, delay, smallest=15, largest=4096):
 
 
 @pytest.mark.parametrize("rate, delay", [(48000, 1513), (48000, 0), (44100, 300), (24000, 4000),
-                                         (16000, 2000), (16000, 0)])
-def test_every_microphone_gets_steady_steps_and_half_a_second_of_room(microphone, rate, delay):
+                                         (24000, 0), (16000, 2000), (16000, 0), (8000, 0)])
+def test_every_microphone_has_room_for_half_a_second_and_is_waited_for(microphone, rate, delay):
     """The first is a MacBook's own. Asked for nothing, PortAudio gives it steps of 15 samples."""
     r, streams = microphone
     r.start()
     step, room = portaudio_sizes(streams[0].settings, delay)
-    assert room / 16000 >= 0.5
-    assert step >= 160
-    # A stop comes about 200 ms after the key (post_release_ms and release_grace_ms). What was said
-    # until the key came up has to be there by then: the step, one of our blocks, one look for sound.
-    assert step / rate + streams[0].settings["blocksize"] / 16000 + 0.01 < 0.2
+    assert step >= 160 and room >= 8192
+    # How long a stop may have to wait: two looks for sound and the step in between.
+    assert step / rate + 2 * recorder.FETCH_EVERY_S < session.LAST_SOUND_WAIT_S
+    # And how long a press: the first step, one of our blocks and one look.
+    first = step / rate + streams[0].settings["blocksize"] / 16000 + recorder.FETCH_EVERY_S
+    assert first < session.FIRST_FRAME_FLOOR_S
 
 
 def test_sounddevice_still_has_the_exit_handler_that_close_takes_out():

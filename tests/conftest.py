@@ -30,12 +30,12 @@ for _name in [name for name in os.environ if name.lower().endswith("_proxy")]:
     del os.environ[_name]
 os.environ["no_proxy"] = "*"
 
-# No test opens the microphone: this stands in the place of the only function of Sayso that does.
-# From here on, so that it also holds while pytest reads the test files, in a fixture of a whole
-# file and in a thread that outlives its test. A test that gets as far fails, also when its code
-# caught the error, and says where the try came from. Three ways are not covered: sounddevice used
-# without Sayso, a Python process that a test starts, and the rest of a test that has loaded
-# sayso.recorder again.
+# No test opens the microphone: this stands in the place of the only class of Sayso that does, and
+# of the function that every Recorder gets it from. From here on, so that it also holds while pytest
+# reads the test files, in a fixture of a whole file and in a thread that outlives its test. A test
+# that gets as far fails, also when its code caught the error, and says where the try came from.
+# Three ways are not covered: sounddevice used without Sayso, a Python process that a test starts,
+# and the rest of a test that has loaded sayso.recorder again.
 NO_MICROPHONE = "A test tried to open the microphone. Give its Recorder a `stream_factory`."
 _tried_the_microphone: list[str] = []
 
@@ -48,7 +48,7 @@ def _no_microphone(*args):
 def _shut_the_microphone():
     """In both modules, when a test has loaded sayso.recorder again."""
     for module in {recorder, sys.modules.get("sayso.recorder", recorder)}:
-        module._default_stream_factory = _no_microphone
+        module._default_stream_factory = module._Microphone = _no_microphone
 
 
 _shut_the_microphone()

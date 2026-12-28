@@ -1,4 +1,4 @@
-"""No test opens the microphone: conftest.py puts a refusal in the only place of Sayso that does.
+"""No test opens the microphone: conftest.py puts a refusal in the places of Sayso that do.
 
 MISTAKES and AFTER_THE_LAST_TEST are what a person could write without a stand-in. Each runs in a
 pytest of its own, with a made-up sounddevice: the real microphone stays shut, even when the guard
@@ -87,6 +87,13 @@ def test_the_function_by_its_name():
         pass
 
 
+def test_the_class_by_its_name():
+    try:
+        module._Microphone(16000, None)
+    except OSError:
+        pass
+
+
 def reaches_for_it():
     from sayso.recorder import Recorder
     try:
@@ -104,7 +111,7 @@ def test_after_the_module_was_loaded_again():
 
 
 def test_that_leaves_a_stand_in_behind():
-    module._default_stream_factory = lambda *args: Stream()
+    module._default_stream_factory = module._Microphone = lambda *args: Stream()
 
 
 def test_after_a_stand_in_was_left_behind():
@@ -182,7 +189,7 @@ def test_a_test_that_reaches_for_the_microphone_ends_there_and_says_what_to_do(m
 
 @pytest.mark.parametrize("name", [
     "code_that_catches_everything", "a_fixture_of_the_whole_file",
-    "after_the_stand_ins_are_taken_back", "the_function_by_its_name",
+    "after_the_stand_ins_are_taken_back", "the_function_by_its_name", "the_class_by_its_name",
     "after_the_module_was_loaded_again", "after_a_stand_in_was_left_behind",
     "after_the_module_was_thrown_out"])
 def test_a_try_that_would_go_unnoticed_fails_the_test_too_and_says_where_it_was(mistakes, name):

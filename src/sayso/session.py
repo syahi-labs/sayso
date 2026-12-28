@@ -42,9 +42,16 @@ MIN_MIC_OPEN_SECONDS = 0.5
 FRAME_WAIT_SLICE_S = 0.025
 
 # The least a press waits for its first block once the device is running, even when opening it
-# used up nearly all of `stall_seconds`: a device that has just started delivers one buffer
-# (10 to 50 ms) later, and must not be called dead before it had the chance.
-FIRST_FRAME_FLOOR_S = 0.25
+# used up nearly all of `stall_seconds`: a device that has just started delivers its first step
+# 13 to 130 ms later (0.26 s for the slowest, see `LATENCY_S` in recorder.py), and must not be
+# called dead before it had the chance.
+FIRST_FRAME_FLOOR_S = 0.35
+
+# The longest a stop waits for the sound that the microphone has collected by then. It comes with the
+# microphone's next step (see `LATENCY_S` in recorder.py): after about 20 ms on a MacBook, up to
+# 0.15 s with a headset. Only a microphone that has stopped delivering, or a very busy Mac, needs
+# all of it.
+LAST_SOUND_WAIT_S = 0.3
 
 # The post-release buffer is waited out in slices this long, so an Esc during the buffer is
 # acted on within 25 ms instead of at the end of it.
@@ -159,7 +166,8 @@ class Session:
         Push-to-talk ends on a key release the user reliably performs a little early, which
         clips the last word; the buffer is the smallest fix for that. Default
         None means the caller wants no buffer at all, which is every caller but a push-to-talk
-        stop: the duration cap, Esc, toggle mode and a deliberate tap-to-stop all mean "now".
+        stop: the duration cap, Esc, toggle mode and a deliberate tap-to-stop all mean "now". Toggle
+        mode and a tap still wait for the sound that is on its way (`LAST_SOUND_WAIT_S`).
 
         `should_abort` is polled during the buffer and abandons it (leaving the recording
         armed for whoever asked) when it answers True. The hotkey layer passes one because Esc
@@ -808,6 +816,13 @@ class Session:
         keyup = self.clock()
         if post_release_ms and not self._wait_post_release(post_release_ms, should_abort):
             return
+        # Not under the lock. After a release an Esc meanwhile still abandons the recording. After a
+        # tap or Done it comes too late, as it always did.
+        catch_up = getattr(self.recorder, "catch_up", None)
+        if catch_up is not None:
+            catch_up(LAST_SOUND_WAIT_S)
+            if should_abort is not None and should_abort():
+                return
         with self._lock:
             if self.state != RECORDING:
                 return
