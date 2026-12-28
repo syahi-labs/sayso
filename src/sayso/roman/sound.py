@@ -68,9 +68,10 @@ def sound(roman: str) -> str:
 
 def also(name: str) -> list[str]:
     """The other forms a name may have in Hindi letters, besides that of `of_name`: what is written
-    in capitals only may be said letter by letter, however long it is (ICICI)."""
+    in capitals only may be said letter by letter, however long it is (ICICI). A word in small
+    letters is no name and is spelled in one way: "fair" is not फायर."""
     forms = [of_name(name)]
-    for written, said in _ALSO:
+    for written, said in _ALSO if name[:1].isupper() else ():
         forms += [new for f in forms if (new := written.sub(said, f)) != f]
     return forms[1:] + [name] * (name.isalpha() and name.isupper())
 

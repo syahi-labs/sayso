@@ -46,7 +46,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 from .roman import sound
 from .roman.convert import copied
@@ -201,7 +201,7 @@ class _Alias:
 
 class NameCorrector:
     def __init__(self, entries: tuple[VocabEntry, ...] = (), kept: tuple[str, ...] = (),
-                 either_script: tuple[str, ...] = ()) -> None:
+                 either_script: Callable[[], tuple[str, ...]] = tuple) -> None:
         self._entries = tuple(entries)
         # The Dictionary's own Devanagari words (Vocabulary.kept_in_devanagari). This module never
         # changes them; with Hindi words in Roman script the Roman script step leaves them as
@@ -223,11 +223,11 @@ class NameCorrector:
         self._sounds: dict[str, str | None] = {}
         self._bare_sounds: dict[str, list[str]] = {}
         # How many words the names of more than one word have, those with a capital on each.
-        self._full_names = {len(word.split()) for word in either_script if _capitals(word)} - {1}
+        self._full_names: set[int] = set()
         # The forms of a name with th that only a त may have: कार्तिक is Karthik, सेट is no Seth.
         self._soft: set[str] = set()
         try:
-            self._compile_sounds(either_script)
+            self._compile_sounds(either_script())
         except Exception:  # noqa: BLE001 - a bug here must never cost the alias lines, or the start
             self._sounds, self._bare_sounds = {}, {}
 
@@ -236,7 +236,7 @@ class NameCorrector:
     @classmethod
     def from_vocabulary(cls, vocabulary: Vocabulary) -> "NameCorrector":
         corrector = cls(vocabulary.entries, vocabulary.kept_in_devanagari(),
-                        vocabulary.either_script())
+                        vocabulary.either_script)
         corrector.problems = vocabulary.problems + corrector.problems
         return corrector
 
@@ -289,23 +289,21 @@ class NameCorrector:
         self.problems = tuple(problems)
 
     def _compile_sounds(self, words: tuple[str, ...]) -> None:
+        self._full_names = {len(word.split()) for word in words if _capitals(word)} - {1}
         problems = []
+        first: dict[str, str] = {}   # the first name with each form
         for word in words:
             form = sound.of_name(word)
-            if form in self._sounds:
-                problems.append(f"{word} sounds the same as {self._sounds[form] or 'two others'}: "
-                                f"heard in Hindi letters, the name stays in them until an alias "
-                                f"line says which one it is")
-            if form:
-                self._sounds[form] = None if form in self._sounds else word
-        # A name that is spelled as Hindi has it comes before one that only may be.
-        others: dict[str, str | None] = {}
-        for word in words:
-            for other in sound.also(word):
-                others[other] = None if other in others else word
-                if "th" in sound.of_name(word) and "th" not in other:
+            forms = [f for f in dict.fromkeys((form, *sound.also(word))) if f]
+            twin = next((first[f] for f in forms if f in first), None)
+            if twin is not None:
+                problems.append(f"{word} sounds the same as {twin}: heard in Hindi letters, the "
+                                f"name stays in them until an alias line says which one it is")
+            for other in forms:
+                self._sounds[other] = None if other in first else word
+                first.setdefault(other, word)
+                if "th" in form and "th" not in other:
                     self._soft.add(other)
-        self._sounds = others | self._sounds
         for form in self._sounds:
             if key := sound.bare(form):
                 self._bare_sounds.setdefault(key, []).append(form)
@@ -518,15 +516,25 @@ class NameCorrector:
     def _spelled_out(self, tokens: list[_Token], i: int, hindi: list[bool],
                      heard) -> tuple[str, int] | None:
         """The abbreviation whose letters stand apart from token i on, and its last token: "जी एस
-        टी" is GST."""
+        टी" is GST. Only as a whole: यू पी आई is no UP, सी सी टी वी no TV. A के or जी right beside
+        it is the word, not the letter: "डी एम के पास"."""
+        def letters(k: int) -> str:
+            return heard(tokens[k]).letters if 0 <= k < len(tokens) and hindi[k] else ""
+
+        def one_more(k: int, beside: int) -> bool:
+            return (letters(k) != "" and tokens[k].key not in ("के", "जी")
+                    and _attached(tokens, min(k, beside), max(k, beside)))
+
+        if not letters(i) or one_more(i - 1, i):
+            return None
         found, form = None, ""
         for last in range(i, min(i + MAX_SPELLED, len(tokens))):
-            letter = heard(tokens[last]).letters if hindi[last] else ""
-            if not letter or (last > i and not _attached(tokens, last - 1, last)):
+            if not letters(last) or (last > i and not _attached(tokens, last - 1, last)):
                 break
-            form += letter
+            form += letters(last)
             name = self._sounds.get(form)
-            if name and last > i and not sound.TWO_WORDS.fullmatch(form):
+            if (name and last > i and not one_more(last + 1, last)
+                    and not sound.TWO_WORDS.fullmatch(form)):
                 found = name, last
         return found
 

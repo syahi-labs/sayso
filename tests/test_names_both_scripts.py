@@ -13,6 +13,7 @@ import pytest
 from fakes import FakeRefiner, FakeTranscriber, build
 
 from sayso import cli, config
+from sayso import names as names_module
 from sayso.app.home import dictionary as dic
 from sayso.app.home.history_view import read_dictations
 from sayso.app.home.text import CLEAN_UP_CHANGED, CLEAN_UP_REMOVED
@@ -23,7 +24,7 @@ from sayso.refine.basic import BasicRefiner
 from sayso.refine.none import NoneRefiner
 from sayso.roman import convert, everyday, sound
 from sayso.stt.base import Transcript
-from sayso.vocabulary import SEED_ENTRIES, SEED_HEADER, parse_vocabulary
+from sayso.vocabulary import SEED_ENTRIES, SEED_HEADER, Vocabulary, parse_vocabulary
 
 FIXTURES = Path(__file__).parent / "fixtures"
 NAMES = (FIXTURES / "both_scripts" / "names.txt").read_text(encoding="utf-8").split()
@@ -100,18 +101,24 @@ def test_spellings_of_one_sound(dictionary, name, heard):
 @pytest.mark.parametrize("name, text", [
     ("Parth", "इस पार्ट में"), ("Seth", "अलार्म सेट करो"), ("Thakkar", "टक्कर हो गई"), ("Soumya", "सौम्य स्वभाव"),
     ("Rath", "रात बीत गई"), ("Hadapasath", "हडपसट गाँव"), ("Mukhar", "मुखर्जी आए"),
-    ("Kavya Seva Kendra Rampur", "काव्या सेवा केंद्र रामपुर")])
+    ("Tai", "मिलना तय है"), ("Kavya Seva Kendra Rampur", "काव्या सेवा केंद्र रामपुर")])
 def test_another_sound_or_too_many_words(dictionary, name, text):
-    """A th may be a त, but no ट. A name has three words at most."""
+    """A th may be a त, but no ट, and an ai at the end is no ay. A name has three words at most."""
     same(dictionary(name), text)
 
 
+def test_only_a_word_with_a_capital_has_second_spellings(dictionary):
+    """They are for names. An English word in small letters is spelled in one way."""
+    same(dictionary("fair", "hair"), "फायर ब्रिगेड को बुलाओ", "नया आदमी हायर करना है")
+
+
 def test_two_people_whose_names_only_a_name_may_share(dictionary):
-    """कार्तिक is spelled like Kartik, so it is not Karthik when both are listed."""
-    assert dictionary("Karthik", "Kartik").correct("कार्तिक आया") == ("Kartik आया", 1)
-    assert dictionary("Kartik", "Karthik").correct("कार्तिक आया") == ("Kartik आया", 1)
+    """अनीता is Anita, but may be Anitha as well: with both listed, nobody can tell which one."""
+    for pair in (("Anitha", "Anita"), ("Anita", "Anitha")):
+        same(dictionary(*pair), "अनीता आई")
+        assert dictionary(pair[0]).correct("अनीता आई") == (f"{pair[0]} आई", 1)
+    same(dictionary("Srithan", "Shrithan"), "श्रितन आया")
     assert dictionary("Srithan").correct("श्रितन आया") == ("Srithan आया", 1)
-    same(dictionary("Srithan", "Shrithan"), "श्रितन आया")          # neither is spelled like it: which one?
 
 
 @pytest.mark.parametrize("name, heard", [
@@ -128,6 +135,21 @@ def test_an_abbreviation_is_the_names_of_its_letters(dictionary, name, heard):
     ("AG", "ए जी सुनो"), ("RAVI", "रवि आया"), ("GST", "जी, एस टी"), ("S", "एस आया")])
 def test_letters_that_are_words(dictionary, name, text):
     same(dictionary(name), text)
+
+
+@pytest.mark.parametrize("name, text", [
+    ("UP", "यू पी आई से पैसे भेज दो"), ("IT", "आई टी आर भरने की आखिरी तारीख है"), ("TV", "सी सी टी वी लगवा दो"),
+    ("PM", "पी एम ओ से फोन आया"), ("SP", "डी एस पी साहब आए")])
+def test_a_longer_abbreviation_is_not_cut_in_two(dictionary, name, text):
+    same(dictionary(name), text)
+
+
+@pytest.mark.parametrize("names, text, written", [
+    (["DM"], "डी एम के पास जाओ", "DM के पास जाओ"), (["BP"], "माता जी बी पी की दवा लेती हैं", "माता जी BP की दवा लेती हैं"),
+    (["UP", "UPI"], "यू पी आई से पैसे भेज दो", "UPI से पैसे भेज दो"),
+    (["PM", "CM", "DM"], "पी एम, सी एम, डी एम सब आए", "PM, CM, DM सब आए")])
+def test_an_abbreviation_said_letter_by_letter_ends_where_a_word_begins(dictionary, names, text, written):
+    assert dictionary(*names).correct(text)[0] == written
 
 
 def test_the_longest_name_wins(dictionary):
@@ -164,12 +186,13 @@ def test_two_names_with_one_sound_stay_as_heard(dictionary):
 
 def test_two_names_with_one_sound_are_reported(tmp_path, capsys):
     path = tmp_path / "vocabulary.txt"
-    path.write_text("Meera\nSagar\nMira\nMiira\n", encoding="utf-8")
+    path.write_text("Meera\nSagar\nMira\nMiira\nAnitha\nAnita\nKartik\nKarthik\n", encoding="utf-8")
     assert cli.main(["vocab", "--check", "--config", str(tmp_path / "none.toml"),
                      "--set", f"stt.vocabulary_path={path}"]) == 0
     warned = [line for line in capsys.readouterr().err.splitlines() if "sounds the same" in line]
-    assert len(warned) == 2 and "Mira" in warned[0] and "Meera" in warned[0]
-    assert "Miira sounds the same as two others" in warned[1]
+    assert [line.split(": ")[1] for line in warned] == [
+        "Mira sounds the same as Meera", "Miira sounds the same as Meera", "Anita sounds the same as Anitha",
+        "Karthik sounds the same as Kartik"]
 
 
 # ---- the guard --------------------------------------------------------------------------------
@@ -182,12 +205,34 @@ def test_two_names_with_one_sound_are_reported(tmp_path, capsys):
     ("Suraj", "सूरज निकला"), ("Bill", "बिल भर दो"), ("Ruchi", "मेरी रुचि नहीं है"), ("Kadam", "अगला कदम"), ("Rakhi", "राखी कब है"),
     ("Thane", "पुलिस थाने में है"), ("Mistry", "मिस्त्री कल आएगा"), ("Dange", "शहर में दंगे हुए"), ("Shamil", "मुझे भी शामिल करो"),
     ("Surya", "सूर्य निकल आया"), ("Zaheer", "ज़ाहिर है वो नहीं आएगा"), ("Bhat", "दाल भात बना है"), ("Shobha", "यह शोभा नहीं देता"),
-    ("Kai", "वहाँ कई लोग थे"), ("Sanket", "यही संकेत है"), ("Vidhi", "बनाने की विधि"), ("Suhana", "मौसम सुहाना है")])
+    ("Kai", "वहाँ कई लोग थे"), ("Sanket", "यही संकेत है"), ("Vidhi", "बनाने की विधि"), ("Suhana", "मौसम सुहाना है"),
+    ("Amin", "आमीन"), ("Naveen", "मेरा बेटा नवीं क्लास में है"), ("Kamini", "वो बहुत कमीनी है"), ("Patra", "यह पात्र खाली है"),
+    ("Vanya", "वन्य जीव बचाओ"), ("Ruth", "वो रूठ गई"), ("Aman", "अम्माँ को फ़ोन कर देना"), ("Chain", "चैन से सो जाओ"),
+    ("Thapa", "कागज़ पर ठप्पा लगवा लो"), ("mail", "कपड़े पर मैल है"), ("gum", "मेरा फ़ोन गुम हो गया"), ("pad", "वो पद खाली है"),
+    ("hit", "यह आपके हित में है"), ("Sunny", "गली सूनी है"), ("Tithi", "अंतिम तिथि कल है"), ("Atithi", "मुख्य अतिथि आ गए"),
+    ("Samarth", "मैं इसमें समर्थ नहीं हूँ"), ("Udaan", "उड़ान रद्द हो गई"), ("Swasth", "सब स्वस्थ रहें"), ("Sangharsh", "लंबा संघर्ष था"),
+    ("Yogya", "वो योग्य है"), ("Insaf", "हमें इंसाफ़ चाहिए"), ("Dawat", "कल दावत है"), ("Khwahish", "मेरी ख्वाहिश है"),
+    ("Upkar", "बड़ा उपकार किया"), ("Vidwan", "वो बड़े विद्वान हैं"), ("Swapn", "मैंने एक स्वप्न देखा"), ("Ekant", "मुझे एकांत चाहिए"),
+    ("Kendra", "केंद्र सरकार ने कहा")])
 def test_an_everyday_word_stays_when_a_name_sounds_like_it(dictionary, name, sentence):
     names = dictionary(name)
     same(names, sentence)
     word = next(w for w in sentence.split() if sound.sound(sound.Heard(w).roman) == sound.of_name(name))
     assert names.correct(f"{word} जी आए") == (f"{name} ji आए", 1)      # जी shows that it's a person
+
+
+@pytest.mark.parametrize("name, sentence", [
+    ("Tour", "आम तौर पर यही होता है"), ("Chain", "आपका चयन हो गया है"), ("Math", "उसे मात दे दी"), ("Laiq", "वो इस लायक नहीं है"),
+    ("Thane", "पेड़ के तने पर नाम लिखा है")])
+def test_an_everyday_word_is_no_second_spelling_either(dictionary, name, sentence):
+    same(dictionary(name), sentence)
+
+
+@pytest.mark.parametrize("name, person", [
+    ("Amin", "अमीन"), ("Naveen", "नवीन"), ("Kamini", "कामिनी"), ("Thane", "ठाणे"), ("Patra", "पात्रा"), ("Vanya", "वान्या"),
+    ("Ruth", "रूथ"), ("Aman", "अमन"), ("Thapa", "थापा"), ("Swapna", "स्वप्ना")])
+def test_the_person_is_spelled_in_another_way_than_the_word(dictionary, name, person):
+    assert dictionary(name).correct(f"{person} को बुलाओ") == (f"{name} को बुलाओ", 1)
 
 
 @pytest.mark.parametrize("name, sentence", [
@@ -214,21 +259,23 @@ PHRASES = {
         "जन्मदिन की हार्दिक, शुभकामनाएँ", "दिवाली की हार्दिक\nशुभकामनाएँ", "ईद की हार्दिक wishes",
         "नए साल की हार्दिक एवं ढेरों शुभकामनाएँ", "शादी की हार्दिक मंगलकामनाएँ", "आपको हार्दिक मंगल कामनाएँ",
         "हार्दिक सुभकामनाएं", "हार्दिक सुभ कामनाएं", "हार्दिक शुभकामनाओ सहित", "हर्दिक शुभकामनाएँ",
-        "हार्दिक प्रणाम", "हार्दिक श्रद्धांजली", "हार्दिक आशीर्वाद", "मेरी हार्दिक इच्छा है"),
+        "हार्दिक प्रणाम", "हार्दिक श्रद्धांजली", "हार्दिक आशीर्वाद", "मेरी हार्दिक इच्छा है", "हार्दिक मुबारकबाद",
+        "हार्दिक सांत्वना", "मैं हार्दिक रूप से आभारी हूँ", "हार्दिक प्यार", "हार्दिक जन्मदिन की बधाई", "हार्दिक कामना"),
     "Vishal/विशाल": (
         "कल विशाल भंडारा है", "एक विशाल मंदिर बना है", "यह बहुत विशाल है", "विशाल रैली निकली",
-        "वहाँ विशाल पेड़ हैं", "सबसे विशाल सभा"),
+        "वहाँ विशाल पेड़ हैं", "सबसे विशाल सभा", "विशाल भंडारे में खाना है"),
     "Arpit/अर्पित": (
         "श्रद्धांजलि अर्पित करते हैं", "फूल अर्पित किए गए", "जल अर्पित करके आओ", "पुष्पांजलि अर्पित की"),
     "Archana/अर्चना": ("मंदिर में पूजा अर्चना हुई",),
     "Roshan/रोशन": ("देश का नाम रोशन किया", "तुम नाम रोशन करोगे"),
+    "Raushan/रौशन": ("देश का नाम रौशन किया",),
     "Naman/नमन": ("शहीदों को शत शत नमन",),
     "Sandhya/संध्या": ("दिवाली की पूर्व संध्या पर", "शुभ संध्या"),
     "Nidhi/निधि": ("भविष्य निधि का पैसा",),
     "Gaurav/गौरव": ("यह गौरव की बात है",),
     "Prakash/प्रकाश": ("इस पर प्रकाश डालिए", "प्रकाश पर्व"),
     "Raj/राज": ("यह राज की बात है",),
-    "Vijay/विजय": ("विजय दशमी की छुट्टी",),
+    "Vijay/विजय": ("विजय दशमी की छुट्टी", "भारत ने विजय हासिल की"),
     "Khan/खान": ("खान पान का ध्यान रखना",),
     "Chahal/चहल": ("बाज़ार में चहल पहल है",),
     "Rachna/रचना": ("कविता की रचना की", "उनकी रचना छपी"),
@@ -238,8 +285,33 @@ PHRASES = {
     "Deepak/दीपक": ("शाम को दीपक जलाना",),
     "Aslam/असलम": ("अस्सलाम वालेकुम", "असलाम अलैकुम"),
     "Hafiz/हाफ़िज़": ("खुदा हाफ़िज़", "अल्लाह हाफिज"),
-    "Prabhu/प्रभु": ("प्रभु की कृपा है", "हे प्रभु"),
-    "Ayushman/आयुष्मान": ("आयुष्मान भव",)}
+    "Prabhu/प्रभु": (
+        "प्रभु की कृपा है", "हे प्रभु", "प्रभु उनकी आत्मा को शांति दे", "प्रभु आपको लंबी उम्र दे", "प्रभु से प्रार्थना है",
+        "प्रभु उनके साथ है", "प्रभु उन्हें शांति दे", "प्रभु आपकी रक्षा करे", "प्रभु सबको खुश रखे", "प्रभु सबका भला करे"),
+    "Ayushman/आयुष्मान": ("आयुष्मान भव",),
+    "Anant/अनंत": ("दीपावली की अनंत शुभकामनाएँ", "आपको अनंत बधाई", "अनंत शुभ कामनाएँ", "अनंत चतुर्दशी कब है"),
+    "Asim/असीम": ("असीम शुभकामनाएँ", "असीम शुभकामनायें", "असीम शुभकामनाये", "असीम शुभकामनाए", "असीम मंगलकामना"),
+    "Ashish/आशीष": (
+        "शुभ आशीष बेटा", "आपका आशीष बना रहे", "अपना आशीष बनाए रखें", "हमें अपना आशीष दें", "अपना आशीष दीजिए"),
+    "Jiyo/जियो": ("जुग जुग जियो बेटा", "जियो और जीने दो"),
+    "Suman/सुमन": ("हम श्रद्धा सुमन अर्पित करते हैं",),
+    "Harsh/हर्ष": (
+        "बड़े हर्ष के साथ सूचित किया जाता है", "यह बताते हुए हर्ष हो रहा है", "अत्यंत हर्ष के साथ", "अपार हर्ष के साथ"),
+    "Vivek/विवेक": ("अपने विवेक से काम लो",),
+    "Kalyan/कल्याण": (
+        "समाज कल्याण का काम", "जन कल्याण का काम", "कल्याण विभाग से फ़ोन आया", "सबका कल्याण हो", "भगवान आपका कल्याण करे",
+        "भगवान उनका कल्याण करें"),
+    "Andheri/अंधेरी": ("अंधेरी रात में डर लगता है", "उस अंधेरी गली में मत जाना"),
+    "Pal/पाल": tuple(f"उसने गाय पाल {word}" for word in "रखा रखी रखे ली लिया लेना पोस".split()),
+    "Rajkumar/राजकुमार": ("एक राजकुमार था", "राजकुमार और राजकुमारी"),
+    "Umar/उमर": tuple(
+        f"{word} उमर में" for word in "मेरी हमारी अपनी आपकी उसकी इसकी उनकी इनकी की इस उस कम छोटी बड़ी सारी".split()),
+    "Dev/देव": ("देव दीपावली कब है",),
+    "Geeta/गीता": ("गीता का पाठ", "भगवद गीता पढ़ो", "भगवत गीता पढ़ो"),
+    "Gayatri/गायत्री": ("गायत्री मंत्र पढ़ो",),
+    "Deep/दीप": ("दीप प्रज्वलित किया",),
+    "Shikhar/शिखर": ("शिखर सम्मेलन कल है",),
+    "Abhishek/अभिषेक": ("आज रुद्र अभिषेक है",)}
 
 
 @pytest.mark.parametrize("pair", PHRASES)
@@ -249,6 +321,14 @@ def test_a_name_in_a_fixed_phrase_names_nobody(dictionary, pair):
     same(names, *PHRASES[pair])
     for text in ("{} को call करो", "{} कल आएगा", "{} से पूछो", "मेरा नाम {} है", "{} जी आए", "क्या {}, सुनो"):
         assert names.correct(text.format(word)) == (text.format(name).replace(" जी", " ji"), 1)
+
+
+def test_pride_is_no_person_called_garv(dictionary):
+    names = dictionary("Garv")
+    same(names, "हमें अपने बेटे पर गर्व है", "मुझे गर्व है", "उन्हें गर्व था", "बहुत गर्व हुआ", "मुझे गर्व होता है", "देश पर गर्व रखो",
+         "बहुत गर्व से बोला", "गर्व करो अपने देश पर", "यह गर्व की बात है", "यह गर्व का विषय है", "गर्व से कहो",
+         "मुझे गर्व महसूस होता है")
+    assert names.correct("गर्व को बुलाओ, गर्व कल आएगा") == ("Garv को बुलाओ, Garv कल आएगा", 2)
 
 
 def test_the_phrases_are_for_names_that_change(dictionary):
@@ -280,12 +360,14 @@ def test_a_greeting_names_no_person(dictionary):
 def test_a_greeting_or_a_festival_of_the_gods_stays_whole(dictionary):
     names = dictionary("Ram", "Siya", "Krishna", "Sai", "Radhe", "Ganesh", "Durga", "Sitaram", "Shyam", "Hari",
                        "Om", "Lakshmi", "Shankar", "Hanuman", "Siyaram", "Leela", "Parshuram", "Vishwakarma",
-                       "Mahavir", "Shambhu", "Shivaji", "Mahadev", "Shiv", "Govardhan", "Vandana", "Dev")
+                       "Mahavir", "Shambhu", "Shivaji", "Mahadev", "Shiv", "Govardhan", "Vandana", "Dev",
+                       "Sriram", "Shrikrishna", "Shriganesh")
     same(names, "जय सिया राम", "ओम साईं राम", "राधे कृष्णा", "श्री राम जय राम जय जय राम", "राम नवमी की छुट्टी",
          "गणेश चतुर्थी कब है", "दुर्गा पूजा में मिलेंगे", "जय सीता राम", "हरि ओम", "राधे राधे", "राधे श्याम", "लक्ष्मी पूजा",
          "भगवान शंकर", "हनुमान जयंती", "राम मंदिर", "जय सियाराम", "राम लीला", "जय परशुराम", "विश्वकर्मा पूजा",
          "महावीर जयंती", "जय शिव शंभू", "जय भवानी जय शिवाजी", "हर हर महादेव", "ओम नमः शिवाय", "राम जन्मभूमि",
-         "शिव रात्रि", "गोवर्धन पूजा", "सरस्वती वंदना", "जय शनि देव")
+         "शिव रात्रि", "गोवर्धन पूजा", "सरस्वती वंदना", "जय शनि देव", "जय श्रीराम", "जय श्रीकृष्ण",
+         "जय श्रीकृष्णा", "जय श्रीगणेश")
 
 
 @pytest.mark.parametrize("words, text, written", [
@@ -293,7 +375,7 @@ def test_a_greeting_or_a_festival_of_the_gods_stays_whole(dictionary):
     (["Jay Patel"], "जय पटेल को बुलाओ", "Jay Patel को बुलाओ"), (["Meera"], "हे मीरा, फाइल भेज दो", "हे Meera, फाइल भेज दो"),
     (["Neha"], "हे नेहा, सुनो", "हे Neha, सुनो"), (["Sagar"], "सागर सागर सुनो", "Sagar Sagar सुनो"),
     (["Sitaram"], "सीता राम को बुलाओ", "Sitaram को बुलाओ"), (["Ram"], "राम ने पूजा की", "Ram ने पूजा की"),
-    (["Ram Kapoor"], "जय राम कपूर", "जय Ram Kapoor")])
+    (["Ram Kapoor"], "जय राम कपूर", "जय Ram Kapoor"), (["Sriram"], "श्रीराम को बुलाओ", "Sriram को बुलाओ")])
 def test_a_person_may_be_greeted(dictionary, words, text, written):
     assert dictionary(*words).correct(text)[0] == written
 
@@ -396,11 +478,15 @@ def test_ten_names_change_nothing_in_ordinary_text(dictionary):
 def test_a_thousand_names_change_only_names_in_ordinary_text(dictionary):
     """Each of the sentences has the words of a day. A few of them are names in the Dictionary too,
     and hardly anybody says them for anything else. One name for each sound: of two with the same
-    one (Geeta, Gita) neither would change anything."""
+    one (Geeta, Gita, Geetha) none would change anything."""
     one = {}
     for name in NAMES:
-        one.setdefault(sound.of_name(name), name)
-    names = dictionary(*one.values())
+        forms = {sound.of_name(name), *sound.also(name)}
+        if forms.isdisjoint(one):
+            one |= dict.fromkeys(forms, name)
+    listed = list(dict.fromkeys(one.values()))
+    names = dictionary(*listed)
+    assert not any("sounds the same" in problem for problem in names.problems)
     changed = {}
     for sentence in EVERYDAY:
         text, count = names.correct(sentence)
@@ -409,7 +495,7 @@ def test_a_thousand_names_change_only_names_in_ordinary_text(dictionary):
         now = {a: b for a, b in zip(before, after) if a != b}
         assert len(now) == count
         changed.update(now)
-    assert len(one) > 1000 and len(EVERYDAY) > 300
+    assert len(listed) > 1000 and len(EVERYDAY) > 300
     assert changed == {"शर्मा": "Sharma", "वर्षा": "Varsha", "विजय": "Vijay", "मुंबई": "Mumbai"}
 
 
@@ -462,7 +548,8 @@ def test_a_word_the_dictionary_has_in_hindi_letters_stays(dictionary):
 def test_the_words_the_settings_page_names_do_what_it_says(dictionary):
     page = (Path(__file__).parent.parent / "docs" / "settings.md").read_text(encoding="utf-8")
     stay = ("गेट/GATE ईद/ID रही/Rahi खुशी/Khushi आशा/Asha पूजा/Pooja सीमा/Seema विकास/Vikas बनर्जी/Banerjee "
-            "वर्मा/Verma कृष्ण/Krishna शिव/Shiva टेम्पलेट/template सागरको/Sagar").split()
+            "वर्मा/Verma कृष्ण/Krishna शिव/Shiva टेम्पलेट/template सागरको/Sagar "
+            "पीसी/PC सीडी/CD सीटी/CT पीटी/PT पीके/PK जीके/GK").split()
     change = "सागर/Sagar ज्योति/Jyoti विजय/Vijay जीएसटी/GST केपीआई/KPI आशा_शर्मा/Asha_Sharma".split()
     for pair in stay + change:
         word, name = pair.replace("_", " ").split("/")
@@ -512,6 +599,10 @@ def test_pieces_addresses_and_code_stay(dictionary, text):
 ])
 def test_spaces_and_marks_stay(dictionary, text, written):
     assert dictionary("Sagar", "Rampur").correct(text)[0] == written
+
+
+def test_only_the_full_stop_of_a_title_and_a_space_join(dictionary):
+    same(dictionary("Dr. Mehta"), "डॉ, मेहता आए", "डॉ.\nमेहता आए")
 
 
 # ---- every path --------------------------------------------------------------------------------
@@ -655,9 +746,10 @@ def test_a_fault_here_never_costs_the_text_or_the_alias_lines(dictionary, monkey
 def test_a_fault_in_the_sounds_of_the_names_does_not_keep_sayso_from_starting(dictionary, monkeypatch):
     def broken(*_):
         raise RuntimeError
-    for part in ("of_name", "also", "bare", "load"):
+    for owner, part in ((sound, "of_name"), (sound, "also"), (sound, "bare"), (sound, "load"),
+                        (names_module, "_capitals"), (Vocabulary, "either_script")):
         with monkeypatch.context() as patched:
-            patched.setattr(sound, part, broken)
+            patched.setattr(owner, part, broken)
             names = dictionary("Sagar", "@Meera = मीरा")
         assert names.correct("सागर और मीरा") == ("सागर और Meera", 1)
 

@@ -78,7 +78,7 @@ The model can read only so much of a hint: about 35 single names in English lett
 
 A name you write in English letters is the same name in Hindi ones. With `Sagar` in the file, "सागर को call करो" comes out as "Sagar को call करो". A name that the speech model wrote in pieces counts too: with `Rampur` in the file, राम पुर becomes Rampur. It works for names of up to three words that are spelled the way they sound, and for many English words, however long the file is. How to write them:
 
-- One capital for each word: `Ravi`, not `RAVI`. Up to four capitals are read as letters, such as `GST` and `KPI`, which come back from जीएसटी and केपीआई.
+- One capital for each word: `Ravi`, not `RAVI`. Up to four capitals are read as letters, such as `GST` and `KPI`, which come back from जीएसटी and केपीआई. `PC` (पीसी), `CD` (सीडी), `CT` (सीटी), `PT` (पीटी), `PK` (पीके) and `GK` (जीके) do not: that spelling counts as an everyday Hindi word.
 - First and last name on one line, then the whole name changes: with `Asha Sharma`, आशा शर्मा becomes Asha Sharma. A full name counts as a whole, so add the first name on its own line too if you say it alone.
 - When a word changes and should not, add it in Hindi letters too: with both `Vishal` and `विशाल` in the file, विशाल stays as the speech model wrote it.
 
