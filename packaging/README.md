@@ -133,7 +133,7 @@ CI (`build.yml`) builds both on a macOS runner, caches the model (a speed-up onl
 
 Signing is ad hoc only (no Developer ID, no notarisation). Two consequences:
 
-- **First launch.** macOS blocks the app with a message that it cannot be verified. On macOS 15 open System Settings, go to Privacy & Security, scroll to the Security section, and click "Open Anyway" next to the Sayso message, then confirm and sign in with your password or Touch ID. The button only appears after the first blocked attempt, and only for about an hour. Control-click then Open no longer bypasses this on macOS 15.
+- **First launch.** macOS blocks the app with a message that it cannot be verified. On macOS 15 open System Settings, go to Privacy & Security, scroll to the Security section, and click "Open Anyway" next to the Sayso message, then confirm, with your finger if macOS asks for Touch ID ([why](../docs/install.md#4-open-anyway)). The button only appears after the first blocked attempt, and only for about an hour. Control-click then Open no longer bypasses this on macOS 15.
 - **Permissions after an update.** An ad-hoc signature changes with every build, so macOS may treat a new build as a different app and drop its permissions. After installing a new build, if dictation stops, open Privacy & Security. For Microphone, turn Sayso off and on again, or run `tccutil reset Microphone sh.syahi.sayso` (that pane has no plus or minus button). For Accessibility and Input Monitoring, remove Sayso with the minus button and add it again with the plus button.
 
 ## Checks
