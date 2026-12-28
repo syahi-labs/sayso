@@ -123,7 +123,7 @@ def test_two_people_whose_names_only_a_name_may_share(dictionary):
 
 @pytest.mark.parametrize("name, heard", [
     ("KPI", "केपीआई"), ("KPI", "के पी आई"), ("GST", "जी एस टी"), ("AI", "ए आई"), ("AC", "एसी"), ("JP", "जेपी"),
-    ("ACB", "एसीबी"), ("SCB", "एससीबी"), ("KYC", "केवायसी"),
+    ("ACB", "एसीबी"), ("SCB", "एससीबी"), ("KYC", "केवायसी"), ("PKI", "पीकेआई"),
     ("ABCDEF", "ए बी सी डी ई एफ"), ("QRXYZ", "क्यूआरएक्सवाईजेड"), ("GHKLMNO", "जीएचकेएलएमएनओ"), ("UVW", "यूवीडब्ल्यू"),
     ("UVW", "यूवीडब्लू"), ("SAGAR", "सागर"), ("KAVYA Labs", "काव्या लैब्स"), ("GST Team", "जीएसटी टीम")])
 def test_an_abbreviation_is_the_names_of_its_letters(dictionary, name, heard):
@@ -131,8 +131,8 @@ def test_an_abbreviation_is_the_names_of_its_letters(dictionary, name, heard):
 
 
 @pytest.mark.parametrize("name, text", [
-    ("PI", "चाय पी आई"), ("GI", "माता जी आई थीं"), ("CT", "सीटी बजाओ"), ("DD", "दीदी आई"), ("KG", "घर के जी"),
-    ("AG", "ए जी सुनो"), ("RAVI", "रवि आया"), ("GST", "जी, एस टी"), ("S", "एस आया")])
+    ("PI", "चाय पी आई"), ("PKI", "चाय पी के आई हूँ"), ("GI", "माता जी आई थीं"), ("CT", "सीटी बजाओ"), ("DD", "दीदी आई"),
+    ("KG", "घर के जी"), ("AG", "ए जी सुनो"), ("RAVI", "रवि आया"), ("GST", "जी, एस टी"), ("S", "एस आया")])
 def test_letters_that_are_words(dictionary, name, text):
     same(dictionary(name), text)
 
@@ -147,7 +147,10 @@ def test_a_longer_abbreviation_is_not_cut_in_two(dictionary, name, text):
 @pytest.mark.parametrize("names, text, written", [
     (["DM"], "डी एम के पास जाओ", "DM के पास जाओ"), (["BP"], "माता जी बी पी की दवा लेती हैं", "माता जी BP की दवा लेती हैं"),
     (["UP", "UPI"], "यू पी आई से पैसे भेज दो", "UPI से पैसे भेज दो"),
-    (["PM", "CM", "DM"], "पी एम, सी एम, डी एम सब आए", "PM, CM, DM सब आए")])
+    (["PM", "CM", "DM"], "पी एम, सी एम, डी एम सब आए", "PM, CM, DM सब आए"),
+    # A जी after a name is its first letter only when the Dictionary has the whole of it.
+    (["Sagar", "GST"], "सागर जी एस टी भरो", "Sagar GST भरो"), (["Khushi", "GST"], "खुशी जी एस टी भरो", "खुशी GST भरो"),
+    (["Sagar", "IT"], "सागर जी आई टी में हैं", "Sagar ji IT में हैं"), (["Sagar", "GI"], "सागर जी आई थीं", "Sagar ji आई थीं")])
 def test_an_abbreviation_said_letter_by_letter_ends_where_a_word_begins(dictionary, names, text, written):
     assert dictionary(*names).correct(text)[0] == written
 
@@ -208,6 +211,19 @@ def test_two_names_with_one_sound_are_reported(tmp_path, capsys):
     assert all("a Hindi spelling that may be either one stays" in line for line in warned)
 
 
+def test_an_alias_line_is_the_answer_to_two_names_with_one_sound(dictionary):
+    for pair, line in ((("Meera", "Mira"), "@Mira = मीरा"), (("Meera", "Mira"), "Mira = मीरा"),
+                       (("Ram Pur", "Rampur"), "@Rampur = राम पुर"), (("Anitha", "Anita"), "@Anita = अनीता"),
+                       (("set", "Seth"), "set = सेट")):
+        assert dictionary(*pair, line).problems == ()
+        assert dictionary(line, *pair).problems == ()
+    # A line for another spelling, or in English letters, leaves the question open.
+    for pair, line in ((("Meera", "Mira"), "@Sagar = सागर"), (("Meera", "Mira"), "@Mira = Meira"),
+                       (("Meera", "Mira"), "@Meera Iyer = मीरा Iyer"), (("Meera", "Mira"), "@Meera Iyer = मीरा अय्यर"),
+                       (("set", "Seth"), "@Seth = सेठ")):
+        assert ["sounds the same" in problem for problem in dictionary(*pair, line).problems] == [True]
+
+
 def test_a_name_that_shares_only_one_of_its_spellings_keeps_the_other(dictionary):
     assert dictionary("set", "Seth").correct("सेठ जी, सेट भेज दो") == ("Seth ji, सेट भेज दो", 1)
     names = dictionary("Seth", "set")
@@ -242,7 +258,7 @@ def test_a_name_that_shares_only_one_of_its_spellings_keeps_the_other(dictionary
     ("Dainik", "दैनिक रिपोर्ट भेजो"), ("Kollam", "तीसरे कॉलम में नाम लिखो"), ("Kolar", "कॉलर आईडी चालू करो"),
     ("Parmeet", "परमिट बनवाना है"), ("Jon", "नॉर्थ जोन का मैनेजर"), ("Nain", "नाइन एट सेवन लिखो"),
     ("Samit", "अगले महीने समिट है"), ("Beed", "बिड कल जमा करनी है"),
-    ("Bhatta", "यात्रा भत्ता कब मिलेगा"), ("Bhate", "सारे भत्ते जोड़ दो")])
+    ("Bhatta", "यात्रा भत्ता कब मिलेगा"), ("Bhate", "सारे भत्ते जोड़ दो"), ("Mantra", "यह मंत्र याद करो")])
 def test_an_everyday_word_stays_when_a_name_sounds_like_it(dictionary, name, sentence):
     names = dictionary(name)
     same(names, sentence)
@@ -359,6 +375,7 @@ PHRASES = {
         "योग्यता के आधार पर चुनाव होगा", "इस आधार पर मैं मना कर रहा हूँ", "रिपोर्ट के आधार पर दवा बदली है"),
     "PO/पीओ": tuple(f"{word} पीओ" for word in "पानी चाय कॉफ़ी कॉफी दूध दवा शराब दारू जूस खाओ".split()),
     "PA/पीए": ("वो दारू पीए हुए है", "बिना खाए पीए मत जाना"),
+    "IT/आईटी": ("नई आई टी शर्ट", "मेरी नई आई टी शर्ट्स दिखाओ", "नई आईटी शर्ट"),
     "Tambe/तांबे": ("तांबे का लोटा", "तांबे का बर्तन", "ताँबे के बर्तन", "तांबे का तार", "तांबे की बोतल"),
     "Doha/दोहा": ("कबीर का दोहा", "एक दोहा सुनाओ", "यह दोहा याद करो", "दोहा पढ़ो", "दोहा लिखो"),
     "Bundi/बूँदी": ("बूँदी का रायता", "बूंदी के लड्डू", "बूँदी का लड्डू"),
@@ -381,8 +398,8 @@ def test_a_name_in_a_fixed_phrase_names_nobody(dictionary, pair):
 @pytest.mark.parametrize("name, text", [
     ("Pal", "पाल साहब का फ़ोन आया"), ("Umar", "उमर कितनी देर में आएगा"), ("Asim", "असीम को बुलाओ"), ("Anant", "अनंत को फ़ोन करो"),
     ("Harsh", "हर्ष की फाइल भेजो"), ("Kalyan", "कल्याण स्टेशन पर मिलो"), ("Vivek", "विवेक से बात करो"),
-    ("Prabhu", "प्रभु की गाड़ी आई"), ("PO", "पीओ नंबर भेज दो"), ("PA", "मेरे पीए से बात करो"), ("Tambe", "तांबे का फ़ोन आया"),
-    ("Doha", "दोहा में मीटिंग है"), ("Bundi", "बूँदी जाना है"), ("Nishtha", "निष्ठा से बात करो"),
+    ("Prabhu", "प्रभु की गाड़ी आई"), ("PO", "पीओ नंबर भेज दो"), ("PA", "मेरे पीए से बात करो"), ("IT", "आईटी टीम को बुलाओ"),
+    ("Tambe", "तांबे का फ़ोन आया"), ("Doha", "दोहा में मीटिंग है"), ("Bundi", "बूँदी जाना है"), ("Nishtha", "निष्ठा से बात करो"),
     ("Aarohi", "आरोही को बुलाओ"), ("Mudra", "मुद्रा की फाइल भेजो"), ("Sarthak", "सार्थक से बात करो"), ("Tatkal", "तत्काल टिकट करवाओ"),
     ("Santosh", "संतोष की गाड़ी आई"), ("Rekha", "रेखा आ गई"),
     ("Garv", "गर्व को बुलाओ"), ("Garv", "गर्व कल आएगा"), ("Garv", "गर्व की टीचर का फ़ोन आया"),
@@ -445,9 +462,18 @@ def test_a_greeting_or_a_festival_of_the_gods_stays_whole(dictionary):
     (["Jay Patel"], "जय पटेल को बुलाओ", "Jay Patel को बुलाओ"), (["Meera"], "हे मीरा, फाइल भेज दो", "हे Meera, फाइल भेज दो"),
     (["Neha"], "हे नेहा, सुनो", "हे Neha, सुनो"), (["Sagar"], "सागर सागर सुनो", "Sagar Sagar सुनो"),
     (["Sitaram"], "सीता राम को बुलाओ", "Sitaram को बुलाओ"), (["Ram"], "राम ने पूजा की", "Ram ने पूजा की"),
-    (["Ram Kapoor"], "जय राम कपूर", "जय Ram Kapoor"), (["Sriram"], "श्रीराम को बुलाओ", "Sriram को बुलाओ")])
+    (["Ram Kapoor"], "जय राम कपूर", "जय Ram Kapoor"), (["Sriram"], "श्रीराम को बुलाओ", "Sriram को बुलाओ"),
+    # वंदना is worship too. Where it is a person, the next one is as well.
+    (["Vandana", "Siya"], "वंदना सिया को बुलाओ", "Vandana Siya को बुलाओ"),
+    (["Vandana", "Ram"], "वंदना राम नवमी पर आएगी", "Vandana राम नवमी पर आएगी"),
+    (["Sagar", "Ram"], "सागर बोला जय श्री राम", "Sagar बोला जय श्री राम"),
+    (["@Jay = जय", "Ram"], "जय श्री राम", "Jay श्री राम")])
 def test_a_person_may_be_greeted(dictionary, words, text, written):
     assert dictionary(*words).correct(text)[0] == written
+
+
+def test_a_fixed_phrase_holds_after_a_name_too(dictionary):
+    assert dictionary("Rudra", "Abhishek").correct("आज रुद्र अभिषेक है")[0].endswith(" अभिषेक है")
 
 
 def test_short_words_in_capitals_are_letters(dictionary):
@@ -617,10 +643,11 @@ def test_a_word_the_dictionary_has_in_hindi_letters_stays(dictionary):
 
 def test_the_words_the_settings_page_names_do_what_it_says(dictionary):
     page = (Path(__file__).parent.parent / "docs" / "settings.md").read_text(encoding="utf-8")
-    stay = ("गेट/GATE ईद/ID रही/Rahi खुशी/Khushi आशा/Asha पूजा/Pooja सीमा/Seema विकास/Vikas बनर्जी/Banerjee "
+    stay = ("के_आधार_पर/Aadhaar पी_के_आई/PKI "
+            "गेट/GATE ईद/ID रही/Rahi खुशी/Khushi आशा/Asha पूजा/Pooja सीमा/Seema विकास/Vikas बनर्जी/Banerjee "
             "वर्मा/Verma कृष्ण/Krishna शिव/Shiva टेम्पलेट/template सागरको/Sagar "
             "पीसी/PC सीडी/CD सीटी/CT पीटी/PT पीके/PK जीके/GK बीवी/BV टीके/TK जेडब्ल्यू/JW").split()
-    change = "सागर/Sagar ज्योति/Jyoti विजय/Vijay जीएसटी/GST केपीआई/KPI आशा_शर्मा/Asha_Sharma".split()
+    change = "सागर/Sagar ज्योति/Jyoti विजय/Vijay जीएसटी/GST केपीआई/KPI जी_एस_टी/GST आशा_शर्मा/Asha_Sharma".split()
     for pair in stay + change:
         word, name = pair.replace("_", " ").split("/")
         assert word in page
@@ -633,6 +660,7 @@ def test_the_words_the_settings_page_names_do_what_it_says(dictionary):
     assert dictionary("Asha Sharma").correct("आशा आई") == ("आशा आई", 0)
     same(dictionary("Vishal", "विशाल"), "विशाल आया")
     assert dictionary("Khushi").correct("खुशी जी")[0] == "Khushi ji"
+    assert "आधार कार्ड" in page and dictionary("Aadhaar").correct("आधार कार्ड") == ("Aadhaar कार्ड", 1)
 
 
 def test_a_new_dictionary_file_says_that_a_plain_line_is_enough():
@@ -778,6 +806,8 @@ def note(tmp_path, dictionary):
     ([], "कार्तिक और रहमान आए", "Karthik और Rahman आए।"), ([], "श्रीनिवास, सोनिया और राव", "Srinivas, Sonia और Rao"),
     ([], "जयदीप और सौरभ आए", "Jaideep और Sourabh आए।"), ([], "कोरमंगला में मिलो", "Koramangala में मिलो।"),
     ([], "हर प्रीत राम पुर गई", "Harpreet Rampur गई।"), ([], "केपीआई भेजो", "KPI भेजो।"),
+    ([], "जी एस टी भरो", "GST भरो।"), ([], "कल भेजो के पी आई", "कल भेजो KPI।"), ([], "अल अमीन आए", "Al-Amin आए।"),
+    ([], "ए बी सी डी ई एफ और राम मोहन", "ABCDEF और Rammohan।"),
     # Of two names that sound different from their Hindi spelling, one is listed since then.
     (["@Banerjee = बनर्जी", "@Verma = वर्मा"], "बनर्जी और वर्मा आए", "Banerjee और वर्मा आए।"),
     # Spelled in another way since then.
@@ -790,6 +820,7 @@ def test_history_calls_no_name_put_right_a_change(note, names, heard, pasted):
 
 @pytest.mark.parametrize("names, heard, pasted", [
     ([], "मीरा आई", "Mira गई।"), ([], "मीरा आई", "Neha आई।"), (["Mira"], "मीरा कल आई", "Mira आज आई।"),
+    ([], "जी एस टी भरो", "GSP भरो।"), ([], "एस टी भरो", "GST भरो।"), ([], "जी एस टी भरो", "GST भरा।"),
     (["Sagar"], "सागर ने बोला", "Sagar ने भेजा।"), (["Rampur", "@Meera = मीरा"], "मीरा राम पुर गई", "Meera Rampur आई।"),
     ([], "I got it off him", "I got it of him."), ([], "Mira came", "Meera came."),      # English words: as written
 ])
@@ -800,6 +831,8 @@ def test_history_still_tells_a_real_change(note, names, heard, pasted):
 def test_history_still_names_a_word_taken_out_beside_a_name(note):
     for names in ([], ["Mira"], ["Meera"], ["@Mira = मीरा"]):
         assert note(names, "अम्म मीरा आई", "Mira आई।") == CLEAN_UP_REMOVED.format(words="अम्म")
+    for heard in ("अम्म जी एस टी भरो", "जी एस टी अम्म भरो"):
+        assert note([], heard, "GST भरो।") == CLEAN_UP_REMOVED.format(words="अम्म")
 
 
 # ---- a fault, and a long Dictionary --------------------------------------------------------------

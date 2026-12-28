@@ -47,8 +47,8 @@ MAX_LETTERS = 4
 _LETTERS = {fold(said): letter for letter, names in zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", (
     "ए बी सी डी ई एफ जी एच आई जे के एल एम एन ओ पी क्यू आर एस टी यू वी डब्ल्यू/डब्लू/डबल्यू एक्स "
     "वाई/वाय जेड").split()) for said in names.split("/")}
-# Two of them that are words as well: "चाय पी आई", "माता जी के घर", "ए जी, सुनो".
-TWO_WORDS = re.compile("[CEGIKOP]{2}|AG")
+# Some of them that are words as well: "चाय पी आई", "माता जी के घर", "ए जी, सुनो", "चाय पी के आई".
+ALSO_WORDS = re.compile("[CEGIKOP]{2}|AG|PKI")
 # One of them, and no vowel sign after it: एसी is AC, no S.
 _LETTER = re.compile(f"(?:{'|'.join(sorted(_LETTERS, key=len, reverse=True))})(?![\u093a-\u094f])")
 # A name in English letters. One with a digit or another sign is not said as it is written.
@@ -191,15 +191,16 @@ def _phrases() -> tuple[frozenset[str], frozenset[str], dict]:
             everyday.phrases(fold, lambda name: Heard(name).sound))
 
 
-def names_nobody(words: list[str], before: str, after: list[str]) -> bool:
+def names_nobody(words: list[str], before: str, after: list[str], person: bool) -> bool:
     """True when these Hindi words name no person between the one `before` them and the two
     `after`: in a greeting or a festival (हे राम, सिया राम, राम नवमी) and in a fixed phrase (हार्दिक
-    बधाई)."""
+    बधाई). `person`: the one before them is somebody's name."""
     gods, worship, phrases = _phrases()
     keys, said, coming = [_key(w) for w in words], _key(before), [_key(w) for w in after]
-    if gods.issuperset(keys) and not worship.isdisjoint([said, *coming[:1]]):
+    beside = coming[:1] if person else [said, *coming[:1]]
+    if gods.issuperset(keys) and not worship.isdisjoint(beside):
         return True
-    left, right = phrases.get(together(Heard(w).sound for w in words), ((), ()))
+    left, right = phrases.get(Heard("".join(words)).sound, ((), ()))
     return said in left or any(" ".join(coming[:n]) in right for n in (1, 2))
 
 

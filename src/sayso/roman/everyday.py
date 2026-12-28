@@ -8,10 +8,10 @@ What belongs here: a word people often dictate in its everyday sense, in every f
 word is both, the everyday sense wins if people really use it in a message (खुशी, आशा, पूजा,
 शांति, सीमा, विकास). A word that hardly anybody says in its first sense is a name (सागर, ज्योति)
 and not on the list; when a few fixed phrases have it in that sense (हार्दिक शुभकामनाएँ, पूर्व
-संध्या), it stays in them alone (`PHRASES`). A place, a language or a festival is not here either,
-because the Dictionary then means that very word; भारत and राखी are, since people are named after
-them. Whoever wants one of these words changed every time writes it in the Dictionary:
-`@Khushi = खुशी`.
+संध्या), it stays in them alone (`PHRASES`). So does a word that is said as often for a card, a city
+or an abbreviation (आधार, दोहा, पीओ). A place, a language or a festival is not here either, because
+the Dictionary then means that very word; भारत and राखी are, since people are named after them.
+Whoever wants one of these words changed every time writes it in the Dictionary: `@Khushi = खुशी`.
 
 `everyday_words` adds what `words.py` lists, and builds the forms of the verbs, of the words in ा
 and of every word for more than one.
@@ -168,7 +168,7 @@ WORDS = """
 मौके मौज राहत तसल्ली तकलीफ परेशानी परेशान मुश्किल मुश्किलें दिक्कत मुसीबत गलती गलतियाँ भूल कमी
 कमाल जादू रहस्य ध्यान नज़र नजर निगाह ढंग तरीके हालत हालात हाल स्थिति दशा गति नीति नीतियाँ प्रकृति
 आवाज़ आवाज़ें रोशनी रौशनी चमक गूँज शोर आदर शोभा रौनक एहसान ईमान धूम नौबत नेकी जतन स्पर्श आभास आवेश
-उदासी मंत्र उल्लास अभिमान कुदरत गुमान प्रण बरकत बवाल बुद्धि बैर वैर बोध मस्ती
+उदासी उल्लास अभिमान कुदरत गुमान प्रण बरकत बवाल बुद्धि बैर वैर बोध मस्ती
 मुहब्बत मौन रंगत लज्जा वफ़ा सुलह स्नेह सुर सुहाग दगा दुलार नाज़ बलि बली भूत शैतान
 अहिंसा शहादत श्रद्धांजलि निश्चय विकल्प भविष्य परोपकारी बदी आसार
 चैन हित संघर्ष इंसाफ़ ख्वाहिश उपकार स्वप्न एकांत मात
@@ -238,8 +238,9 @@ WORSHIP = """
 जय हे हर हरे ॐ नमः भगवान माता माँ मैया नवमी चतुर्थी पंचमी अष्टमी जन्माष्टमी पूर्णिमा जयंती रात्रि
 जन्मभूमि पूजा पूजन वंदना आरती चालीसा कथा लीला उत्सव विसर्जन मंदिर
 """
-# Names that are the everyday word in a few fixed phrases only: the names, what stands right before
-# one of them there, and what comes right after, "की-बात" for two words. A name may have more rows.
+# Names, and a card, a few cities and abbreviations, that are the everyday word in a few fixed
+# phrases only: the names, what stands right before one of them there, and what comes right after,
+# "की-बात" for two words. A name may have more rows.
 # करना is the verb in every form, but not the की of "अर्पित की गाड़ी".
 PHRASES = """
 हार्दिक | की आपका | हार्दिक शुभ शुभकामना शुभकामनायें शुभकामनाये शुभकामनाए शुभकामनाऐं शुभकामनाओ
@@ -328,6 +329,7 @@ PHRASES = """
 राजकुमार | एक | और-राजकुमारी
 आधार | कोई ठोस मुख्य | पर पे
 पीओ पीए | पानी चाय कॉफ़ी दूध दवा शराब दारू जूस खाओ खाए |
+आईटी | | शर्ट शर्ट्स
 तांबे | | का-लोटा का-बर्तन के-बर्तन का-तार की-बोतल
 दोहा | का एक यह | पढ़ना लिखना
 बूँदी | | का-रायता का-लड्डू के-लड्डू

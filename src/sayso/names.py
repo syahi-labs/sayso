@@ -42,6 +42,7 @@ Pure: no I/O apart from `from_path`, no state between calls, no text or name eve
 """
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -295,7 +296,7 @@ class NameCorrector:
         for word in words:
             form = sound.of_name(word)
             forms = [f for f in dict.fromkeys((form, *sound.also(word))) if f]
-            twin = next((first[f] for f in forms if f in first), None)
+            twin = next((first[f] for f in forms if f in first and f not in self._settled), None)
             if twin is not None:
                 problems.append(f"{word} sounds the same as {twin}: a Hindi spelling that may be "
                                 f"either one stays as it was heard, until an alias line says "
@@ -311,6 +312,12 @@ class NameCorrector:
         self.problems += tuple(problems)
         if self._sounds:
             sound.load()
+
+    @functools.cached_property
+    def _settled(self) -> frozenset[str]:
+        """The sounds an alias line has settled: "@Mira = मीरा" says who मीरा is."""
+        return frozenset(sound.together(sound.Heard(key).sound for key in keys)
+                         for keys in self._exact if all(map(sound.in_hindi, keys)))
 
     # ---- inspection -------------------------------------------------------------------------
 
@@ -480,7 +487,7 @@ class NameCorrector:
         count = i = 0
         while i < len(tokens):
             spelled = self._spelled_out(tokens, i, hindi, heard)
-            if spelled is not None:
+            if spelled is not None and not _in_set_phrase(tokens, i, spelled[1], edits):
                 name, last = spelled
                 edits.append((tokens[i].start, tokens[last].end, name))
                 count += 1
@@ -494,12 +501,14 @@ class NameCorrector:
             for length in range(run, 0, -1):
                 last = i + length - 1
                 after = tokens[last + 1] if last + 1 < len(tokens) else None
+                # Not the जी of "सागर जी एस टी भरो": that one is the first letter of GST.
                 ji = (after is not None and after.key in HONORIFICS and last + 1 not in taken
                       and _attached(tokens, last, last + 1) and not any(left[after.start:after.end])
                       and not _in_compound(text, after.start, after.end)
-                      and not _idiom_follows(tokens, last + 1))
+                      and not _idiom_follows(tokens, last + 1)
+                      and self._spelled_out(tokens, last + 1, hindi, heard) is None)
                 name = self._name_of(tokens[i:last + 1], heard, ji)
-                if name is not None and not _in_set_phrase(tokens, i, last):
+                if name is not None and not _in_set_phrase(tokens, i, last, edits):
                     edits.append((tokens[i].start, tokens[last].end, name))
                     if ji:
                         edits.append((after.start, after.end, HONORIFICS[after.key]))
@@ -535,7 +544,7 @@ class NameCorrector:
             form += letters(last)
             name = self._sounds.get(form)
             if (name and last > i and not one_more(last + 1, last)
-                    and not sound.TWO_WORDS.fullmatch(form)):
+                    and not sound.ALSO_WORDS.fullmatch(form)):
                 found = name, last
         return found
 
@@ -608,9 +617,11 @@ def _after_title(tokens: list[_Token], i: int) -> bool:
             and _gap_is_space(tokens[i].gap[1:]))
 
 
-def _in_set_phrase(tokens: list[_Token], first: int, last: int) -> bool:
+def _in_set_phrase(tokens: list[_Token], first: int, last: int,
+                   edits: list[tuple[int, int, str]]) -> bool:
     """True when tokens first to last name nobody because of the words around them: "जय श्री राम",
-    "राम नवमी", "हार्दिक शुभकामनाएँ" (`sound.names_nobody`)."""
+    "राम नवमी", "हार्दिक शुभकामनाएँ" (`sound.names_nobody`). `edits`: the names put right so far.
+    One of them is no worship to the next: in "वंदना सिया को बुलाओ" both are people."""
     start = first
     while start and _attached(tokens, start - 1, start):
         start -= 1
@@ -622,7 +633,8 @@ def _in_set_phrase(tokens: list[_Token], first: int, last: int) -> bool:
         if not _attached(tokens, i - 1, i):
             break
         after.append(tokens[i].text)
-    return sound.names_nobody([t.text for t in tokens[first:last + 1]], before, after)
+    person = bool(edits) and edits[-1][1] == tokens[start].end
+    return sound.names_nobody([t.text for t in tokens[first:last + 1]], before, after, person)
 
 
 def _capitals(name: str) -> bool:
