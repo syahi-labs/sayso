@@ -321,8 +321,9 @@ def test_the_install_lines_name_both_extras(name):
 def test_the_docs_call_a_vocabulary_word_a_hint_and_not_a_promise():
     section = read("docs/settings.md").partition("\n## Your Dictionary file\n")[2].partition("\n## ")[0]
     assert "hint" in section and "always" not in section
-    line, = (line for line in read("README.md").splitlines() if "Dictionary" in line and line.startswith("- "))
-    assert "more often" in line and "always" not in line
+    names, words = (line for line in read("README.md").splitlines()
+                    if "Dictionary" in line and line.startswith("- "))
+    assert "more often" in names and "many words" in words and "always" not in names + words
 
 
 def slug(title: str) -> str:

@@ -17,7 +17,8 @@ from .config import Config
 from .live import make_live
 from .names import NameCorrector
 from .original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, UseOriginal, Used, same_words
-from .pipeline import SKIP_SHORT_CLEAN, finalize, roman_original, script_step, wants_roman
+from .pipeline import (SKIP_SHORT_CLEAN, finalize, name_step, roman_original, script_step,
+                       wants_roman)
 from . import status
 from .recorder import (MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT, MicOpenAborted,
                        MicOpenTimeout)
@@ -442,11 +443,10 @@ class Session:
                 # server's count); normalized again only when something changed, because a new
                 # Latin last word changes which sentence-final mark is right.
                 names_corrected = transcript.names_corrected
-                if self.names:
-                    final, local = self.names.correct(final)
-                    if local:
-                        final = normalize(final)
-                        names_corrected += local
+                final, local = name_step(final, refine_cfg, self.names)
+                if local:
+                    final = normalize(final)
+                    names_corrected += local
                 rec["names_corrected"] = names_corrected
                 # The server writes Hindi in Devanagari whatever this Mac's setting is: the script
                 # step runs here, after the names, as finalize runs it for a local one.

@@ -1,8 +1,9 @@
 """Custom vocabulary: a plain text file whose entries ride along in whisper's guide prompt, and
 whose alias lines tell `names.py` which transcribed forms to turn back into a canonical name.
 
-One entry per line, Hindi or English, `#` comments allowed. A plain line is a prompt term and
-nothing else, exactly as before. A line with `=` declares a canonical spelling (left) and the
+One entry per line, Hindi or English, `#` comments allowed. A plain line is a prompt term, and one
+in English letters is the same word when whisper writes it in Hindi ones
+(`Vocabulary.either_script`). A line with `=` declares a canonical spelling (left) and the
 spellings whisper tends to write for it (right, comma separated):
 
     @Rinki = रिंकी, रिन्की !fuzzy
@@ -63,7 +64,8 @@ SEED_HEADER = (
     "# One word or phrase per line, Hindi or English. Lines starting with # are comments.\n"
     "# They go into the hint for the speech model. It can read only so much of it: when there\n"
     "# are too many, the last ones in this file count. Restart `sayso run` after editing it.\n"
-    "# Names that must come out in Latin letters: `@Name = alias, alias` (see docs/settings.md).\n"
+    "# A name in English letters comes out in them, also when the model hears it in Hindi ones.\n"
+    "# Other spellings it writes for the name: `@Name = alias, alias` (see docs/settings.md).\n"
 )
 
 KNOWN_FLAGS = ("fuzzy", "before", "after")
@@ -150,6 +152,16 @@ class Vocabulary:
         script they are still written exactly as listed."""
         return tuple(e.canonical for e in self.entries
                      if not e.aliases and has_devanagari(e.canonical) and not self.is_starter(e))
+
+    def either_script(self) -> tuple[str, ...]:
+        """The Dictionary's own words in English letters, which are the same word when the speech
+        model writes them in Hindi ones (names.py): a plain word, and a name (`@`), whatever other
+        spellings its line has. Not a name for some places only (`!before`, `!after`), not the word
+        of a line with `=` and no `@`, which is an ordinary one, and no starter word nobody has
+        added."""
+        return tuple(e.canonical for e in self.entries
+                     if not has_devanagari(e.canonical) and not e.before and not e.after
+                     and (e.name or not (e.aliases or self.is_starter(e))))
 
     def corrector_only_alias_count(self) -> int:
         """How many distinct aliases are kept out of the prompt: those with no Devanagari whose

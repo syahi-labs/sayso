@@ -10,8 +10,9 @@ Set aside, because none of it is a change of words:
 - capitals, and the marks around a word or inside it (don't and dont, p.m. and pm);
 - where the spaces are (web site and website, "ok.Then" and "Ok. Then");
 - script: a Hindi word in Roman script is the word it was in Devanagari (`to_roman`, the step that
-  writes it). Two words that are both in Devanagari must be spelled the same: कि and की are one word
-  in Roman script only.
+  writes it), and so is a name the Dictionary spells in its own way (`sound.loose`): मीरा and Mira.
+  Two words that are both in Devanagari must be spelled the same: कि and की are one word in Roman
+  script only. So must two that are both in English letters: off is not of.
 
 A number is compared as it is written, with its point, minus, percent and currency sign, but without
 the commas that only group its digits (1,000 and 1,00,000). It never runs together with the number
@@ -22,7 +23,7 @@ import re
 import unicodedata
 from operator import attrgetter
 
-from .roman import to_roman
+from .roman import sound, to_roman
 
 # Devanagari letters and signs, with the two joiners, which have no sound. Not the dandas, the
 # abbreviation sign or the digits.
@@ -47,13 +48,14 @@ _DIGITS = {0x0966 + digit: str(digit) for digit in range(10)}
 
 
 class _Word:
-    """One word as written (`text`), and as it is compared: `key`, and `roman` once it is needed."""
+    """One word as written (`text`), and as it is compared: `key`, and `roman` and `sound` once they
+    are needed."""
 
-    __slots__ = ("text", "key", "devanagari", "_roman")
+    __slots__ = ("text", "key", "devanagari", "_roman", "_sound")
 
     def __init__(self, match: re.Match) -> None:
         self.text = match.group()
-        self.devanagari, self._roman = False, None
+        self.devanagari, self._roman, self._sound = False, None, None
         if match.group("number"):
             # Between two characters no word has, so that no other word can be a part of it.
             number = "".join(self.text.split()).translate(_DIGITS)
@@ -68,6 +70,12 @@ class _Word:
             self._roman = (_UNHEARD.sub("", to_roman(self.text).text).casefold()
                            if self.devanagari else self.key)
         return self._roman
+
+    @property
+    def sound(self) -> str:
+        if self._sound is None:
+            self._sound = sound.loose(self.key) or self.key
+        return self._sound
 
 
 def _words(text: str) -> list[_Word]:
@@ -103,6 +111,8 @@ def _missing(heard: list[_Word], kept: list[_Word], *, scripts: bool) -> list[st
             step = _step(heard, i, kept, j, attrgetter("key"))
             if step is None and scripts and not (heard[i].devanagari and kept[j].devanagari):
                 step = _step(heard, i, kept, j, attrgetter("roman"))
+                if step is None and heard[i].devanagari != kept[j].devanagari:
+                    step = _step(heard, i, kept, j, attrgetter("sound"))
         if step is None:
             out.setdefault(heard[i].key, heard[i].text)
             i += 1

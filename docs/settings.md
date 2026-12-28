@@ -76,12 +76,25 @@ In `~/.config/sayso/config.toml`:
 
 The model can read only so much of a hint: about 35 single names in English letters, or about 20 first and last names. In Hindi letters about half as many fit, and a name that also has a Hindi spelling takes the room of three or four. When your list is longer, the words at the end of the file count, so the ones you added last, and the starter words at the top are the first to go. A word that stands twice counts at its first place, so to bring an old name back, move its line to the end. `uv run sayso vocab` shows how many words and spellings are left out.
 
-For a name there is something surer, an alias line. When the speech model writes one of the spellings on the right, Sayso puts the name on the left in its place, also inside a Hindi sentence:
+A name you write in English letters is the same name in Hindi ones. With `Sagar` in the file, "सागर को call करो" comes out as "Sagar को call करो". A name that the speech model wrote in pieces counts too: with `Rampur` in the file, राम पुर becomes Rampur. It works for names of up to three words that are spelled the way they sound, and for many English words, however long the file is. How to write them:
+
+- One capital for each word: `Ravi`, not `RAVI`. Up to four capitals are read as letters, such as `GST` and `KPI`, which come back from जीएसटी and केपीआई. `PC` (पीसी), `CD` (सीडी), `CT` (सीटी), `PT` (पीटी), `PK` (पीके), `GK` (जीके), `BV` (बीवी) and `TK` (टीके) do not: that spelling counts as an everyday Hindi word. Nor does `JW` (जेडब्ल्यू), which begins like a Z (जेड). Letters written apart count too (जी एस टी), unless they are words as well: पी के आई can mean "came after a drink", so `PKI` comes back from पीकेआई only.
+- First and last name on one line, then the whole name changes: with `Asha Sharma`, आशा शर्मा becomes Asha Sharma. A full name counts as a whole, so add the first name on its own line too if you say it alone.
+- When a word changes and should not, add it in Hindi letters too: with both `Vishal` and `विशाल` in the file, विशाल stays as the speech model wrote it.
+
+These stay as the speech model wrote them:
+
+- An everyday Hindi word that sounds like a name: रही with `Rahi` in the file, and also खुशी, आशा, पूजा, सीमा or विकास, which people say for the thing as well as for the person. When जी follows, it is the person: "खुशी जी" becomes "Khushi ji". Only family words such as नाना and दादा stay with जी too. Names that hardly anybody says for anything else, such as सागर, ज्योति or विजय, do change.
+- A name in a fixed phrase, where it names nobody: "हार्दिक शुभकामनाएँ", "पूजा अर्चना", "भविष्य निधि", "विशाल रैली". So does a god's name in a greeting or a festival: "जय श्री राम", "राम नवमी". And so does a card or a city where it is an everyday word: with `Aadhaar` in the file, "के आधार पर" (on the basis of) stays and "आधार कार्ड" changes.
+- A word that sounds like two names in the file: मीरा with both `Meera` and `Mira`.
+- A word that only reads like a short word in capitals: ईद with `ID`, or गेट with `GATE`.
+- A word with an ending written on it (सागरको), and one whose English spelling has another sound: बनर्जी and `Banerjee`, वर्मा and `Verma`, कृष्ण and `Krishna`, शिव and `Shiva`, टेम्पलेट and `template`.
+- Every word in an app whose [style](#a-different-style-for-each-app) is `hindi`.
+
+When one of them should change all the same, write an alias line. When the speech model writes one of the spellings on the right, Sayso puts the name on the left in its place every time: `@Khushi = खुशी` changes every खुशी.
 
     @Meera Iyer = मीरा अय्यर, मीरा आयर
     @Kavya Labs = काव्य लैब्स !fuzzy
-
-This works for every such line, however long the file is.
 
 `!fuzzy` also accepts a spelling one edit away. `!before(word)` and `!after(word)` limit an alias to a context. Run `uv run sayso vocab --check` to see problems in the file.
 
