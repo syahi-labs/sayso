@@ -1,58 +1,122 @@
 name: build
 
-# A trial on a branch of its own: what a GitHub Mac shows of the connections of a program.
+# The release checks that need no person (docs/maintainers.md, "4. Release checks"), on the two disk
+# images of a release that is still a draft, or of an earlier build. Nothing is built or published.
 on:
   workflow_dispatch:
     inputs:
+      release:
+        description: "The tag of the release, a draft too"
       run:
-        description: "Number of the build run whose disk images are looked at"
-        required: true
+        description: "Or the number of a run of the build workflow, up to 90 days old"
+      plant:
+        description: "Give every check something wrong to find. Then every line has to say FAILED"
+        type: boolean
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
-  look:
+  files:
+    # GitHub shows a draft only to a token that may write. This job has one, and starts nothing of
+    # what it downloads.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      commit: ${{ steps.images.outputs.commit }}
+    steps:
+      - name: Both disk images, and the commit that they were built from
+        id: images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE: ${{ inputs.release }}
+          RUN: ${{ inputs.run }}
+        run: |
+          if [ -n "$RELEASE" ]; then
+            gh release download "$RELEASE" --dir dist --pattern Sayso.dmg --pattern Sayso-offline.dmg
+            commit="$(gh api "repos/$GH_REPO/commits/$RELEASE" --jq .sha)"
+          else
+            gh run download "$RUN" --dir images --name Sayso.dmg --name Sayso-offline.dmg
+            mkdir dist
+            mv images/*/*.dmg dist
+            commit="$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq .head_sha)"
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          cd dist
+          {
+            echo "The images of ${RELEASE:-run $RUN}, built from $commit. The release notes need these SHA256:"
+            echo '```'
+            wc -c Sayso.dmg Sayso-offline.dmg | sed '$d'
+            sha256sum Sayso.dmg Sayso-offline.dmg
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: images
+          path: dist
+          compression-level: 0
+          retention-days: 1
+
+  checks:
+    needs: files
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
         os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
+      # The commit of the images at the top: its licence texts, icon and pages belong to them.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.files.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: checks
           persist-credentials: false
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       - name: Sync
         run: uv sync --locked --python 3.11
-      - name: The two disk images
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN: ${{ inputs.run }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images
+          path: dist
+      - name: The two apps
         run: |
-          time gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n Sayso.dmg -n Sayso-offline.dmg -D images
-          ls -lR images
-          mkdir -p dist/offline mnt mnt-offline
-          hdiutil attach images/Sayso.dmg/Sayso.dmg -mountpoint "$PWD/mnt" -nobrowse -quiet
-          hdiutil attach images/Sayso-offline.dmg/Sayso-offline.dmg -mountpoint "$PWD/mnt-offline" -nobrowse -quiet
-          time ditto mnt/Sayso.app dist/Sayso.app
-          time ditto mnt-offline/Sayso.app dist/offline/Sayso.app
-          hdiutil detach mnt -quiet
-          hdiutil detach mnt-offline -quiet
-      - name: Look
-        run: uv run python packaging/release-checks/look.py
+          sw_vers
+          mkdir dist/offline
+          hdiutil attach dist/Sayso.dmg -mountpoint "$PWD/image" -nobrowse -quiet
+          ditto image/Sayso.app dist/Sayso.app
+          ditto image/Sayso.app /Applications/Sayso.app
+          hdiutil detach image -quiet
+          hdiutil attach dist/Sayso-offline.dmg -mountpoint "$PWD/image" -nobrowse -quiet
+          ditto image/Sayso.app dist/offline/Sayso.app
+      - name: The checks
+        run: uv run python checks/packaging/release-checks/release_checks.py ${{ inputs.plant && '--plant' || '' }}
+      - name: Exploration, to be removed
+        if: ${{ !cancelled() && !inputs.plant }}
+        run: uv run python checks/packaging/release-checks/look3.py
+
   wheel:
-    needs: look
-    if: ${{ !cancelled() }}
+    # After the others, so that never more than two of GitHub's Macs are asked for at once.
+    needs: [files, checks]
+    if: ${{ !cancelled() && needs.files.result == 'success' }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.files.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: checks
           persist-credentials: false
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-      - name: Look
-        run: python3 packaging/release-checks/look_wheel.py
+      - name: The llama-cpp-python wheel
+        run: python3 checks/packaging/release-checks/wheel_check.py ${{ inputs.plant && '--plant' || '' }}
