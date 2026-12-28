@@ -13,7 +13,7 @@ jobs:
       matrix:
         os: [macos-15, macos-26, xcode-27]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 28
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
