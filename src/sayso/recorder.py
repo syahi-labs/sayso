@@ -140,17 +140,18 @@ class _OpenAttempt:
 # its pa_mac_core.c, computeRingBufferSize in pa_mac_core_utilities.c):
 # - Its buffer: twice the latency at our rate, rounded up to a power of two. 0.13 s makes 8,192
 #   samples, which is half a second at 16,000 a second.
-# - The step in which the device works: what is left of the latency after the device's own delay, in
-#   whole blocks. That is 13 ms for a MacBook's microphone and up to 0.13 s for others (0.26 s for
-#   an old headset with 8,000 samples a second). `_shorten_steps` makes it STEP_S for all of them.
+# - The step in which the device hands over its sound: what is left of the latency after the device's
+#   own delay, in whole blocks. That is 13 ms for a MacBook's microphone, 43 ms for a USB one, 87 to
+#   130 ms for a headset, and 0.26 s for an old headset with 8,000 samples a second.
 # Asked for nothing it takes the smallest step a device has, 15 samples for a MacBook's microphone:
 # it subtracts a delay counted at the device's 48,000 samples a second from one counted at our 16,000.
+#
+# The steps stay as PortAudio sets them. macOS tells every stream of ours when the step changes
+# (kAudioDevicePropertyBufferFrameSize), and a stream that is just stopping then waits for that news
+# while the news waits for the stream. On GitHub's Macs both hung for good, and no microphone opened
+# in that process any more.
 LATENCY_S = 0.13
 BLOCK_SAMPLES = 160
-
-# How often a microphone hands over its sound: about as often as macOS has it by itself (512 samples
-# at 48,000 a second).
-STEP_S = 0.01
 
 # How often the thread that fetches the sound looks for more.
 FETCH_EVERY_S = 0.01
@@ -178,8 +179,6 @@ class _Microphone:
         self._may_nap: Callable[[], None] | None = None
         self._stream = sd.InputStream(samplerate=sample_rate, channels=1, dtype="float32",
                                       blocksize=BLOCK_SAMPLES, latency=LATENCY_S)
-        with contextlib.suppress(Exception):    # it records with PortAudio's steps as well
-            _shorten_steps(_default_input_device())
 
     def start(self) -> None:
         with contextlib.suppress(Exception):    # it records without that as well
@@ -281,26 +280,6 @@ def mic_authorization() -> str | None:
     return {3: MIC_GRANTED, 2: MIC_DENIED, 1: MIC_RESTRICTED}.get(code, MIC_UNDETERMINED)
 
 
-def _audio_property(device: int, selector: bytes, scope: bytes, value, write: bool = False) -> bool:
-    """Read one of CoreAudio's properties of a device into `value`, a ctypes number, or write it
-    there. False when macOS refuses."""
-    import ctypes
-    import struct
-
-    ca = ctypes.cdll.LoadLibrary(
-        "/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
-    call = ca.AudioObjectSetPropertyData if write else ca.AudioObjectGetPropertyData
-    call.restype = ctypes.c_int32
-    call.argtypes = [
-        ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
-        ctypes.c_uint32 if write else ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
-    # An AudioObjectPropertyAddress: which property, for input, output or both, the main element.
-    address = struct.pack("III", *(int.from_bytes(name, "big") for name in (selector, scope)), 0)
-    size = ctypes.c_uint32(ctypes.sizeof(value))
-    return call(device, address, 0, None, size if write else ctypes.byref(size),
-                ctypes.byref(value)) == 0
-
-
 def _default_input_device() -> object | None:
     """The CoreAudio id of the system default input device, or None when it cannot be read.
 
@@ -308,28 +287,22 @@ def _default_input_device() -> object | None:
     so it keeps naming the old default after AirPods connect or a USB mic is unplugged. This is
     one cheap property read, safe to make before every dictation."""
     import ctypes
+    import struct
 
+    ca = ctypes.cdll.LoadLibrary(
+        "/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+    ca.AudioObjectGetPropertyData.restype = ctypes.c_int32
+    ca.AudioObjectGetPropertyData.argtypes = [
+        ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+    # kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal, main element
+    address = struct.pack("III", 0x64496E20, 0x676C6F62, 0)
+    buf = ctypes.create_string_buffer(address, len(address))
     device = ctypes.c_uint32(0)
-    # kAudioHardwarePropertyDefaultInputDevice of kAudioObjectSystemObject (1)
-    known = _audio_property(1, b"dIn ", b"glob", device)
-    return device.value if known and device.value else None
-
-
-def _shorten_steps(device: int | None) -> None:
-    """Have a microphone hand over its sound every STEP_S, for this process only.
-
-    PortAudio sets a step of its own when it opens a stream, and is ready for another one later
-    (SetupDevicePropertyListeners in its pa_mac_core.c). Only a longer one would lose sound: its
-    buffers are made for the step it chose."""
-    import ctypes
-
-    rate, step = ctypes.c_double(0), ctypes.c_uint32(0)
-    # kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyBufferFrameSize
-    if device and _audio_property(device, b"nsrt", b"glob", rate) \
-            and _audio_property(device, b"fsiz", b"inpt", step):
-        shorter = ctypes.c_uint32(round(rate.value * STEP_S))
-        if 0 < shorter.value < step.value:
-            _audio_property(device, b"fsiz", b"inpt", shorter, write=True)
+    size = ctypes.c_uint32(ctypes.sizeof(device))
+    status = ca.AudioObjectGetPropertyData(1, buf, 0, None, ctypes.byref(size),
+                                           ctypes.byref(device))  # 1 = kAudioObjectSystemObject
+    return device.value if status == 0 and device.value else None
 
 
 def _refresh_portaudio_devices() -> None:

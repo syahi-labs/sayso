@@ -142,26 +142,51 @@ def many(way, times):
     print(json.dumps(dict(way=way, times=times, closes_over_a_second=slow, longest_close_ms=round(longest * 1000))), flush=True)
 
 
-if __name__ == "__main__":
-    if len(sys.argv) > 1:
-        many(sys.argv[1], int(sys.argv[2]))
-        os._exit(0)
+def fresh(way):
+    """A program of its own: three recordings, the first two stopped almost at once, each right after the other."""
+    factory = (lambda rate, cb: sd.InputStream(samplerate=rate, channels=1, dtype="float32", callback=cb)) if way == "as in main" else None
+    r = recorder.Recorder(16000, 120, stream_factory=factory)
+    for n in range(3):
+        r.start()
+        if n == 2:
+            r.wait_ready(3)
+        time.sleep(random.random() * 0.06 + 0.2 * (n == 2))
+        got = len(r.stop())
+    r.close()
+    print("sound" if got else "NO SOUND", flush=True)
+
+
+def step():
     dev = prop(1, "dIn ", "glob", "I")
-    print("input device", dev, "|", sd.query_devices(kind="input")["name"] if dev and dev[0] else "none")
-    if not dev or not dev[0]:
-        sys.exit("no microphone here")
-    d = dev[0]
-    print("rate", prop(d, "nsrt", "glob", "d"), "steps from, to", prop(d, "fsz#", "inpt", "dd"), "delay", prop(d, "ltnc", "inpt", "I"),
-          "safety", prop(d, "saft", "inpt", "I"), "PortAudio's latencies", {k: round(v, 4) for k, v in sd.query_devices(kind="input").items() if "input_latency" in k}, flush=True)
-    for load in LOADS:
+    return prop(dev[0], "fsiz", "inpt", "I")[0]
+
+
+if __name__ == "__main__":
+    part, *more = sys.argv[1:] or ["about"]
+    if part == "about":
+        d = prop(1, "dIn ", "glob", "I")[0]
+        print("input device", d, "|", sd.query_devices(kind="input")["name"])
+        print("rate", prop(d, "nsrt", "glob", "d"), "delay", prop(d, "ltnc", "inpt", "I"), "safety", prop(d, "saft", "inpt", "I"))
+        seen = [step()]
+        for _ in range(2):
+            s = recorder._default_stream_factory(16000, lambda *a: None)
+            seen.append(step())
+            s.start()
+            time.sleep(0.3)
+            seen.append(step())
+            s.stop()
+            s.close()
+            time.sleep(0.5)
+            seen.append(step())
+        print("step before, then opened, running, closed, twice:", seen, flush=True)
+    elif part == "take":
         for way in WAYS:
-            print(json.dumps(take(way, load, 8)), flush=True)
-    for load in LOADS:
+            print(json.dumps(take(way, more[0], 8)), flush=True)
+    elif part == "ends":
         for wait in (False, True):
-            print(json.dumps(ends(load, wait, 40)), flush=True)
-    t0 = time.monotonic()
-    try:
-        subprocess.run([sys.executable, "-u", __file__, "fetched", "150"], timeout=240, check=False)
-    except subprocess.TimeoutExpired:
-        print(json.dumps(dict(STUCK_after_s=round(time.monotonic() - t0))), flush=True)
+            print(json.dumps(ends(more[0], wait, 40)), flush=True)
+    elif part == "many":
+        many("fetched", 100)
+    elif part == "fresh":
+        fresh(more[0])
     os._exit(0)
