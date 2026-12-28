@@ -129,10 +129,79 @@ class _OpenAttempt:
         self.orphan: object | None = None
 
 
-def _default_stream_factory(sample_rate: int, callback):
-    import sounddevice as sd
+# What Sayso asks PortAudio for. PortAudio makes two sizes out of it (CalculateOptimalBufferSize in
+# its pa_mac_core.c, computeRingBufferSize in pa_mac_core_utilities.c):
+# - Its buffer: twice the latency at our rate, rounded up to a power of two. 0.13 s makes 8,192
+#   samples, half a second.
+# - The step in which the device works: what is left of the latency after the device's own delay, in
+#   whole blocks. That is 13 ms for a MacBook's microphone and at most 0.13 s for any other, so
+#   what was said before the key came up is there when the recording stops (`post_release_ms`).
+# Asked for nothing it takes the smallest step a device has, 15 samples for a MacBook's microphone:
+# it subtracts a delay counted at the device's 48,000 samples a second from one counted at our 16,000.
+LATENCY_S = 0.13
+BLOCK_SAMPLES = 160
 
-    return sd.InputStream(samplerate=sample_rate, channels=1, dtype="float32", callback=callback)
+# How often the thread that fetches the sound looks for more.
+FETCH_EVERY_S = 0.01
+
+
+class _Microphone:
+    """The default input device, read by a thread of our own. To the recorder it looks like a
+    PortAudio stream with a callback: `callback(block, frames, time_info, status)` gets every piece
+    of sound, in order.
+
+    It is not one, because macOS gives the thread that calls back a few milliseconds each time, and
+    a callback in Python first needs the interpreter. Another thread can hold that for longer (a
+    finished piece being made ready for the speech engine, any work of ours on a busy Mac), and then
+    macOS skips ahead and the sound is gone. PortAudio's own code needs no interpreter: it collects
+    the sound in a buffer, and we may come half a second late."""
+
+    def __init__(self, sample_rate: int, callback) -> None:
+        import sounddevice as sd
+
+        self._callback = callback
+        self._over = threading.Event()
+        self._fetcher: threading.Thread | None = None
+        self._stream = sd.InputStream(samplerate=sample_rate, channels=1, dtype="float32",
+                                      blocksize=BLOCK_SAMPLES, latency=LATENCY_S)
+
+    def start(self) -> None:
+        self._stream.start()
+        self._fetcher = threading.Thread(target=self._fetch, name="recorder-fetch", daemon=True)
+        self._fetcher.start()
+
+    def _fetch(self) -> None:
+        noted = False
+        while not self._over.is_set():
+            try:
+                # Only what is there: a read of more would wait inside PortAudio, and for good when
+                # the device is gone.
+                frames = self._stream.read_available
+                block, lost = self._stream.read(frames) if frames else (None, False)
+            except Exception as e:  # noqa: BLE001 - what was recorded so far still counts
+                _note(f"the microphone stopped ({type(e).__name__})")
+                return
+            if lost and not noted:
+                noted = True
+                _note("this Mac was too busy to take all of the sound: some sound is missing")
+            if frames:
+                self._callback(block, frames, None, None)
+            else:
+                self._over.wait(FETCH_EVERY_S)
+
+    def stop(self) -> None:
+        """Ends the fetching first: PortAudio's stream must not be read while it ends."""
+        self._over.set()
+        if self._fetcher is not None:
+            self._fetcher.join()
+        self._stream.stop()
+
+    def close(self) -> None:
+        self._stream.close()
+
+
+def _default_stream_factory(sample_rate: int, callback):
+    return _Microphone(sample_rate, callback)
 
 
 def _default_audio_init() -> None:

@@ -1166,6 +1166,20 @@ def test_the_meter_hands_over_the_loudest_block_since_the_last_read_then_starts_
     assert math.isclose(meter.take(), 0.3, rel_tol=1e-5)
 
 
+def test_the_level_does_not_depend_on_how_much_sound_comes_at_a_time():
+    """One loud sound in half a second of quiet: the same level from blocks of every size."""
+    sound = np.random.default_rng(1).normal(0, 0.01, 8192).astype(np.float32)
+    sound[4000:4040] = 0.5
+    levels = []
+    for size in (8, 160, 512, 8192):
+        meter = bm.LevelMeter()
+        meter.active = True
+        for start in range(0, len(sound), size):
+            meter.feed(sound[start:start + size, None])
+        levels.append(meter.take())
+    assert levels == pytest.approx([0.5] * 4, rel=1e-3)
+
+
 def test_the_meter_never_raises_on_the_audio_thread():
     meter = bm.LevelMeter()
     meter.active = True

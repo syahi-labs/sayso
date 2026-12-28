@@ -452,32 +452,38 @@ def accessible_actions(view: BarView) -> list[tuple[str, str]]:
 
 # ---- the microphone level -------------------------------------------------------------------
 
+# The level is the loudest half millisecond. The recorder's blocks differ in length, and measured
+# over a whole one, speech would look about 6 dB quieter.
+LEVEL_SAMPLES = 8
+
+
 class LevelMeter:
-    """The level the bars follow. `feed` runs on the audio thread for every block: one dot
-    product (no temporary array) while the bar is listening, one attribute read otherwise. It
-    keeps the loudest block since the main thread last asked, as a plain float, so neither side
-    ever waits for the other. Nothing is stored beyond that one number, and no reference to the
-    block is kept: it is only valid during the callback."""
+    """The level the bars follow. `feed` runs on the audio thread for every block: a few
+    microseconds while the bar is listening, one attribute read otherwise. It keeps the loudest
+    `LEVEL_SAMPLES` since the main thread last asked, as a plain float, so neither side ever waits
+    for the other. Nothing is stored beyond that one number, and no reference to the block is
+    kept: it is only valid during the callback."""
 
     def __init__(self) -> None:
         self.active = False   # set by the main thread while a recording shows
-        self._peak = 0.0      # mean square of the loudest block since the last take()
+        self._peak = 0.0      # mean square of the loudest samples since the last take()
 
     def feed(self, block) -> None:
         if not self.active:
             return
         try:
             x = block[:, 0] if getattr(block, "ndim", 1) == 2 else block
-            n = len(x)
-            if n:
-                ms = float(x.dot(x)) / n
+            size = min(LEVEL_SAMPLES, len(x))
+            if size:
+                pieces = x[:len(x) - len(x) % size].reshape(-1, size)
+                ms = float((pieces * pieces).sum(axis=1).max()) / size
                 if ms > self._peak:
                     self._peak = ms
         except Exception:  # noqa: BLE001 - the audio thread must never see an exception
             pass
 
     def take(self) -> float:
-        """The RMS of the loudest block since the last call, and start again. Main thread."""
+        """The RMS of the loudest samples since the last call, and start again. Main thread."""
         peak, self._peak = self._peak, 0.0
         return math.sqrt(peak) if peak > 0 else 0.0
 
