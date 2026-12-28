@@ -297,8 +297,9 @@ class NameCorrector:
             forms = [f for f in dict.fromkeys((form, *sound.also(word))) if f]
             twin = next((first[f] for f in forms if f in first), None)
             if twin is not None:
-                problems.append(f"{word} sounds the same as {twin}: heard in Hindi letters, the "
-                                f"name stays in them until an alias line says which one it is")
+                problems.append(f"{word} sounds the same as {twin}: a Hindi spelling that may be "
+                                f"either one stays as it was heard, until an alias line says "
+                                f"which one it is")
             for other in forms:
                 self._sounds[other] = None if other in first else word
                 first.setdefault(other, word)
