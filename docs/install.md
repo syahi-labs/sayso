@@ -64,7 +64,7 @@ Notes:
 - The `Open Anyway` button only shows up after you have tried to open the app once. Apple says it stays for about an hour. If it is gone, open Sayso again to bring it back.
 - On macOS 15 (Sequoia) and later, Control-click then Open no longer works for this. Use `Open Anyway`.
 - After you do this once, you can open Sayso by double-clicking it as normal.
-- **If macOS says that Sayso is "not responding" at this step,** it is its own check of the app that is stuck. On macOS 27 a click on Use Password in the Touch ID window can do that: macOS then loses its own question and waits for an answer that never comes. Restart your Mac, open Sayso again, and use your finger.
+- **If no Sayso window has opened a minute after this step, or macOS says that Sayso is "not responding",** macOS's own check of the app is probably stuck. On macOS 27 a click on Use Password in the Touch ID window can do that: macOS takes your password, but loses the answer. Choose Lock Screen from the Apple menu (or press Control-Command-Q) and unlock your Mac with your finger. On our test Mac, Sayso opened by itself right after such an unlock. If that does not help, or your Mac has no Touch ID, restart it and open Sayso again. If macOS asks for Touch ID then, use your finger.
 - If your account is not an administrator of this Mac, macOS asks for the name and password of one: when you drag Sayso to Applications, here, and again for Accessibility and Input Monitoring.
 
 ## 5. The setup guide
@@ -145,6 +145,7 @@ To see which chip your Mac has, open the Apple menu and click About This Mac. If
 
 ## If something does not work
 
+- If Sayso does not open at all, see the notes under [Open Anyway](#4-open-anyway).
 - Open Check Setup from the menu bar icon. It says in plain words what needs attention.
 - If the dictation key does nothing, another app may have Secure Keyboard Entry turned on. Check Setup says so. Turn it off in that app. It is often Terminal or a password manager.
 - If the Globe key opens the emoji picker, go to System Settings > Keyboard and set "Press Globe key to" to "Do Nothing". The Globe key step in the setup guide has a button that opens this page.

@@ -89,7 +89,7 @@ Sayso is young. Today:
 
 ## Help and questions
 
-- Something does not work? Click the small microphone at the top of your screen and choose **Check Setup**. It says what to do.
+- Something does not work? Click the small microphone at the top of your screen and choose **Check Setup**. It says what to do. Sayso does not open at all? [Look here](docs/install.md#4-open-anyway).
 - Want to know more? [Using Sayso](docs/guide.md) · [Clean-up and Hindi words](docs/clean-up.md) · [Settings](docs/settings.md)
 - Found a mistake, or have an idea? [Tell us here](https://github.com/syahi-labs/sayso/issues/new/choose), with a free GitHub account. Everyone can read what you write there, so leave out private text and recordings.
 
