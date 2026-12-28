@@ -280,7 +280,7 @@ def bundle(app: Path) -> str:
         raise Fault(" ".join(said.out.split())[:400] or said.why())
     seal = run("codesign", "--verify", "--deep", "--strict", "--verbose=2", app)   # sees any added or changed file
     if seal.code:
-        why = [line for line in seal.err.splitlines() if not line.startswith("--")]
+        why = [line for line in (seal.out + seal.err).splitlines() if line and not line.startswith("--")]
         raise Fault(f"the signature is broken: {'; '.join(why)[:600]}")
     return "bundle check ok, the signature is whole"
 
