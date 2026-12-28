@@ -13,8 +13,6 @@ jobs:
       matrix:
         include:
           - {os: macos-15, part: ends}
-          - {os: macos-15, part: rest}
-          - {os: macos-26, part: ends}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:

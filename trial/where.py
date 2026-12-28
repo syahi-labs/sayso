@@ -41,11 +41,18 @@ def wall(t):
     return datetime.datetime.fromtimestamp(t + WALL).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
+def near(said, moment, within=0.25):
+    """The lines of macos_said() close to a moment, with the distance in ms."""
+    day = lambda x: int(x[:2]) * 3600 + int(x[3:5]) * 60 + float(x[6:12])  # noqa: E731
+    at = day(wall(moment)[11:23])
+    return [[round(1000 * (day(line) - at)), line[13:]] for line in said if line[2:3] == ":" and abs(day(line) - at) <= within]
+
+
 def macos_said(since, until):
     """What macOS wrote about late sound threads between two moments: [time of day, first words]."""
     try:
         text = subprocess.run(["/usr/bin/log", "show", "--start", wall(since)[:19], "--end", wall(until + 1)[:19], "--style", "compact", "--info",
-                               "--predicate", 'process != "log" AND (eventMessage CONTAINS[c] "overload" OR eventMessage CONTAINS[c] "skipping cycle")'],
+                               "--predicate", 'process != "log" AND eventMessage CONTAINS[c] "skipping cycle"'],
                               capture_output=True, text=True, timeout=60, check=False).stdout
     except subprocess.TimeoutExpired:
         return ["log show took too long"]

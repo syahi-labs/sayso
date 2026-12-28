@@ -14,7 +14,7 @@ import sounddevice as sd
 
 sys.path.insert(0, "src")
 sys.path.insert(0, "trial")
-from where import jumps, macos_said, wall  # noqa: E402
+from where import jumps, macos_said, near, wall  # noqa: E402
 
 from sayso import recorder  # noqa: E402
 
@@ -120,17 +120,18 @@ def ends(load, wait, times, tail=0.0):
         missing.append(1000 * (asked - seen[1] - got / 16000))
         gone = jumps(came)
         if wait and came and (missing[-1] > 2 or gone):
-            odd.append(dict(n=n, missing_ms=round(missing[-1], 1), left_out=gone, stopped_after_s=round(asked - came[0][0], 2), wait_ms=round(1000 * waits[-1]), asked=wall(asked),
+            odd.append(dict(gaps=[came[0][0] + g[0] for g in gone], n=n, missing_ms=round(missing[-1], 1), left_out=gone, stopped_after_s=round(asked - came[0][0], 2), wait_ms=round(1000 * waits[-1]), asked=wall(asked),
                             last=[[round(1000 * (t - asked)), k - before] for (t, k), (_, before) in list(zip(came[1:], came))[-5:]]))
     stop.set()
     for t in threads:
         t.join()
     r.close()
     if wait:
-        for o in odd:
-            print("  odd:", json.dumps(o), flush=True)
         said = macos_said(began, time.monotonic())
-        print("  macOS says:", len(said), said[:40], flush=True)
+        for o in odd:
+            o["macos_near_the_gap"] = [near(said, t) for t in o.pop("gaps")]
+            print("  odd:", json.dumps(o), flush=True)
+        print("  macOS says:", len(said), said[:12], flush=True)
     missing.sort()
     waits.sort()
     return dict(load=load, waits_for_the_last_sound=wait, stops=times, missing_ms_middle=round(missing[times // 2], 1),
