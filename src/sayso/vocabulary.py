@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 # write, stands in front.
 MODEL_READS = 223
 _WORD_OR_SIGN = re.compile(r"([\w\u0900-\u097f]+)|[^\w\s]")   # the group is empty for a sign
-_OTHER = re.compile(r"[^\x00-\x7f\u0900-\u097f]")            # neither ASCII nor Devanagari
+_OTHER = re.compile(r"[^\x00-\x7f\u0900-\u097f]+")           # neither ASCII nor Devanagari
 # A sentence, not a term: `vocab --check` warns on an entry past this length, because a
 # whisper prompt is meant to bias vocabulary, not restate what the speaker will say.
 CHECK_WARN_CHARS = 40
@@ -405,9 +405,11 @@ def load_vocabulary(path: Path) -> list[str]:
 def word_pieces(text: str) -> float:
     """About how many word pieces the speech model makes of `text`, rather more than it does: the
     exact count needs the model itself. A sign is 1, a word 0.5 and 0.42 for each letter or digit
-    of ASCII, 1.35 for a Hindi one. All else, other scripts and emoji, counts with its bytes, the
-    most it can be. Only codes such as number plates can make a few more."""
-    return len("".join(_OTHER.findall(text)).encode()) + sum(
+    of ASCII, 1.35 for a Hindi one. All else, other scripts and emoji, counts with its bytes and 1
+    for the space in front, the most it can be. Only codes such as number plates or tax numbers can
+    make more, a list of them far more."""
+    other = _OTHER.findall(text)
+    return len("".join(other).encode()) + len(other) + sum(
         0.5 + sum(0.42 if ch.isascii() else 1.35 for ch in word) if word else 1
         for word in _WORD_OR_SIGN.findall(_OTHER.sub("", text)))
 
@@ -438,7 +440,7 @@ def build_prompt(base: str, entries: list[str]) -> tuple[str, int]:
 def hint_for(cfg: "Config", terms: list[str]) -> tuple[str, int]:
     """The hint for the speech model with these settings, and how many of `terms` do not fit. When
     only English is spoken the Hindi words go first, so they take no room from the others. A word
-    that is left twice then counts at its last place, like all of them."""
+    that is left twice then counts at its last place."""
     from .stt.guards import latin_only_prompt
 
     base = cfg.stt.initial_prompt

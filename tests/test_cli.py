@@ -1486,20 +1486,25 @@ def test_run_seeds_the_vocabulary_file_once_and_says_so(monkeypatch, tmp_path, c
     assert vocab.read_text(encoding="utf-8") == "my own word\n"
 
 
-def test_run_warns_on_stderr_when_vocabulary_entries_are_dropped(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("one", [False, True])
+def test_run_warns_on_stderr_when_vocabulary_entries_are_dropped(
+        monkeypatch, tmp_path, capsys, one):
     monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
     monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
     monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
     vocab = tmp_path / "vocabulary.txt"
-    vocab.write_text("".join(f"Meera{n:02}\n" for n in range(60)), encoding="utf-8")
+    names = [f"Meera{n:02}" for n in range(60)]
+    vocab.write_text("\n".join(names), encoding="utf-8")
+    set_ = {"stt.vocabulary_path": str(vocab)}
+    fit = cli.effective_prompt(cli.load_config(overrides=set_))[0].count("Meera")
+    if one:
+        vocab.write_text("\n".join(names[:fit + 1]), encoding="utf-8")
     code = cli.main(["run", "--config", str(tmp_path / "none.toml"),
                      "--set", f"stt.vocabulary_path={vocab}"])
-    assert code == 0
-    left_out = 60 - cli.effective_prompt(cli.load_config(overrides={
-        "stt.vocabulary_path": str(vocab)}))[0].count("Meera")
-    assert left_out > 1 and (f"vocabulary: {left_out} words and spellings of {vocab} left out of the "
-                             "hint for the speech model; when there are too many, the last ones in "
-                             "the file stay\n") in capsys.readouterr().err
+    assert code == 0 and fit < 59
+    left_out = "1 word or spelling" if one else f"{60 - fit} words and spellings"
+    assert (f"vocabulary: {left_out} of {vocab} left out of the hint for the speech model; when "
+            "there are too many, the last ones in the file stay\n") in capsys.readouterr().err
 
 
 def test_vocab_subcommand_prints_counts_and_the_effective_prompt(tmp_path, capsys):

@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from sayso.app.home.text import DICTIONARY_SUBTITLE
 from sayso.config import load_config
 from sayso.names import NameCorrector
 from sayso.vocabulary import (
@@ -101,14 +102,22 @@ def test_every_text_says_that_the_end_of_the_list_counts():
                                 for page in ("docs/settings.md", "docs/guide.md", "CHANGELOG.md"))
     assert "the words at the end of the file count, so the ones you added last" in settings
     assert "with a longer list the ones you added last count" in guide
+    assert ("the starter words at the top are the first to go. A word that stands twice counts at "
+            "its first place, so to bring an old name back, move its line to the end. `uv run sayso "
+            "vocab` shows how many words and spellings are left out.") in settings
+    assert "move its line to the end there" in guide
+    assert "so move the names that matter most to the end." in changes
+    assert "in a long list for the newest" in DICTIONARY_SUBTITLE
     assert "the words at the end of the file count, the ones you added last" in changes
     assert "are too many, the last ones in this file count." in SEED_HEADER
 
 
 @pytest.mark.parametrize("word", ["ગીતા", "মীরা", "ਮੀਰਾ", "മീര", "மீரா", "é", "🙂"])
 def test_other_scripts_and_emoji_count_with_their_bytes(word):
-    """No word piece is shorter than a byte, so a list of them can't push the sentence out."""
-    assert word_pieces(word) == len(word.encode())
+    """No word piece is shorter than a byte, and in some scripts the space in front is one of its
+    own: so a list of them can't push the sentence out."""
+    assert word_pieces(word) == len(word.encode()) + 1
+    assert word_pieces(f"{word} {word}") == 2 * word_pieces(word)
     prompt, dropped = build_prompt(BASE, [word] * 80)
     assert dropped and prompt.startswith(f"{BASE} {word}, ") and word_pieces(prompt) <= MODEL_READS
 
@@ -199,7 +208,7 @@ def test_with_only_english_the_hindi_words_go_and_take_no_room(tmp_path, names):
 
 
 def test_with_only_english_a_hindi_spelling_takes_no_name_out(tmp_path):
-    """30 names fit, and they did before 45 words with a Hindi spelling each were too many."""
+    """30 names with a Hindi spelling each: with only English that spelling takes no room."""
     p = tmp_path / "vocabulary.txt"
     p.write_text("".join(f"@Meera{n:02} = मीरा{n:02}\n" for n in range(30)), encoding="utf-8")
     prompt, _, dropped = effective_prompt(load_config(tmp_path / "none.toml", overrides={
