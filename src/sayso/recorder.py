@@ -158,8 +158,8 @@ class _OpenAttempt:
 # nothing after the first one. So every stream of Sayso uses these two numbers: don't make them depend
 # on the microphone or on the recording.
 #
-# Both are chosen for 16,000 samples a second, what Sayso records at. With another
-# `audio.sample_rate` the buffer lasts for less time, and the steps are longer.
+# Both are chosen for 16,000 samples a second, what Sayso records at. With an `audio.sample_rate`
+# of 44,100 or 48,000 the buffer lasts for less time (0.37 and 0.34 s), and the steps are longer.
 LATENCY_S = 0.13
 BLOCK_SAMPLES = 160
 
@@ -231,7 +231,7 @@ class _Microphone:
 
     def catch_up(self, timeout: float) -> None:
         """Wait until all sound that the device has collected by now is handed over, about `timeout`
-        seconds at most."""
+        seconds at most. Less than a block (BLOCK_SAMPLES) can stay behind in PortAudio."""
         self._caught_up.clear()
         self._asked.set()
         if self._fetcher is not None and self._fetcher.is_alive():

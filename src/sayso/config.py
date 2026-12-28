@@ -105,8 +105,8 @@ class AudioCfg:
     # On top of hotkey.release_grace_ms (50), during which the recording also keeps running, so
     # the default keeps about 200 ms after the key comes up: enough for the end of a final
     # syllable, and the only cost is that much later text on a hold. Toggle and a tap-to-stop wait
-    # only for the sound of that moment (about 20 ms, up to 0.15 s with a headset), Esc for nothing.
-    # 0 turns it off. Esc inside the buffer still cancels.
+    # only for the sound that is on its way (about 20 ms, up to 0.15 s with a headset), Esc for
+    # nothing. 0 turns it off. Esc inside the buffer still cancels.
     post_release_ms: int = 150
     # The soft start and stop cues, and the warning and error cues. Played at the Mac's alert
     # volume. false turns every cue off; the menu bar app's Sound Effects item writes this.
