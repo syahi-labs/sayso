@@ -102,6 +102,15 @@ def test_adding_a_starter_word_moves_it_to_the_newest_without_a_second_line(voca
     assert [w.word for w in dic.read_words(vocab)] == ["Koramangala", "invoice"]
 
 
+def test_a_starter_word_typed_again_by_hand_moves_too(vocab):
+    """A word that stands twice counts at its first place, so both lines go."""
+    dic.add_word(vocab, "Koramangala", today=DAY)
+    vocab.write_text(vocab.read_text(encoding="utf-8") + "Invoice\n", encoding="utf-8")
+    dic.add_word(vocab, "invoice", today=DAY)
+    text = vocab.read_text(encoding="utf-8")
+    assert text.casefold().count("invoice") == 1 and text.endswith("\ninvoice\n")
+
+
 def test_however_long_the_list_a_word_just_added_is_in_the_hint(vocab):
     cfg = config.Config(stt=config.SttCfg(vocabulary_path=vocab))
     for word in (*(f"Meera{n:02}" for n in range(60)), "invoice"):

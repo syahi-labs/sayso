@@ -469,9 +469,10 @@ def cmd_run(args) -> int:
         print(f"seeded custom vocabulary at {cfg.stt.vocabulary_path}", flush=True)
     _, _, vocab_dropped = effective_prompt(cfg)
     if vocab_dropped:
-        entry_word = "entry" if vocab_dropped == 1 else "entries"
-        print(f"vocabulary: dropped {vocab_dropped} {entry_word} of {cfg.stt.vocabulary_path}: "
-              f"the speech model cannot read them all, so the last ones in it count",
+        left_out = ("1 word or spelling" if vocab_dropped == 1
+                    else f"{vocab_dropped} words and spellings")
+        print(f"vocabulary: {left_out} of {cfg.stt.vocabulary_path} left out of the hint for the "
+              f"speech model; when there are too many, the last ones in the file stay",
               file=sys.stderr, flush=True)
     vocab_problems = len(read_vocabulary(cfg).problems)
     if vocab_problems:

@@ -1497,9 +1497,9 @@ def test_run_warns_on_stderr_when_vocabulary_entries_are_dropped(monkeypatch, tm
     assert code == 0
     left_out = 60 - cli.effective_prompt(cli.load_config(overrides={
         "stt.vocabulary_path": str(vocab)}))[0].count("Meera")
-    assert left_out > 0 and (f"vocabulary: dropped {left_out} entries of {vocab}: the speech model "
-                             "cannot read them all, so the last ones in it count\n"
-                             ) in capsys.readouterr().err
+    assert left_out > 1 and (f"vocabulary: {left_out} words and spellings of {vocab} left out of the "
+                             "hint for the speech model; when there are too many, the last ones in "
+                             "the file stay\n") in capsys.readouterr().err
 
 
 def test_vocab_subcommand_prints_counts_and_the_effective_prompt(tmp_path, capsys):

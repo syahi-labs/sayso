@@ -15,7 +15,7 @@ API" becomes "Kavya API", "the cloud" stays). The canonical spelling and the Dev
 the prompt (in that order) so the Devanagari hint still helps recognition; the corrector is what
 maps every alias back to the canonical spelling afterwards. A Latin alias (`Kestrol`, `Orbitt`) is
 by definition a mishearing, so it is corrector-only: it never goes into the prompt, where it
-would nudge whisper toward the wrong spelling and eat the character budget. This module only
+would nudge whisper toward the wrong spelling and take the room of another word. This module only
 parses: the rewriting lives in names.py.
 """
 from __future__ import annotations
@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 # write, stands in front.
 MODEL_READS = 223
 _WORD_OR_SIGN = re.compile(r"([\w\u0900-\u097f]+)|[^\w\s]")   # the group is empty for a sign
+_OTHER = re.compile(r"[^\x00-\x7f\u0900-\u097f]")            # neither ASCII nor Devanagari
 # A sentence, not a term: `vocab --check` warns on an entry past this length, because a
 # whisper prompt is meant to bias vocabulary, not restate what the speaker will say.
 CHECK_WARN_CHARS = 40
@@ -404,9 +405,11 @@ def load_vocabulary(path: Path) -> list[str]:
 def word_pieces(text: str) -> float:
     """About how many word pieces the speech model makes of `text`, rather more than it does: the
     exact count needs the model itself. A sign is 1, a word 0.5 and 0.42 for each letter or digit
-    of ASCII, 1.35 for any other, Hindi ones above all."""
-    return sum(0.5 + sum(0.42 if ch.isascii() else 1.35 for ch in word) if word else 1
-               for word in _WORD_OR_SIGN.findall(text))
+    of ASCII, 1.35 for a Hindi one. All else, other scripts and emoji, counts with its bytes, the
+    most it can be. Only codes such as number plates can make a few more."""
+    return len("".join(_OTHER.findall(text)).encode()) + sum(
+        0.5 + sum(0.42 if ch.isascii() else 1.35 for ch in word) if word else 1
+        for word in _WORD_OR_SIGN.findall(_OTHER.sub("", text)))
 
 
 def that_fit(base: str, entries: list[str]) -> list[str]:
@@ -434,20 +437,17 @@ def build_prompt(base: str, entries: list[str]) -> tuple[str, int]:
 
 def hint_for(cfg: "Config", terms: list[str]) -> tuple[str, int]:
     """The hint for the speech model with these settings, and how many of `terms` do not fit. When
-    only English is spoken its Hindi words go, and nothing comes in for them: the hint can go to a
-    server, which then gets fewer words and none it would not get anyway."""
+    only English is spoken the Hindi words go first, so they take no room from the others. A word
+    that is left twice then counts at its last place, like all of them."""
     from .stt.guards import latin_only_prompt
 
     base = cfg.stt.initial_prompt
     if cfg.stt.language != "en":
         return build_prompt(base, terms)
 
-    def latin(part: list[str]) -> list[str]:
-        return [term for term in dict.fromkeys(map(latin_only_prompt, part)) if term]
-
-    inside = latin(that_fit(base, terms))
-    prompt, _ = build_prompt(latin_only_prompt(base), inside)
-    return prompt.strip(), len(set(latin(terms)) - set(inside))
+    latin = list(filter(None, dict.fromkeys(map(latin_only_prompt, reversed(terms)))))[::-1]
+    prompt, dropped = build_prompt(latin_only_prompt(base), latin)
+    return prompt.strip(), dropped
 
 
 def seed_vocabulary(path: Path) -> bool:

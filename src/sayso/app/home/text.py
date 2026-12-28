@@ -74,8 +74,8 @@ DELETE_ALL_BUSY = "Sayso could not delete your history right now. Try again in a
 
 # Dictionary.
 DICTIONARY_TITLE = "Dictionary"
-DICTIONARY_SUBTITLE = ("Names and words Sayso should know. It listens for them, but they can "
-                       "still come out wrong.")
+DICTIONARY_SUBTITLE = ("Names and words Sayso should know. It listens for them, in a long list for "
+                       "the newest, but they can still come out wrong.")
 ADD_PLACEHOLDER = "Add a word or name, like Koramangala"
 ADD = "Add"
 REMOVE = "Remove"

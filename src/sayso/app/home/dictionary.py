@@ -175,11 +175,7 @@ def add_word(path: Path, raw: str, *, source: str = SOURCE_YOU, today: date | No
             shown = {_key(w.word) for w in read_words(path)}
             if _key(word) in shown:
                 raise DictionaryError(t.WORD_EXISTS.format(word=word))
-            for index, line in enumerate(lines):
-                canonical = line_canonical(line)
-                if canonical is not None and _key(canonical) == _key(word):
-                    del lines[index]
-                    break
+            lines, _ = _drop(lines, {_key(word)})   # a starter word, perhaps typed again by hand
             while lines and not lines[-1].strip():
                 lines.pop()
             lines += [_mark_line(source, today), word]
