@@ -74,8 +74,8 @@ FAMILY = frozenset("नाना नानी दादा दादी मा�
                    "पिता".split())
 # Names that end in जी themselves: शिवाजी is Shivaji, not "Shiva ji".
 JI_IN_NAME = frozenset({"शिवाजी", "संभाजी", "बालाजी"})
-# Titles that are written with a full stop and belong to the name after it: "डॉ. मेहता".
-TITLES = frozenset({"डॉ", "प्रो"})
+# The title that is written with a full stop and belongs to the name after it: "डॉ. मेहता".
+TITLE = "डॉ"
 _VIRAMA = "\u094d"
 
 _NUKTA = "\u093c"
@@ -595,7 +595,7 @@ _JOINERS = "-\u2010\u2011\u2012\u2013_/"
 
 def _after_title(tokens: list[_Token], i: int) -> bool:
     """True when token i stands after the full stop of a title: "डॉ. मेहता"."""
-    return (tokens[i - 1].key in TITLES and tokens[i].gap[:1] == "."
+    return (tokens[i - 1].key == TITLE and tokens[i].gap[:1] == "."
             and _gap_is_space(tokens[i].gap[1:]))
 
 

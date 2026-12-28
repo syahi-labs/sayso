@@ -91,7 +91,7 @@ def test_a_word_in_english_letters_is_the_same_word_in_hindi_ones(dictionary, wo
     # An a may be missing inside, from three consonants on, and not beside a vowel or a y.
     ("Kamala", "कमला"), ("Priyadarshini", "प्रियदर्शिनी"), ("Makarand", "मकरंद"), ("Snehlata", "स्नेहलता"),
     # Pieces, a hyphen, and a title with its full stop.
-    ("Rammohan", "राम मोहन"), ("Indiranagar", "इंदिरा नगर"), ("Al-Amin", "अल अमीन"), ("Abdul-Rahim", "अब्दुल रहीम"),
+    ("Rammohan", "राम मोहन"), ("Indiranagar", "इंदिरा नगर"), ("Al-Amin", "अल अमीन"), ("Abdul-Rahim", "अब्दुल रहीम"), ("Mas'ood", "मसूद"),
     ("Dr. Mehta", "डॉ मेहता"), ("Dr. Mehta", "डॉ. मेहता"), ("Dr Mehta", "डॉ. मेहता"), ("Hadapasath", "हडपसत")])
 def test_spellings_of_one_sound(dictionary, name, heard):
     assert dictionary(name).correct(f"कल {heard} में मिला") == (f"कल {name} में मिला", 1)
@@ -116,7 +116,7 @@ def test_two_people_whose_names_only_a_name_may_share(dictionary):
 
 @pytest.mark.parametrize("name, heard", [
     ("KPI", "केपीआई"), ("KPI", "के पी आई"), ("GST", "जी एस टी"), ("AI", "ए आई"), ("AC", "एसी"), ("JP", "जेपी"),
-    ("ACB", "एसीबी"), ("SCB", "एससीबी"),
+    ("ACB", "एसीबी"), ("SCB", "एससीबी"), ("KYC", "केवायसी"),
     ("ABCDEF", "ए बी सी डी ई एफ"), ("QRXYZ", "क्यूआरएक्सवाईजेड"), ("GHKLMNO", "जीएचकेएलएमएनओ"), ("UVW", "यूवीडब्ल्यू"),
     ("UVW", "यूवीडब्लू"), ("SAGAR", "सागर"), ("KAVYA Labs", "काव्या लैब्स"), ("GST Team", "जीएसटी टीम")])
 def test_an_abbreviation_is_the_names_of_its_letters(dictionary, name, heard):
@@ -134,6 +134,7 @@ def test_the_longest_name_wins(dictionary):
     names = dictionary("Sagar", "Sagar Gupta", "Ram", "Rampur")
     assert names.correct("सागर गुप्ता और सागर") == ("Sagar Gupta और Sagar", 2)
     assert names.correct("राम पुर में राम") == ("Rampur में Ram", 2)
+    assert dictionary("GS", "GST").correct("जी एस टी भरो") == ("GST भरो", 1)
 
 
 def test_a_short_name_needs_the_same_sound(dictionary):
@@ -163,11 +164,12 @@ def test_two_names_with_one_sound_stay_as_heard(dictionary):
 
 def test_two_names_with_one_sound_are_reported(tmp_path, capsys):
     path = tmp_path / "vocabulary.txt"
-    path.write_text("Meera\nSagar\nMira\n", encoding="utf-8")
+    path.write_text("Meera\nSagar\nMira\nMiira\n", encoding="utf-8")
     assert cli.main(["vocab", "--check", "--config", str(tmp_path / "none.toml"),
                      "--set", f"stt.vocabulary_path={path}"]) == 0
     warned = [line for line in capsys.readouterr().err.splitlines() if "sounds the same" in line]
-    assert len(warned) == 1 and "Mira" in warned[0] and "Meera" in warned[0]
+    assert len(warned) == 2 and "Mira" in warned[0] and "Meera" in warned[0]
+    assert "Miira sounds the same as two others" in warned[1]
 
 
 # ---- the guard --------------------------------------------------------------------------------
@@ -290,7 +292,8 @@ def test_a_greeting_or_a_festival_of_the_gods_stays_whole(dictionary):
     (["Jay Shah"], "जय शाह आए थे", "Jay Shah आए थे"), (["Shah"], "जय शाह आए थे", "जय Shah आए थे"),
     (["Jay Patel"], "जय पटेल को बुलाओ", "Jay Patel को बुलाओ"), (["Meera"], "हे मीरा, फाइल भेज दो", "हे Meera, फाइल भेज दो"),
     (["Neha"], "हे नेहा, सुनो", "हे Neha, सुनो"), (["Sagar"], "सागर सागर सुनो", "Sagar Sagar सुनो"),
-    (["Sitaram"], "सीता राम को बुलाओ", "Sitaram को बुलाओ")])
+    (["Sitaram"], "सीता राम को बुलाओ", "Sitaram को बुलाओ"), (["Ram"], "राम ने पूजा की", "Ram ने पूजा की"),
+    (["Ram Kapoor"], "जय राम कपूर", "जय Ram Kapoor")])
 def test_a_person_may_be_greeted(dictionary, words, text, written):
     assert dictionary(*words).correct(text)[0] == written
 
@@ -342,8 +345,9 @@ def test_ji_after_a_name(dictionary, text, written):
 
 
 def test_words_that_end_in_ji_are_not_a_name_with_ji(dictionary):
-    same(dictionary("Sab", "Bha", "Maj", "Ener", "Shiva", "Neta", "Pun", "Mar"),
-         "सब्जी लाओ", "भाजी बनाओ", "एनर्जी कम है", "शिवाजी नगर", "नेताजी आए", "पूंजी लगाओ", "मर्जी तुम्हारी")
+    same(dictionary("Sab", "Bha", "Maj", "Ener", "Shiva", "Sambha", "Bala", "Neta", "Pun", "Mar"),
+         "सब्जी लाओ", "भाजी बनाओ", "एनर्जी कम है", "शिवाजी नगर", "संभाजी आए", "बालाजी का मंदिर",
+         "नेताजी आए", "पूंजी लगाओ", "मर्जी तुम्हारी")
 
 
 @pytest.mark.parametrize("name, word", [
