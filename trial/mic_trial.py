@@ -1,0 +1,126 @@
+"""A trial, not for main: how much of the microphone's sound arrives, taken in four ways, while Python is held up."""
+import ctypes
+import json
+import os
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+import sounddevice as sd
+
+sys.path.insert(0, "src")
+from sayso import recorder  # noqa: E402
+
+CA = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+KEEPS = ctypes.PyDLL(None)      # calls through this keep the interpreter while they run
+
+
+def prop(obj, selector, scope, fmt):
+    address = ctypes.create_string_buffer(struct.pack(
+        "III", int.from_bytes(selector.encode(), "big"), int.from_bytes(scope.encode(), "big"), 0), 12)
+    size = ctypes.c_uint32(struct.calcsize(fmt))
+    buf = ctypes.create_string_buffer(size.value)
+    bad = CA.AudioObjectGetPropertyData(ctypes.c_uint32(obj), address, 0, None, ctypes.byref(size), buf)
+    return None if bad else struct.unpack(fmt, buf.raw)
+
+
+def busy(stop):
+    n = 0
+    while not stop.is_set():
+        n += 1
+
+
+def held(ms, pause):
+    def run(stop):
+        while not stop.is_set():
+            KEEPS.usleep(int(ms * 1000))
+            time.sleep(pause)
+    return run
+
+
+def stream(**more):
+    return lambda cb: sd.InputStream(samplerate=16000, channels=1, dtype="float32", callback=cb, **more)
+
+
+WAYS = {"as in main": stream(), "smallest steps": stream(latency=0.0), "steps of 512": stream(blocksize=512),
+        "fetched": lambda cb: recorder._Microphone(16000, cb)}
+LOADS = {"quiet": [], "python busy": [busy], "held 30 ms, 4 times a second": [held(30, 0.22)],
+         "held 300 ms every second": [held(300, 0.7)]}
+
+
+def take(way, load, seconds):
+    got, first, last, calls = 0, None, None, 0
+
+    def cb(block, frames, when, status):
+        nonlocal got, first, last, calls
+        now = time.monotonic()
+        first = now if first is None else first
+        got, last, calls = got + frames, now, calls + 1
+
+    stop = threading.Event()
+    s = WAYS[way](cb)
+    s.start()
+    time.sleep(0.5)
+    threads = [threading.Thread(target=t, args=(stop,), daemon=True) for t in LOADS[load]]
+    for t in threads:
+        t.start()
+    time.sleep(seconds)
+    step = prop(prop(1, "dIn ", "glob", "I")[0], "fsiz", "inpt", "I")
+    stop.set()
+    for t in threads:
+        t.join()
+    time.sleep(0.6)
+    t0 = time.monotonic()
+    s.stop()
+    s.close()
+    closed = time.monotonic() - t0
+    span = (last or 0) - (first or 0)
+    return dict(way=way, load=load, step=step and step[0], calls_a_second=round(calls / span) if span else 0,
+                lost_ms_a_second=round(1000 * (span - got / 16000) / span, 1) if span else None, close_ms=round(closed * 1000))
+
+
+def many(way, times):
+    """Open and close again and again with Python busy; one line per close that took over a second."""
+    stop, slow, longest = threading.Event(), 0, 0.0
+    for t in (busy, held(30, 0.1)):
+        threading.Thread(target=t, args=(stop,), daemon=True).start()
+    for n in range(times):
+        heard = threading.Event()
+        s = WAYS[way](lambda *a: heard.set())
+        s.start()
+        if not heard.wait(3):
+            print(json.dumps(dict(way=way, dictation=n, no_sound_within_3_s=True)), flush=True)
+        time.sleep(0.3)
+        t0 = time.monotonic()
+        s.stop()
+        s.close()
+        d = time.monotonic() - t0
+        longest = max(longest, d)
+        slow += d > 1
+        print(json.dumps(dict(n=n)) if n % 50 == 0 else "", end="\n" if n % 50 == 0 else "", flush=True)
+    stop.set()
+    print(json.dumps(dict(way=way, times=times, closes_over_a_second=slow, longest_close_ms=round(longest * 1000))), flush=True)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        many(sys.argv[1], int(sys.argv[2]))
+        os._exit(0)
+    dev = prop(1, "dIn ", "glob", "I")
+    print("input device", dev, "|", sd.query_devices(kind="input")["name"] if dev and dev[0] else "none")
+    if not dev or not dev[0]:
+        sys.exit("no microphone here")
+    d = dev[0]
+    print("rate", prop(d, "nsrt", "glob", "d"), "steps from, to", prop(d, "fsz#", "inpt", "dd"), "delay", prop(d, "ltnc", "inpt", "I"),
+          "safety", prop(d, "saft", "inpt", "I"), "PortAudio's latencies", {k: round(v, 4) for k, v in sd.query_devices(kind="input").items() if "input_latency" in k}, flush=True)
+    for load in LOADS:
+        for way in WAYS:
+            print(json.dumps(take(way, load, 8)), flush=True)
+    for way in ("smallest steps", "fetched"):
+        t0 = time.monotonic()
+        try:
+            subprocess.run([sys.executable, "-u", __file__, way, "150"], timeout=240, check=False)
+        except subprocess.TimeoutExpired:
+            print(json.dumps(dict(way=way, STUCK_after_s=round(time.monotonic() - t0))), flush=True)
