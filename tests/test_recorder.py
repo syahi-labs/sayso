@@ -913,6 +913,34 @@ def test_a_microphone_that_gives_nothing_more_does_not_hold_up_the_stop(micropho
     assert 0.05 <= time.monotonic() - began < 5
 
 
+def test_a_look_that_began_before_the_stop_does_not_count(microphone):
+    """What it brings can be older than the stop: only the next look shows what was there then."""
+    r, streams = microphone
+    r.start()
+    stream, reading, go_on = streams[0], threading.Event(), threading.Event()
+    real = stream.read
+
+    def read(frames):
+        got = real(frames)
+        reading.set()
+        go_on.wait(5)
+        return got
+
+    stream.read = read
+    stream.arrive(np.full(160, 1, np.float32))
+    assert reading.wait(5)
+    stream.arrive(np.full(160, 2, np.float32))      # there when the stop comes, after that look
+    wait = waiting(r._stream.catch_up, 30)
+    until(r._stream._asked.is_set)
+    go_on.set()
+    until(lambda: r._frames == 320)
+    wait.join(0.1)
+    assert wait.is_alive()                          # the device was still collecting the next step
+    stream.arrive(np.full(160, 3, np.float32))
+    wait.join(5)
+    assert not wait.is_alive() and len(r.stop()) == 480
+
+
 def test_a_hold_up_longer_than_the_wait_costs_nothing(microphone):
     """Python can be held up for the whole wait. The thread then gets its turn before the stop."""
     r, streams = microphone

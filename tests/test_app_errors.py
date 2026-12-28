@@ -101,6 +101,8 @@ def test_a_silent_allowed_microphone_is_its_own_kind_not_a_permission_problem():
     err = errors.friendly_error(MIC_NO_SOUND_HINT.format(seconds=3.0))
     assert err.kind == errors.MIC_NO_SOUND
     assert "Privacy" not in err.help and err.action != errors.ACTION_OPEN_GUIDE
+    # a stream that hangs in macOS ends only with the program (LATENCY_S in recorder.py)
+    assert "reopen Sayso" in err.help and "start Sayso again" in MIC_NO_SOUND_HINT
 
 
 @pytest.mark.parametrize("code,kind", [("mic_no_sound", errors.MIC_NO_SOUND),

@@ -80,11 +80,13 @@ MIC_STALL_HINT = ("no audio from the microphone in {seconds}s: "
                   "System Settings > Privacy & Security > Microphone, allow your terminal app")
 # The press heard nothing although macOS says the microphone is allowed. Honest about what is
 # known: the device opened and stayed silent, which is what a Bluetooth headset that is still
-# waking up, a muted or unplugged input, or a device held by another app looks like. Deliberately
+# waking up, a muted or unplugged input, or a device held by another app looks like, and also a
+# stream that hangs in macOS, which only a new start of Sayso ends (see `LATENCY_S`). Deliberately
 # free of the words of the permission hint, so it is never shown as a permission problem.
 MIC_NO_SOUND_HINT = ("the microphone sent no sound within {seconds}s of the key press: a "
                      "Bluetooth headset can take a moment to wake up, so try again; if it keeps "
-                     "happening, check the input in System Settings > Sound")
+                     "happening, start Sayso again, and check the input in System Settings > "
+                     "Sound")
 
 # Longest that a press that needs a device refresh, and close(), wait for streams still closing. A
 # healthy close takes about a quarter of a second (213 to 308 ms on GitHub's Macs). No press waits
@@ -151,9 +153,13 @@ class _OpenAttempt:
 # The steps stay as PortAudio sets them. macOS tells every stream of ours when the step changes
 # (kAudioDevicePropertyBufferFrameSize), and a stream that is just stopping then waits for that news
 # while the news waits for the stream. On GitHub's Macs both hung for good, and no microphone opened
-# in that process any more. PortAudio asks for the same step at every open, which changes nothing
-# after the first one. So every stream of Sayso uses these two numbers: don't make them depend on
-# the microphone or on the recording.
+# in that process any more. It is a known fault of PortAudio (its issue 1174), cured in its source in
+# October 2026 but in no release so far. PortAudio asks for the same step at every open, which changes
+# nothing after the first one. So every stream of Sayso uses these two numbers: don't make them depend
+# on the microphone or on the recording.
+#
+# Both are chosen for 16,000 samples a second, what Sayso records at. With another
+# `audio.sample_rate` the buffer lasts for less time, and the steps are longer.
 LATENCY_S = 0.13
 BLOCK_SAMPLES = 160
 
