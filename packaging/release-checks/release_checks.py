@@ -55,10 +55,10 @@ class Said(NamedTuple):
     err: str
     seconds: float
 
-    def last(self) -> str:
-        lines = [line.strip() for line in (self.out + self.err).splitlines()
-                 if line.strip() and not line.startswith("[PYI-")]   # PyInstaller's own farewell
-        return lines[-1] if lines else "it said nothing"
+    def why(self) -> str:
+        """The line that says what went wrong, else the last one."""
+        lines = [line.strip() for line in (self.out + self.err).splitlines() if line.strip()] or ["it said nothing"]
+        return next((line for line in lines if re.match(r"\w*Error: |.*FAILED", line)), lines[-1])
 
 
 def note(text: str) -> None:
@@ -137,7 +137,7 @@ def clip(name: str) -> Clip:
     file = WORK / f"{name}.wav"
     said = run("say", "-v", voice, "-o", file, "--data-format=LEI16@16000", " ".join(text.split()))
     if said.code:
-        raise RuntimeError(f"say made no clip: {said.last()}")
+        raise RuntimeError(f"say made no clip: {said.why()}")
     note(f"the {name} clip has {length(file):.0f} seconds")
     return Clip(name, file, length(file), words)
 
@@ -155,7 +155,7 @@ def dictate(app: Path, home: Path, spoken: Clip, rule: str, *settings: str) -> S
     said = run("sandbox-exec", "-p", rule, app / PROGRAM, "once", "--file", spoken.file, "--print",
                *settings, env=as_at_home(home))
     if said.code:
-        raise Fault(f"no text for the {spoken.name} clip, exit {said.code}: {said.last()}")
+        raise Fault(f"no text for the {spoken.name} clip, exit {said.code}: {said.why()}")
     missing = [word for word in spoken.words if word not in said.out.lower()]
     if missing and not settings:
         raise Fault(f"the text of the {spoken.name} clip lacks {', '.join(missing)}: {said.out.strip()[:200]}")
@@ -277,10 +277,11 @@ def bundle(app: Path) -> str:
     said = run("uv", "run", "--group", "build", "python", "packaging/check_bundle.py", app,
                "--require-whispercpp", "--require-llama")
     if said.code or not said.out.startswith("bundle check ok"):
-        raise Fault(" ".join(said.out.split())[:400] or said.last())
-    seal = run("codesign", "--verify", "--deep", "--strict", app)   # sees any added or changed file
+        raise Fault(" ".join(said.out.split())[:400] or said.why())
+    seal = run("codesign", "--verify", "--deep", "--strict", "--verbose=2", app)   # sees any added or changed file
     if seal.code:
-        raise Fault(f"the signature is broken: {' '.join(seal.err.split())[-300:]}")
+        why = [line for line in seal.err.splitlines() if not line.startswith("--")]
+        raise Fault(f"the signature is broken: {'; '.join(why)[:600]}")
     return "bundle check ok, the signature is whole"
 
 
@@ -288,14 +289,14 @@ def self_test(app: Path, *more: str) -> str:
     said = run(app / PROGRAM, "selftest", "--expect-stub", "--expect-whispercpp", "--expect-llama", *more,
                env=as_at_home(folder(f"self-test-{time.time_ns()}")))
     if said.code or "selftest ok" not in said.out or "telemetry off" not in said.out:
-        raise Fault(next((line for line in said.err.splitlines() if "FAILED" in line), said.last()))
+        raise Fault(said.why())
     return "selftest ok, usage data of onnxruntime off"
 
 
 def window_self_test(app: Path) -> str:
     said = run(app / PROGRAM, "selftest", "--ui", env=as_at_home(folder(f"self-test-{time.time_ns()}")))
     if said.code or "selftest ui ok" not in said.out:
-        raise Fault(said.last())
+        raise Fault(said.why())
     return "selftest ui ok"
 
 
@@ -378,7 +379,7 @@ def the_guide() -> None:
     said = run(sys.executable, tools / "first_run.py", "/Applications/Sayso.app", "--on-this-mac",
                env=as_at_home(Path.home(), temp=homes))
     if said.code:
-        raise Fault(f"the first run did not get to its end: {said.last()}")
+        raise Fault(f"the first run did not get to its end: {said.why()}")
 
 
 def home_of_the_first_run() -> Path:

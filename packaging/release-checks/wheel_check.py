@@ -8,6 +8,7 @@ checkout of the commit of the release and says its lines like release_checks.py,
 """
 from __future__ import annotations
 
+import difflib
 import functools
 import importlib.metadata
 import re
@@ -19,6 +20,9 @@ from release_checks import ROOT, Check, Fault, carry_out, note, run
 
 NAME = "llama-cpp-python"
 PLANT = "--plant" in sys.argv[1:]
+# Hints for people who build other programs with these libraries. They name folders of the Mac that
+# built them, and the app has none of them.
+BUILD_HINTS = (".cmake", ".pc")
 
 
 def files() -> dict[str, Path]:
@@ -63,7 +67,7 @@ def both() -> tuple[dict, dict]:
     # Without the last words uv sees that this version is there already and does nothing.
     said = run("bash", "-c", f"{command} --reinstall-package {NAME}", seconds=3000)
     if said.code:
-        raise Fault(f"it could not be built: {said.last()}")
+        raise Fault(f"it could not be built: {said.why()}")
     if PLANT:
         for name, path in files().items():
             if name.startswith("llama_cpp/lib/libggml-metal"):
@@ -89,12 +93,17 @@ def the_list() -> str:
 
 def the_texts() -> str:
     prebuilt, built = both()
-    changed = [name for name, text in prebuilt["texts"].items() if built["texts"].get(name, text) != text]
-    for name in changed:
-        note(f"differs: {name}")
-    if changed:
-        raise Fault(f"these differ: {', '.join(changed)}")
-    return f"{len(built['texts'])} files (Python, headers and others), byte for byte the same"
+    changed = []
+    for name, theirs in prebuilt["texts"].items():
+        ours = built["texts"].get(name, theirs)
+        if ours != theirs:
+            print("\n".join(difflib.unified_diff(*(text.decode("utf-8", "replace").splitlines() for text in (theirs, ours)),
+                                                 f"prebuilt {name}", f"built {name}", lineterm="", n=0))[:4000])
+            changed.append(name)
+    faults = [name for name in changed if not name.endswith(BUILD_HINTS)]
+    if faults:
+        raise Fault(f"these differ: {', '.join(faults)}")
+    return f"{len(built['texts']) - len(changed)} files are the same, {len(changed)} hints for builders differ"
 
 
 def the_libraries() -> str:
@@ -113,7 +122,7 @@ def the_libraries() -> str:
 def the_self_test() -> str:
     both()
     said = run("uv", "run", "--no-sync", "sayso", "selftest", "--expect-llama")
-    line = next((line for line in said.out.splitlines() if line.startswith("selftest llama.cpp")), said.last())
+    line = next((line for line in said.out.splitlines() if line.startswith("selftest llama.cpp")), said.why())
     if said.code:
         raise Fault(line)
     return line

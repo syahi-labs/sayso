@@ -1,4 +1,5 @@
 name: build
+run-name: "release checks: ${{ inputs.release || inputs.run }}${{ inputs.plant && ', planted faults' || '' }}"
 
 # The release checks that need no person (docs/maintainers.md, "4. Release checks"), on the two disk
 # images of a release that is still a draft, or of an earlier build. Nothing is built or published.
@@ -100,9 +101,6 @@ jobs:
           ditto image/Sayso.app dist/offline/Sayso.app
       - name: The checks
         run: uv run python checks/packaging/release-checks/release_checks.py ${{ inputs.plant && '--plant' || '' }}
-      - name: Exploration, to be removed
-        if: ${{ !cancelled() }}
-        run: uv run python checks/packaging/release-checks/look3.py
 
   wheel:
     # After the others, so that never more than two of GitHub's Macs are asked for at once.
