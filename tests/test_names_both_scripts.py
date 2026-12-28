@@ -237,7 +237,12 @@ def test_a_name_that_shares_only_one_of_its_spellings_keeps_the_other(dictionary
     ("Kendra", "केंद्र सरकार ने कहा"), ("Ram", "पार्टी के लिए रम ले आना"), ("Ram", "मेरा मन इसमें रम गया"),
     ("Qatar", "वो उनका कट्टर दुश्मन है"), ("Tan", "दो टन लोहा मँगाना है"), ("Nag", "पाँच नग भेज दो"),
     ("Sheet", "शीत लहर चल रही है"), ("Math", "वो मठ में रहते हैं"), ("Udayan", "उड्डयन मंत्रालय से चिट्ठी आई"),
-    ("Chilka", "केले का छिलका उठाओ")])
+    ("Chilka", "केले का छिलका उठाओ"), ("Sampark", "कृपया संपर्क करें"), ("Vahan", "वाहन चालक को बुलाओ"),
+    ("Nivesh", "पैसा निवेश करना है"), ("Udyog", "उद्योग विभाग में काम है"),
+    ("Dainik", "दैनिक रिपोर्ट भेजो"), ("Kollam", "तीसरे कॉलम में नाम लिखो"), ("Kolar", "कॉलर आईडी चालू करो"),
+    ("Parmeet", "परमिट बनवाना है"), ("Jon", "नॉर्थ जोन का मैनेजर"), ("Nain", "नाइन एट सेवन लिखो"),
+    ("Samit", "अगले महीने समिट है"), ("Beed", "बिड कल जमा करनी है"),
+    ("Bhatta", "यात्रा भत्ता कब मिलेगा"), ("Bhate", "सारे भत्ते जोड़ दो")])
 def test_an_everyday_word_stays_when_a_name_sounds_like_it(dictionary, name, sentence):
     names = dictionary(name)
     same(names, sentence)
@@ -247,7 +252,8 @@ def test_an_everyday_word_stays_when_a_name_sounds_like_it(dictionary, name, sen
 
 @pytest.mark.parametrize("name, sentence", [
     ("Tour", "आम तौर पर यही होता है"), ("Chain", "आपका चयन हो गया है"), ("Math", "उसे मात दे दी"), ("Laiq", "वो इस लायक नहीं है"),
-    ("Thane", "पेड़ के तने पर नाम लिखा है"), ("Mitali", "मुझे मितली आ रही है")])
+    ("Thane", "पेड़ के तने पर नाम लिखा है"), ("Mitali", "मुझे मितली आ रही है"),
+    ("Parivahan", "परिवहन विभाग से चिट्ठी आई")])
 def test_an_everyday_word_is_no_second_spelling_either(dictionary, name, sentence):
     same(dictionary(name), sentence)
 
@@ -255,7 +261,9 @@ def test_an_everyday_word_is_no_second_spelling_either(dictionary, name, sentenc
 @pytest.mark.parametrize("name, person", [
     ("Amin", "अमीन"), ("Naveen", "नवीन"), ("Kamini", "कामिनी"), ("Thane", "ठाणे"), ("Patra", "पात्रा"), ("Vanya", "वान्या"),
     ("Ruth", "रूथ"), ("Aman", "अमन"), ("Thapa", "थापा"), ("Swapna", "स्वप्ना"), ("Ram", "राम"), ("Mitali", "मिताली"),
-    ("Qatar", "क़तर"), ("Nag", "नाग"), ("Udayan", "उदयन"), ("Chilka", "चिल्का"), ("Sheet", "शीट")])
+    ("Qatar", "क़तर"), ("Nag", "नाग"), ("Udayan", "उदयन"), ("Chilka", "चिल्का"), ("Sheet", "शीट"),
+    ("Kollam", "कोल्लम"), ("Kolar", "कोलार"), ("Parmeet", "परमीत"), ("Jon", "जॉन"), ("Bhatta", "भट्टा"),
+    ("Nain", "नैन"), ("Samit", "समित"), ("Beed", "बीड")])
 def test_the_person_is_spelled_in_another_way_than_the_word(dictionary, name, person):
     assert dictionary(name).correct(f"{person} को बुलाओ") == (f"{name} को बुलाओ", 1)
 
@@ -354,7 +362,11 @@ PHRASES = {
     "Tambe/तांबे": ("तांबे का लोटा", "तांबे का बर्तन", "ताँबे के बर्तन", "तांबे का तार", "तांबे की बोतल"),
     "Doha/दोहा": ("कबीर का दोहा", "एक दोहा सुनाओ", "यह दोहा याद करो", "दोहा पढ़ो", "दोहा लिखो"),
     "Bundi/बूँदी": ("बूँदी का रायता", "बूंदी के लड्डू", "बूँदी का लड्डू"),
-    "Nishtha/निष्ठा": ("निष्ठा से काम करो", "निष्ठा और ईमानदारी से")}
+    "Nishtha/निष्ठा": ("निष्ठा से काम करो", "निष्ठा और ईमानदारी से"),
+    "Aarohi/आरोही": ("आरोही क्रम में लगाओ",), "Mudra/मुद्रा": ("विदेशी मुद्रा का भाव",), "Sarthak/सार्थक": ("सार्थक चर्चा हुई",),
+    "Santosh/संतोष": ("मुझे संतोष हुआ", "संतोष जनक जवाब नहीं मिला", "संतोष व्यक्त किया"),
+    "Rekha/रेखा": ("गरीबी रेखा के नीचे", "एक रेखा खींचो", "उनकी रूप रेखा तैयार है"),
+    "Tatkal/तत्काल": ("तत्काल प्रभाव से लागू है", "तत्काल कार्रवाई करो")}
 
 
 @pytest.mark.parametrize("pair", PHRASES)
@@ -371,6 +383,8 @@ def test_a_name_in_a_fixed_phrase_names_nobody(dictionary, pair):
     ("Harsh", "हर्ष की फाइल भेजो"), ("Kalyan", "कल्याण स्टेशन पर मिलो"), ("Vivek", "विवेक से बात करो"),
     ("Prabhu", "प्रभु की गाड़ी आई"), ("PO", "पीओ नंबर भेज दो"), ("PA", "मेरे पीए से बात करो"), ("Tambe", "तांबे का फ़ोन आया"),
     ("Doha", "दोहा में मीटिंग है"), ("Bundi", "बूँदी जाना है"), ("Nishtha", "निष्ठा से बात करो"),
+    ("Aarohi", "आरोही को बुलाओ"), ("Mudra", "मुद्रा की फाइल भेजो"), ("Sarthak", "सार्थक से बात करो"), ("Tatkal", "तत्काल टिकट करवाओ"),
+    ("Santosh", "संतोष की गाड़ी आई"), ("Rekha", "रेखा आ गई"),
     ("Garv", "गर्व को बुलाओ"), ("Garv", "गर्व कल आएगा"), ("Garv", "गर्व की टीचर का फ़ोन आया"),
     *((card, text) for card in ("Aadhaar", "Aadhar") for text in (
         "आधार कार्ड की कॉपी भेज दो", "मेरा आधार नंबर नोट कर लो", "पापा के आधार की फोटो भेजो"))])
