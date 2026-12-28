@@ -1,12 +1,15 @@
 import unicodedata
+from pathlib import Path
 
 import pytest
 
+from sayso.app.home.text import DICTIONARY_SUBTITLE
 from sayso.config import load_config
 from sayso.names import NameCorrector
 from sayso.vocabulary import (
-    DEFAULT_MAX_PROMPT_CHARS,
+    MODEL_READS,
     SEED_ENTRIES,
+    SEED_HEADER,
     VocabEntry,
     build_prompt,
     effective_prompt,
@@ -14,6 +17,8 @@ from sayso.vocabulary import (
     load_vocabulary,
     parse_vocabulary,
     seed_vocabulary,
+    that_fit,
+    word_pieces,
 )
 
 BASE = "हाँ, तो आज का plan यह है: पहले meeting, फिर client call. Let's get started. Okay, done. ठीक है।"
@@ -61,18 +66,98 @@ def test_build_prompt_appends_entries_joined_with_comma_and_a_trailing_period():
     assert dropped == 0
 
 
-def test_build_prompt_caps_at_max_chars_and_drops_from_the_end():
-    entries = ["a" * 50, "b" * 50, "c" * 50]  # each entry alone is small, all three overflow
-    prompt, dropped = build_prompt(BASE, entries, max_chars=len(BASE) + 60)
-    assert dropped == 2  # "c" and "b" dropped, lowest priority (end of file) first
-    assert prompt == f"{BASE} {'a' * 50}."
-    assert len(prompt) <= len(BASE) + 60
+@pytest.mark.parametrize("entries", [
+    [*SEED_ENTRIES, *(f"Meera{n:02}" for n in range(80))],
+    [term for n in range(30) for term in (f"Meera{n:02}", f"मीरा{n:02}")]])
+def test_a_long_list_keeps_the_sentence_and_the_last_words(entries):
+    """What is too much for the speech model is cut off in front: Sayso's own sentence first, and
+    without it everyday Hindi comes out worse and loses its full stops."""
+    prompt, dropped = build_prompt(BASE, entries)
+    assert 0 < dropped < len(entries)
+    assert prompt == f"{BASE} {', '.join(entries[dropped:])}."
+    assert word_pieces(prompt) <= MODEL_READS < word_pieces(f"{BASE} {', '.join(entries[dropped - 1:])}.")
 
 
-def test_build_prompt_drops_every_entry_when_none_fit():
-    prompt, dropped = build_prompt(BASE, ["x" * 50], max_chars=len(BASE) + 5)
-    assert prompt == BASE
-    assert dropped == 1
+def test_as_many_names_fit_as_the_pages_say():
+    single = "Meera Koramangala Ishaan Kavya Haridwar Arjun Pune Sameer".split() * 10
+    full = ["Asha Rao", "Meera Iyer", "Kavya Menon", "Arjun Nair", "Ishaan Gupta"] * 10
+    hindi = "मीरा कोरमंगला ईशान काव्या हरिद्वार अर्जुन पुणे समीर".split() * 10
+    both = [term for pair in zip(single, hindi) for term in pair]
+    fit = [len(that_fit(BASE, names)) for names in (single, full, hindi)]
+    assert 32 <= fit[0] <= 38 and 18 <= fit[1] <= 25 and 0.4 <= fit[2] / fit[0] <= 0.6
+    assert 3 <= fit[0] / (len(that_fit(BASE, both)) / 2) <= 4
+    settings, guide = ((Path(__file__).parents[1] / "docs" / f"{page}.md").read_text(encoding="utf-8")
+                       for page in ("settings", "guide"))
+    assert ("about 35 single names in English letters, or about 20 first and last names. In Hindi "
+            "letters about half as many fit, and a name that also has a Hindi spelling takes the "
+            "room of three or four.") in settings
+    assert ("about 35 single names in mind, or about 20 first and last names (about half as many "
+            "in Hindi letters)") in guide
+
+
+def test_every_text_says_that_the_end_of_the_list_counts():
+    """Another end in one of them would send the names that matter most to the wrong place."""
+    root = Path(__file__).parents[1]
+    settings, guide, changes = ((root / page).read_text(encoding="utf-8")
+                                for page in ("docs/settings.md", "docs/guide.md", "CHANGELOG.md"))
+    assert "the words at the end of the file count, so the ones you added last" in settings
+    assert "with a longer list the ones you added last count" in guide
+    assert ("the starter words at the top are the first to go. A word that stands twice counts at "
+            "its first place, so to bring an old name back, move its line to the end. `uv run sayso "
+            "vocab` shows how many words and spellings are left out.") in settings
+    assert "move its line to the end there" in guide
+    assert "so move the names that matter most to the end." in changes
+    assert "in a long list for the newest" in DICTIONARY_SUBTITLE
+    assert "the words at the end of the file count, the ones you added last" in changes
+    assert "are too many, the last ones in this file count." in SEED_HEADER
+
+
+@pytest.mark.parametrize("word", ["ગીતા", "মীরা", "ਮੀਰਾ", "മീര", "மீரா", "é", "🙂"])
+def test_other_scripts_and_emoji_count_with_their_bytes(word):
+    """No word piece is shorter than a byte, and in some scripts the space in front is one of its
+    own: so a list of them can't push the sentence out."""
+    assert word_pieces(word) == len(word.encode()) + 1
+    assert word_pieces(f"{word} {word}") == 2 * word_pieces(word)
+    prompt, dropped = build_prompt(BASE, [word] * 80)
+    assert dropped and prompt.startswith(f"{BASE} {word}, ") and word_pieces(prompt) <= MODEL_READS
+
+
+def test_an_entry_too_long_by_itself_takes_no_other_with_it():
+    prompt, dropped = build_prompt(BASE, ["Meera", "word " * 200, "Kavya"])
+    assert (prompt, dropped) == (f"{BASE} Meera, Kavya.", 1)
+    assert build_prompt(BASE, ["word " * 200]) == (BASE, 1)
+
+
+def test_of_a_very_long_list_only_the_end_is_looked_at(monkeypatch):
+    """Preparing 20,000 names took seconds when each one left out was tried by itself."""
+    names, looked_at = [f"Meera{n}" for n in range(20_000)], []
+    monkeypatch.setattr("sayso.vocabulary.word_pieces",
+                        lambda text: looked_at.append(text) or word_pieces(text))
+    prompt, dropped = build_prompt(BASE, names)
+    assert prompt == f"{BASE} {', '.join(names[dropped:])}." and 0 < len(names) - dropped < 40
+    assert len(looked_at) < 45
+
+
+def test_a_long_sentence_of_ones_own_leaves_half_of_the_room_to_the_words():
+    own = "We talk about the garden and the weather. " * 12
+    names = [f"Meera{n:02}" for n in range(80)]
+    prompt, dropped = build_prompt(own, names)
+    words = prompt[len(own):]
+    assert word_pieces(own) > MODEL_READS / 2 > word_pieces(words) > MODEL_READS / 2 - 10
+    assert prompt == f"{own} {', '.join(names[dropped:])}."
+
+
+@pytest.mark.parametrize("text, pieces", [      # counted with the table of large-v3-turbo itself
+    (BASE, 52),
+    (", ".join(SEED_ENTRIES) + ".", 39),
+    ("Koramangala, Meera Iyer, Kavya Labs.", 15),
+    ("कोरमंगला, मीरा अय्यर, काव्य लैब्स.", 35),
+    ("Q3 FY27, ISO 9001, GSTIN, v2.1, www.example.in", 25),
+    ("M. S. Iyer, Dr. Rao, IIT-B, C++", 19),
+    ("O'Brien-Shah & Co.", 9),
+])
+def test_the_estimate_is_a_little_more_than_the_speech_model_makes(text, pieces):
+    assert pieces <= word_pieces(text) <= 1.5 * pieces
 
 
 def test_seed_writes_the_spec_list_with_a_comment_header(tmp_path):
@@ -102,35 +187,44 @@ def test_effective_prompt_reports_entry_and_drop_counts(tmp_path):
     assert prompt == f"{cfg.stt.initial_prompt} payment, invoice."
 
 
-@pytest.mark.parametrize("names", [10, 40, 60])
-def test_with_only_english_the_hindi_words_go_and_no_name_comes_in_for_them(tmp_path, names):
-    """The hint can go to a server: it gets fewer words there, and none it would not get anyway."""
+@pytest.mark.parametrize("names", [3, 10, 60])
+def test_with_only_english_the_hindi_words_go_and_take_no_room(tmp_path, names):
     p = tmp_path / "vocabulary.txt"
-    p.write_text("client\nप्लान roadmap\n" + "".join(f"@Asha Rao{n:02} = आशा राव{n:02}\n" for n in range(names))
-                 + "भेज दो\nबजट client\n", encoding="utf-8")
+    p.write_text("भेज दो\nबजट client\n" + "".join(f"@Asha Rao{n:02} = आशा राव{n:02}\n" for n in range(names))
+                 + "client\nप्लान roadmap\n", encoding="utf-8")
     hint, dropped = {}, {}
     for language in ("hi", "auto", "en"):
         cfg = load_config(tmp_path / "none.toml", overrides={"stt.vocabulary_path": str(p),
                                                              "stt.language": language})
         hint[language], count, dropped[language] = effective_prompt(cfg)
         assert count == 2 * names + 4
-    assert hint["hi"] == hint["auto"] and "आशा राव00" in hint["hi"]
-    fit = hint["hi"].count("Asha Rao")
-    assert (fit < names) == (names > 30)
+    assert hint["hi"] == hint["auto"] and f"आशा राव{names - 1:02}" in hint["hi"]
+    fit = hint["en"].count("Asha Rao")
+    assert (fit < names) == (names == 60) and fit >= hint["hi"].count("Asha Rao")
     assert hint["en"] == ("plan meeting, client call. Let's get started. Okay, done. "
-                          + "client, roadmap, "        # what is English in an entry stays
-                          + ", ".join(f"Asha Rao{n:02}" for n in range(fit)) + ".")
-    assert dropped["en"] == names - fit                # not "client": the hint has it
+                          + ", ".join(f"Asha Rao{n:02}" for n in range(names - fit, names))
+                          + ", client, roadmap.")         # what is English in an entry stays
+    assert dropped["en"] == names - fit                # not "client": it counts at its last place
 
 
-def test_with_only_english_every_name_that_has_room_is_in_the_hint(tmp_path):
-    """Names without a Hindi spelling: with English only there are as many as before."""
+def test_with_only_english_a_hindi_spelling_takes_no_name_out(tmp_path):
+    """30 names with a Hindi spelling each: with only English that spelling takes no room."""
+    p = tmp_path / "vocabulary.txt"
+    p.write_text("".join(f"@Meera{n:02} = मीरा{n:02}\n" for n in range(30)), encoding="utf-8")
+    prompt, _, dropped = effective_prompt(load_config(tmp_path / "none.toml", overrides={
+        "stt.vocabulary_path": str(p), "stt.language": "en"}))
+    assert (prompt.count("Meera"), dropped) == (30, 0) and word_pieces(prompt) <= MODEL_READS
+
+
+def test_with_only_english_more_names_have_room(tmp_path):
+    """Names without a Hindi spelling: the Hindi half of the sentence leaves its room to them."""
     p = tmp_path / "vocabulary.txt"
     p.write_text("".join(f"Asha Rao{n:02}\n" for n in range(80)), encoding="utf-8")
     hints = [effective_prompt(load_config(tmp_path / "none.toml", overrides={
         "stt.vocabulary_path": str(p), "stt.language": language})) for language in ("hi", "en")]
-    inside, = {hint.count("Asha Rao") for hint, _, _ in hints}
-    assert 0 < inside < 80 and [dropped for *_, dropped in hints] == [80 - inside] * 2
+    usual, english = [hint.count("Asha Rao") for hint, _, _ in hints]
+    assert 0 < usual < english < 80 and [out for *_, out in hints] == [80 - usual, 80 - english]
+    assert all(hint.endswith("Asha Rao79.") for hint, _, _ in hints)
 
 
 def test_with_only_english_a_hint_of_hindi_words_alone_is_empty(tmp_path):
@@ -227,16 +321,15 @@ def test_a_file_without_any_alias_behaves_exactly_as_before(tmp_path):
     assert load_vocabulary(_write(tmp_path, body)) == ["Client", "budget", "Approve"]
 
 
-def test_the_prompt_stays_under_its_cap_with_many_aliases_and_drops_from_the_end(tmp_path):
+def test_with_many_aliases_the_prompt_keeps_the_last_terms(tmp_path):
     lines = [f"Name{i} = नाम{i}, नामा{i}, नामी{i}" for i in range(60)]
     p = _write(tmp_path, "\n".join(lines) + "\n")
     terms = load_vocabulary(p)
     assert len(terms) == 240
     prompt, dropped = build_prompt("base prompt.", terms)
-    assert len(prompt) <= DEFAULT_MAX_PROMPT_CHARS
+    assert word_pieces(prompt) <= MODEL_READS
     assert dropped > 0
-    kept = terms[:len(terms) - dropped]
-    assert prompt == f"base prompt. {', '.join(kept)}."  # the tail went, the head kept its order
+    assert prompt == f"base prompt. {', '.join(terms[dropped:])}."  # the head went, the tail kept its order
 
 
 def test_effective_prompt_counts_aliases_as_prompt_terms(tmp_path):
@@ -343,8 +436,8 @@ def test_a_latin_alias_listed_on_two_lines_is_counted_once(tmp_path):
 
 
 # A synthetic vocabulary shaped like a large user file (42 entries, 22 alias lines, 33
-# Devanagari and 11 Latin aliases, 20 plain terms, a 95-character base prompt, entries dropped at
-# the 700-character cap). Each row is (canonical, is_name,
+# Devanagari and 11 Latin aliases, 20 plain terms, a 95-character base prompt, more than the speech
+# model reads). Each row is (canonical, is_name,
 # [(script, length), ...]); every alias, Devanagari or Latin, is generated to the same length as
 # the original. No real dictation text is in here.
 _SHAPE = [
@@ -413,7 +506,7 @@ def test_the_shaped_fixture_has_the_shape_of_the_live_file(tmp_path):
     assert vocab.problems == ()
 
 
-def test_on_a_large_file_the_dropped_count_goes_down(tmp_path):
+def test_on_a_large_file_latin_aliases_take_no_room_from_the_words(tmp_path):
     base = "x" * 95
     vocab = parse_vocabulary(_write(tmp_path, _shaped_vocabulary_text()))
     before_terms: list[str] = []
@@ -422,6 +515,8 @@ def test_on_a_large_file_the_dropped_count_goes_down(tmp_path):
                             {b.casefold() for b in before_terms})
     before_prompt, before_dropped = build_prompt(base, before_terms)
     after_prompt, after_dropped = build_prompt(base, vocab.prompt_terms())
-    assert before_dropped == 10 and len(before_prompt) <= DEFAULT_MAX_PROMPT_CHARS
-    assert after_dropped == 0 and len(after_prompt) <= DEFAULT_MAX_PROMPT_CHARS
+    assert max(word_pieces(before_prompt), word_pieces(after_prompt)) <= MODEL_READS
+    words = [e.canonical for e in vocab.entries]
+    assert sum(f" {w}," in before_prompt for w in words) < sum(f" {w}," in after_prompt for w in words)
+    assert after_dropped < before_dropped
     assert len(vocab.prompt_terms()) == len(before_terms) - 11     # exactly the 11 Latin aliases

@@ -17,6 +17,7 @@ from sayso.pipeline import SKIP_SHORT_CLEAN, finalize
 from sayso.refine.none import NoneRefiner
 from sayso.stt.base import Transcript
 from sayso.stt.remote import RemoteTranscriber
+from sayso.vocabulary import word_pieces
 
 VOCAB = "@Rinki = रिंकी\n@Madhvi = माधवी\nGyan = ज्ञान\n"
 SAMPLE_RAW = "हाँ, बताइये, रिंकी जी।"
@@ -258,9 +259,9 @@ def test_vocab_shows_the_prompt_length_and_the_corrector_only_alias_count(tmp_pa
     assert "Kestrel, केस्ट्रल, Orbit, plain." in out
     assert "Kestrol" not in out and "Orbitt" not in out          # not in the printed prompt
     (line,) = [ln for ln in out.splitlines() if ln.startswith("prompt length:")]
-    assert line.endswith(" of 700 characters")
     prompt = next(ln for ln in out.splitlines() if ln.startswith("prompt: "))[len("prompt: "):]
-    assert line == f"prompt length: {len(prompt)} of 700 characters"
+    assert line == (f"prompt length: {len(prompt)} characters, about {word_pieces(prompt):.0f} "
+                    "word pieces (the speech model reads the last 223)")
 
 
 def test_vocab_prints_no_corrector_only_line_when_every_alias_is_devanagari(tmp_path, capsys):

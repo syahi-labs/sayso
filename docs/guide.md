@@ -156,7 +156,7 @@ With history off the page says so and shows nothing else.
 
 ### Dictionary
 
-The words and names in your [Dictionary file](settings.md#your-dictionary-file). Type one and press Add: Sayso uses it from your next dictation, with no restart and no file to edit. Remove takes one away, and Remove All Words… takes away every word listed (it asks first). The starter words Sayso puts in a new file are not listed and stay.
+The words and names in your [Dictionary file](settings.md#your-dictionary-file). Type one and press Add: Sayso uses it from your next dictation, with no restart and no file to edit. The speech model can keep about 35 single names in mind, or about 20 first and last names (about half as many in Hindi letters), so with a longer list the ones you added last count. To bring an old one back, remove it and add it again, or, if it has other spellings in the file, move its line to the end there. Remove takes one away, and Remove All Words… takes away every word listed (it asks first). The starter words Sayso puts in a new file are not listed and stay.
 
 ### Styles
 

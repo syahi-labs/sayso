@@ -163,8 +163,9 @@ def _mark_line(source: str, today: date) -> str:
 
 
 def add_word(path: Path, raw: str, *, source: str = SOURCE_YOU, today: date | None = None) -> str:
-    """Add one word as a plain line. Returns the word as written. A word that is already listed
-    is refused; a starter word not yet listed is claimed (its marker is added above it)."""
+    """Add one word as a plain line at the end, where the newest stand: with a long list only
+    those are in the hint (`vocabulary.that_fit`). Returns the word as written. A word that is
+    already listed is refused; a starter word not yet listed moves to the end with its marker."""
     word = clean_word(raw)
     today = today or date.today()
     with _lock:
@@ -174,15 +175,10 @@ def add_word(path: Path, raw: str, *, source: str = SOURCE_YOU, today: date | No
             shown = {_key(w.word) for w in read_words(path)}
             if _key(word) in shown:
                 raise DictionaryError(t.WORD_EXISTS.format(word=word))
-            for index, line in enumerate(lines):
-                canonical = line_canonical(line)
-                if canonical is not None and _key(canonical) == _key(word):
-                    lines.insert(index, _mark_line(source, today))
-                    break
-            else:
-                while lines and not lines[-1].strip():
-                    lines.pop()
-                lines += [_mark_line(source, today), word]
+            lines, _ = _drop(lines, {_key(word)})   # a starter word, perhaps typed again by hand
+            while lines and not lines[-1].strip():
+                lines.pop()
+            lines += [_mark_line(source, today), word]
             _write(path, lines)
         except OSError:
             raise DictionaryError(t.DICTIONARY_WRITE_FAILED) from None

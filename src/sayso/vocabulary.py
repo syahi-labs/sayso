@@ -15,7 +15,7 @@ API" becomes "Kavya API", "the cloud" stays). The canonical spelling and the Dev
 the prompt (in that order) so the Devanagari hint still helps recognition; the corrector is what
 maps every alias back to the canonical spelling afterwards. A Latin alias (`Kestrol`, `Orbitt`) is
 by definition a mishearing, so it is corrector-only: it never goes into the prompt, where it
-would nudge whisper toward the wrong spelling and eat the character budget. This module only
+would nudge whisper toward the wrong spelling and take the room of another word. This module only
 parses: the rewriting lives in names.py.
 """
 from __future__ import annotations
@@ -31,7 +31,12 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .config import Config
 
-DEFAULT_MAX_PROMPT_CHARS = 700
+# The speech model reads the end of a hint: its last 223 word pieces (whisper's "tokens"). What
+# stands before them is cut off unseen, and Sayso's own sentence, which shows the model how to
+# write, stands in front.
+MODEL_READS = 223
+_WORD_OR_SIGN = re.compile(r"([\w\u0900-\u097f]+)|[^\w\s]")   # the group is empty for a sign
+_OTHER = re.compile(r"[^\x00-\x7f\u0900-\u097f]+")           # neither ASCII nor Devanagari
 # A sentence, not a term: `vocab --check` warns on an entry past this length, because a
 # whisper prompt is meant to bias vocabulary, not restate what the speaker will say.
 CHECK_WARN_CHARS = 40
@@ -56,9 +61,8 @@ SEED_HEADER = (
     "# sayso custom vocabulary\n"
     f"{FORMAT_LINE}\n"
     "# One word or phrase per line, Hindi or English. Lines starting with # are comments.\n"
-    "# Entries are appended to the transcription prompt, in this order (priority order:\n"
-    "# entries past the prompt cap are dropped from the end). Restart `sayso run` after\n"
-    "# editing this file.\n"
+    "# They go into the hint for the speech model. It can read only so much of it: when there\n"
+    "# are too many, the last ones in this file count. Restart `sayso run` after editing it.\n"
     "# Names that must come out in Latin letters: `@Name = alias, alias` (see docs/settings.md).\n"
 )
 
@@ -159,7 +163,7 @@ class Vocabulary:
     def prompt_terms(self) -> list[str]:
         """Canonical form then its Devanagari aliases, per entry in file order, deduplicated
         case-insensitively (first occurrence wins). Latin aliases are not here: they are
-        corrector-only. Order is priority order for `build_prompt`."""
+        corrector-only. When there are too many, `build_prompt` keeps the last ones."""
         terms: list[str] = []
         seen: set[str] = set()
         for entry in self.entries:
@@ -390,7 +394,7 @@ def line_canonical(line: str) -> str | None:
 
 
 def load_vocabulary(path: Path) -> list[str]:
-    """The prompt terms of the vocabulary file, in priority order.
+    """The prompt terms of the vocabulary file, in the order of the file.
 
     For a file with no alias lines this is the old contract exactly: one NFC-normalised term per
     line, comments and blanks dropped, deduplicated case-insensitively in file order.
@@ -398,43 +402,54 @@ def load_vocabulary(path: Path) -> list[str]:
     return parse_vocabulary(path).prompt_terms()
 
 
-def build_prompt(base: str, entries: list[str], max_chars: int = DEFAULT_MAX_PROMPT_CHARS) -> tuple[str, int]:
-    """Append `entries` to `base`, dropped from the end until the result fits `max_chars`.
+def word_pieces(text: str) -> float:
+    """About how many word pieces the speech model makes of `text`, rather more than it does: the
+    exact count needs the model itself. A sign is 1, a word 0.5 and 0.42 for each letter or digit
+    of ASCII, 1.35 for a Hindi one. All else, other scripts and emoji, counts with its bytes and 1
+    for the space in front, the most it can be. Only codes such as number plates or tax numbers can
+    make more, a list of them far more."""
+    other = _OTHER.findall(text)
+    return len("".join(other).encode()) + len(other) + sum(
+        0.5 + sum(0.42 if ch.isascii() else 1.35 for ch in word) if word else 1
+        for word in _WORD_OR_SIGN.findall(_OTHER.sub("", text)))
 
-    Order in `entries` is priority order, so the entries dropped are the lowest-priority
-    ones, not a random subset. With no entries the base prompt is returned unchanged.
-    """
-    if not entries:
-        return base, 0
-    remaining = list(entries)
-    dropped = 0
-    while remaining:
-        candidate = f"{base} {', '.join(remaining)}."
-        if len(candidate) <= max_chars:
-            return candidate, dropped
-        remaining.pop()
-        dropped += 1
-    return base, dropped
+
+def that_fit(base: str, entries: list[str]) -> list[str]:
+    """Those of `entries` that the speech model still reads behind `base`. When there are too many,
+    the last ones stay, the newest words of the Dictionary. An own `base` can be long, so half of
+    the room is always for the words."""
+    room = whole = max(MODEL_READS - word_pieces(base), MODEL_READS / 2)
+    kept: list[str] = []
+    for entry in reversed(entries):
+        pieces = word_pieces(entry) + 1       # and its comma, or the full stop behind the last
+        if pieces > whole:
+            continue                          # too long by itself: it takes no other with it
+        room -= pieces
+        if room < 0:
+            break
+        kept.append(entry)
+    return kept[::-1]
+
+
+def build_prompt(base: str, entries: list[str]) -> tuple[str, int]:
+    """`base` with those of `entries` behind it that fit, and how many do not."""
+    kept = that_fit(base, entries)
+    return (f"{base} {', '.join(kept)}." if kept else base), len(entries) - len(kept)
 
 
 def hint_for(cfg: "Config", terms: list[str]) -> tuple[str, int]:
     """The hint for the speech model with these settings, and how many of `terms` do not fit. When
-    only English is spoken its Hindi words go, and nothing comes in for them: the hint can go to a
-    server, which then gets fewer words and none it would not get anyway."""
+    only English is spoken the Hindi words go first, so they take no room from the others. A word
+    that is left twice then counts at its last place."""
     from .stt.guards import latin_only_prompt
 
     base = cfg.stt.initial_prompt
-    prompt, dropped = build_prompt(base, terms)
     if cfg.stt.language != "en":
-        return prompt, dropped
+        return build_prompt(base, terms)
 
-    def latin(part: list[str]) -> list[str]:
-        return [term for term in dict.fromkeys(map(latin_only_prompt, part)) if term]
-
-    fit = len(terms) - dropped
-    inside, left_out = latin(terms[:fit]), latin(terms[fit:])
-    prompt, _ = build_prompt(latin_only_prompt(base), inside)
-    return prompt.strip(), len(set(left_out) - set(inside))
+    latin = list(filter(None, dict.fromkeys(map(latin_only_prompt, reversed(terms)))))[::-1]
+    prompt, dropped = build_prompt(latin_only_prompt(base), latin)
+    return prompt.strip(), dropped
 
 
 def seed_vocabulary(path: Path) -> bool:

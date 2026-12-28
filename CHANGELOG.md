@@ -24,6 +24,7 @@ The first version for everyone.
 - Sayso needs an Apple Silicon Mac (M1 or later). It does not run on [Intel Macs](docs/install.md#intel-macs).
 - After an update, macOS may ask for the permissions again.
 - Clean-up with `refine.backend = "ollama"`, which test versions had, is gone. [Your own server](docs/clean-up.md#clean-up-on-your-own-server) does the same job.
+- With a long Dictionary the words at the end of the file count, the ones you added last. A file that a test version made still says the opposite at its top, so move the names that matter most to the end.
 - A speech server on another computer needs an address that starts with `https://`. Plain `http://` is for a server on this Mac.
 - The Mac app's default speech model is downloaded from `models.syahi.sh`. It is the official whisper.cpp file, checked before it is used.
 - [PRIVACY.md](PRIVACY.md#every-connection-sayso-can-make) has one table of every connection Sayso can make, and how to keep each one off.

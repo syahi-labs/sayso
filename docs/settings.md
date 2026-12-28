@@ -74,10 +74,14 @@ In `~/.config/sayso/config.toml`:
 
 `~/.config/sayso/vocabulary.txt` holds one word or phrase per line. These words are added to the speech model's prompt. They are a hint: the model can still spell one in another way. Lines starting with `#` are comments.
 
+The model can read only so much of a hint: about 35 single names in English letters, or about 20 first and last names. In Hindi letters about half as many fit, and a name that also has a Hindi spelling takes the room of three or four. When your list is longer, the words at the end of the file count, so the ones you added last, and the starter words at the top are the first to go. A word that stands twice counts at its first place, so to bring an old name back, move its line to the end. `uv run sayso vocab` shows how many words and spellings are left out.
+
 For a name there is something surer, an alias line. When the speech model writes one of the spellings on the right, Sayso puts the name on the left in its place, also inside a Hindi sentence:
 
     @Meera Iyer = मीरा अय्यर, मीरा आयर
     @Kavya Labs = काव्य लैब्स !fuzzy
+
+This works for every such line, however long the file is.
 
 `!fuzzy` also accepts a spelling one edit away. `!before(word)` and `!after(word)` limit an alias to a context. Run `uv run sayso vocab --check` to see problems in the file.
 
