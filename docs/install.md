@@ -64,7 +64,7 @@ Notes:
 - The `Open Anyway` button only shows up after you have tried to open the app once. Apple says it stays for about an hour. If it is gone, open Sayso again to bring it back.
 - On macOS 15 (Sequoia) and later, Control-click then Open no longer works for this. Use `Open Anyway`.
 - After you do this once, you can open Sayso by double-clicking it as normal.
-- **If macOS says that Sayso is "not responding" at this step,** it is its own check of the app that is stuck. On macOS 27 a click on Use Password in the Touch ID window can do that: macOS then loses its own question and waits for an answer that never comes. Restart your Mac, open Sayso again, and use your finger.
+- **If Sayso does not open after this step, or macOS says that it is "not responding",** macOS's own check of the app is stuck. On macOS 27 a click on Use Password in the Touch ID window can do that: macOS takes your password, but loses the answer. Lock your Mac (Control + Command + Q) and unlock it with your finger. On our test Mac, macOS then remembered its question and Sayso opened by itself. If it does not, restart your Mac, open Sayso again, and use your finger.
 - If your account is not an administrator of this Mac, macOS asks for the name and password of one: when you drag Sayso to Applications, here, and again for Accessibility and Input Monitoring.
 
 ## 5. The setup guide
