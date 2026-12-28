@@ -66,6 +66,7 @@ in flight) or that fails is tried again on the next press. No app restart."""
 from __future__ import annotations
 
 import atexit
+import contextlib
 import sys
 import threading
 import time
@@ -147,7 +148,8 @@ class _OpenAttempt:
 LATENCY_S = 0.13
 BLOCK_SAMPLES = 160
 
-# How often a microphone hands over its sound. About what macOS does by itself (512 samples).
+# How often a microphone hands over its sound: about as often as macOS has it by itself (512 samples
+# at 48,000 a second).
 STEP_S = 0.01
 
 # How often the thread that fetches the sound looks for more.
@@ -173,14 +175,15 @@ class _Microphone:
         self._asked = threading.Event()       # somebody waits in catch_up()
         self._caught_up = threading.Event()
         self._fetcher: threading.Thread | None = None
+        self._may_nap: Callable[[], None] | None = None
         self._stream = sd.InputStream(samplerate=sample_rate, channels=1, dtype="float32",
                                       blocksize=BLOCK_SAMPLES, latency=LATENCY_S)
-        try:
+        with contextlib.suppress(Exception):    # it records with PortAudio's steps as well
             _shorten_steps(_default_input_device())
-        except Exception:  # noqa: BLE001 - it records with PortAudio's steps as well
-            pass
 
     def start(self) -> None:
+        with contextlib.suppress(Exception):    # it records without that as well
+            self._may_nap = _stay_awake()
         self._stream.start()
         self._fetcher = threading.Thread(target=self._fetch, name="recorder-fetch", daemon=True)
         self._fetcher.start()
@@ -230,7 +233,27 @@ class _Microphone:
         self._stream.stop()
 
     def close(self) -> None:
-        self._stream.close()
+        may_nap, self._may_nap = self._may_nap, None
+        try:
+            self._stream.close()
+        finally:
+            if may_nap is not None:
+                may_nap()
+
+
+def _stay_awake() -> Callable[[], None] | None:
+    """Tell macOS that this app is recording, and give back what tells it that this is over.
+
+    macOS slows an app down that shows no window, as Sayso with the recording bar switched off
+    (App Nap): a wait of FETCH_EVERY_S can then take longer than PortAudio's buffer lasts."""
+    foundation = sys.modules.get("Foundation")  # the app has loaded it, and only an app can nap
+    if foundation is None:
+        return None
+    process = foundation.NSProcessInfo.processInfo()
+    activity = process.beginActivityWithOptions_reason_(
+        foundation.NSActivityUserInitiatedAllowingIdleSystemSleep
+        | foundation.NSActivityLatencyCritical, "Recording")
+    return lambda: process.endActivity_(activity)
 
 
 def _default_stream_factory(sample_rate: int, callback):
@@ -295,8 +318,9 @@ def _default_input_device() -> object | None:
 def _shorten_steps(device: int | None) -> None:
     """Have a microphone hand over its sound every STEP_S, for this process only.
 
-    PortAudio expects that a device's step changes while a stream is open. It must only never grow:
-    PortAudio's buffers are made for the step it chose itself, and it would drop half of the sound."""
+    PortAudio sets a step of its own when it opens a stream, and is ready for another one later
+    (SetupDevicePropertyListeners in its pa_mac_core.c). Only a longer one would lose sound: its
+    buffers are made for the step it chose."""
     import ctypes
 
     rate, step = ctypes.c_double(0), ctypes.c_uint32(0)
