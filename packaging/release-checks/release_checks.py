@@ -349,7 +349,7 @@ def no_connection(app: Path, home: Path) -> str:
         raise Fault("onnxruntime keeps usage data in Library/Application Support/Microsoft")
     curls = sum("remote:" in line for line in reports(began, "curl"))
     return (f"{said.seconds:.0f} s without a packet or a report of Sayso; curl before and after it was seen "
-            f"(reports: {curls} of 2)")
+            f"2 times in the packets and {curls} times in the reports")
 
 
 def names(asked: dict[str, str]) -> str:
@@ -366,7 +366,7 @@ def first_run(start: Callable[[], None]) -> str:
         raise Fault("nothing was seen of the download, so the check is blind")
     if names(asked) != OUR_HOST:
         raise Fault(f"Sayso asked for {names(asked)}")
-    return f"only {OUR_HOST} ({len(asked)} times; reports: {len(told)})"
+    return f"only {OUR_HOST}, seen {len(asked)} times in the packets and {len(told)} times in the reports"
 
 
 def the_guide() -> None:
