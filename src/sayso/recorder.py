@@ -17,9 +17,15 @@ PortAudio and reads the device list so the first press pays only for the stream 
 the open and the first block took is kept per dictation (`last_open_ms`, `last_first_frame_ms`)
 so the session can write the numbers to history and a real-Mac check can read them.
 
+Keeping every other word. The thread on which macOS hands over sound runs PortAudio's own code and
+nothing of ours: that puts the sound into a buffer, and a thread of ours fetches it from there and
+calls the callback (`_Microphone` says why). Below, "the audio thread" is this thread of ours. What
+is said reaches the recording a moment later, so a stop that wants all of it calls `catch_up()`
+first.
+
 The duration cap is enforced from inside the callback, which stops appending once max_frames
 is reached and fires `on_limit` once, on a fresh thread. The callback never touches the stream:
-doing that from the audio thread deadlocks PortAudio on macOS.
+ending it waits for the audio thread, and a thread cannot wait for itself.
 
 Shortly before the cap (`warn_seconds` ahead of it) `on_warn` fires once per recording the same way,
 so the user can wrap up instead of being cut mid-sentence.
@@ -132,14 +138,17 @@ class _OpenAttempt:
 # What Sayso asks PortAudio for. PortAudio makes two sizes out of it (CalculateOptimalBufferSize in
 # its pa_mac_core.c, computeRingBufferSize in pa_mac_core_utilities.c):
 # - Its buffer: twice the latency at our rate, rounded up to a power of two. 0.13 s makes 8,192
-#   samples, half a second.
+#   samples, which is half a second at 16,000 a second.
 # - The step in which the device works: what is left of the latency after the device's own delay, in
-#   whole blocks. That is 13 ms for a MacBook's microphone and at most 0.13 s for any other, so
-#   what was said before the key came up is there when the recording stops (`post_release_ms`).
+#   whole blocks. That is 13 ms for a MacBook's microphone and up to 0.13 s for others (0.26 s for
+#   an old headset with 8,000 samples a second). `_shorten_steps` makes it STEP_S for all of them.
 # Asked for nothing it takes the smallest step a device has, 15 samples for a MacBook's microphone:
 # it subtracts a delay counted at the device's 48,000 samples a second from one counted at our 16,000.
 LATENCY_S = 0.13
 BLOCK_SAMPLES = 160
+
+# How often a microphone hands over its sound. About what macOS does by itself (512 samples).
+STEP_S = 0.01
 
 # How often the thread that fetches the sound looks for more.
 FETCH_EVERY_S = 0.01
@@ -154,16 +163,22 @@ class _Microphone:
     a callback in Python first needs the interpreter. Another thread can hold that for longer (a
     finished piece being made ready for the speech engine, any work of ours on a busy Mac), and then
     macOS skips ahead and the sound is gone. PortAudio's own code needs no interpreter: it collects
-    the sound in a buffer, and we may come half a second late."""
+    the sound in a buffer, and we may come nearly half a second late."""
 
     def __init__(self, sample_rate: int, callback) -> None:
         import sounddevice as sd
 
         self._callback = callback
         self._over = threading.Event()
+        self._asked = threading.Event()       # somebody waits in catch_up()
+        self._caught_up = threading.Event()
         self._fetcher: threading.Thread | None = None
         self._stream = sd.InputStream(samplerate=sample_rate, channels=1, dtype="float32",
                                       blocksize=BLOCK_SAMPLES, latency=LATENCY_S)
+        try:
+            _shorten_steps(_default_input_device())
+        except Exception:  # noqa: BLE001 - it records with PortAudio's steps as well
+            pass
 
     def start(self) -> None:
         self._stream.start()
@@ -171,28 +186,46 @@ class _Microphone:
         self._fetcher.start()
 
     def _fetch(self) -> None:
-        noted = False
-        while not self._over.is_set():
-            try:
-                # Only what is there: a read of more would wait inside PortAudio, and for good when
-                # the device is gone.
-                frames = self._stream.read_available
-                block, lost = self._stream.read(frames) if frames else (None, False)
-            except Exception as e:  # noqa: BLE001 - what was recorded so far still counts
-                _note(f"the microphone stopped ({type(e).__name__})")
-                return
-            if lost and not noted:
-                noted = True
-                _note("this Mac was too busy to take all of the sound: some sound is missing")
-            if frames:
-                self._callback(block, frames, None, None)
-            else:
-                self._over.wait(FETCH_EVERY_S)
+        try:
+            noted = looked = False
+            while not self._over.is_set():
+                asked = self._asked.is_set()
+                try:
+                    # Only what is there: a read of more would wait inside PortAudio, and for good
+                    # when the device is gone.
+                    frames = self._stream.read_available
+                    block, lost = self._stream.read(frames) if frames else (None, False)
+                except Exception as e:  # noqa: BLE001 - what was recorded so far still counts
+                    _note(f"the microphone stopped ({type(e).__name__})")
+                    return
+                if lost and not noted:
+                    noted = True
+                    _note("this Mac was too busy to take all of the sound: some sound is missing")
+                if frames:
+                    self._callback(block, frames, None, None)
+                if asked:
+                    # The first look brings what was there when somebody asked. The moment itself
+                    # is in the device's next step.
+                    if looked and frames:
+                        self._asked.clear()
+                        self._caught_up.set()
+                    looked = not (looked and frames)
+                if not frames:
+                    self._over.wait(FETCH_EVERY_S)
+        finally:
+            self._caught_up.set()
+
+    def catch_up(self, timeout: float) -> None:
+        """Wait until the sound of this moment has been handed over, `timeout` seconds at most."""
+        self._caught_up.clear()
+        self._asked.set()
+        if self._fetcher is not None and self._fetcher.is_alive():
+            self._caught_up.wait(timeout)
 
     def stop(self) -> None:
         """Ends the fetching first: PortAudio's stream must not be read while it ends."""
         self._over.set()
-        if self._fetcher is not None:
+        if self._fetcher is not None and self._fetcher.is_alive():
             self._fetcher.join()
         self._stream.stop()
 
@@ -225,6 +258,26 @@ def mic_authorization() -> str | None:
     return {3: MIC_GRANTED, 2: MIC_DENIED, 1: MIC_RESTRICTED}.get(code, MIC_UNDETERMINED)
 
 
+def _audio_property(device: int, selector: bytes, scope: bytes, value, write: bool = False) -> bool:
+    """Read one of CoreAudio's properties of a device into `value`, a ctypes number, or write it
+    there. False when macOS refuses."""
+    import ctypes
+    import struct
+
+    ca = ctypes.cdll.LoadLibrary(
+        "/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+    call = ca.AudioObjectSetPropertyData if write else ca.AudioObjectGetPropertyData
+    call.restype = ctypes.c_int32
+    call.argtypes = [
+        ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
+        ctypes.c_uint32 if write else ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+    # An AudioObjectPropertyAddress: which property, for input, output or both, the main element.
+    address = struct.pack("III", *(int.from_bytes(name, "big") for name in (selector, scope)), 0)
+    size = ctypes.c_uint32(ctypes.sizeof(value))
+    return call(device, address, 0, None, size if write else ctypes.byref(size),
+                ctypes.byref(value)) == 0
+
+
 def _default_input_device() -> object | None:
     """The CoreAudio id of the system default input device, or None when it cannot be read.
 
@@ -232,22 +285,27 @@ def _default_input_device() -> object | None:
     so it keeps naming the old default after AirPods connect or a USB mic is unplugged. This is
     one cheap property read, safe to make before every dictation."""
     import ctypes
-    import struct
 
-    ca = ctypes.cdll.LoadLibrary(
-        "/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
-    ca.AudioObjectGetPropertyData.restype = ctypes.c_int32
-    ca.AudioObjectGetPropertyData.argtypes = [
-        ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
-        ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
-    # kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal, main element
-    address = struct.pack("III", 0x64496E20, 0x676C6F62, 0)
-    buf = ctypes.create_string_buffer(address, len(address))
     device = ctypes.c_uint32(0)
-    size = ctypes.c_uint32(ctypes.sizeof(device))
-    status = ca.AudioObjectGetPropertyData(1, buf, 0, None, ctypes.byref(size),
-                                           ctypes.byref(device))  # 1 = kAudioObjectSystemObject
-    return device.value if status == 0 and device.value else None
+    # kAudioHardwarePropertyDefaultInputDevice of kAudioObjectSystemObject (1)
+    known = _audio_property(1, b"dIn ", b"glob", device)
+    return device.value if known and device.value else None
+
+
+def _shorten_steps(device: int | None) -> None:
+    """Have a microphone hand over its sound every STEP_S, for this process only.
+
+    PortAudio expects that a device's step changes while a stream is open. It must only never grow:
+    PortAudio's buffers are made for the step it chose itself, and it would drop half of the sound."""
+    import ctypes
+
+    rate, step = ctypes.c_double(0), ctypes.c_uint32(0)
+    # kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyBufferFrameSize
+    if device and _audio_property(device, b"nsrt", b"glob", rate) \
+            and _audio_property(device, b"fsiz", b"inpt", step):
+        shorter = ctypes.c_uint32(round(rate.value * STEP_S))
+        if 0 < shorter.value < step.value:
+            _audio_property(device, b"fsiz", b"inpt", shorter, write=True)
 
 
 def _refresh_portaudio_devices() -> None:
@@ -279,7 +337,7 @@ class Recorder:
     # Called on the audio thread with every block the stream delivers, for the recording bar's
     # level meter (`app.bar_model.LevelMeter.feed`). It must be cheap and must never block, and it
     # must not keep `indata`, which is only valid during the callback. Anything it raises is
-    # swallowed here: a callback that raises aborts the stream. None (the default, and whenever
+    # swallowed here: a callback that raises ends the fetching. None (the default, and whenever
     # the bar is off) costs one attribute read.
     level_tap: Callable | None = None
 
@@ -650,6 +708,16 @@ class Recorder:
                     self._armed = False
                     self._started_at = None
             raise
+
+    def catch_up(self, timeout: float) -> None:
+        """Wait until the recording holds the sound of this moment, `timeout` seconds at most.
+
+        For a stop that keeps the recording. What is being said gets here one step of the device
+        later, more when this Mac is busy, and `stop()` lets go of what is still on its way."""
+        with self._lock:
+            stream, full = self._stream, self._limit_fired
+        if stream is not None and not full and hasattr(stream, "catch_up"):
+            stream.catch_up(timeout)
 
     def stop(self) -> np.ndarray:
         """Disarm, let the microphone go, and hand back what was captured.

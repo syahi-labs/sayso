@@ -1,7 +1,9 @@
-"""A trial, not for main: how much of the microphone's sound arrives, taken in four ways, while Python is held up."""
+"""A trial, not for main: how much of the microphone's sound arrives while Python is held up, in the middle of a
+recording and at its end."""
 import ctypes
 import json
 import os
+import random
 import struct
 import subprocess
 import sys
@@ -44,8 +46,7 @@ def stream(**more):
     return lambda cb: sd.InputStream(samplerate=16000, channels=1, dtype="float32", callback=cb, **more)
 
 
-WAYS = {"as in main": stream(), "smallest steps": stream(latency=0.0), "steps of 512": stream(blocksize=512),
-        "fetched": lambda cb: recorder._Microphone(16000, cb)}
+WAYS = {"as in main": stream(), "fetched": lambda cb: recorder._Microphone(16000, cb)}
 LOADS = {"quiet": [], "python busy": [busy], "held 30 ms, 4 times a second": [held(30, 0.22)],
          "held 300 ms every second": [held(300, 0.7)]}
 
@@ -79,6 +80,43 @@ def take(way, load, seconds):
     span = (last or 0) - (first or 0)
     return dict(way=way, load=load, step=step and step[0], calls_a_second=round(calls / span) if span else 0,
                 lost_ms_a_second=round(1000 * (span - got / 16000) / span, 1) if span else None, close_ms=round(closed * 1000))
+
+
+def ends(load, wait, times, tail=0.0):
+    """How much of the sound that could have been there when a recording is stopped is missing from it, in
+    ms: `times` recordings, stopped at any moment. `wait`: with catch_up(), as Sayso stops."""
+    missing, waits, stop = [], [], threading.Event()
+    threads = [threading.Thread(target=t, args=(stop,), daemon=True) for t in LOADS[load]]
+    for t in threads:
+        t.start()
+    r = recorder.Recorder(16000, 120)
+    for n in range(times):
+        seen = [0, 1e9]     # samples so far, the earliest moment the first one can have come
+
+        def tap(block, seen=seen):
+            seen[0] += len(block)
+            seen[1] = min(seen[1], time.monotonic() - seen[0] / 16000)
+
+        r.level_tap = tap
+        r.start()
+        r.wait_ready(3)
+        time.sleep(0.5 + random.random() * 0.3)
+        time.sleep(tail)
+        asked = time.monotonic()
+        if wait:
+            r.catch_up(0.3)
+        waits.append(time.monotonic() - asked)
+        got = len(r.stop())
+        missing.append(1000 * (asked - seen[1] - got / 16000))
+    stop.set()
+    for t in threads:
+        t.join()
+    r.close()
+    missing.sort()
+    waits.sort()
+    return dict(load=load, waits_for_the_last_sound=wait, stops=times, missing_ms_middle=round(missing[times // 2], 1),
+                missing_ms_worst=round(missing[-1], 1), stops_missing_over_2_ms=sum(m > 2 for m in missing),
+                wait_ms_middle=round(1000 * waits[times // 2], 1), wait_ms_longest=round(1000 * waits[-1], 1))
 
 
 def many(way, times):
@@ -118,9 +156,12 @@ if __name__ == "__main__":
     for load in LOADS:
         for way in WAYS:
             print(json.dumps(take(way, load, 8)), flush=True)
-    for way in ("smallest steps", "fetched"):
-        t0 = time.monotonic()
-        try:
-            subprocess.run([sys.executable, "-u", __file__, way, "150"], timeout=240, check=False)
-        except subprocess.TimeoutExpired:
-            print(json.dumps(dict(way=way, STUCK_after_s=round(time.monotonic() - t0))), flush=True)
+    for load in LOADS:
+        for wait in (False, True):
+            print(json.dumps(ends(load, wait, 40)), flush=True)
+    t0 = time.monotonic()
+    try:
+        subprocess.run([sys.executable, "-u", __file__, "fetched", "150"], timeout=240, check=False)
+    except subprocess.TimeoutExpired:
+        print(json.dumps(dict(STUCK_after_s=round(time.monotonic() - t0))), flush=True)
+    os._exit(0)
