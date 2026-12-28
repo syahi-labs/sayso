@@ -331,7 +331,8 @@ def test_an_alias_with_punctuation_between_its_words_is_reported_because_it_can_
     nc = make(tmp_path, body)
     reported = [p for p in nc.problems if "punctuation" in p and "never match" in p]
     assert len(reported) == 3
-    assert nc.correct("स्याही-लैब्स और डॉ. राव") == ("स्याही-लैब्स और डॉ. राव", 0)
+    # The name on the left is one all the same, and डॉ. राव sounds like it (test_names_both_scripts.py).
+    assert nc.correct("स्याही-लैब्स और डॉ. राव") == ("स्याही-लैब्स और Dr Rao", 1)
     assert nc.correct("रिंकी") == ("Rinki", 1)       # the other lines still work
 
 

@@ -25,11 +25,13 @@ with the sounds in roman/sound.py). Two or three words together can be one name 
 Rampur). What it leaves as it was said:
 
 - an everyday word that sounds like the name (रही and Rahi), unless जी follows it directly
-  (roman/everyday.py), and a name written apart that ordinary words could be too;
+  (roman/everyday.py; "नाना जी" is a grandfather all the same), and a name written apart that
+  ordinary words could be too;
 - a word the Dictionary has in Hindi letters, on either side of a line: that line says how the
   person wants it;
 - a word that sounds like two names of the Dictionary, or like letters in it: ईद is no ID;
-- a greeting: "जय श्री राम", "राम राम";
+- a word that names nobody where it stands: in a greeting or a festival of the gods ("जय श्री राम",
+  "राम नवमी") and in a fixed phrase ("हार्दिक शुभकामनाएँ", "पूर्व संध्या");
 - a piece of a longer word (सागरको) or of a compound (सागर-तट), an address, and code;
 - every word where the clean-up mode is `hindi`, which asks for all of them in Devanagari.
 
@@ -64,10 +66,16 @@ JI_IDIOM_NEXT = frozenset({"जान", "भर", "हाँ", "हां", "न
 # Whitespace that keeps a name and its honorific (or the words of a two-word name) together.
 # A newline, a comma or a quote between them means they are not one phrase.
 _HSPACE = " \t\u00a0"  # space, tab, no-break space
-# A name in Hindi letters is looked for in this many words together at most: राम पुर, Rampur.
-MAX_WORDS = 3
-# What stands before the name in a greeting, which names no person: "जय श्री राम", "हे राम".
-GREETS = frozenset({"जय", "हे", "हरे"})
+# A name in Hindi letters is looked for in this many words together at most: राम पुर, Rampur. An
+# abbreviation whose letters are said one by one (एच डी एफ सी) may be longer.
+MAX_WORDS, MAX_SPELLED = 3, 6
+# Whom जी makes no name of: "नाना जी" is a grandfather, not somebody called Nana.
+FAMILY = frozenset("नाना नानी दादा दादी मामा मामी काका काकी चाचा चाची बाबा बाबू पंडित गुरु माता "
+                   "पिता".split())
+# Names that end in जी themselves: शिवाजी is Shivaji, not "Shiva ji".
+JI_IN_NAME = frozenset({"शिवाजी", "संभाजी", "बालाजी"})
+# Titles that are written with a full stop and belong to the name after it: "डॉ. मेहता".
+TITLES = frozenset({"डॉ", "प्रो"})
 _VIRAMA = "\u094d"
 
 _NUKTA = "\u093c"
@@ -216,7 +224,12 @@ class NameCorrector:
         self._bare_sounds: dict[str, list[str]] = {}
         # How many words the names of more than one word have, those with a capital on each.
         self._full_names = {len(word.split()) for word in either_script if _capitals(word)} - {1}
-        self._compile_sounds(either_script)
+        # The forms of a name with th that only a त may have: कार्तिक is Karthik, सेट is no Seth.
+        self._soft: set[str] = set()
+        try:
+            self._compile_sounds(either_script)
+        except Exception:  # noqa: BLE001 - a bug here must never cost the alias lines, or the start
+            self._sounds, self._bare_sounds = {}, {}
 
     # ---- construction -----------------------------------------------------------------------
 
@@ -276,13 +289,27 @@ class NameCorrector:
         self.problems = tuple(problems)
 
     def _compile_sounds(self, words: tuple[str, ...]) -> None:
+        problems = []
         for word in words:
             form = sound.of_name(word)
-            if not form:
-                continue
-            self._sounds[form] = None if form in self._sounds else word
+            if form in self._sounds:
+                problems.append(f"{word} sounds the same as {self._sounds[form] or 'two others'}: "
+                                f"heard in Hindi letters, the name stays in them until an alias "
+                                f"line says which one it is")
+            if form:
+                self._sounds[form] = None if form in self._sounds else word
+        # A name that is spelled as Hindi has it comes before one that only may be.
+        others: dict[str, str | None] = {}
+        for word in words:
+            for other in sound.also(word):
+                others[other] = None if other in others else word
+                if "th" in sound.of_name(word) and "th" not in other:
+                    self._soft.add(other)
+        self._sounds = others | self._sounds
+        for form in self._sounds:
             if key := sound.bare(form):
                 self._bare_sounds.setdefault(key, []).append(form)
+        self.problems += tuple(problems)
         if self._sounds:
             sound.load()
 
@@ -444,8 +471,7 @@ class NameCorrector:
             return [], 0
         left = copied(text, self.devanagari_words)
         hindi = [yes and not any(left[t.start:t.end]) and not _in_compound(text, t.start, t.end)
-                 and not _in_greeting(tokens, i)
-                 for i, (yes, t) in enumerate(zip(hindi, tokens))]
+                 for yes, t in zip(hindi, tokens)]
         memo: dict[str, sound.Heard] = {}   # for this text only
 
         def heard(token: _Token) -> sound.Heard:
@@ -454,9 +480,17 @@ class NameCorrector:
         edits: list[tuple[int, int, str]] = []
         count = i = 0
         while i < len(tokens):
+            spelled = self._spelled_out(tokens, i, hindi, heard)
+            if spelled is not None:
+                name, last = spelled
+                edits.append((tokens[i].start, tokens[last].end, name))
+                count += 1
+                i = last + 1
+                continue
             run = 0
             while (run < MAX_WORDS and i + run < len(tokens) and hindi[i + run]
-                   and (not run or _attached(tokens, i + run - 1, i + run))):
+                   and (not run or _attached(tokens, i + run - 1, i + run)
+                        or _after_title(tokens, i + run))):
                 run += 1
             for length in range(run, 0, -1):
                 last = i + length - 1
@@ -466,7 +500,7 @@ class NameCorrector:
                       and not _in_compound(text, after.start, after.end)
                       and not _idiom_follows(tokens, last + 1))
                 name = self._name_of(tokens[i:last + 1], heard, ji)
-                if name is not None:
+                if name is not None and not _in_set_phrase(tokens, i, last):
                     edits.append((tokens[i].start, tokens[last].end, name))
                     if ji:
                         edits.append((after.start, after.end, HONORIFICS[after.key]))
@@ -481,6 +515,21 @@ class NameCorrector:
                 i += 1
         return edits, count
 
+    def _spelled_out(self, tokens: list[_Token], i: int, hindi: list[bool],
+                     heard) -> tuple[str, int] | None:
+        """The abbreviation whose letters stand apart from token i on, and its last token: "जी एस
+        टी" is GST."""
+        found, form = None, ""
+        for last in range(i, min(i + MAX_SPELLED, len(tokens))):
+            letter = heard(tokens[last]).letters if hindi[last] else ""
+            if not letter or (last > i and not _attached(tokens, last - 1, last)):
+                break
+            form += letter
+            name = self._sounds.get(form)
+            if name and last > i and not sound.TWO_WORDS.fullmatch(form):
+                found = name, last
+        return found
+
     def _name_of(self, window: list[_Token], heard, ji: bool) -> str | None:
         """The Dictionary word these Hindi words are, or None. `ji`: जी comes right after them."""
         words = list(map(heard, window))
@@ -489,7 +538,9 @@ class NameCorrector:
         # name of as many words, each with its capital (आशा रानी, Asha Rani). None of the small
         # ones ever is ("हाँ जी" is a yes).
         ordinary, small = all(everyday), any(word.small for word in words)
-        if ordinary and (small or not (ji if len(words) == 1 else len(words) in self._full_names)):
+        person = (ji and window[0].key not in FAMILY if len(words) == 1
+                  else len(words) in self._full_names)
+        if ordinary and (small or not person):
             return None
         said = "".join(word.roman for word in words)
         if not all(word.roman for word in words):
@@ -503,24 +554,28 @@ class NameCorrector:
                 if ordinary and not _capitals(name):
                     return None
             # One name written apart. Ordinary words can look the same: "कृति का" is no Kritika,
-            # "मनीष आ गया" no Manisha. Only the first piece may be an everyday word (हर प्रीत).
-            elif small or any(everyday[1:]) or sound.is_everyday("".join(w.word for w in words)):
+            # "मनीष आ गया" no Manisha. Only the first piece may be an everyday word (हर प्रीत), or
+            # the नगर of a place (इंदिरा नगर).
+            elif (small or any(word.everyday and word.word != "नगर" for word in words[1:])
+                  or sound.is_everyday("".join(w.word for w in words))):
                 return None
         return None if self._alias_of(window) is not None else name
 
     def _sounding_like(self, word: str, form: str) -> str | None:
         """The one Dictionary word that sounds like the Hindi `word`, whose form is `form`."""
+        soft = self._soft if "ट" in word else ()
         if form in self._sounds:
-            return self._sounds[form]
-        near = {f for f in self._bare_sounds.get(sound.bare(form), ()) if sound.may_be(word, f)}
-        return self._sounds[near.pop()] if len(near) == 1 else None
+            return None if form in soft else self._sounds[form]
+        near = {self._sounds[f] for f in self._bare_sounds.get(sound.bare(form), ())
+                if f not in soft and sound.may_be(word, f)}
+        return near.pop() if len(near) == 1 else None
 
     def _name_with_ji(self, tokens: list[_Token], i: int, heard) -> str | None:
         """The name in a word with जी written on it (सागरजी), or None."""
         token = tokens[i]
         stem = token.text.removesuffix("जी")
-        if (stem in ("", token.text) or stem.endswith(_VIRAMA) or heard(token).everyday
-                or _idiom_follows(tokens, i)):
+        if (stem in ("", token.text) or stem.endswith(_VIRAMA) or token.key in JI_IN_NAME
+                or heard(token).everyday or _idiom_follows(tokens, i)):
             return None
         return self._name_of([token._replace(text=stem, key=_key(stem))], heard, True)
 
@@ -538,17 +593,27 @@ def _attached(tokens: list[_Token], a: int, b: int) -> bool:
 _JOINERS = "-\u2010\u2011\u2012\u2013_/"
 
 
-def _in_greeting(tokens: list[_Token], i: int) -> bool:
-    """True when token i is what a greeting names (`GREETS`), or is said twice: "राम राम" is a
-    hello, and what else Hindi says twice is no name (धीरे धीरे, घर घर)."""
-    first = i
-    while first and _attached(tokens, first - 1, first):
-        first -= 1
-        if tokens[first].key != "श्री":
+def _after_title(tokens: list[_Token], i: int) -> bool:
+    """True when token i stands after the full stop of a title: "डॉ. मेहता"."""
+    return (tokens[i - 1].key in TITLES and tokens[i].gap[:1] == "."
+            and _gap_is_space(tokens[i].gap[1:]))
+
+
+def _in_set_phrase(tokens: list[_Token], first: int, last: int) -> bool:
+    """True when tokens first to last name nobody because of the words around them: "जय श्री राम",
+    "राम नवमी", "हार्दिक शुभकामनाएँ" (`sound.names_nobody`)."""
+    start = first
+    while start and _attached(tokens, start - 1, start):
+        start -= 1
+        if tokens[start].key != "श्री":
             break
-    return ((first < i and tokens[first].key in GREETS)
-            or any(0 <= k < len(tokens) and tokens[k].key == tokens[i].key
-                   and _attached(tokens, min(i, k), max(i, k)) for k in (i - 1, i + 1)))
+    before = tokens[start].text if start < first else ""
+    after: list[str] = []
+    for i in range(last + 1, min(last + 3, len(tokens))):
+        if not _attached(tokens, i - 1, i):
+            break
+        after.append(tokens[i].text)
+    return sound.names_nobody([t.text for t in tokens[first:last + 1]], before, after)
 
 
 def _capitals(name: str) -> bool:

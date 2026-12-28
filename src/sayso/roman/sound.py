@@ -3,14 +3,15 @@ wrote in Hindi ones: सागर and Sagar, मीरा and Meera are one word
 
 Both are brought to one form. The Hindi word goes through the converter (`convert.spell`), and then
 the ways people spell one sound count as one, in the name too: Meera and Mira, Pooja and Puja,
-Farhan and Pharhan, Saxena and Saksena, Reddy and Reddi. A vowel that Hindi doesn't write may be in
-the name or not (`may_be`): Koramangala has two that कोरमंगला does not show. In a word with fewer
-than three consonants there would be too little left to tell it from others, so there the form has
-to be the same.
+Saxena and Saksena, Rao and Rav. A name may be written in ways the converter never uses (`also`):
+Karthik is कार्तिक, Sonia is सोनिया, Rahman is रहमान. A vowel that Hindi doesn't write may be in the
+name or not (`may_be`): Koramangala has two that कोरमंगला does not show. In a word with fewer than
+three consonants there would be too little left to tell it from others, so there the form has to be
+the same.
 
 Letters are no word. AI is not said the way it is written, so ऐ, which only reads like it, is not
-AI, and ईद is no ID. The converter knows many of them (एआई, आईडी) and writes them in capitals: that
-is their form, and no sound has one like it.
+AI, and ईद is no ID. Their form is the capitals, which no sound has, and the Hindi word for them is
+the names of the letters: केपीआई is KPI (`Heard.letters`).
 
 Pure: no I/O, nothing kept between calls but the lists of everyday words."""
 from __future__ import annotations
@@ -23,19 +24,33 @@ from . import everyday, rules
 from .convert import english_words, fold, read_typed, spell
 from .words import HINDI, NEVER_ENGLISH
 
-# Spellings of one sound, read in this order.
-_ONE_SOUND = (("x", "ks"), ("ksh", "ks"), ("chh", "ch"), ("ck", "k"), ("ph", "f"), ("aa", "a"),
-              ("ee", "i"), ("ii", "i"), ("oo", "u"), ("uu", "u"), ("w", "v"), ("z", "j"),
-              ("q", "k"))
-_TWICE = re.compile(r"([a-z])\1+")
 _CONSONANTS = "bcdfghjklmnprstvy"
-_LAST_Y = re.compile("(?<=[bcdfghjklmnprstv])y$")
+# Spellings of one sound, read in this order: Saxena, Rakshit; Nicky, Pharhan, Meera, Pooja; Wadia,
+# Zoya, Qadir; Pandey, Rao, Reddy; सिंह, which is Singh.
+_ONE_SOUND = tuple((re.compile(written), said) for written, said in (
+    ("x", "ks"), ("ksh", "ks"), ("ck", "k"), ("ph", "f"), ("ee", "i"), ("oo", "u"), ("w", "v"),
+    ("z", "j"), ("q", "k"), (r"([a-z])\1+", r"\1"), ("ey$", "e"), ("ao$", "av"),
+    (f"(?<=[{_CONSONANTS}])y$", "i"), ("inh$", "ingh")))
+# How a name may be written besides, where the converter writes a Hindi word one way only: Karthik
+# (कार्तिक), Jaideep (जयदीप), Sourabh (सौरभ), Rahman (रहमान), Sonia (सोनिया), Srinivas (श्रीनिवास) and
+# Omkar (ओंकार).
+_ALSO = tuple((re.compile(written), said) for written, said in (
+    ("th", "t"), (f"ai(?=[{_CONSONANTS}])", "ay"), ("ou", "au"), (f"ah(?=[{_CONSONANTS}])", "eh"),
+    ("i(?=[aeou])", "iy"), ("^sri", "shri"), ("mk", "nk")))
 _SHORT_A = re.compile(f"(?<=[{_CONSONANTS}])a(?=[{_CONSONANTS}])")
 # An h that only belongs to the consonant before it: sh, kh and th are one consonant.
 _VOWEL_OR_BREATH = re.compile("[aeiou]|(?<=[bcdgjkpst])h")
 MIN_CONSONANTS = 3
 # A Dictionary word in capitals with no more letters than this is an abbreviation: GST, NASA.
 MAX_LETTERS = 4
+# What the letters are called, A to Z, one of them in more than one way.
+_LETTERS = {fold(said): letter for letter, names in zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", (
+    "ए बी सी डी ई एफ जी एच आई जे के एल एम एन ओ पी क्यू आर एस टी यू वी डब्ल्यू/डब्लू/डबल्यू एक्स "
+    "वाई/वाय जेड").split()) for said in names.split("/")}
+# Two of them that are words as well: "चाय पी आई", "माता जी के घर", "ए जी, सुनो".
+TWO_WORDS = re.compile("[CEGIKOP]{2}|AG")
+# One of them, and no vowel sign after it: एसी is AC, no S.
+_LETTER = re.compile(f"(?:{'|'.join(sorted(_LETTERS, key=len, reverse=True))})(?![\u093a-\u094f])")
 # A name in English letters. One with a digit or another sign is not said as it is written.
 _NAME = re.compile(r"[A-Za-z]+(?:[ .'-]+[A-Za-z]+)*\.?")
 
@@ -47,9 +62,17 @@ def sound(roman: str) -> str:
         return roman
     roman = roman.lower()
     for written, said in _ONE_SOUND:
-        roman = roman.replace(written, said)
-    roman = _LAST_Y.sub("i", _TWICE.sub(r"\1", roman))
-    return roman[:-1] + "gh" if roman.endswith("inh") else roman   # सिंह is Singh
+        roman = written.sub(said, roman)
+    return roman
+
+
+def also(name: str) -> list[str]:
+    """The other forms a name may have in Hindi letters, besides that of `of_name`: what is written
+    in capitals only may be said letter by letter, however long it is (ICICI)."""
+    forms = [of_name(name)]
+    for written, said in _ALSO:
+        forms += [new for f in forms if (new := written.sub(said, f)) != f]
+    return forms[1:] + [name] * (name.isalpha() and name.isupper())
 
 
 def bare(form: str) -> str:
@@ -118,7 +141,8 @@ class Heard:
 
     def __init__(self, word: str) -> None:
         self.word = word
-        self.everyday, self.small = _kind(word)
+        self._key = _key(word)
+        self.everyday, self.small = _kind(self._key)
 
     @functools.cached_property
     def roman(self) -> str:
@@ -126,8 +150,24 @@ class Heard:
         return spell(self.word) or ""
 
     @functools.cached_property
+    def letters(self) -> str:
+        """The abbreviation whose letters it names, "KPI" for केपीआई, or ""."""
+        named = _LETTER.findall(self._key)
+        return "".join(map(_LETTERS.get, named)) if "".join(named) == self._key else ""
+
+    @functools.cached_property
     def sound(self) -> str:
-        return sound(self.roman)
+        return self.letters if len(self.letters) > 1 else sound(self.roman)
+
+
+def loose(word: str) -> str:
+    """How a word of either script sounds, in one form for all the ways a name may be written, or
+    "" when it cannot be told. For History, which lays a word that was heard beside the one that was
+    pasted; to find a name in ordinary text it would be too loose."""
+    form = Heard(word).sound.lower() if in_hindi(word) else sound(word.lower())
+    for written, said in _ALSO:
+        form = written.sub(said, form)
+    return _SHORT_A.sub("", form)
 
 
 def _key(word: str) -> str:
@@ -138,20 +178,42 @@ def _key(word: str) -> str:
 def _lists() -> tuple[frozenset[str], frozenset[str]]:
     """The everyday words and the small ones among them, built once on first use."""
     known = [word for line in HINDI.strip().splitlines() for word in line.split()[1:]]
-    return everyday.everyday_words(fold, (*known, *NEVER_ENGLISH)), everyday.small_words(fold)
+    return (everyday.everyday_words(fold, (*known, *NEVER_ENGLISH)),
+            everyday.keys(fold, everyday.SMALL))
 
 
-def _kind(word: str) -> tuple[bool, bool]:
-    """Whether `word` is an everyday word, and whether a small one. One letter alone (क) is both."""
+@functools.lru_cache(maxsize=1)
+def _phrases() -> tuple[frozenset[str], frozenset[str], dict]:
+    """The gods, what stands beside them where no person is meant, and the fixed phrases."""
+    gods = everyday.keys(fold, everyday.GODS)
+    return (gods, gods | everyday.keys(fold, everyday.WORSHIP),
+            everyday.phrases(fold, lambda name: Heard(name).sound))
+
+
+def names_nobody(words: list[str], before: str, after: list[str]) -> bool:
+    """True when these Hindi words name no person between the one `before` them and the two
+    `after`: in a greeting or a festival (हे राम, सिया राम, राम नवमी) and in a fixed phrase (हार्दिक
+    बधाई)."""
+    gods, worship, phrases = _phrases()
+    keys, said, coming = [_key(w) for w in words], _key(before), [_key(w) for w in after]
+    if gods.issuperset(keys) and not worship.isdisjoint([said, *coming[:1]]):
+        return True
+    left, right = phrases.get(together(Heard(w).sound for w in words), ((), ()))
+    return said in left or any(" ".join(coming[:n]) in right for n in (1, 2))
+
+
+def _kind(key: str) -> tuple[bool, bool]:
+    """Whether the word with this key is an everyday word, and whether a small one. One letter alone
+    (क) is both."""
     words, small = _lists()
-    key = _key(word)
     return key in words or len(key) < 2, key in small or len(key) < 2
 
 
 def is_everyday(word: str) -> bool:
-    return _kind(word)[0]
+    return _kind(_key(word))[0]
 
 
 def load() -> None:
     """Build the lists and tables now, so that the first dictation does not wait for them."""
     Heard("हाँ").roman
+    _phrases()

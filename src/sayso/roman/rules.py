@@ -156,14 +156,21 @@ def parse(word: str) -> list[Unit] | None:
     return units or None
 
 
-def _drop_schwas(units: list[Unit]) -> None:
-    """Drop the inherent vowels speakers drop, in place (see the module docstring)."""
-    n = len(units)
+def _drop_last(units: list[Unit]) -> None:
+    """Drop the inherent vowel at the end of a word, in place. After two consonants it is said when
+    the second is र or य: चंद्र is "chandra"."""
     last = units[-1]
-    if last.cons is not None and last.vowel == A and not last.nasal and not last.visarga and n > 1:
+    if (last.cons is not None and last.vowel == A and not last.nasal and not last.visarga
+            and len(units) > 1):
         cluster = units[-2].cons is not None and units[-2].vowel is None
         if not (cluster and last.cons in ("र", "य")):
             last.vowel, last.dropped = None, True
+
+
+def _drop_schwas(units: list[Unit]) -> None:
+    """Drop the inherent vowels speakers drop, in place (see the module docstring)."""
+    n = len(units)
+    _drop_last(units)
     for i in range(n - 2, 0, -1):
         u = units[i]
         if u.cons is None or u.vowel != A or u.nasal or u.visarga:
@@ -298,9 +305,7 @@ def unwritten(word: str) -> tuple[str, str] | None:
     units = parse(word)
     if units is None:
         return None
-    last = units[-1]
-    if last.cons is not None and last.vowel == A and not last.nasal and len(units) > 1:
-        last.vowel = None
+    _drop_last(units)
     most = _write(units)
     for u, after in zip(units, units[1:]):
         if u.cons is not None and u.vowel == A and not u.nasal and after.cons is not None:

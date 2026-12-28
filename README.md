@@ -81,7 +81,7 @@ Your voice becomes text on your Mac, and both stay there unless you set up a ser
 Sayso is young. Today:
 
 - It mishears sometimes, most of all names and noisy rooms. Read your text before you send it.
-- With Hindi in Devanagari, an English word can come out in Devanagari too, such as मीटिंग for "meeting". Roman script brings back many common ones.
+- With Hindi in Devanagari, an English word can come out in Devanagari too, such as मीटिंग for "meeting". Roman script brings back many common ones, and so does your [Dictionary](docs/settings.md#your-dictionary-file) for many words you add to it.
 - Sayso expects Hindi and English together, so a very short English phrase can come out in Hindi letters. If you dictate only in English, [tell Sayso so](docs/settings.md#if-you-dictate-only-in-english).
 - A question can end with a full stop instead of a question mark.
 - After an update, your Mac may ask you to [allow Sayso again](docs/install.md#after-an-update).
