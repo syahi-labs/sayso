@@ -156,14 +156,21 @@ def parse(word: str) -> list[Unit] | None:
     return units or None
 
 
-def _drop_schwas(units: list[Unit]) -> None:
-    """Drop the inherent vowels speakers drop, in place (see the module docstring)."""
-    n = len(units)
+def _drop_last(units: list[Unit]) -> None:
+    """Drop the inherent vowel at the end of a word, in place. After two consonants it is said when
+    the second is र or य: चंद्र is "chandra"."""
     last = units[-1]
-    if last.cons is not None and last.vowel == A and not last.nasal and not last.visarga and n > 1:
+    if (last.cons is not None and last.vowel == A and not last.nasal and not last.visarga
+            and len(units) > 1):
         cluster = units[-2].cons is not None and units[-2].vowel is None
         if not (cluster and last.cons in ("र", "य")):
             last.vowel, last.dropped = None, True
+
+
+def _drop_schwas(units: list[Unit]) -> None:
+    """Drop the inherent vowels speakers drop, in place (see the module docstring)."""
+    n = len(units)
+    _drop_last(units)
     for i in range(n - 2, 0, -1):
         u = units[i]
         if u.cons is None or u.vowel != A or u.nasal or u.visarga:
@@ -288,6 +295,26 @@ def romanize(word: str) -> str | None:
     if units is None:
         return None
     _drop_schwas(units)
+    return _write(units)
+
+
+def unwritten(word: str) -> tuple[str, str] | None:
+    """`word` with none and with all of the vowels between two consonants that Hindi doesn't write:
+    जिगनेश is "jignesh" and "jiganesh". The half letter of शर्त says that there is no vowel, so it
+    is "shrt" and "shart", never "sharat". None when `romanize` has none."""
+    units = parse(word)
+    if units is None:
+        return None
+    _drop_last(units)
+    most = _write(units)
+    for u, after in zip(units, units[1:]):
+        if u.cons is not None and u.vowel == A and not u.nasal and after.cons is not None:
+            u.vowel = None
+    least = _write(units)
+    return None if least is None or most is None else (least, most)
+
+
+def _write(units: list[Unit]) -> str | None:
     out: list[str] = []
     n = len(units)
     for i, u in enumerate(units):

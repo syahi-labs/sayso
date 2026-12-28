@@ -21,7 +21,7 @@
   the spelling differences that never change a word: the optional nukta of क़ ख़ ग़ ज़ फ़,
   chandrabindu against anusvara, a half nasal against anusvara, a sign typed as two, and zero-width
   joiners. Where two signs can be read in two ways, the tables decide (`_key`), and then the
-  letter after them (`_typed_aa`). A colon in दु:ख and a zero in डॉ० are read as the signs they
+  letter after them (`read_typed`). A colon in दु:ख and a zero in डॉ० are read as the signs they
   are typed for (`_stand_ins`).
 - With `capitalize`, a converted word that starts a sentence gets a capital first letter, the way
   the Basic clean-up writes a Latin word there. A word the English list writes with capitals of
@@ -177,7 +177,7 @@ def _key(word: str) -> str:
     return other if other in table else key
 
 
-def _typed_aa(word: str) -> str:
+def read_typed(word: str) -> str:
     """`word`, which is on neither list, with an o typed for ाँ as that sign (`_TYPED_AA`)."""
     return _TYPED_AA.sub(lambda m: _AA[m[0]], rules.compose(word))
 
@@ -337,6 +337,12 @@ def _protected(text: str, spans: list[tuple[int, int]], index: dict) -> bytearra
     return mask
 
 
+def copied(text: str, kept: Iterable[str] = ()) -> bytearray:
+    """A flag per character of `text`, set where `to_roman` copies it as it is: an address, code,
+    and what the Dictionary writes in Devanagari (`kept`)."""
+    return _protected(text, _words(text), kept_phrases(kept))
+
+
 # ---- the conversion -----------------------------------------------------------------------------
 
 class _Unknown(Exception):
@@ -351,10 +357,23 @@ def _convert(segment: str) -> tuple[str, bool]:
         return hindi[key], False
     if key in english:
         return english[key], True
-    roman = rules.romanize(_typed_aa(segment))
+    roman = rules.romanize(read_typed(segment))
     if roman is None or any(typed in segment for typed in _TYPED_E):
         raise _Unknown
     return roman, False
+
+
+def spell(word: str) -> str | None:
+    """One Devanagari word in Roman script, as `to_roman` writes it, or None when it cannot."""
+    try:
+        return _convert(word)[0]
+    except _Unknown:
+        return None
+
+
+def english_words() -> Iterable[str]:
+    """The words of the English list, spelled as it writes them."""
+    return _tables()[1].values()
 
 
 def _read(text: str, index: dict) -> str:

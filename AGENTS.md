@@ -23,7 +23,7 @@ Users install the app from a DMG. Developers run it from source. An optional rem
 | `src/sayso/` | The engine and the Mac client. `cli.py` is the entry point, `pipeline.py` and `session.py` the dictation flow, `config.py` every setting and its default. |
 | `src/sayso/stt/` | Speech to text: whisper.cpp, faster-whisper, the remote backend, and the guards against made-up output. |
 | `src/sayso/refine/` | The clean-up tiers (Basic, Smart, OpenAI-compatible) and the word checks every tier passes through. |
-| `src/sayso/roman/` | Hindi words in Roman script: the spelling rules, the Hindi and English word lists, and the guard that keeps a dictation in Devanagari when a word cannot be written cleanly. |
+| `src/sayso/roman/` | Hindi words in Roman script: the spelling rules, the Hindi and English word lists, and the guard that keeps a dictation in Devanagari when a word cannot be written cleanly. Also the sounds and the everyday words by which `names.py` tells a Dictionary word written in Hindi letters. |
 | `src/sayso/app/` | The menu bar app and the first-run guide (PyObjC). |
 | `tests/` | The pytest suite. Hardware, network and models are faked. |
 | `scripts/` | The house-style and private-details gates, the script that draws the pictures in the docs, and speed and accuracy benchmarks. |
