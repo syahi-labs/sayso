@@ -83,7 +83,11 @@ The program file of the app, `Contents/MacOS/Sayso`, is PyInstaller's start prog
 
 ### sounddevice 0.5.6 and PortAudio
 
-sounddevice is MIT, Copyright (c) 2015-2025 Matthias Geier. Its wheel carries the PortAudio library for macOS (`libportaudio.dylib`; PortAudio by Ross Bencina and Phil Burk, MIT). The same wheel also contains Windows PortAudio DLLs, including `libportaudio32bit-asio.dll`, `libportaudio64bit-asio.dll` and `libportaudioarm64-asio.dll`, which include the Steinberg Audio Stream I/O (ASIO) SDK by Steinberg Media Technologies GmbH. Steinberg offers the ASIO SDK under GPLv3 or a proprietary Steinberg licence (https://heise.de/-10963451). These DLLs are never loaded on macOS or Linux. The Sayso app leaves them out. They are on your disk only when you install Sayso from source, because they are in the package.
+sounddevice is MIT, Copyright (c) 2015-2025 Matthias Geier. It records through a library, PortAudio by Ross Bencina and Phil Burk: MIT, Copyright (c) 1999-2006 Ross Bencina and Phil Burk (`licenses/MIT.txt`).
+
+The Sayso app has its own copy of this library, `libportaudio.dylib`. It is built from the source of release 19.7.0 (https://files.portaudio.com/archives/pa_stable_v190700_20210406.tgz) with one change, PortAudio's own cure for a recording that can hang when it ends (https://github.com/PortAudio/portaudio/commit/1ca0eeedb678c3cca80f3306c474d69a7a4b5278). The changed lines are in `packaging/portaudio/stop-hang.patch` in Sayso's repository.
+
+The sounddevice wheel carries PortAudio for macOS without that change, and Sayso installed from source uses it. The same wheel also contains Windows PortAudio DLLs, including `libportaudio32bit-asio.dll`, `libportaudio64bit-asio.dll` and `libportaudioarm64-asio.dll`, which include the Steinberg Audio Stream I/O (ASIO) SDK by Steinberg Media Technologies GmbH. Steinberg offers the ASIO SDK under GPLv3 or a proprietary Steinberg licence (https://heise.de/-10963451). These DLLs are never loaded on macOS or Linux. The Sayso app leaves them out. They are on your disk only when you install Sayso from source, because they are in the package.
 
 ### certifi and tqdm: MPL-2.0
 

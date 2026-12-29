@@ -146,6 +146,17 @@ def _input_devices() -> list[str]:
     return [d["name"] for d in sd.query_devices() if d["max_input_channels"] > 0]
 
 
+def sound_library() -> Check:
+    """Which PortAudio this is. The app has its own, with a cure (packaging/portaudio), and that one
+    says so. Not in `run_checks`, because Check Setup in the app would show the line too."""
+    try:
+        import sounddevice as sd
+
+        return Check("sound_library", True, sd.get_portaudio_version()[1])
+    except Exception as e:  # noqa: BLE001
+        return Check("sound_library", False, f"could not be loaded: {type(e).__name__}: {e}")
+
+
 def _mic_rms(sample_rate: int = 16000):
     """Capture 0.5 s through the real Recorder and return its RMS.
 
