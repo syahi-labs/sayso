@@ -1,6 +1,6 @@
 # Maintainer guide
 
-How changes are merged, how a release is built, checked and published, and where the work comes from. It assumes you have read [CONTRIBUTING.md](../CONTRIBUTING.md) and [packaging/README.md](../packaging/README.md). Everything here works from a clone of this repository, `uv`, the Xcode command line tools and the GitHub CLI (`gh`).
+How changes are merged, how a release is built, checked and published, and where the work comes from. It assumes you have read [CONTRIBUTING.md](../CONTRIBUTING.md) and [packaging/README.md](../packaging/README.md). Everything here works from a clone of this repository, `uv`, CMake, the Xcode command line tools and the GitHub CLI (`gh`).
 
 ## Who decides what
 
@@ -58,6 +58,7 @@ A release is two DMGs on a GitHub release page: `Sayso.dmg` (the app downloads i
 - The default speech model is on its host: `https://models.syahi.sh/ggml-large-v3-turbo-q5_0.bin` has the size and SHA256 pinned in `src/sayso/stt/models.py`. The tag build checks the size with a HEAD request, and when it builds `Sayso-offline.dmg` it downloads the file and checks the SHA256 (`packaging/build_dmg.sh` with `OFFLINE_MODEL_DIR`).
 - The Polished clean-up model is on its host at the size and SHA256 pinned in `src/sayso/refine/smart_model.py`, and `smart_model.DOWNLOAD_ENABLED` is on. The tag build checks that `DOWNLOAD_ENABLED` is on and that a HEAD request to the file answers 200 with a `Content-Length` equal to the pinned size. It does not check the SHA256: download the file and compare it with `shasum -a 256` before tagging.
 - The llama-cpp-python wheel check in [packaging/README.md](../packaging/README.md#the-llama-cpp-python-wheel-where-it-comes-from-and-what-to-check-at-a-release) is done.
+- Look whether a new sounddevice is out. When it has the cure for a stop that hangs, the app needs [no PortAudio of its own](../packaging/README.md#portaudio-is-built-here) any more.
 
 ### 2. Version bump
 
@@ -94,7 +95,7 @@ For a long clip (the network checks need a process that lives over a minute), jo
 
 | Check | How | Pass |
 | --- | --- | --- |
-| Bundle check | `uv run --group build python packaging/check_bundle.py dist/Sayso.app --require-whispercpp --require-llama`, and the same for `dist/offline/Sayso.app` | `bundle check ok`: no PyAV, no codecs, only allowed libraries, no Windows file, no file built for a newer macOS than the app asks for, licence texts present and equal to the repository, no checkout or home path |
+| Bundle check | `uv run --group build python packaging/check_bundle.py dist/Sayso.app --require-whispercpp --require-llama`, and the same for `dist/offline/Sayso.app` | `bundle check ok`: no PyAV, no codecs, only allowed libraries, PortAudio with its cure, no Windows file, no file built for a newer macOS than the app asks for, licence texts present and equal to the repository, no checkout or home path |
 | Selftests | `HOME=$(mktemp -d) dist/Sayso.app/Contents/MacOS/Sayso selftest --expect-stub --expect-whispercpp --expect-llama`; on the offline app add `--expect-bundled-model` | `selftest ok`, onnxruntime telemetry reported off |
 | Sizes | `ls -l dist/*.dmg` | Sizes match README.md, README.hi.md, docs/install.md and packaging/README.md; update them together if not |
 | Offline | `HOME=$(mktemp -d) sandbox-exec -p '(version 1)(allow default)(deny network-outbound)' dist/offline/Sayso.app/Contents/MacOS/Sayso once --file clip.wav --print` on a few clips | Every clip transcribed, exit 0. Repeat with `Sayso.app` after its one-time model download in the same temp `HOME` |

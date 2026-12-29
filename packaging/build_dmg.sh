@@ -27,6 +27,9 @@ sign() {  # sign <app>
 rm -rf "$DIST" "$BUILD"
 mkdir -p "$DIST"
 
+echo "==> PortAudio, with its makers' cure for a stop that hangs"
+"$ROOT/packaging/portaudio/build.sh" "$BUILD/portaudio"
+
 echo "==> PyInstaller"
 uv run --group build --extra whispercpp --extra smart pyinstaller packaging/sayso.spec --noconfirm \
   --distpath "$DIST" --workpath "$BUILD"

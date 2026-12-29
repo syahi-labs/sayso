@@ -7,6 +7,7 @@ import types
 import numpy as np
 import pytest
 
+from sayso import cli, doctor
 from sayso.config import Config, load_config
 from sayso.doctor import run_checks
 from sayso.keylayout import KeycodeResolution
@@ -748,3 +749,21 @@ def test_clean_up_off_asks_no_clean_up_server_and_checks_no_smart_model(backend)
     assert not {"refiner_server", "refiner_model", "polished_model",
                 "polished_runtime"} & set(c)
     assert all(x.ok for x in c.values())
+
+
+# ---- sound_library (the PortAudio in use) ----------------------------------------------------
+
+def test_doctor_names_the_portaudio_it_loaded(monkeypatch, capsys):
+    text = "PortAudio V19.7.0-devel, revision 147dd72+sayso.1175"
+    monkeypatch.setattr(doctor, "run_checks", lambda cfg: [])
+    monkeypatch.setitem(sys.modules, "sounddevice",
+                        types.SimpleNamespace(get_portaudio_version=lambda: (1246976, text)))
+    assert cli.main(["doctor"]) == 0
+    assert capsys.readouterr().out == f"ok   sound_library    {text}\n"
+
+
+def test_doctor_goes_on_when_portaudio_cannot_be_loaded(monkeypatch, capsys):
+    monkeypatch.setattr(doctor, "run_checks", lambda cfg: [])
+    monkeypatch.setitem(sys.modules, "sounddevice", None)   # as if it could not be imported
+    assert cli.main(["doctor"]) == 0
+    assert capsys.readouterr().out.startswith("WARN sound_library    could not be loaded: ")
