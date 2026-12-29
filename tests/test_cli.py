@@ -79,7 +79,7 @@ REFUSED = pytest.mark.parametrize("state, code, tag, fix", [
                    "not Choose Apps, then restart it.")])
 
 
-def once_on_a_mac(monkeypatch, tmp_path, state):
+def once_on_a_mac(monkeypatch, tmp_path, state, *settings):
     """`sayso once` where macOS answers `state` about the permission to paste. The session is built as
     for the app and `sayso run` (`build_session`), except the clipboard, the keys and the models."""
     from test_inject import FakeClipboard, FakePaster
@@ -93,8 +93,9 @@ def once_on_a_mac(monkeypatch, tmp_path, state):
     monkeypatch.setattr(cli, "make_refiner", lambda cfg: FakeR())
     write_wav(tmp_path / "a.wav")
     hist = tmp_path / "h.jsonl"
-    command = ["once", "--file", str(tmp_path / "a.wav"), "--config", str(tmp_path / "none.toml"),
-               "--set", f"history.path={hist}", "--set", "inject.restore_clipboard=false"]
+    command = ["once", "--file", str(tmp_path / "a.wav"), "--config", str(tmp_path / "none.toml")]
+    for setting in (f"history.path={hist}", *(settings or ["inject.restore_clipboard=false"])):
+        command += ["--set", setting]
 
     def once():
         """The exit code, and what the history then says about the paste."""
@@ -116,6 +117,16 @@ def test_once_says_so_when_macos_does_not_let_it_paste(macos, tmp_path, monkeypa
     mac.state = access.FULL
     assert once() == (0, "ok", None, True) and capsys.readouterr().err == ""
     assert paster.pasted == ["नमस्ते world."]
+
+
+@pytest.mark.parametrize("setting", ["inject.restore_clipboard=true", "inject.detect_text_field=false"])
+@REFUSED
+def test_macos_is_asked_whatever_the_settings_of_the_paste_are(macos, tmp_path, monkeypatch, capsys, state,
+                                                               code, tag, fix, setting):
+    macos(27, 3)
+    _, paster, once = once_on_a_mac(monkeypatch, tmp_path, state, setting)
+    assert once() == (1, "ok", code, False)
+    assert paster.clipboard.text == "नमस्ते world." and paster.pasted == []
 
 
 @pytest.mark.parametrize("version", [(26, 0), (27, 2)])

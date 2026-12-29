@@ -17,7 +17,7 @@ from ..config import Config, SttCfg
 from . import bar_model, errors, menu_model as mm, report, settings
 from .download import ModelDownload, source_for
 from .engine import Engine, prepare_config
-from .guide import SCRIPT, TODO, FileStore, Guide, GuideStore
+from .guide import ACCESSIBILITY, SCRIPT, TODO, FileStore, Guide, GuideStore
 from .home.text import TAB_DICTIONARY
 from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissions, Permissions
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
@@ -351,7 +351,13 @@ class AppController:
         if waits and self._time_to_ask():   # nobody else looks while the guide's window is closed
             self.guide.look_again(self._model_download())
         before, self._missing = self._missing, waits and not self.guide.setup_complete()
-        return waits and before and not self._missing
+        if waits and before and not self._missing:
+            return True
+        if (waits and not snap.error_stopped and snap.error.kind in errors.CANNOT_PASTE
+                and self.guide.status(ACCESSIBILITY) != TODO):
+            # Sayso may paste again, and it ended for another reason: the menu must not name this one.
+            self.state.clear_error(snap.error.kind)
+        return False
 
     def _time_to_ask(self) -> bool:
         """The permissions and the model are asked for every ASK_S and not at every tick. Each

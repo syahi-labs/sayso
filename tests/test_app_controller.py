@@ -1042,6 +1042,41 @@ def test_the_menu_follows_a_permission_that_changes_while_sayso_runs(macos, take
     assert c.menu()[0].title == ready
 
 
+@pytest.mark.parametrize("nothing_missing", [True, False])
+@pytest.mark.parametrize("said", ["by the menu", "by a dictation"])
+def test_what_the_menu_says_about_the_permission_goes_when_sayso_ended_for_another_reason(
+        macos, said, nothing_missing):
+    """Given back in System Settings while nobody looked, and then the listener ended by itself."""
+    macos(27, 3)
+    c, _, engine, state, _ = make(granted(), seen=True)
+    c.launch()
+    c.permissions.limited = True
+    if said == "by the menu":
+        assert c.menu()[0].title == CANNOT_PASTE
+    else:
+        state.observe_record({"status": "ok", "refined": "Kal milte hain.", "code": "copied_limited"})
+    c.permissions.limited = engine.running = False
+    c.permissions.im = nothing_missing
+    state.stopped()
+    c.tick()
+    assert [item.title for item in c.menu()[:2]] == [
+        "Not running", "Try Again" if nothing_missing else "Finish Setup…"]
+
+
+@pytest.mark.parametrize("missing", ["limited", "ax"])
+def test_what_the_menu_says_about_the_permission_stays_while_it_is_missing(macos, missing):
+    """The listener ended by itself, and Sayso still may not paste: that is what the person can change."""
+    macos(27, 3)
+    c, _, engine, state, _ = make(granted(), seen=True)
+    c.launch()
+    setattr(c.permissions, missing, missing == "limited")
+    assert c.menu()[0].title == CANNOT_PASTE
+    engine.running = False
+    state.stopped()
+    c.tick()
+    assert [item.title for item in c.menu()[:2]] == [CANNOT_PASTE, "Open Setup Guide"]
+
+
 def test_a_dictation_that_fails_late_does_not_keep_sayso_from_starting_again():
     """Accessibility goes while a dictation is being written. The person clicks the reason in the
     menu, then the dictation fails, and then the permission is given back."""
