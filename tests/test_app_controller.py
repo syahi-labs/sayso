@@ -14,7 +14,7 @@ from sayso.app.permissions import LoginResult, MIC_GRANTED
 from sayso.app.settings import StubSmartHook
 from sayso.app.state import AppState
 from sayso.config import Config
-from sayso.hotkey import HotkeyPermissionError
+from sayso.hotkey import ChosenAppsOnlyError, HotkeyPermissionError
 from sayso.stt.models import ModelDownloadError
 
 
@@ -130,7 +130,7 @@ def test_a_permission_macos_took_back_opens_a_finished_guide_again():
 
 
 def test_access_for_chosen_apps_only_opens_the_guide_and_starts_nothing(macos):
-    """macOS 27.3: Sayso would neither hear its shortcut nor paste, and nothing would say so."""
+    """macOS 27.3: Sayso could not paste, and nothing would say so."""
     macos(27, 3)
     perms = granted()
     perms.limited = True
@@ -1004,6 +1004,42 @@ def test_a_permission_that_comes_back_starts_sayso_with_no_window_open():
     c.permissions.ax = True
     c.tick()
     assert engine.starts == before + 1 and state.snapshot().error is None
+
+
+CANNOT_PASTE = "Sayso cannot paste: it needs full access"
+
+
+def test_a_start_refused_for_chosen_apps_only_comes_as_soon_as_access_is_full(macos):
+    """macOS 27.3. The menu reads the permission each time it opens, and says why Sayso does not run
+    until it does."""
+    macos(27, 3)
+    c, _, engine, state, _ = make(granted(), seen=True)
+    c.launch()
+    c.permissions.limited, engine.running = True, False
+    state.fail(ChosenAppsOnlyError(), engine_stopped=True)
+    c.tick()
+    before = engine.starts
+    c.permissions.limited = False
+    assert c.menu()[0].title == CANNOT_PASTE and engine.starts == before
+    c.tick()
+    assert engine.starts == before + 1 and state.snapshot().error is None
+
+
+@pytest.mark.parametrize("taken", ["for the whole Mac", "altogether"])
+def test_the_menu_follows_a_permission_that_changes_while_sayso_runs(macos, taken):
+    """It said "Ready. Hold Fn to talk." right above "Finish Setup…"."""
+    macos(27, 3)
+    c, shell, engine, _, _ = make(granted(), seen=True)
+    c.launch()
+    ready = c.menu()[0].title
+    assert ready.startswith("Ready")
+    c.permissions.limited, c.permissions.ax = True, taken == "for the whole Mac"
+    header, button, again = c.menu()[:3]
+    assert (header.title, button.title, again.title) == (CANNOT_PASTE, "Open Setup Guide", "Try Again")
+    c.handle(again.action)
+    assert "guide" in shell.events and c.menu()[0].title == CANNOT_PASTE and engine.starts == 1
+    c.permissions.limited, c.permissions.ax = False, True
+    assert c.menu()[0].title == ready
 
 
 def test_a_dictation_that_fails_late_does_not_keep_sayso_from_starting_again():
@@ -2279,13 +2315,16 @@ def test_a_refused_or_failed_paste_says_why_in_plain_words(tmp_path):
     for answer, text in ((session_mod.PASTE_BUSY, ctl.PASTE_BUSY_TEXT),
                          (session_mod.PASTE_CLOSING, ctl.PASTE_STOPPING),
                          (session_mod.PASTE_NOT_PASTED, ctl.PASTE_FAILED),
-                         (session_mod.PASTE_LIMITED, ctl.PASTE_LIMITED_TEXT),
+                         (session_mod.PASTE_LIMITED, errors.make_error(errors.PASTE_LIMITED).help),
+                         (session_mod.PASTE_NOT_ALLOWED,
+                          errors.make_error(errors.PASTE_NOT_ALLOWED).help),
                          (session_mod.PASTE_COPIED, ctl.PASTE_COPIED_TEXT)):
         engine.session.paste_answer = answer
         c.handle(mm.ACT_PASTE_LAST)
         assert shell.events[-1] == ("alert", "Sayso", text)
     assert len({ctl.PASTE_BUSY_TEXT, ctl.PASTE_STOPPING, ctl.PASTE_FAILED,
-                ctl.PASTE_LIMITED_TEXT, ctl.PASTE_COPIED_TEXT}) == 5
+                *(errors.make_error(kind).help for kind in ctl.PASTE_REFUSED.values()),
+                ctl.PASTE_COPIED_TEXT}) == 6
     # Review N13: no text field had the focus, so the transcript is on the clipboard. The
     # message says so, as after a dictation, instead of "could not paste".
     assert ctl.PASTE_COPIED_TEXT == "Copied. Press Command-V to paste."

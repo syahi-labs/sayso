@@ -88,9 +88,9 @@ class FakeRefiner:
 
 
 class FakeTrust:
-    """The two questions about the permission to paste and to hear the shortcut, as macOS 27.3
-    answers them for `state` (access.FULL, LIMITED or MISSING). It stands in for
-    ApplicationServices, of which it has nothing else. `asked` is every question that came."""
+    """The two questions about the permission to paste, as macOS 27.3 answers them for `state`
+    (access.FULL, LIMITED or MISSING). It stands in for ApplicationServices, of which it has nothing
+    else. `asked` is every question that came."""
 
     def __init__(self, state):
         self.state, self.asked = state, []

@@ -12,9 +12,9 @@ import wave
 import numpy as np
 import pytest
 
-from fakes import with_own_server
+from fakes import FakeTrust, with_own_server
 
-from sayso import cli, config, doctor, hotkey
+from sayso import access, cli, config, doctor, hotkey
 from sayso.cli import force_exit_after as real_force_exit_after  # bound before conftest
 from sayso.recorder import RELEASE_JOIN_SECONDS
 from sayso.refine.base import RefineResult
@@ -67,6 +67,56 @@ def test_once_prints_refined_text_and_writes_history(tmp_path, monkeypatch, caps
     assert capsys.readouterr().out.strip() == "नमस्ते world."
     rec = json.loads(hist.read_text(encoding="utf-8").splitlines()[0])
     assert rec["status"] == "ok" and rec["refined"] == "नमस्ते world."
+
+
+IN_SETTINGS = "System Settings > Privacy & Security > System & App Protection Override: "
+REFUSED = pytest.mark.parametrize("state, code, tag, fix", [
+    (access.LIMITED, "copied_limited", "copied:limited",
+     IN_SETTINGS + "remove your terminal app, add it again, choose Override System Protections, not "
+                   "Choose Apps, then restart it."),
+    (access.MISSING, "copied_not_allowed", "copied:not-allowed",
+     IN_SETTINGS + "add your terminal app (Terminal or iTerm), choose Override System Protections, "
+                   "not Choose Apps, then restart it.")])
+
+
+@REFUSED
+def test_once_says_so_when_macos_does_not_let_it_paste(macos, tmp_path, monkeypatch, capsys, state,
+                                                       code, tag, fix):
+    """The session as the app and `sayso run` build it, except the clipboard and the keys."""
+    from test_inject import FakeClipboard, FakePaster
+
+    macos(27, 3)
+    mac, clipboard = FakeTrust(state), FakeClipboard()
+    paster = FakePaster(clipboard)
+    monkeypatch.setitem(sys.modules, "ApplicationServices", mac)
+    monkeypatch.setattr(cli, "make_clipboard", lambda: clipboard)
+    monkeypatch.setattr(cli, "PynputPaster", lambda: paster)
+    monkeypatch.setattr(cli, "make_transcriber", lambda cfg: FakeT())
+    monkeypatch.setattr(cli, "make_refiner", lambda cfg: FakeR())
+    write_wav(tmp_path / "a.wav")
+    hist = tmp_path / "h.jsonl"
+    once = ["once", "--file", str(tmp_path / "a.wav"), "--config", str(tmp_path / "none.toml"),
+            "--set", f"history.path={hist}", "--set", "inject.restore_clipboard=false"]
+    assert cli.main(once) == 1
+    assert capsys.readouterr().err.strip() == f"not pasted, the text is on the clipboard. {fix}"
+    assert clipboard.text == "नमस्ते world." and paster.pasted == []
+    rec = json.loads(hist.read_text(encoding="utf-8").splitlines()[0])
+    assert (rec["status"], rec["code"], rec["injected"]) == ("ok", code, False)
+    mac.state = access.FULL
+    assert cli.main(once) == 0 and capsys.readouterr().err == ""
+    assert paster.pasted == ["नमस्ते world."]
+
+
+@REFUSED
+def test_run_says_so_too_and_what_to_do(macos, capsys, state, code, tag, fix):
+    macos(27, 3)
+    rec = {"status": "ok", "refined": "hello", "latency_ms": {"total": 900}, "code": code}
+    cli.print_record(rec)
+    said = capsys.readouterr()
+    assert said.out == f"[ok 0.9s {tag}] hello\n"
+    assert said.err == f"not pasted, the text is on the clipboard. {fix}\n"
+    cli.print_record({**rec, "code": "copied_no_field"})   # there is nothing to change then
+    assert capsys.readouterr().err == ""
 
 
 def test_once_never_writes_a_recording(tmp_path, monkeypatch, capsys):

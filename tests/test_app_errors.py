@@ -1,9 +1,9 @@
 """Plain-English errors: a person never sees a traceback, a class name or a file path in the menu."""
 import pytest
 
-from sayso import access
+from sayso import access, status
 from sayso.app import errors
-from sayso.hotkey import HotkeyPermissionError
+from sayso.hotkey import ChosenAppsOnlyError, HotkeyPermissionError
 from sayso.recorder import MicStalled
 from sayso.stt.models import ModelDownloadError
 
@@ -13,8 +13,7 @@ from sayso.stt.models import ModelDownloadError
     ("no audio from the microphone in 5.0s: System Settings", errors.MIC_PERMISSION),
     (HotkeyPermissionError("hotkey never armed: grant this terminal app Accessibility"),
      errors.HOTKEY_PERMISSION),
-    (access.PasteNotAllowed(), errors.PASTE_LIMITED),
-    (f"PasteNotAllowed: {access.PasteNotAllowed()}", errors.PASTE_LIMITED),   # as a record has it
+    (ChosenAppsOnlyError(), errors.NO_FULL_ACCESS),
     (RuntimeError("Error querying device -1"), errors.MIC_MISSING),
     (RuntimeError("PortAudio error: no input device"), errors.MIC_MISSING),
     (ModelDownloadError("could not download tiny (URLError)"), errors.MODEL_MISSING),
@@ -35,11 +34,12 @@ def test_each_problem_gets_its_kind(problem, kind):
                                   errors.MODEL_MISSING, errors.OUT_OF_MEMORY, errors.BAD_CONFIG,
                                   errors.SETTINGS_NOT_SAVED, errors.SETTINGS_NOT_WRITTEN,
                                   errors.SETTINGS_DISK_FULL, errors.SETTINGS_NOT_READ,
-                                  errors.DICTIONARY_UNREADABLE, errors.PASTE_LIMITED, errors.OTHER])
+                                  errors.DICTIONARY_UNREADABLE, errors.PASTE_LIMITED,
+                                  errors.PASTE_NOT_ALLOWED, errors.NO_FULL_ACCESS, errors.OTHER])
 def test_the_words_are_short_plain_and_free_of_dashes_and_tracebacks(kind):
     err = errors.make_error(kind, "Traceback")
     for text in (err.title, err.help, err.action_label):
-        assert text and "Traceback" not in text and "\N{EM DASH}" not in text
+        assert text and "Traceback" not in text and "\N{EM DASH}" not in text and "{" not in text
         assert "terminal" not in text.lower()
     assert len(err.title) < 60
     assert err.detail == "Traceback"
@@ -113,13 +113,33 @@ def test_the_shortcut_help_names_the_setting_as_this_macos_does(macos, version, 
                           "Secure Keyboard Entry on, turn it off.")
 
 
-def test_a_paste_that_macos_would_drop_says_where_the_text_is_and_why():
-    err = errors.make_error(errors.PASTE_LIMITED)
-    assert err.title == "Copied, not pasted: Sayso has limited access"
-    assert err.help == ("The text is on the clipboard: press Command-V to paste it. Sayso is allowed "
-                        "for chosen apps only, and with that it cannot paste. Choose Setup Guide to "
-                        "change that.")
+@pytest.mark.parametrize("kind, title, text", [
+    (errors.PASTE_LIMITED, "Copied, not pasted: Sayso has limited access",
+     "The text is on the clipboard: press Command-V to paste it. Sayso is allowed for chosen apps "
+     "only, and with that it cannot paste. Choose Setup Guide to change that."),
+    (errors.PASTE_NOT_ALLOWED, "Copied, not pasted: Sayso has no access",
+     "The text is on the clipboard: press Command-V to paste it. Sayso is not allowed under System & "
+     "App Protection Override, and without that it cannot paste. Choose Setup Guide to change that."),
+    (errors.NO_FULL_ACCESS, "Sayso cannot paste: it needs full access",
+     "Sayso needs System & App Protection Override for your whole Mac, and without that it cannot "
+     "paste. Choose Setup Guide to change that."),
+])
+def test_a_paste_that_macos_would_drop_says_where_the_text_is_and_why(macos, kind, title, text):
+    macos(27, 3)
+    err = errors.make_error(kind)
+    assert (err.title, err.help) == (title, text)
     assert (err.action, err.action_label) == (errors.ACTION_OPEN_GUIDE, "Open Setup Guide")
+    # Nobody has tried yet whether the shortcut works then: nothing may say that it does not.
+    assert "shortcut" not in title + text
+
+
+def test_only_from_27_3_on_less_than_full_access_is_a_reason(macos):
+    macos(27, 3)
+    for state in (access.LIMITED, access.MISSING):
+        assert errors.cannot_paste(state).kind == errors.NO_FULL_ACCESS
+    assert errors.cannot_paste(access.FULL) is None
+    macos(27, 2)
+    assert errors.cannot_paste(access.MISSING) is None
 
 
 # ---- record codes from the engine (P3) ------------------------------------------------------------
@@ -135,7 +155,9 @@ def test_a_silent_allowed_microphone_is_its_own_kind_not_a_permission_problem():
 
 
 @pytest.mark.parametrize("code,kind", [("mic_no_sound", errors.MIC_NO_SOUND),
-                                       ("mic_permission", errors.MIC_PERMISSION)])
+                                       ("mic_permission", errors.MIC_PERMISSION),
+                                       ("copied_limited", errors.PASTE_LIMITED),
+                                       ("copied_not_allowed", errors.PASTE_NOT_ALLOWED)])
 def test_a_record_code_picks_the_kind(code, kind):
     rec = {"status": "error", "code": code, "error": "anything at all"}
     assert errors.record_error(rec).kind == kind
@@ -149,7 +171,8 @@ def test_a_record_without_a_code_falls_back_to_its_text():
 def test_busy_and_copied_are_notices_not_errors():
     assert errors.record_notice({"status": "busy", "code": "busy"}) == (
         "Still working on the last dictation. Try again in a moment.")
-    assert errors.record_notice({"status": "ok", "code": "copied_no_field"}) == (
-        "Copied. Press Command-V to paste.")
+    for code in status.ON_CLIPBOARD:
+        assert errors.record_notice({"status": "ok", "code": code}) == (
+            "Copied. Press Command-V to paste.")
     assert errors.record_notice({"status": "ok"}) is None
     assert errors.record_notice({"status": "error", "code": "mic_no_sound"}) is None

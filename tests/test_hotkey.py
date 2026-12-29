@@ -11,8 +11,11 @@ from sayso.dispatch import SessionDispatcher
 from sayso.hotkey import (
     TAP_DISABLED_BY_TIMEOUT,
     TAP_DISABLED_BY_USER_INPUT,
+    ChosenAppsOnlyError,
     HoldTracker,
+    HotkeyPermissionError,
     TapRecovery,
+    _listen,
     arming_error,
     build_listener,
     canonical,
@@ -170,12 +173,53 @@ def test_the_hint_names_the_setting_as_this_macos_does(macos, version, setting):
         "Settings > Privacy & Security, turn off Secure Keyboard Entry, then restart the terminal.")
 
 
-@pytest.mark.parametrize("state, armed", [(access.FULL, True), (access.LIMITED, False)])
-def test_a_grant_for_chosen_apps_only_does_not_count_as_armed(macos, monkeypatch, state, armed):
-    """macOS 27.3 says "trusted" and gives pynput its tap then, but no key ever comes through it."""
-    macos(27, 3)
+class RunningListener(FakeListener):
+    """One that `_listen` can enter: it is up at once, and `join` returns as when it ends."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.entered = self.joined = 0
+
+    def __enter__(self):
+        self.entered += 1
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def join(self):
+        self.joined += 1
+
+
+@pytest.mark.parametrize("version, state, starts", [
+    ((27, 3), access.FULL, True), ((27, 3), access.LIMITED, False),
+    ((27, 2), access.LIMITED, True),   # no such Mac: only that the new question is not asked there
+])
+def test_with_chosen_apps_only_sayso_does_not_start_and_says_that_it_could_not_paste(
+        macos, monkeypatch, version, state, starts):
+    macos(*version)
     monkeypatch.setitem(sys.modules, "ApplicationServices", FakeTrust(state))
-    assert (arming_error(FakeListener()) is None) == armed
+    listener = RunningListener()
+    if starts:
+        _listen(listener)
+    else:
+        with pytest.raises(ChosenAppsOnlyError) as refused:
+            _listen(listener)
+        assert str(refused.value) == (
+            "not started: your terminal app is allowed for chosen apps only, and with that Sayso "
+            "cannot paste. System Settings > Privacy & Security > System & App Protection Override: "
+            "remove your terminal app, add it again, choose Override System Protections, not Choose "
+            "Apps, then restart it.")
+        assert isinstance(refused.value, HotkeyPermissionError)   # `sayso run` prints it and ends
+    assert listener.entered == listener.joined == starts
+
+
+def test_a_missing_permission_is_still_a_listener_that_never_armed(macos, monkeypatch):
+    macos(27, 3)
+    monkeypatch.setitem(sys.modules, "ApplicationServices", FakeTrust(access.MISSING))
+    with pytest.raises(HotkeyPermissionError, match="hotkey never armed: grant this terminal app") as e:
+        _listen(RunningListener(trusted=False))
+    assert not isinstance(e.value, ChosenAppsOnlyError)
 
 
 # ---- event tap recovery ----------------------------------------------------------------------

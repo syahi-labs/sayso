@@ -1,11 +1,12 @@
-"""The permission Sayso needs to paste into other apps and to hear its shortcut: what System
-Settings calls it on this macOS, and how much of it Sayso has. One reader for the setup guide, Check
-Setup, `sayso doctor`, the paste and the shortcut, so they cannot disagree.
+"""The permission Sayso needs to paste into other apps: what System Settings calls it on this macOS,
+and how much of it Sayso has. One reader for the setup guide, Check Setup, `sayso doctor`, the paste
+and the start, so they cannot disagree.
 
 macOS 27.3 changed more than the name. An app that asks shows no question any more: the person adds
 it in System Settings with the plus button. And the person can allow it for chosen apps only. macOS
-then still answers yes to the old question, AXIsProcessTrusted, but it drops the keys the app sends
-and keeps the shortcut from it, in the chosen apps too. That is LIMITED, and not enough for Sayso.
+then still answers yes to the old question, AXIsProcessTrusted, but it drops the keys the app sends,
+in the chosen apps too. That is LIMITED, and not enough for Sayso. Whether the shortcut still works
+then is not known, so nothing Sayso says about LIMITED is about the shortcut.
 
 Reading never shows a question, and before 27.3 macOS is asked nothing it was not asked before.
 Only a clear no from macOS counts as LIMITED: a mistake here would stop Sayso for people who did
@@ -26,14 +27,6 @@ NAMES = ((CHOSEN_APPS_SINCE, "System & App Protection Override", "Protection Ove
          ((0, 0), "Accessibility", "Accessibility"))
 # What the person has to choose there from 27.3 on, with the names of the two buttons.
 CHOOSE = "choose Override System Protections, not Choose Apps"
-
-
-class PasteNotAllowed(RuntimeError):
-    """Sayso is allowed for chosen apps only, so macOS would drop Command-V without a word."""
-
-    def __init__(self) -> None:
-        super().__init__("not pasted, the text is on the clipboard: in System Settings > Privacy & "
-                         f"Security > {setting_name()}, {CHOOSE}")
 
 
 @functools.cache
@@ -90,20 +83,41 @@ def _for_every_app() -> dict | None:
 
 def status(ax=None) -> str:
     """FULL, LIMITED or MISSING. `ax` has the functions of ApplicationServices, when the caller has
-    loaded them already."""
+    loaded them already. The new question comes first: a yes to it is all there is to know, so a
+    Sayso with full access costs one question on every macOS."""
     if ax is None:
         import ApplicationServices as ax
+    every_app = _for_every_app() if can_choose_apps() else None
+    clear_no = False
+    if every_app is not None:
+        try:
+            if ax.AXIsProcessTrustedWithOptions(every_app):
+                return FULL
+            clear_no = True
+        except Exception:  # noqa: BLE001 - a question that failed is not a no
+            pass
     if not ax.AXIsProcessTrusted():
         return MISSING
-    options = _for_every_app() if can_choose_apps() else None
-    if options is None:
-        return FULL
-    try:
-        return FULL if ax.AXIsProcessTrustedWithOptions(options) else LIMITED
-    except Exception:  # noqa: BLE001 - a question that failed is not a no
-        return FULL
+    return LIMITED if clear_no else FULL
 
 
 def limited() -> bool:
     """Whether Sayso is allowed for chosen apps only. Asks macOS nothing before 27.3."""
     return can_choose_apps() and status() == LIMITED
+
+
+def before_paste() -> str | None:
+    """`status` right before a paste, from macOS 27.3 on: with less than FULL, macOS drops Command-V
+    without a word. None before 27.3, where nothing is asked and Sayso pastes as it always did."""
+    return status() if can_choose_apps() else None
+
+
+def terminal_fix(limited: bool = False) -> str:
+    """What to do about the permission in a terminal, where it belongs to the terminal app. `limited`:
+    that app is in the list already, so there is nothing to choose before it has been taken out."""
+    steps = ["remove your terminal app, add it again" if limited
+             else "add your terminal app (Terminal or iTerm)"]
+    if can_choose_apps():
+        steps.append(CHOOSE)
+    return (f"System Settings > Privacy & Security > {setting_name()}: "
+            + ", ".join([*steps, "then restart it."]))

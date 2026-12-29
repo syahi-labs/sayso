@@ -302,7 +302,8 @@ class UseOriginal:
         looked at `SETTLE_S` later, on a timer, and only when there is an original to use and
         `start`, where the selection began right before the paste, is known: the paste ends that
         far plus its length. `in_field` False: it went to the clipboard only (no text field had
-        the focus), so there is no paste to replace, only an original to copy."""
+        the focus, or macOS did not let Sayso paste), so there is no paste to replace, only an
+        original to copy."""
         last = LastPaste(text, original.strip() if isinstance(original, str) else "",
                          self._clock(), in_field=in_field, mark=self._mark())
         if (in_field and self.field is not None and has_original(last.text, last.original)
@@ -504,9 +505,10 @@ class UseOriginal:
         except Exception:  # noqa: BLE001 - Command-V could not be sent: nothing replaced it
             self._put_caret_back(last.target, view.caret)
             return NOT_PASTED
-        if outcome == status.COPIED_NO_FIELD:
-            # `still_there` said no (the focus or the selection moved, or the paste was dropped)
-            # and no Command-V was sent. The injector left the original on the clipboard.
+        if outcome in status.ON_CLIPBOARD:
+            # `still_there` said no (the focus or the selection moved, or the paste was dropped), or
+            # macOS would not let Sayso paste any more. Either way no Command-V was sent, and the
+            # injector left the original on the clipboard.
             self._put_caret_back(last.target, view.caret)
             return LOST
         return ""

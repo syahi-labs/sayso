@@ -16,7 +16,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import __version__, config as config_module, fixcounts
+from . import __version__, access, config as config_module, fixcounts
 from .config import Config, load_config, parse_overrides, seed_config
 from .connect import REDIRECTS, UNVERIFIED
 from .factories import make_local_transcriber, make_refiner, make_transcriber  # noqa: F401  (re-exported: tests and doctor patch them here)
@@ -36,6 +36,7 @@ from .recorder import Recorder, mic_authorization
 from .refine.base import MODES as REFINE_MODES
 from .session import PROCESSING, RECORDING, Session
 from .sounds import NullSounds, Sounds
+from .status import COPIED_LIMITED, COPIED_NO_FIELD, COPIED_NOT_ALLOWED, REFUSED
 from .stt.base import to_16k
 from .stt.chunking import warm_voice_detection
 from .stt.remote import BUSY_RETRY_MAX_S
@@ -109,6 +110,12 @@ class PrintInjector:
         print(text)
 
 
+# The text is on the clipboard, waiting for Cmd+V. Why, by the record's code: no text field had focus,
+# or macOS would have dropped the paste (`refused_hint` then says what to do).
+COPIED_TAGS = {COPIED_NO_FIELD: "copied:no-field", COPIED_LIMITED: "copied:limited",
+               COPIED_NOT_ALLOWED: "copied:not-allowed"}
+
+
 def format_record(rec: dict) -> str:
     """One terminal line per dictation."""
     status = rec.get("status", "?")
@@ -161,9 +168,8 @@ def format_record(rec: dict) -> str:
         # sent to the injector.
         if rec.get("inject_skipped"):
             tags.append("paste:skipped")
-        # No text field had focus: the text is on the clipboard, waiting for Cmd+V.
-        if rec.get("code") == "copied_no_field":
-            tags.append("copied:no-field")
+        if rec.get("code") in COPIED_TAGS:
+            tags.append(COPIED_TAGS[rec["code"]])
         tag = (" " + " ".join(tags)) if tags else ""
         return f"[ok {total:.1f}s{tag}] {rec.get('refined', '')}"
     if status == "error":
@@ -263,8 +269,18 @@ def print_wait_line(seconds: float) -> None:
     print(format_wait_line(seconds), file=sys.stderr, flush=True)
 
 
+def refused_hint(rec: dict) -> str:
+    """What to do when macOS did not let a dictation be pasted, "" for any other record."""
+    if rec.get("code") not in REFUSED:
+        return ""
+    return ("not pasted, the text is on the clipboard. "
+            + access.terminal_fix(limited=rec["code"] == COPIED_LIMITED))
+
+
 def print_record(rec: dict) -> None:
     print(format_record(rec), flush=True)
+    if hint := refused_hint(rec):
+        print(hint, file=sys.stderr, flush=True)
 
 
 def shutdown(session) -> None:
@@ -361,7 +377,7 @@ def build_session(cfg: Config, injector=None, sounds=None, on_record=None) -> Se
                                     cfg.inject.paste_delay_ms,
                                     focus=focused_text_field if cfg.inject.detect_text_field
                                     else None,
-                                    front_app=front_app_bundle_id)
+                                    front_app=front_app_bundle_id, allowed=access.before_paste)
     history = make_history(cfg)
     transcriber = make_transcriber(cfg)
     if hasattr(transcriber, "on_wait"):   # a remote transcriber: say so while it waits
@@ -627,6 +643,9 @@ def cmd_once(args) -> int:
         return 1
     if rec["status"] != "ok":
         print(f"status={rec['status']} {rec.get('error', '')}", file=sys.stderr)
+        return 1
+    if hint := refused_hint(rec):
+        print(hint, file=sys.stderr)
         return 1
     return 0
 

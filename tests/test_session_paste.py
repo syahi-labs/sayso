@@ -2,13 +2,13 @@
 import threading
 
 import numpy as np
+import pytest
 
-from fakes import FakeHistory, FakeInjector, FakeRecorder, FakeRefiner, FakeTranscriber
-from sayso import access
+from fakes import FakeHistory, FakeInjector, FakeRecorder, FakeRefiner, FakeSounds, FakeTranscriber
 from sayso.app import errors
 from sayso.config import Config
 from sayso.session import (IDLE, PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_LIMITED,
-                           PASTE_NOT_PASTED, PASTED, PROCESSING, RECORDING, Session)
+                           PASTE_NOT_ALLOWED, PASTE_NOT_PASTED, PASTED, PROCESSING, RECORDING, Session)
 from sayso.sounds import NullSounds
 
 
@@ -90,27 +90,55 @@ def test_an_injector_that_says_it_did_not_paste_is_not_pasted():
     assert s.paste_text("Meera ko call karo.") == PASTE_NOT_PASTED
 
 
-class ChosenAppsOnly(FakeInjector):
-    """macOS 27.3, and Sayso allowed for chosen apps only: the text is copied, no key goes out."""
+class Refused(FakeInjector):
+    """macOS 27.3 would drop the paste: the text is copied, no key goes out."""
+
+    def __init__(self, code):
+        super().__init__()
+        self.code = code
 
     def inject(self, text):
         self.copied.append(text)
-        raise access.PasteNotAllowed()
+        return self.code
 
 
-def test_a_paste_that_macos_would_drop_is_reported_as_that():
-    s, inj = session(ChosenAppsOnly())
-    assert s.paste_text("Meera ko call karo.") == PASTE_LIMITED
+REFUSED = pytest.mark.parametrize("code, outcome, kind", [
+    ("copied_limited", PASTE_LIMITED, errors.PASTE_LIMITED),
+    ("copied_not_allowed", PASTE_NOT_ALLOWED, errors.PASTE_NOT_ALLOWED)])
+
+
+@REFUSED
+def test_a_paste_that_macos_would_drop_is_reported_as_that(code, outcome, kind):
+    s, inj = session(Refused(code))
+    assert s.paste_text("Meera ko call karo.") == outcome
     assert inj.copied == ["Meera ko call karo."] and s.state == IDLE
 
 
-def test_a_dictation_that_macos_would_not_let_paste_says_so():
-    s, inj = session(ChosenAppsOnly())
+@REFUSED
+def test_a_dictation_that_macos_would_drop_is_a_good_one_that_was_not_pasted(code, outcome, kind):
+    """What test_refused_paste.py follows through the app: its record is as that of a dictation that
+    found no text field, except that no Command-V went out."""
+    s, inj = session(Refused(code))
+    s.sounds = FakeSounds()
     s.toggle()
     s.toggle()
     record = s.history.records[-1]
-    assert record["status"] == "error" and inj.copied == [record["refined"]]
-    assert errors.record_error(record).kind == errors.PASTE_LIMITED and s.state == IDLE
+    assert (record["status"], record["code"], record["injected"]) == ("ok", code, False)
+    assert inj.copied == [record["refined"]] and "error" not in record
+    assert "inject" in record["latency_ms"] and "keyup_to_paste" not in record["latency_ms"]
+    assert errors.record_error(record).kind == kind and s.state == IDLE
+    assert s.sounds.events[-1] == "error"   # the words are nowhere to be seen: not the done sound
+
+
+def test_a_paste_that_fails_otherwise_is_not_put_down_to_the_permission():
+    class Broken(FakeInjector):
+        def inject(self, text):
+            raise RuntimeError("the clipboard did not answer")
+
+    s, _ = session(Broken())
+    with pytest.raises(RuntimeError):   # the menu then says that it could not paste
+        s.paste_text("Meera ko call karo.")
+    assert s.state == IDLE
 
 
 def test_the_real_injector_outcome_for_a_good_paste_is_pasted():

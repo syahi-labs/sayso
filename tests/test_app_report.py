@@ -70,8 +70,8 @@ def test_the_report_names_the_setting_as_this_macos_does(macos, version, name):
     for trusted, limited, text in (
             (True, False, "Allowed."),
             (False, False, "Not allowed yet. Choose Setup Guide and allow Sayso."),
-            (True, True, "Allowed for chosen apps only, so Sayso cannot hear your shortcut or paste. "
-                         "Choose Setup Guide to change that.")):
+            (True, True, "Allowed for chosen apps only, so Sayso cannot paste. Choose Setup Guide to "
+                         "change that.")):
         cfg, probes = checks_for(accessibility_trusted=lambda t=trusted: t,
                                  accessibility_limited=lambda t=limited: t)
         lines = report.format_report(doctor.run_checks(cfg, {**probes, "mic_rms": report._skip_mic}),

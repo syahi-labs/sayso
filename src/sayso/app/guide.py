@@ -97,20 +97,26 @@ INTRO = (f'Speak Hindi, English or both, and Sayso types it in any app, for exam
 UNSIGNED_NOTE = ("This build is not signed, so macOS may ask for these permissions again after "
                  "an update.")
 UNSIGNED_LINK = "https://github.com/syahi-labs/sayso/blob/main/docs/install.md#after-an-update"
+SETUP_LINK = "https://github.com/syahi-labs/sayso/blob/main/docs/install.md#5-the-setup-guide"
 LEARN_MORE = "Learn More"
 
-# The permission to paste and to hear the shortcut. From macOS 27.3 on Sayso is not in the list
-# until the person adds it there, and it can be allowed for chosen apps only (access.py).
+# The permission to paste. From macOS 27.3 on Sayso is not in the list until the person adds it
+# there, and it can be allowed for chosen apps only (access.py). So there are three pages: before the
+# person went to System Settings, after that, and with chosen apps only. An older permission that
+# macOS did not take over can end on any of them, so each says to take Sayso out of the list first.
+# The last two also say to quit and reopen: a running app can keep the answer from before.
 ACCESS_WAY = "So Sayso can paste your words where your cursor is. Turn on Sayso in the list."
-OVERRIDE_WAY = ("So Sayso can tell when you press your shortcut, and paste your words where your cursor "
-                "is. In System Settings, click the plus button, choose Sayso, then "
-                f"{access.CHOOSE}. macOS then shows several warnings, because this permission covers "
-                "your whole Mac. Confirm each one.")
-CHOSEN_APPS_ONLY = ("Sayso is allowed for chosen apps only. That is not enough: it cannot tell when you "
-                    "press your shortcut, and it cannot paste. In System Settings, remove Sayso with "
-                    "the minus button, add it again with the plus button, and this time "
-                    f"{access.CHOOSE}.")
+OVERRIDE_WAY = ("So Sayso can paste your words where your cursor is. In System Settings, click the plus "
+                f"button, choose Sayso, then {access.CHOOSE}. macOS then shows several warnings, "
+                "because this permission covers your whole Mac. Confirm each one.")
+IN_THE_LIST = "If Sayso is in the list already, remove it with the minus button first."
 ALREADY_CHOSEN = "If you already chose Override System Protections, quit and reopen Sayso."
+STILL_MISSING = (f"{ALREADY_CHOSEN} If that does not help, remove Sayso from the list with the minus "
+                 "button, then add it again.")
+CHOSEN_APPS_ONLY = ("Sayso is allowed for chosen apps only. That is not enough: Sayso cannot paste. In "
+                    "System Settings, remove Sayso with the minus button, add it again with the plus "
+                    f"button, and this time {access.CHOOSE}.")
+ALLOWED_BEFORE = f"Do the same if you allowed Sayso before the update to macOS 27.3. {ALREADY_CHOSEN}"
 
 CONTINUE, DONE_BUTTON, SKIP, BACK, CANCEL = "Continue", "Done", "Skip", "Back", "Cancel"
 TRY_AGAIN = "Try Again"
@@ -257,7 +263,8 @@ class Guide:
                  on_server: bool = False,
                  run_problem: Callable[[], errors.FriendlyError | None] = lambda: None,
                  settings_known: Callable[[], bool] = lambda: True,
-                 fix: Callable[[str], None] = lambda _action: None) -> None:
+                 fix: Callable[[str], None] = lambda _action: None,
+                 on_access: Callable[[str], None] = lambda _allowed: None) -> None:
         self.permissions = permissions
         self.download = download           # None when no local model is needed
         self.hotkey_words = hotkey_words
@@ -272,6 +279,7 @@ class Guide:
         self._run_problem = run_problem     # why Sayso does not run; None while it runs or starts
         self._settings_known = settings_known   # False until the settings file could be read
         self._fix = fix                     # does what the button of a problem says (errors.ACTION_)
+        self._on_access = on_access         # hears the permission to paste, each time it was read
         self.store = store or MemoryStore()
         self.script_choice = script if script in HINDI_SCRIPTS else HINDI_SCRIPT_DEVANAGARI
         self._script_picked = False          # the person chose, and it is not saved yet
@@ -327,6 +335,7 @@ class Guide:
         self._mic = self.permissions.mic_status()
         self._ax = self.permissions.accessibility_status()
         self._im = self.permissions.input_monitoring_granted()
+        self._on_access(self._ax)
 
     def _read_globe(self) -> None:
         """The two Globe key settings, read only. Not on the app's timer: only when the guide
@@ -579,20 +588,20 @@ class Guide:
             else:
                 self.permissions.open_pane(PANE_MICROPHONE)
         elif step == ACCESSIBILITY:
-            # From macOS 27.3 on the request shows no question. It only puts Sayso behind the plus
-            # button of the pane, again after the person took it out of the list: so both, each time.
-            both, again = access.can_choose_apps(), "accessibility" in self._requested
-            self._requested.add("accessibility")
-            if both or not again:
-                self.permissions.prompt_accessibility()
-            if both or again:
-                self.permissions.open_pane(PANE_ACCESSIBILITY)
+            self._ask_and_open(step, self.permissions.prompt_accessibility, PANE_ACCESSIBILITY)
         elif step == INPUT_MONITORING:
-            if "input_monitoring" in self._requested:
-                self.permissions.open_pane(PANE_INPUT_MONITORING)
-            else:
-                self._requested.add("input_monitoring")
-                self.permissions.request_input_monitoring()
+            self._ask_and_open(step, self.permissions.request_input_monitoring, PANE_INPUT_MONITORING)
+
+    def _ask_and_open(self, step: str, ask: Callable[[], object], pane: str) -> None:
+        """Up to macOS 27.2 the first click asks, and the question macOS then shows leads to the list;
+        later clicks open the list. From 27.3 on no question shows. Asking only puts Sayso behind the
+        plus button of the pane, again after the person took it out of the list: so both, each time."""
+        both, again = access.can_choose_apps(), step in self._requested
+        self._requested.add(step)
+        if both or not again:
+            ask()
+        if both or again:
+            self.permissions.open_pane(pane)
 
     def cancel_download(self) -> None:
         if self.download is not None:
@@ -657,20 +666,28 @@ class Guide:
                 return StepView(**base, message="Allowed.", detail=UNSIGNED_NOTE, link=link,
                                 **done_continue)
             if self._ax == access.LIMITED:
-                return StepView(**base, message=CHOSEN_APPS_ONLY, detail=ALREADY_CHOSEN, link=link,
-                                primary=OPEN_SYSTEM_SETTINGS)
-            button = (OPEN_SYSTEM_SETTINGS if "accessibility" in self._requested
-                      else f"Allow {access.setting_name()}")
-            return StepView(**base, message=OVERRIDE_WAY if access.can_choose_apps() else ACCESS_WAY,
-                            detail=UNSIGNED_NOTE, link=link, primary=button)
+                return StepView(**base, message=CHOSEN_APPS_ONLY, detail=ALLOWED_BEFORE,
+                                link=(LEARN_MORE, SETUP_LINK), primary=OPEN_SYSTEM_SETTINGS)
+            asked = step in self._requested
+            button = OPEN_SYSTEM_SETTINGS if asked else f"Allow {access.setting_name()}"
+            if not access.can_choose_apps():
+                return StepView(**base, message=ACCESS_WAY, detail=UNSIGNED_NOTE, link=link,
+                                primary=button)
+            if asked:
+                return StepView(**base, message=OVERRIDE_WAY, detail=STILL_MISSING,
+                                link=(LEARN_MORE, SETUP_LINK), primary=button)
+            return StepView(**base, message=OVERRIDE_WAY, detail=f"{IN_THE_LIST} {UNSIGNED_NOTE}",
+                            link=link, primary=button)
         if step == INPUT_MONITORING:
             if status == DONE:
                 return StepView(**base, message="Allowed.", **done_continue)
-            button = (OPEN_SYSTEM_SETTINGS if "input_monitoring" in self._requested
+            button = (OPEN_SYSTEM_SETTINGS if step in self._requested
                       else "Allow Input Monitoring")
+            # From macOS 27.3 on nobody may have put Sayso in the list yet (`_ask_and_open`).
+            add = ", or add it with the plus button if it is not there" if access.can_choose_apps() else ""
             return StepView(**base, message="So Sayso can tell when you press your shortcut. "
                                             "Sayso never records or keeps what you type. Turn on "
-                                            "Sayso in the list.",
+                                            f"Sayso in the list{add}.",
                             detail="Your Mac may ask to quit and reopen Sayso. That is fine: "
                                    "the guide opens again when Sayso still needs something. If "
                                    "Sayso still shows as off, quit and reopen it yourself.",

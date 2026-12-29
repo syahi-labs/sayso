@@ -270,11 +270,12 @@ def test_third_party_notices_name_the_new_pyobjc_frameworks():
         assert name in text
 
 
-def test_the_install_page_has_the_section_the_guide_links_to():
-    from sayso.app.guide import UNSIGNED_LINK
-    page, anchor = UNSIGNED_LINK.split("#")
+@pytest.mark.parametrize("name", ["UNSIGNED_LINK", "SETUP_LINK"])
+def test_the_install_page_has_the_section_the_guide_links_to(name):
+    from sayso.app import guide
+    page, anchor = getattr(guide, name).split("#")
     assert page == "https://github.com/syahi-labs/sayso/blob/main/docs/install.md"
-    headings = [l.lstrip("# ").strip().lower().replace(" ", "-")
+    headings = [l.lstrip("# ").strip().lower().replace(".", "").replace(" ", "-")
                 for l in (ROOT / "docs" / "install.md").read_text(encoding="utf-8").splitlines() if l.startswith("#")]
     assert anchor in headings
 

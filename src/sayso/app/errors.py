@@ -15,7 +15,10 @@ MIC_MISSING = "mic_missing"            # no microphone is connected or selected
 MIC_PERMISSION = "mic_permission"      # a microphone exists but gives us nothing
 MIC_NO_SOUND = "mic_no_sound"          # allowed, but this press heard nothing (waking headset)
 HOTKEY_PERMISSION = "hotkey_permission"  # Accessibility (see access.py) or Input Monitoring is missing
-PASTE_LIMITED = "paste_limited"        # copied, not pasted: allowed for chosen apps only
+# From macOS 27.3 on: copied, not pasted, because Sayso is allowed for chosen apps only, or not at
+# all. And either of the two while there is no dictation yet.
+PASTE_LIMITED, PASTE_NOT_ALLOWED = "paste_limited", "paste_not_allowed"
+NO_FULL_ACCESS = "no_full_access"
 MODEL_MISSING = "model_missing"
 OUT_OF_MEMORY = "out_of_memory"
 BAD_CONFIG = "bad_config"
@@ -83,8 +86,8 @@ class FriendlyError:
 
 # The setup guide leaves this sentence out: it is open already.
 OPEN_GUIDE_TO_DOWNLOAD = "Choose Open Setup Guide to download it."
-# Stands for the setting as this macOS names it (`_allow_sayso`).
-ALLOW_SAYSO = "{allow Sayso}"
+# These stand for the setting as this macOS names it (`make_error`).
+ALLOW_SAYSO, SETTING = "{allow Sayso}", "{setting}"
 
 _MESSAGES = {
     MIC_MISSING: ("No microphone found",
@@ -109,6 +112,15 @@ _MESSAGES = {
                     "for chosen apps only, and with that it cannot paste. Choose Setup Guide to "
                     "change that.",
                     ACTION_OPEN_GUIDE, "Open Setup Guide"),
+    PASTE_NOT_ALLOWED: ("Copied, not pasted: Sayso has no access",
+                        "The text is on the clipboard: press Command-V to paste it. Sayso is not "
+                        f"allowed under {SETTING}, and without that it cannot paste. Choose Setup "
+                        "Guide to change that.",
+                        ACTION_OPEN_GUIDE, "Open Setup Guide"),
+    NO_FULL_ACCESS: ("Sayso cannot paste: it needs full access",
+                     f"Sayso needs {SETTING} for your whole Mac, and without that it cannot paste. "
+                     "Choose Setup Guide to change that.",
+                     ACTION_OPEN_GUIDE, "Open Setup Guide"),
     MODEL_MISSING: ("Speech model not downloaded",
                     "Sayso needs the speech model before it can type what you say. "
                     + OPEN_GUIDE_TO_DOWNLOAD,
@@ -164,8 +176,18 @@ def _allow_sayso() -> str:
 
 def make_error(kind: str, detail: str = "") -> FriendlyError:
     title, help_text, action, label = _MESSAGES[kind]
-    return FriendlyError(kind, title, help_text.replace(ALLOW_SAYSO, _allow_sayso()), action, label,
-                         detail)
+    help_text = help_text.replace(ALLOW_SAYSO, _allow_sayso()).replace(SETTING, access.setting_name())
+    return FriendlyError(kind, title, help_text, action, label, detail)
+
+
+# What goes away as soon as Sayso has full access.
+CANNOT_PASTE = (PASTE_LIMITED, PASTE_NOT_ALLOWED, NO_FULL_ACCESS)
+
+
+def cannot_paste(allowed: str) -> FriendlyError | None:
+    """Why no dictation would be pasted with this much of the permission (`access.status`). None when
+    one would, and before macOS 27.3, where a paste does not ask (`access.before_paste`)."""
+    return make_error(NO_FULL_ACCESS) if allowed != access.FULL and access.can_choose_apps() else None
 
 
 def _kind_of(name: str, text: str) -> str:
@@ -179,8 +201,8 @@ def _kind_of(name: str, text: str) -> str:
         return MIC_PERMISSION
     if name == "HotkeyPermissionError" or "hotkey never armed" in low:
         return HOTKEY_PERMISSION
-    if name == "PasteNotAllowed" or low.startswith("pastenotallowed:"):
-        return PASTE_LIMITED
+    if name == "ChosenAppsOnlyError":
+        return NO_FULL_ACCESS
     if name == "ConfigError":
         return BAD_CONFIG
     if name == "UnsafeSettingsChange":
@@ -228,12 +250,13 @@ def friendly_error(problem: BaseException | str) -> FriendlyError:
 
 
 # Record codes (see sayso.status) that name their own kind, so the record's text is not guessed at.
-_CODE_KINDS = {status.MIC_NO_SOUND: MIC_NO_SOUND, status.MIC_PERMISSION: MIC_PERMISSION}
+_CODE_KINDS = {status.MIC_NO_SOUND: MIC_NO_SOUND, status.MIC_PERMISSION: MIC_PERMISSION,
+               status.COPIED_LIMITED: PASTE_LIMITED, status.COPIED_NOT_ALLOWED: PASTE_NOT_ALLOWED}
 
 
 def record_error(rec: dict) -> FriendlyError:
-    """The FriendlyError for a history record with status "error": by its code when it has one,
-    else from its error text."""
+    """The FriendlyError for a history record with status "error", or with one of `status.REFUSED`:
+    by its code when it has one, else from its error text."""
     kind = _CODE_KINDS.get(rec.get("code"))
     if kind is not None:
         return make_error(kind)
@@ -242,11 +265,11 @@ def record_error(rec: dict) -> FriendlyError:
 
 def record_notice(rec: dict) -> str | None:
     """A line for the status bar that is not an error: a press dropped because the last
-    dictation is still being transcribed, or a dictation left on the clipboard because no text
-    field had the focus."""
+    dictation is still being transcribed, or a dictation left on the clipboard. While an error says
+    why that happened, the menu shows the error."""
     code = rec.get("code")
     if rec.get("status") == "busy" or code == status.BUSY:
         return status.TEXT[status.BUSY]
-    if rec.get("status") == "ok" and code == status.COPIED_NO_FIELD:
+    if rec.get("status") == "ok" and code in status.ON_CLIPBOARD:
         return status.TEXT[status.COPIED_NO_FIELD]
     return None

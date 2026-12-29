@@ -214,16 +214,6 @@ def _mic_rms(sample_rate: int = 16000):
     return result["rms"]
 
 
-def accessibility_fix(limited: bool = False) -> str:
-    """What to do about the permission to paste and to hear the shortcut, as this macOS names it."""
-    steps = ["remove your terminal app, add it again" if limited
-             else "add your terminal app (Terminal or iTerm)"]
-    if access.can_choose_apps():
-        steps.append(access.CHOOSE)
-    return (f"System Settings > Privacy & Security > {access.setting_name()}: "
-            + ", ".join([*steps, "then restart it."]))
-
-
 def _input_monitoring() -> bool:
     lib = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/IOKit.framework/IOKit")
     lib.IOHIDCheckAccess.argtypes = [ctypes.c_uint]
@@ -577,13 +567,14 @@ def _finish_checks(cfg: Config, p: dict, out: list[Check]) -> list[Check]:
     try:
         trusted = p["accessibility_trusted"]()
         if trusted and p["accessibility_limited"]():
-            out.append(Check("accessibility", False, CHOSEN_APPS_ONLY, accessibility_fix(limited=True)))
+            out.append(Check("accessibility", False, CHOSEN_APPS_ONLY,
+                             access.terminal_fix(limited=True)))
         else:
             out.append(Check("accessibility", trusted, "trusted" if trusted else "not trusted",
-                             "" if trusted else accessibility_fix()))
+                             "" if trusted else access.terminal_fix()))
     except Exception as e:  # noqa: BLE001 - a failed probe is a finding, not a crash
         out.append(Check("accessibility", False, f"check failed: {type(e).__name__}: {e}",
-                         accessibility_fix()))
+                         access.terminal_fix()))
 
     # A warning, never fatal: the fallback keycode 9 is right on every ANSI-descended
     # layout, so "could not resolve" means "check this if pasting misbehaves", not "broken".

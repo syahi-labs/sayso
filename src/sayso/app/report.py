@@ -19,8 +19,8 @@ SKIP_MIC = "skip-mic"
 
 NOT_DOWNLOADED = "Not downloaded yet. Choose Setup Guide to download it."
 NOT_ALLOWED = "Not allowed yet. Choose Setup Guide and allow Sayso."
-NOT_FOR_ALL_APPS = ("Allowed for chosen apps only, so Sayso cannot hear your shortcut or paste. Choose "
-                    "Setup Guide to change that.")
+NOT_FOR_ALL_APPS = ("Allowed for chosen apps only, so Sayso cannot paste. Choose Setup Guide to change "
+                    "that.")
 NOT_CHECKED = "Not checked, because Sayso cannot reach your server."
 
 

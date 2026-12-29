@@ -93,6 +93,15 @@ class HotkeyPermissionError(RuntimeError):
     """The listener started but never armed, so no keystroke would ever reach us."""
 
 
+class ChosenAppsOnlyError(HotkeyPermissionError):
+    """From macOS 27.3 on: the app is allowed for chosen apps only, so no dictation would be pasted.
+    There is no start then. Nothing is said about the shortcut: whether it works is not known."""
+
+    def __init__(self) -> None:
+        super().__init__("not started: your terminal app is allowed for chosen apps only, and with "
+                         f"that Sayso cannot paste. {access.terminal_fix(limited=True)}")
+
+
 _UNSET = object()
 
 
@@ -104,9 +113,8 @@ def arming_error(listener) -> str | None:
     then returns normally: no exception, no keys, nothing to tell the user what to fix. Not trusted
     means the Accessibility grant is missing. Trusted but no run loop (`_loop` still None once the
     listener is ready) means the event tap was refused: Input Monitoring or Secure Keyboard Entry.
-    A grant for chosen apps only (macOS 27.3) reads as trusted and arms a tap that no key reaches.
     `_loop` is private, so a pynput that no longer has it degrades to the IS_TRUSTED check alone."""
-    if not getattr(listener, "IS_TRUSTED", True) or access.limited():
+    if not getattr(listener, "IS_TRUSTED", True):
         return permission_hint()
     loop = getattr(listener, "_loop", _UNSET)  # darwin sets it before _mark_ready when the tap armed
     if loop is None:
@@ -116,6 +124,8 @@ def arming_error(listener) -> str | None:
 
 def _listen(listener) -> None:
     """Enter the listener, refuse to pretend it works, then block until it ends."""
+    if access.limited():
+        raise ChosenAppsOnlyError()
     with listener as live:
         error = arming_error(live)
         if error:
@@ -1041,7 +1051,7 @@ def run_hotkey_loop(chord: str, mode: str, session) -> None:
     post-release buffer, and closes the binding's ticker on the way out.
 
     Raises HotkeyPermissionError when the listener never armed, so a missing grant is never
-    reported as a clean run."""
+    reported as a clean run, and ChosenAppsOnlyError when Sayso could not paste."""
     if mode not in HOTKEY_MODES:  # checked first: no listener is opened for a bad mode
         raise ValueError(f"unknown hotkey mode: {mode}")
     dispatcher = SessionDispatcher(session)

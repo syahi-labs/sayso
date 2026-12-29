@@ -1,5 +1,5 @@
-"""sayso.access: the name macOS has for the permission to paste and to hear the shortcut, and how
-much of it Sayso has. macOS is a stand-in: nothing reads the permissions of the Mac this runs on."""
+"""sayso.access: the name macOS has for the permission to paste, and how much of it Sayso has. macOS
+is a stand-in: nothing reads the permissions of the Mac this runs on."""
 import platform
 import subprocess
 import sys
@@ -94,9 +94,11 @@ def test_the_words_are_looked_up_once_and_the_answer_every_time(macos, trust, co
     assert access.status() == access.LIMITED
     mac.state = access.FULL           # the person has changed it in System Settings
     assert access.status() == access.FULL
-    mac.state = access.LIMITED
-    assert access.status() == access.LIMITED
-    assert mac.asked == ["trusted", {"which app": "every app"}] * 3
+    mac.state = access.MISSING        # taken out of the list
+    assert access.status() == access.MISSING
+    # The new question first: with full access, as with most people, there is no second one.
+    new = {"which app": "every app"}
+    assert mac.asked == [new, "trusted", new, new, "trusted"]
     assert looked_up == [WHICH_APP, EVERY_APP]
 
 
@@ -162,13 +164,25 @@ def test_before_27_3_macos_is_asked_nothing_new(macos, trust, version):
     assert access.limited() is False and mac.asked == ["trusted"] * 2   # not even the old question
 
 
+def test_a_paste_asks_first_from_27_3_on_and_never_before(macos, trust):
+    for version in ((0, 0), (26, 0), (27, 0), (27, 2)):
+        macos(*version)
+        mac = trust(access.MISSING)
+        assert access.before_paste() is None and mac.asked == []   # as Sayso always pasted there
+    for version in ((27, 3), (28, 0)):
+        macos(*version)
+        for state in (access.FULL, access.LIMITED, access.MISSING):
+            trust(state)
+            assert access.before_paste() == state
+
+
 def test_the_app_reads_it_here_and_reading_never_shows_a_question(macos, trust):
     """FakeTrust fails on any other option, and the one that asks the person is another."""
     macos(27, 3)
     for state in (access.FULL, access.LIMITED, access.MISSING):
         mac = trust(state)
         assert pm.MacPermissions().accessibility_status() == state
-        assert mac.asked[0] == "trusted" and len(mac.asked) == (1 if state == access.MISSING else 2)
+        assert len(mac.asked) == (1 if state == access.FULL else 2)
 
 
 def test_a_caller_with_the_functions_at_hand_gives_them(macos, monkeypatch):

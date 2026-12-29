@@ -144,12 +144,12 @@ def no_real_mic_grant_or_focus_probe(monkeypatch):
     tests about them pass their own."""
     from sayso import inject, pasted_in, recorder
     monkeypatch.setattr(recorder, "mic_authorization", lambda: None)
-    monkeypatch.setattr(inject, "focused_text_field", lambda: None)
+    monkeypatch.setattr(inject, "focused_text_field", lambda allowed=None: None)
     monkeypatch.setattr(inject, "front_app_bundle_id", lambda: None)
     monkeypatch.setattr(pasted_in, "focused_element", lambda: None)
     monkeypatch.setattr(pasted_in, "running_app", lambda pid: None)
     monkeypatch.setattr(cli, "mic_authorization", lambda: None)
-    monkeypatch.setattr(cli, "focused_text_field", lambda: None)
+    monkeypatch.setattr(cli, "focused_text_field", lambda allowed=None: None)
     monkeypatch.setattr(cli, "front_app_bundle_id", lambda: None)
 
 
@@ -172,10 +172,10 @@ def no_real_text_field_or_held_keys(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def macos(monkeypatch):
-    """The permission to paste and to hear the shortcut has another name in macOS 27, and other
-    rules from 27.3 on (sayso.access). The suite says the same on every Mac, so each test runs as on
-    macOS 26. `macos(27, 3)` in a test: that version from there on, with made-up words for the
-    question that came with it. Before 27.3 nobody may look for them."""
+    """The permission to paste has another name in macOS 27, and other rules from 27.3 on
+    (sayso.access). The suite says the same on every Mac, so each test runs as on macOS 26.
+    `macos(27, 3)` in a test: that version from there on, with made-up words for the question that
+    came with it. Before 27.3 nobody may look for them."""
     from sayso import access
 
     def version(*number):
