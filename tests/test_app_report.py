@@ -1,7 +1,7 @@
 """Check Setup in plain words, and the Test Microphone answers. No microphone is opened here."""
 import pytest
 
-from sayso import doctor
+from sayso import doctor, recorder
 from sayso.keylayout import fallback_resolution
 from sayso.app import report
 from sayso.config import Config
@@ -115,6 +115,17 @@ def test_mic_test_messages():
     assert "did not respond" in report.mic_test_message(doctor.MIC_PROBE_TIMEOUT)
     err = report.mic_test_message(RuntimeError("PortAudio 1234 boom"))
     assert "Microphone" in err and "1234" not in err
+
+
+def test_a_microphone_that_macos_keeps_is_no_question_of_its_cable_or_a_switch(monkeypatch):
+    """Through the real probe and the real recorder. Nothing is opened."""
+    monkeypatch.setattr(recorder, "stuck", lambda: True)
+    opened = []
+    monkeypatch.setattr(recorder, "_default_stream_factory", lambda *a: opened.append(a))
+    assert report.test_microphone() == (
+        "macOS did not let go of the microphone, so Sayso can't hear you. Quit Sayso, then open it "
+        "again.")
+    assert opened == []
 
 
 def test_test_microphone_uses_the_probe_and_catches_its_failures():

@@ -11,7 +11,7 @@ import pytest
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from sayso import config, hotkey
 from sayso.app import bar_model as bm, controller as ctl, menu_model as mm
-from sayso.app.errors import ACTION_RETRY, MIC_MISSING, make_error
+from sayso.app.errors import ACTION_RETRY, MIC_MISSING, make_error, mic_stuck
 from sayso.app.state import AppState, Outcome
 from sayso.config import Config
 from sayso.recorder import Recorder
@@ -805,6 +805,192 @@ def test_a_fixed_problem_leaves_attention_at_once():
     assert m.update(inp(), 1).state == bm.RESTING
 
 
+# ---- macOS did not let go of the microphone ------------------------------------------------------
+
+STUCK_LABEL = "macOS did not let go of the microphone"
+
+
+def test_a_stuck_microphone_shows_by_itself_with_a_button_that_says_what_it_does():
+    """Nobody has to press the shortcut to learn it: it shows a few seconds after the dictation."""
+    m = bm.BarModel()
+    done = out(words=3)
+    dictate(m, outcome=done)                                          # ends at 3
+    rest = m.update(inp(outcome=done), 5)
+    assert rest.state == bm.RESTING
+    stuck = mic_stuck(True)
+    v = m.update(inp(outcome=done, stuck=stuck), 6)
+    assert (v.state, v.label, v.action) == (bm.ATTENTION, STUCK_LABEL, "Restart Sayso")
+    assert v.action_do == bm.DO_FIX and v.lamp == bm.LAMP_ATTENTION and m.fix_action == "restart"
+    assert bm.announcement(rest, v) == ("macOS did not let go of the microphone. Sayso can't hear "
+                                        "you. Your last dictation is safe.")
+    assert bm.accessible_actions(v) == [("Restart Sayso", bm.CLICK_FIX)]
+    # It goes back to rest after a while, and does not pop up again by itself.
+    held = 6 + bm.ATTENTION_HOLD_S
+    assert m.update(inp(outcome=done, stuck=stuck), held - 0.01).state == bm.ATTENTION
+    for later in (held, held + 1, held + 600):
+        assert m.update(inp(outcome=done, stuck=stuck), later).state == bm.RESTING
+
+
+def test_a_resting_bar_does_not_ask_for_the_shortcut_while_the_microphone_is_stuck():
+    """A look at the bar shows the message again, with its button."""
+    m = bm.BarModel()
+    stuck = mic_stuck(True)
+    m.update(inp(stuck=stuck), 0)
+    assert m.update(inp(stuck=stuck), 60).state == bm.RESTING
+    m.hover = True
+    assert m.view(60.1).shape == "sliver"                    # until the next tick, never the hint
+    v = m.update(inp(stuck=stuck), 60.2)
+    assert v.label == STUCK_LABEL and m.fix_action == "restart"
+    assert m.update(inp(stuck=stuck), 120).label == STUCK_LABEL    # as long as the pointer is there
+    m.hover = False
+    assert m.update(inp(stuck=stuck), 121).state == bm.RESTING
+
+
+@pytest.mark.parametrize("result, held", [
+    ({"words": 3}, bm.PASTED_HOLD_S),
+    ({"words": 3, "original": True}, bm.PASTED_ORIGINAL_HOLD_S),
+    ({"words": 3, "code": bm.CODE_COPIED_NO_FIELD}, bm.COPIED_HOLD_S),
+    ({"status": "empty"}, bm.NO_SPEECH_HOLD_S),
+    ({"status": "low_confidence", "injected": False}, bm.NO_SPEECH_HOLD_S),
+])
+def test_a_result_has_its_full_time_before_a_stuck_microphone_is_said(result, held):
+    """A dictation that takes longer than three seconds to transcribe: the hang is known before
+    the text is there. Where the text went comes first, above all when it is only on the
+    clipboard."""
+    m = bm.BarModel()
+    m.update(inp(R), 0)
+    stuck, done = mic_stuck(True), out(**result)
+    for t in (1, 5, 9):
+        assert m.update(inp(P, stuck=stuck), t).state == bm.TRANSCRIBING
+    first = m.update(inp(outcome=done, stuck=stuck), 10)
+    assert first.state not in (bm.ATTENTION, bm.RESTING)
+    assert m.update(inp(outcome=done, stuck=stuck), 10 + held - 0.01).state == first.state
+    v = m.update(inp(outcome=done, stuck=stuck), 10 + held + 0.01)      # no look at rest between
+    assert v.label == STUCK_LABEL
+    assert m.update(inp(outcome=done, stuck=stuck), 9.9 + held + bm.ATTENTION_HOLD_S).label == \
+        STUCK_LABEL
+    assert m.update(inp(outcome=done, stuck=stuck), 10.1 + held + bm.ATTENTION_HOLD_S).state == \
+        bm.RESTING
+
+
+def test_a_dictation_that_failed_says_so_before_a_stuck_microphone():
+    m = bm.BarModel()
+    m.update(inp(P), 0)
+    problem, failed = Problem("Your Mac is low on memory"), out("error", False)
+    stuck = mic_stuck(False)
+    v = m.update(inp(outcome=failed, error=problem, stuck=stuck), 1)
+    assert v.label == "Your Mac is low on memory" and v.action == "Fix…"
+    now = inp(outcome=failed, error=problem, stuck=stuck)
+    v = m.update(now, 1 + bm.ATTENTION_HOLD_S)
+    assert (v.label, v.action, m.fix_action) == (STUCK_LABEL, "Restart Sayso", "restart")
+    assert m.update(now, 1 + 2 * bm.ATTENTION_HOLD_S - 0.1).label == STUCK_LABEL
+    assert m.update(now, 1 + 2 * bm.ATTENTION_HOLD_S).state == bm.RESTING
+    # One that is settled earlier (Try Again) makes room for it at once.
+    m = bm.BarModel()
+    m.update(inp(error=problem), 0)
+    assert m.update(inp(stuck=stuck), 1).label == STUCK_LABEL
+
+
+def test_a_cancelled_dictation_shows_nothing_first():
+    m = bm.BarModel()
+    m.update(inp(P), 0)
+    assert m.update(inp(outcome=out("cancelled", False), stuck=mic_stuck(False)), 1).label == \
+        STUCK_LABEL
+
+
+@pytest.mark.parametrize("at_rest", [True, False])
+def test_a_press_that_was_refused_shows_it_again_for_its_full_time(at_rest):
+    m = bm.BarModel()
+    first = mic_stuck(True)
+    m.update(inp(stuck=first), 0)
+    t = 20 if at_rest else 5
+    if at_rest:
+        assert m.update(inp(stuck=first), t - 1).state == bm.RESTING
+    again = mic_stuck(True)
+    assert again == first and again is not first
+    refused = inp(outcome=out("error", False, code="mic_stuck"), stuck=again)
+    assert m.update(refused, t).label == STUCK_LABEL
+    assert m.update(refused, t + bm.ATTENTION_HOLD_S - 0.1).label == STUCK_LABEL
+    assert m.update(refused, t + bm.ATTENTION_HOLD_S).state == bm.RESTING
+
+
+@pytest.mark.parametrize("seen", [True, False])
+def test_a_refused_press_goes_from_listening_to_the_reason(seen):
+    """The session says RECORDING for a moment. The bar may see that, and then the end of it before
+    the record is there."""
+    m = bm.BarModel()
+    stuck = mic_stuck(True)
+    m.update(inp(stuck=stuck), 0)
+    m.update(inp(stuck=stuck), 20)
+    m.update(inp(R, stuck=stuck), 21)
+    if seen:
+        assert m.update(inp(stuck=stuck), 21.1).state == bm.RESTING
+    v = m.update(inp(stuck=mic_stuck(True), outcome=out("error", False, code="mic_stuck")), 21.2)
+    assert v.label == STUCK_LABEL
+
+
+def test_a_stuck_microphone_goes_away_when_macos_lets_go():
+    m = bm.BarModel()
+    m.update(inp(stuck=mic_stuck(True)), 0)
+    assert m.update(inp(), 1).state == bm.RESTING
+    m.hover = True
+    assert m.view(1).label == "Hold Fn to talk"
+    m.hover = False
+    assert m.update(inp(stuck=mic_stuck(True)), 2).label == STUCK_LABEL    # and it can come back
+
+
+def test_while_the_microphone_is_stuck_no_other_problem_takes_its_place():
+    m = bm.BarModel()
+    stuck, other = mic_stuck(True), Problem("Sayso cannot read your Dictionary", "dictionary")
+    m.update(inp(stuck=stuck), 0)
+    assert m.update(inp(stuck=stuck, error=other), 1).label == STUCK_LABEL
+    assert m.fix_action == "restart"
+    assert m.update(inp(stuck=stuck, error=other), 60).state == bm.RESTING
+    v = m.update(inp(error=other), 61)
+    assert v.label == "Sayso cannot read your Dictionary" and v.action == "Fix…"
+
+
+@pytest.mark.parametrize("show, after", [(bm.SHOW_WHILE_DICTATING, bm.HIDDEN), (bm.SHOW_OFF, None)])
+def test_the_setting_for_the_bar_holds_for_a_stuck_microphone_too(show, after):
+    m = bm.BarModel(show)
+    stuck = mic_stuck(True)
+    if after is None:
+        assert m.update(inp(stuck=stuck), 0).state == bm.HIDDEN
+        return
+    assert m.update(inp(stuck=stuck), 0).label == STUCK_LABEL
+    assert m.update(inp(stuck=stuck), bm.ATTENTION_HOLD_S).state == after
+    assert m.update(inp(stuck=stuck), 60).state == after
+
+
+def test_with_the_bars_own_fonts_a_stuck_microphone_fits_on_every_screen():
+    """The smallest a MacBook's screen can be set to is 1024 points wide."""
+    pytest.importorskip("AppKit")
+    from functools import partial
+
+    from sayso.app import bar
+
+    width = partial(bar._width, bar._fonts())
+    m = bm.BarModel()
+    lay = bm.layout(m.update(inp(stuck=mic_stuck(True)), 0), width)
+    assert [p.kind for p in lay.pieces] == ["lamp", "label", "action"]
+    assert lay.width < 1024 / 2
+
+
+def test_the_bar_learns_about_the_microphone_from_the_app_and_its_button_restarts():
+    c, _ = make_controller()
+    c.state.ready()
+    m = bm.BarModel()
+    assert m.update(bm.read_input(c), 0).state == bm.RESTING
+    c.state.observe_microphone(True)
+    assert m.update(bm.read_input(c), 1).label == STUCK_LABEL
+    fix = next(i for i in c.menu() if i.action.startswith(mm.ACT_FIX_PREFIX))
+    assert fix.action == mm.ACT_FIX_PREFIX + m.fix_action and fix.title == "Restart Sayso"
+    c.state.restarting(True)                       # clicked: the bar has nothing more to offer
+    assert m.update(bm.read_input(c), 2).state == bm.HIDDEN
+
+
+# ---- results and the pointer ---------------------------------------------------------------------
+
 def test_the_pointer_over_the_bar_keeps_a_result_on_screen():
     m = bm.BarModel()
     done = out(words=3)
@@ -1016,6 +1202,8 @@ def test_the_sample_views_cover_every_drawn_state():
     assert all(v.visible for v in bm.sample_views())
     pasted = [v.label for v in bm.sample_views() if v.state == bm.PASTED]
     assert pasted == ["Pasted", "Pasted in Notes"]
+    problems = [v.action for v in bm.sample_views() if v.state == bm.ATTENTION]
+    assert problems == ["Restart Sayso", "Fix…"]
 
 
 # ---- layout and placement ----------------------------------------------------------------------

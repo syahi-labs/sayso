@@ -18,6 +18,7 @@ The first version for everyone.
 - The Sayso window: History with search, your Dictionary, Styles and Settings.
 - A recording bar that shows when Sayso listens, works, and is done.
 - A setup guide, and Check Setup for when something does not work.
+- When macOS does not let go of the microphone after a recording, Sayso says so and offers [Restart Sayso](docs/guide.md#restart-sayso).
 
 ### Good to know
 

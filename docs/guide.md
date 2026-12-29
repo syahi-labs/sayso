@@ -85,7 +85,7 @@ A small dark bar sits at the bottom of the screen the pointer is on, just above 
 - No speech detected, when it heard only silence, or Nothing pasted, when it heard only filler words or was too unsure of what it heard to paste it.
 - Copied. Press Command-V to paste, when no text field had the focus. The dictation stays on the clipboard.
 - No original to use, Original already in place, or Could not use the original, for a moment after a [Use Original](#use-original) that had nothing to do or failed.
-- A problem, such as No microphone found, with one Fix… button. "Copied, not pasted" is one too: macOS did not let Sayso paste, and the dictation is on the clipboard.
+- A problem, such as No microphone found, with one Fix… button. "Copied, not pasted" is one too: macOS did not let Sayso paste, and the dictation is on the clipboard. When macOS did not let go of the microphone, the button is [Restart Sayso](#restart-sayso).
 
 ### Click it and move it
 
@@ -104,6 +104,14 @@ To hide it, right-click the resting bar and choose Hide for 1 Hour (it still app
 The setting is `recording_bar.show` (`always`, `while_dictating` or `off`) in the settings file, where the bar's place is `recording_bar.position` (`centre`, `left` or `right`). Set `recording_bar.hide_from_screen_sharing = true` to leave it out of screen sharing and screen recordings.
 
 The bar reads the microphone level only to draw it: the level is worked out on this Mac and never saved.
+
+## Restart Sayso
+
+In rare cases macOS does not let go of the microphone after a recording. The microphone light stays on, and Sayso can't hear you any more. About three seconds after that recording Sayso says so, in the menu and on the recording bar, and offers one button: Restart Sayso. Your last dictation is safe. It is pasted like any other.
+
+Click Restart Sayso. If a dictation is still being transcribed, it is finished and pasted first. Then Sayso closes and opens again. Your settings, your history and a download that has begun stay as they are. Only your click does this: Sayso never restarts by itself.
+
+If macOS lets go of the microphone after all, the message goes away and you can dictate again.
 
 ## Use Original
 

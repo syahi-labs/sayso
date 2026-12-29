@@ -202,6 +202,24 @@ def test_flush_puts_a_waiting_restore_back_at_once():
     inj.flush()                                 # nothing waiting: a no-op
 
 
+def test_a_paste_is_settled_once_the_old_clipboard_is_back():
+    """The app in front reads the clipboard a moment after Command-V. To end Sayso before that would
+    put the old text there first, and that text would be pasted."""
+    cb = FakeClipboard()
+    inj, sched = injector(cb)
+    assert inj.settled()
+    inj.inject("dictated")
+    assert not inj.settled() and cb.text == "dictated"
+    sched.run()
+    assert inj.settled() and cb.text == "old stuff"
+    inj.inject("once more")
+    inj.flush()
+    assert inj.settled()
+    never, _ = injector(FakeClipboard(), restore=False)     # the text stays on the clipboard
+    never.inject("dictated")
+    assert never.settled()
+
+
 def test_a_clipboard_too_big_to_keep_is_not_restored():
     cb = FakeClipboard()
     cb.snapshot = lambda: None

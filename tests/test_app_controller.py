@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
-from sayso import access, config
+from sayso import access, config, recorder
 from sayso.app import controller as ctl, download, errors, guide as g, menu_model as mm, report
 from sayso.app.engine import Engine, prepare_config
 from sayso.app.permissions import LoginResult, MIC_GRANTED
@@ -1619,6 +1619,46 @@ def test_check_setup_passes_the_last_problem_on():
     assert seen == ["Something went wrong (RuntimeError)"]
 
 
+FOUND = report.ReportLine("Microphone", report.OK, "Found: Built-in Microphone")
+MEMORY = report.ReportLine("Memory", report.OK, "Enough free memory")
+STUCK_NOT_READY = ("macOS did not let go of the microphone, so Sayso can't hear you. Quit Sayso, "
+                   "then open it again.")
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_check_setup_says_first_that_macos_did_not_let_go_of_the_microphone(monkeypatch, ready):
+    """It is there, but it hears nothing. While Sayso isn't ready the menu has no button for it."""
+    c, shell, _, state, _ = make(granted(), check_runner=lambda cfg, last: [MEMORY, FOUND])
+    if ready:
+        state.ready()
+    monkeypatch.setattr(recorder, "stuck", lambda: True)
+    c.tick()
+    c.check_setup()
+    text = ("macOS did not let go of the microphone, so Sayso can't hear you. Choose Restart Sayso "
+            "in the Sayso menu.") if ready else STUCK_NOT_READY
+    assert shell.events[-1] == ("report", [report.ReportLine("Microphone", report.ATTENTION, text),
+                                           MEMORY])
+    monkeypatch.setattr(recorder, "stuck", lambda: False)
+    c.tick()
+    c.check_setup()
+    assert shell.events[-1] == ("report", [MEMORY, FOUND])
+
+
+def test_the_tick_tells_the_menu_when_macos_keeps_the_microphone_and_when_it_lets_go(monkeypatch):
+    c, _, engine, state, _ = make(granted())
+    engine.running = True
+    state.ready()
+    now = [False]
+    monkeypatch.setattr(recorder, "stuck", lambda: now[0])
+    said = []
+    for now[0] in (False, True, True, False):
+        c.tick()
+        said.append(c.menu()[0].title)
+    ready = "Ready. Hold Fn or right Option to talk."
+    stuck = "macOS did not let go of the microphone"
+    assert said == [ready, stuck, stuck, ready]
+
+
 def test_a_failing_check_is_a_plain_line():
     def boom(cfg, last):
         raise RuntimeError("secret detail")
@@ -1788,6 +1828,23 @@ def test_test_microphone_while_listening_does_not_open_a_second_stream():
     state.ready()
     c.test_microphone()
     assert mic == [] and shell.events[-1] == ("mic", ctl.MIC_IN_USE)
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_test_microphone_opens_nothing_while_macos_keeps_the_microphone(monkeypatch, ready):
+    """"Hold your shortcut and say something" would not help, and a test would hear nothing."""
+    mic = []
+    c, shell, _, state, _ = make(granted(), mic_tester=lambda **asked: mic.append(1) or "x")
+    if ready:
+        state.ready()
+        state.observe_record({"status": "ok", "refined": "Kal milte hain.", "injected": True})
+    assert c.no_mic_test() == (ctl.MIC_IN_USE if ready else "")
+    monkeypatch.setattr(recorder, "stuck", lambda: True)
+    c.tick()
+    c.test_microphone()
+    text = ("macOS did not let go of the microphone, so Sayso can't hear you. Your last dictation "
+            "is safe. Choose Restart Sayso in the Sayso menu.") if ready else STUCK_NOT_READY
+    assert mic == [] and shell.events[-1] == ("mic", text) and c.no_mic_test() == text
 
 
 def openai_cfg():

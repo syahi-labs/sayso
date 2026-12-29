@@ -1,0 +1,640 @@
+"""Restart Sayso (app/restart.py and AppController.restart): what is finished first, who opens the
+app again, and that only a click begins it.
+
+No test opens an app. /usr/bin/open has a stand-in that writes down what it was asked, and a small
+process stands in for the Sayso that ends. The real thing needs the built app, and is tried on
+GitHub's Macs (scripts/try_restart.py)."""
+import dataclasses
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource
+from conftest import REAL_OPEN
+from fakes import FakeTranscriber, build
+from helpers import wait_until
+from test_app_controller import FakeEngine
+from test_inject import FakeClipboard, FakePaster
+from test_recorder import FakeStream
+
+from sayso import recorder
+from sayso.app import controller as ctl, engine as engine_module, menu_model as mm, restart
+from sayso.app.settings import StubSmartHook
+from sayso.app.state import AppState
+from sayso.config import Config
+from sayso.inject import Injector
+from sayso.recorder import Recorder
+
+TRIAL = Path(__file__).resolve().parent.parent / "scripts" / "try_restart.py"
+RESTART = mm.ACT_FIX_PREFIX + "restart"
+STUCK_LINE = "macOS did not let go of the microphone"
+CANNOT = "Sayso could not restart by itself. Choose Quit Sayso, then open it again."
+
+
+# ---- the helper ---------------------------------------------------------------------------------
+
+class Opener:
+    """Stands in for /usr/bin/open. `asked()`: the words of every call. `environment()`: what the
+    last one ran with, which the real one hands on to the app. `fails(n)`: the next n calls fail."""
+
+    SCRIPT = r"""#!/bin/sh
+here=${0%/*}
+{ for word in "$@"; do printf '%s\0' "$word"; done; printf '\0'; } > "$here/now"
+/usr/bin/env -0 > "$here/env"
+cat "$here/now" >> "$here/asked"
+left=$(cat "$here/fails")
+[ "$left" -gt 0 ] || exit 0
+echo $((left - 1)) > "$here/fails"
+exit 1
+"""
+
+    def __init__(self, folder: Path):
+        folder.mkdir()
+        self.folder, self.command = folder, (str(folder / "open"), "-g")
+        (folder / "open").write_text(self.SCRIPT)
+        (folder / "open").chmod(0o755)
+        self.fails(0)
+
+    def fails(self, times: int) -> None:
+        (self.folder / "fails").write_text(str(times))
+
+    def asked(self) -> list[list[str]]:
+        file = self.folder / "asked"
+        calls = file.read_bytes().split(b"\0\0")[:-1] if file.exists() else []
+        return [[os.fsdecode(word) for word in call.split(b"\0")] for call in calls]
+
+    def environment(self) -> dict[str, str]:
+        lines = (self.folder / "env").read_bytes().split(b"\0")[:-1]
+        return dict(os.fsdecode(line).split("=", 1) for line in lines)
+
+
+@pytest.fixture()
+def opener(tmp_path, monkeypatch):
+    stand_in = Opener(tmp_path / "opener")
+    monkeypatch.setattr(restart, "OPEN", stand_in.command)
+    return stand_in
+
+
+@pytest.fixture()
+def sayso():
+    """A process that stands in for the Sayso that ends."""
+    process = subprocess.Popen(["/bin/sleep", "60"])
+    yield process
+    end(process)
+
+
+def end(process) -> None:
+    process.kill()
+    process.wait()
+
+
+def bundle(folder: Path) -> Path:
+    app = folder / "Sayso.app"
+    (app / "Contents" / "MacOS").mkdir(parents=True)
+    return app
+
+
+def ended_with(helper) -> int:
+    return os.waitstatus_to_exitcode(os.waitpid(helper.pid, 0)[1])
+
+
+def test_the_app_is_opened_by_macos_and_stays_in_the_background():
+    """As from Finder, so there is one Sayso: a second one would need `-n`. The app the person is
+    working in stays in front."""
+    assert REAL_OPEN == ("/usr/bin/open", "-g")
+
+
+@pytest.mark.parametrize("folder", [
+    "Applications", "Meine Programme", "मेरे ऐप", "two\nlines", "-n",
+    """it's "here" $(touch BAD) `touch BAD`; touch BAD & touch BAD | *?[a] \\ ~ %s"""])
+def test_the_same_app_opens_again_whatever_its_folder_is_called(folder, opener, sayso, tmp_path,
+                                                                monkeypatch):
+    monkeypatch.chdir(tmp_path)         # where a name that is run as a command would leave its mark
+    app = bundle(tmp_path / folder)
+    helper = restart.Helper(app, sayso.pid)
+    end(sayso)
+    assert ended_with(helper) == 0
+    assert opener.asked() == [["-g", str(app)]]
+    assert not list(tmp_path.rglob("BAD"))
+
+
+def test_the_app_opens_only_after_this_sayso_has_ended_and_only_once(opener, sayso, tmp_path):
+    helper = restart.Helper(bundle(tmp_path), sayso.pid)
+    time.sleep(1)
+    assert opener.asked() == [] and os.waitpid(helper.pid, os.WNOHANG) == (0, 0)
+    end(sayso)
+    assert ended_with(helper) == 0 and len(opener.asked()) == 1
+
+
+def test_calling_off_a_helper_that_is_gone_holds_up_no_quit(opener, sayso, tmp_path):
+    helper = restart.Helper(bundle(tmp_path), sayso.pid)
+    end(sayso)
+    assert ended_with(helper) == 0
+    helper.stop()
+
+
+def test_it_waits_for_this_process_when_no_other_is_named(opener, tmp_path):
+    helper = restart.Helper(bundle(tmp_path))
+    time.sleep(0.5)
+    assert opener.asked() == [] and os.waitpid(helper.pid, os.WNOHANG) == (0, 0)
+    helper.stop()
+    assert ended_with(helper) == -signal.SIGTERM
+
+
+def test_an_app_that_macos_still_takes_for_open_is_asked_for_again(opener, sayso, tmp_path,
+                                                                   monkeypatch):
+    """Right after its end `open` can fail, because macOS has not noticed the end yet."""
+    monkeypatch.setattr(restart, "PAUSES", "0 0 0 0")
+    opener.fails(2)
+    helper = restart.Helper(bundle(tmp_path), sayso.pid)
+    end(sayso)
+    assert ended_with(helper) == 0 and len(opener.asked()) == 3
+    opener.fails(99)
+    helper = restart.Helper(bundle(tmp_path / "gone"), sayso.pid)
+    assert ended_with(helper) == 1 and len(opener.asked()) == 3 + 4     # it does not try for ever
+
+
+def test_a_sayso_that_does_not_end_is_never_opened_beside_itself(opener, sayso, tmp_path,
+                                                                 monkeypatch):
+    monkeypatch.setattr(restart, "LOOKS", 2)
+    assert ended_with(restart.Helper(bundle(tmp_path), sayso.pid)) == 1
+    assert opener.asked() == []
+
+
+def test_the_helper_waits_longer_than_sayso_can_take_to_end():
+    """engine.stop ends the process by force when it does not end by itself."""
+    longest = engine_module.QUIT_FORCE_EXIT_S + engine_module.QUIT_GRACE_S
+    assert restart.LOOKS * restart.LOOK_S > 2 * longest
+
+
+def test_the_new_sayso_gets_the_persons_environment_and_nothing_of_this_runs_own(
+        opener, sayso, packaged, tmp_path, monkeypatch):
+    """`open` hands its environment on. What the packaging tells its own processes would make the
+    new Sayso take itself for a part of the old one."""
+    app = packaged(bundle(tmp_path))
+    for name, value in {"_PYI_ARCHIVE_FILE": "x", "_PYI_PARENT_PROCESS_LEVEL": "1",
+                        "_MEIPASS2": "x", "SAYSO_MODELS": "/Volumes/मॉडल",
+                        "SSL_CERT_FILE": str(app / "Contents/Resources/cacert.pem")}.items():
+        monkeypatch.setenv(name, value)
+    helper = restart.Helper(app, sayso.pid)
+    end(sayso)
+    assert ended_with(helper) == 0
+    env = opener.environment()
+    assert env["SAYSO_MODELS"] == "/Volumes/मॉडल" and env["HOME"] == os.environ["HOME"]
+    assert not [n for n in env if n.startswith("_PYI_") or n in ("_MEIPASS2", "SSL_CERT_FILE")]
+    assert os.environ["_PYI_ARCHIVE_FILE"] == "x"       # this run keeps its own
+
+    monkeypatch.setenv("SSL_CERT_FILE", "/etc/ssl/kavya-labs.pem")          # the person's own list
+    assert ended_with(restart.Helper(app, sayso.pid)) == 0
+    assert opener.environment()["SSL_CERT_FILE"] == "/etc/ssl/kavya-labs.pem"
+
+
+def python(code: str, *words, **kw) -> subprocess.Popen:
+    """A process of its own that runs `code` with the tests' stand-ins, in a group of its own."""
+    path = os.pathsep.join([str(Path(__file__).parent), os.environ["PYTHONPATH"]])
+    return subprocess.Popen([sys.executable, "-c", textwrap.dedent(code), *map(str, words)],
+                            start_new_session=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, env={**os.environ, "PYTHONPATH": path}, **kw)
+
+
+def test_the_helper_outlives_sayso_and_whoever_clears_up_after_it(opener, tmp_path):
+    """When an app ends, macOS also ends what is left of its process group. And none of Sayso's
+    files stays open in the helper."""
+    app = bundle(tmp_path)
+    process = python("""
+        import os, sys, threading, time
+        from pathlib import Path
+        from sayso.app import restart
+
+        restart.OPEN = (sys.argv[2], "-g")
+        threading.Thread(target=time.sleep, args=(600,), daemon=True).start()
+        restart.Helper(Path(sys.argv[1]))
+        print("started", flush=True)
+        os._exit(0)
+        """, app, opener.command[0])
+    assert process.communicate(timeout=30)[0] == b"started\n"
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass        # nobody is left in the group
+    assert wait_until(opener.asked) and opener.asked() == [["-g", str(app)]]
+
+
+# ---- which app ----------------------------------------------------------------------------------
+
+@pytest.fixture()
+def packaged(monkeypatch):
+    """Sayso runs as this bundle's program."""
+    def runs_from(app: Path) -> Path:
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(sys, "executable", str(app / "Contents" / "MacOS" / "Sayso"))
+        return app
+
+    return runs_from
+
+
+def test_it_is_the_bundle_this_sayso_runs_from(packaged, tmp_path):
+    app = packaged(bundle(tmp_path / "मेरे ऐप"))
+    assert restart.this_app() == app
+
+
+@pytest.mark.parametrize("missing", ["bundle", "place", "packaging"])
+def test_without_a_bundle_there_is_nothing_to_open(packaged, tmp_path, monkeypatch, missing):
+    if missing == "place":              # moved to another folder while it runs
+        packaged(tmp_path / "Sayso.app")
+    elif missing == "bundle":           # the packaged program without the app around it
+        packaged(tmp_path)
+    else:                               # `sayso app` from the source
+        app = packaged(bundle(tmp_path))
+        monkeypatch.delattr(sys, "frozen")
+        assert app.is_dir()
+    with pytest.raises(restart.CannotRestart):
+        restart.this_app()
+
+
+def test_a_downloaded_app_that_was_never_moved_opens_from_where_the_person_has_it(
+        packaged, tmp_path, monkeypatch):
+    """macOS runs such an app from a copy with a path of its own, and takes that away when the app
+    ends."""
+    copy = packaged(bundle(tmp_path / "AppTranslocation" / "1B2C3D" / "d"))
+    downloads = bundle(tmp_path / "Downloads")
+    monkeypatch.setattr(restart, "_original_place", lambda app: {copy: downloads}[app])
+    assert restart.this_app() == downloads
+    monkeypatch.setattr(restart, "_original_place", lambda app: None)       # macOS does not say
+    with pytest.raises(restart.CannotRestart):
+        restart.this_app()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="asks macOS")
+def test_macos_says_where_an_app_lies(tmp_path):
+    """A question about a path, nothing else. A real copy of that kind needs a downloaded app."""
+    app = bundle(tmp_path / "मेरे ऐप")
+    assert restart._original_place(app) == app
+    assert restart._original_place(tmp_path / "gone" / "Sayso.app") is None
+
+
+# ---- the click ----------------------------------------------------------------------------------
+
+class Waits(FakeTranscriber):
+    """Transcribes as soon as it may."""
+
+    def __init__(self):
+        super().__init__("um kal milte hain")
+        self.began, self.may = threading.Event(), threading.Event()
+
+    def transcribe(self, *args, **kw):
+        self.began.set()
+        assert self.may.wait(8)
+        return super().transcribe(*args, **kw)
+
+
+class App:
+    """The app around a real session, with a real recorder on made-up streams and a real injector on
+    a made-up clipboard. `happened` is everything that matters, in its order."""
+
+    def __init__(self, *, delay_ms=300, with_session=True):
+        self.happened, self.streams, self.lock = [], [], threading.Lock()
+        app = self
+
+        class Clipboard(FakeClipboard):
+            def restore(self, snap):
+                super().restore(snap)
+                app.note("old clipboard")
+
+        class Paster(FakePaster):
+            def paste(self):
+                super().paste()
+                app.note(f"pasted {self.pasted[-1]}")
+
+        class Shell(FakeShell):
+            def quit(self):
+                super().quit()
+                app.note("quit")
+
+        class TheEngine(FakeEngine):
+            def stop(self):
+                super().stop()
+                app.note("stop")
+
+        class Helper:
+            def __init__(self):
+                app.note("helper")
+
+            def stop(self):
+                app.note("helper stopped")
+
+        self.reopen = Helper
+        self.shell, self.state = Shell(), AppState("Fn")
+        self.engine = TheEngine(self.state)
+        self.cfg = dataclasses.replace(Config(), inject=dataclasses.replace(
+            Config().inject, paste_delay_ms=delay_ms))
+        clipboard = Clipboard()
+        self.recorder = Recorder(16000, 10, stream_factory=self.stream)
+        self.transcriber = Waits()
+        if with_session:
+            self.session, self.parts = build(
+                cfg=self.cfg, recorder=self.recorder, transcriber=self.transcriber,
+                injector=Injector(clipboard, Paster(clipboard), restore_clipboard=True,
+                                  paste_delay_ms=delay_ms), on_record=self.state.observe_record)
+            self.session.run_async = in_a_thread
+            self.engine.session = self.session
+            self.engine.session_state = lambda: self.session.state
+        self.controller = ctl.AppController(
+            self.shell, state=self.state, engine=self.engine, permissions=FakePermissions(),
+            login=FakeLogin(), load_cfg=lambda: self.cfg, run_async=in_a_thread,
+            guide_seen=lambda: True, mark_guide_seen=lambda: None, smart=StubSmartHook(),
+            model_source=lambda cfg: FakeSource(present=True), reopen=lambda: self.reopen())
+        self.engine.running = True
+        self.state.ready()
+
+    def note(self, what: str) -> None:
+        with self.lock:
+            self.happened.append(what)
+
+    def stream(self, sample_rate, callback):
+        self.streams.append(FakeStream(callback, autofeed=160))
+        return self.streams[-1]
+
+    def talk(self) -> None:
+        """The key goes down, and something is said."""
+        self.session.start_recording()
+        self.streams[-1].feed(16000)
+
+    def dictate(self) -> None:
+        """Up to where it is transcribed."""
+        self.talk()
+        self.session.stop_recording()
+        assert self.transcriber.began.wait(5) and self.session.state == "PROCESSING"
+
+    def click(self, action=RESTART) -> None:
+        self.controller.handle(action)
+
+    def first_line(self) -> str:
+        return self.controller.menu()[0].title
+
+    def offers(self) -> list[str]:
+        return [i.action for i in self.controller.menu() if i.action.startswith(mm.ACT_FIX_PREFIX)]
+
+
+def in_a_thread(fn) -> None:
+    threading.Thread(target=fn, daemon=True).start()
+
+
+@pytest.fixture()
+def app(monkeypatch):
+    monkeypatch.setattr(recorder, "stuck", lambda: not app.let_go)
+    app = App()
+    app.let_go = True
+    app.dictate()
+    app.let_go = False          # macOS keeps the microphone from here on
+    app.controller.tick()
+    assert app.first_line() == STUCK_LINE and app.offers() == [RESTART]
+    yield app
+    app.transcriber.may.set()
+
+
+def test_a_dictation_is_finished_first_and_its_text_is_read_before_sayso_ends(app):
+    app.click()
+    assert app.first_line() == "Restarting…" and app.offers() == []
+    time.sleep(0.3)
+    assert app.happened == []                       # it waits for the dictation, however long
+    app.transcriber.may.set()
+    assert wait_until(lambda: "quit" in app.happened)
+    # The old clipboard comes back in its own time. Ending Sayso puts it back at once, and the app
+    # in front would paste that.
+    assert app.happened == ["pasted Hello there.", "old clipboard", "helper", "stop", "quit"]
+    assert app.parts["history"].records[-1]["status"] == "ok"
+
+
+def test_a_recording_that_runs_when_the_click_comes_is_not_lost(app):
+    app.transcriber.may.set()
+    assert wait_until(lambda: app.session.state == "IDLE")
+    app.let_go = True                               # it came through after all, right before
+    app.happened.clear()
+    app.talk()
+    app.click()
+    assert wait_until(lambda: "quit" in app.happened)
+    assert app.happened == ["pasted Hello there.", "old clipboard", "helper", "stop", "quit"]
+
+
+def test_nothing_is_recorded_while_sayso_restarts(app, monkeypatch):
+    """Also not when macOS lets go of the microphone meanwhile: that recording would be lost."""
+    may_end = threading.Event()
+    stop = app.engine.stop
+    monkeypatch.setattr(app.engine, "stop", lambda: (may_end.wait(5), stop()))
+    app.click()
+    app.let_go = True
+    app.transcriber.may.set()
+    assert wait_until(lambda: "helper" in app.happened)
+    opened = len(app.streams)
+    app.session.start_recording()
+    assert len(app.streams) == opened and app.session.state == "IDLE"
+    assert app.parts["history"].records[-1]["code"] == "mic_stuck"         # refused, and at once
+    assert app.first_line() == "Restarting…" and app.offers() == []
+    may_end.set()
+    assert wait_until(lambda: "quit" in app.happened)
+
+
+def test_without_a_dictation_it_does_not_wait():
+    app = App(with_session=False)
+    app.click()
+    assert wait_until(lambda: "quit" in app.happened, 2)
+    assert app.happened == ["helper", "stop", "quit"]
+
+
+def test_a_text_that_never_settles_holds_nothing_up_for_long(app, monkeypatch):
+    monkeypatch.setattr(app.session.injector, "settled", lambda: False)
+    app.transcriber.may.set()
+    began = time.monotonic()
+    app.click()
+    assert wait_until(lambda: "quit" in app.happened, 5)
+    assert 0.3 <= time.monotonic() - began < 3
+
+
+def test_a_second_click_starts_nothing(app):
+    app.click()
+    app.click()
+    app.transcriber.may.set()
+    assert wait_until(lambda: "quit" in app.happened)
+    app.click()
+    time.sleep(0.2)
+    assert app.happened.count("helper") == app.happened.count("stop") == 1
+
+
+@pytest.mark.parametrize("when", ["during the dictation", "right before the end"])
+def test_who_then_chooses_quit_sayso_wants_it_closed(app, when, monkeypatch):
+    if when == "right before the end":
+        app.transcriber.may.set()
+        may_end = threading.Event()
+        stop = app.engine.stop
+        monkeypatch.setattr(app.engine, "stop", lambda: (may_end.wait(5), stop()))
+        app.click()
+        assert wait_until(lambda: "helper" in app.happened)
+        app.click(mm.ACT_QUIT)
+        assert app.happened[-1] == "helper stopped"
+        may_end.set()
+    else:
+        app.click()
+        app.click(mm.ACT_QUIT)
+        app.transcriber.may.set()
+    assert wait_until(lambda: "quit" in app.happened)
+    time.sleep(0.6)
+    assert app.happened.count("helper") == app.happened.count("helper stopped")
+
+
+@pytest.mark.parametrize("fault", [restart.CannotRestart("no bundle"), OSError("no process")])
+def test_a_restart_that_cannot_be_done_says_what_helps_and_changes_nothing(app, fault):
+    def reopen():
+        raise fault
+
+    app.reopen, works = reopen, app.reopen
+    app.transcriber.may.set()
+    app.click()
+    assert wait_until(lambda: ("alert", "Sayso", CANNOT) in app.shell.events)
+    assert "stop" not in app.happened and "quit" not in app.happened
+    assert app.first_line() == STUCK_LINE and app.offers() == [RESTART]
+    app.let_go = True                       # macOS lets go after all: dictating works again
+    app.controller.tick()
+    assert app.first_line().startswith("Ready. ")
+    app.talk()
+    app.session.stop_recording()
+    assert wait_until(lambda: app.happened.count("pasted Hello there.") == 2)
+    app.reopen, app.let_go = works, False   # and another click tries again
+    app.controller.tick()
+    app.click()
+    assert wait_until(lambda: "quit" in app.happened)
+
+
+def test_no_thread_for_it_is_a_restart_that_cannot_be_done(app):
+    def no_thread(fn):
+        raise RuntimeError("can't start new thread")
+
+    app.controller._run_async = no_thread
+    app.click()
+    assert app.shell.events == [("alert", "Sayso", CANNOT)] and app.offers() == [RESTART]
+
+
+def test_sayso_never_restarts_by_itself(app):
+    """However long the microphone is stuck and however often a press is refused."""
+    app.transcriber.may.set()
+    assert wait_until(lambda: app.session.state == "IDLE")
+    for _ in range(300):
+        app.controller.tick()
+    for _ in range(5):
+        app.session.start_recording()
+    app.controller.tick()
+    assert app.first_line() == STUCK_LINE
+    assert not {"helper", "stop", "quit"} & set(app.happened)
+    source = "".join(p.read_text(encoding="utf-8")
+                     for p in Path(ctl.__file__).parent.rglob("*.py"))
+    assert source.count(".restart()") == 1          # where a click is carried out
+    [clicked] = [line for line in Path(ctl.__file__).read_text(encoding="utf-8").split("elif ")
+                 if ".restart()" in line]
+    assert clicked.startswith("action == mm.ACT_FIX_PREFIX + errors.ACTION_RESTART:")
+
+
+def test_settings_history_and_a_half_finished_download_stay_as_they_were(app, tmp_path):
+    from sayso import config
+
+    home = Path(os.environ["HOME"])
+    files = {config.DEFAULT_CONFIG_PATH: b"[refine]\nbackend = 'basic'\n",
+             home / ".local/share/sayso/history.jsonl": '{"refined": "कल मिलते हैं"}\n'.encode(),
+             home / ".local/share/sayso/models/ggml-medium.bin.part": bytes(range(256)) * 40}
+    for file, content in files.items():
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(content)
+        os.utime(file, (1_700_000_000, 1_700_000_000))
+    app.transcriber.may.set()
+    app.click()
+    assert wait_until(lambda: "quit" in app.happened)
+    for file, content in files.items():
+        assert file.read_bytes() == content and file.stat().st_mtime == 1_700_000_000
+
+
+@pytest.mark.parametrize("then", ["ends", "hangs too"])
+def test_a_sayso_whose_microphone_hangs_in_macos_ends_and_opens_again(then, opener, tmp_path):
+    """Everything but the windows: the real engine ends a real session whose stream never comes back
+    from its end. `then`: what the process does when it is asked to end."""
+    app = bundle(tmp_path / "मेरे ऐप")
+    process = python("""
+        import sys, threading, time
+        from pathlib import Path
+        from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource
+        from fakes import build
+        from sayso import recorder
+        from sayso.app import controller, restart
+        from sayso.app.engine import Engine
+        from sayso.app.state import AppState
+        from sayso.config import Config
+        from test_recorder import FakeStream
+
+        restart.OPEN = (sys.argv[2], "-g")
+        recorder._default_input_device = lambda: None
+        recorder._refresh_portaudio_devices = lambda: None
+        recorder.STUCK_AFTER_S = 0.5
+        quit = threading.Event()
+        streams = []
+
+        class Stream(FakeStream):
+            def __init__(self, rate, callback):
+                super().__init__(callback, autofeed=160)
+                streams.append(self)
+
+            def stop(self):
+                threading.Event().wait()
+
+        class Shell(FakeShell):
+            def quit(self):
+                quit.set()
+
+        state = AppState("Fn")
+        engine = Engine(state, load_cfg=Config)
+        session, _ = build(recorder=recorder.Recorder(16000, 10, stream_factory=Stream),
+                           on_record=state.observe_record)
+        engine.session = session
+        c = controller.AppController(
+            Shell(), state=state, engine=engine, permissions=FakePermissions(), login=FakeLogin(),
+            load_cfg=Config, guide_seen=lambda: True, mark_guide_seen=lambda: None,
+            model_source=lambda cfg: FakeSource(present=True),
+            reopen=lambda: restart.Helper(Path(sys.argv[1])))
+        state.ready()
+        session.start_recording()
+        streams[0].feed(16000)
+        session.stop_recording()
+        until = time.monotonic() + 10
+        while not state.snapshot().stuck and time.monotonic() < until:
+            c.tick()
+            time.sleep(0.02)
+        print(c.menu()[0].title, c.menu()[1].title, sep=". ", flush=True)
+        c.handle("fix:restart")
+        assert quit.wait(10)
+        if sys.argv[3] == "hangs too":
+            time.sleep(60)
+        """, app, opener.command[0], then)
+    out = process.communicate(timeout=40)[0].decode()
+    assert out == f"{STUCK_LINE}. Sayso can't hear you. Your last dictation is safe.\n"
+    assert process.returncode == 0
+    assert wait_until(opener.asked) and opener.asked() == [["-g", str(app)]]
+
+
+def test_the_trial_with_the_built_app_starts_nothing_on_a_persons_own_mac(tmp_path):
+    """It would press keys there and open the microphone. It leaves nothing behind either."""
+    pytest.importorskip("Quartz")
+    app, temporary = bundle(tmp_path), tmp_path / "temporary"
+    temporary.mkdir()
+    program = app / "Contents" / "MacOS" / "Sayso"
+    program.write_text(f"#!/bin/sh\ntouch '{tmp_path}/started'\n")
+    program.chmod(0o755)
+    env = {**os.environ, "HOME": str(tmp_path), "TMPDIR": str(temporary)}
+    env.pop("GITHUB_ACTIONS", None)
+    done = subprocess.run([sys.executable, str(TRIAL), str(app)], env=env, capture_output=True,
+                          text=True, timeout=30, check=False)
+    assert done.returncode == 1 and "--on-this-mac" in done.stderr
+    assert not (tmp_path / "started").exists() and not list(temporary.iterdir())

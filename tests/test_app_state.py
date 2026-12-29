@@ -611,3 +611,167 @@ def test_a_line_from_before_a_recording_goes_when_the_recording_starts():
     assert st.snapshot().status_line == NOTHING_TO_USE_LINE
     st.observe_session(RECORDING)
     assert st.snapshot().status_line == "Listening…"
+
+
+# ---- macOS did not let go of the microphone (#170) ----------------------------------------------
+
+STUCK_LINE = "macOS did not let go of the microphone"
+OK = {"status": "ok", "refined": "Kal tak bhej dena.", "injected": True}
+REFUSED_PRESS = {"status": "error", "code": "mic_stuck", "error": "whatever"}
+
+
+def ready_state():
+    st = AppState("Fn")
+    st.ready()
+    return st
+
+
+def test_a_stuck_microphone_shows_until_macos_lets_go():
+    st = ready_state()
+    st.observe_microphone(False)
+    assert st.snapshot().stuck is None and st.snapshot().icon == ICON_IDLE
+    st.observe_microphone(True)
+    snap = st.snapshot()
+    assert (snap.icon, snap.status_line) == (ICON_ERROR, STUCK_LINE)
+    assert snap.stuck.action_label == "Restart Sayso" and snap.phase == "ready"
+    assert snap.error is None and snap.last_problem == ""   # it is no dictation that failed
+    st.observe_microphone(False)
+    snap = st.snapshot()
+    assert (snap.icon, snap.status_line, snap.stuck) == (ICON_IDLE, "Ready. Hold Fn to talk.", None)
+
+
+def test_the_ticks_keep_one_message_and_a_press_brings_a_new_one():
+    """The bar shows what it has not shown yet, and tells that by the object."""
+    st = ready_state()
+    st.observe_record(OK)
+    st.observe_microphone(True)
+    first = st.snapshot().stuck
+    for _ in range(5):
+        st.observe_session(IDLE)
+        st.observe_microphone(True)
+        assert st.snapshot().stuck is first
+    st.observe_record(REFUSED_PRESS)
+    second = st.snapshot().stuck
+    assert second is not first and second == first
+    st.observe_microphone(True)
+    assert st.snapshot().stuck is second
+    assert st.snapshot().error is None and st.outcome().code == "mic_stuck"
+
+
+def test_a_press_that_was_refused_before_the_tick_says_it_too():
+    st = ready_state()
+    st.observe_record(REFUSED_PRESS)
+    assert st.snapshot().status_line == STUCK_LINE and st.snapshot().error is None
+
+
+@pytest.mark.parametrize("record, safe", [
+    (OK, True),
+    ({"status": "ok", "refined": "Kal.", "code": "copied_no_field"}, True),
+    ({"status": "ok", "refined": "Kal.", "code": "copied_limited"}, True),
+    ({"status": "error", "error": "boom"}, False),
+    ({"status": "empty"}, False),
+    ({"status": "low_confidence", "raw": "kal"}, False),
+    ({"status": "cancelled"}, False),
+    (None, False),
+])
+def test_only_a_dictation_that_worked_is_called_safe(record, safe):
+    st = ready_state()
+    if record is not None:
+        st.observe_record(record)
+    for refused in range(2):            # what a refused press says does not change that
+        st.observe_microphone(True)
+        assert ("Your last dictation is safe." in st.snapshot().stuck.more) is safe
+        assert ("Your last dictation is safe." in st.snapshot().stuck.help) is safe
+        st.observe_record(REFUSED_PRESS)
+        assert ("Your last dictation is safe." in st.snapshot().stuck.more) is safe
+    if record is not None:
+        st.observe_record(OK)           # a later dictation, after macOS had let go for a while
+        st.observe_microphone(True)
+        assert "Your last dictation is safe." in st.snapshot().stuck.more
+
+
+@pytest.mark.parametrize("record, safe", [(OK, True),
+                                          ({"status": "error", "error": "boom"}, False)])
+def test_a_dictation_that_is_still_transcribed_is_safe_until_it_fails(record, safe):
+    """The hang is known after three seconds. A long dictation takes longer than that."""
+    st = ready_state()
+    st.observe_session(PROCESSING)
+    st.observe_microphone(True)
+    snap = st.snapshot()
+    assert snap.status_line == STUCK_LINE and "safe" in snap.stuck.more
+    st.observe_record(record)           # the record comes before the session is idle again
+    st.observe_microphone(True)
+    st.observe_session(IDLE)
+    st.observe_microphone(True)
+    assert ("safe" in st.snapshot().stuck.more) is safe
+
+
+def test_a_stuck_microphone_stands_before_another_problem_and_does_not_take_its_place():
+    st = ready_state()
+    st.observe_record({"status": "error", "error": "MemoryError: out of memory"})
+    st.observe_microphone(True)
+    snap = st.snapshot()
+    assert snap.status_line == STUCK_LINE and snap.error.kind == "out_of_memory"
+    st.observe_microphone(False)
+    assert st.snapshot().status_line == "Your Mac is low on memory"
+
+
+def test_a_new_recording_does_not_take_a_stuck_microphone_away():
+    """The session says RECORDING for a moment, right before the press is refused."""
+    st = ready_state()
+    st.observe_microphone(True)
+    st.observe_session(RECORDING)
+    assert st.snapshot().stuck is not None
+    assert (st.snapshot().icon, st.snapshot().status_line) == (ICON_ERROR, STUCK_LINE)
+
+
+@pytest.mark.parametrize("phase", ["needs_setup", "starting", "stopped"])
+def test_a_stuck_microphone_is_not_said_while_sayso_does_not_run(phase):
+    """The menu then says why it does not run, with the button for that. It is said as soon as
+    Sayso is ready."""
+    st = ready_state()
+    st.observe_microphone(True)
+    getattr(st, phase)()
+    assert st.snapshot().stuck is None and st.snapshot().status_line != STUCK_LINE
+    st.ready()
+    st.observe_microphone(True)
+    assert st.snapshot().status_line == STUCK_LINE
+
+
+# ---- restarting ---------------------------------------------------------------------------------
+
+def test_while_sayso_restarts_it_says_so_and_nothing_else():
+    st = ready_state()
+    st.observe_record({"status": "error", "error": "boom"})
+    st.observe_microphone(True)
+    st.restarting(True)
+    st.observe_microphone(True)
+    st.observe_record(REFUSED_PRESS)
+    for session_state in (PROCESSING, IDLE):
+        st.observe_session(session_state)
+        snap = st.snapshot()
+        assert (snap.icon, snap.status_line) == (ICON_WORKING, "Restarting…")
+        assert (snap.phase, snap.error, snap.stuck) == ("restarting", None, None)
+
+
+def test_a_restart_that_cannot_be_done_leaves_everything_as_it_was():
+    st = ready_state()
+    st.observe_microphone(True)
+    st.restarting(True)
+    st.restarting(False)
+    assert st.snapshot().phase == "ready" and st.snapshot().status_line == STUCK_LINE
+    st.stopped()                        # clicked in a menu that was open when Sayso ended
+    st.restarting(True)
+    st.restarting(False)
+    assert st.snapshot().phase == "stopped"
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_sayso_that_ended_meanwhile_stays_ended(on):
+    """The shortcut's listener ended by itself while Sayso waited for a dictation."""
+    st = ready_state()
+    st.restarting(True)
+    st.stopped()
+    if on:
+        st.restarting(False)
+    assert st.snapshot().phase == "stopped"

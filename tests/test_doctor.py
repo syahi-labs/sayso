@@ -650,6 +650,18 @@ def test_the_mic_probe_names_a_hung_open_as_the_stall_hint(monkeypatch):
     assert doctor.MIC_PROBE_TIMEOUT_S > doctor.MIC_PROBE_STALL_S + recorder.LAST_SOUND_WAIT_S + 2.0
 
 
+def test_the_mic_probe_names_a_microphone_that_macos_keeps(monkeypatch):
+    """Not as a permission that is missing, and at once."""
+    from sayso import doctor, recorder
+
+    monkeypatch.setattr(recorder, "stuck", lambda: True)
+    began = time.monotonic()
+    with pytest.raises(recorder.MicStuck) as info:
+        doctor._mic_rms()
+    assert str(info.value) == recorder.MIC_STUCK_HINT
+    assert time.monotonic() - began < 2
+
+
 @pytest.mark.parametrize("rate", [16000, 44100])
 def test_the_mic_probe_waits_for_a_first_sound_that_is_on_its_way(monkeypatch, rate):
     """On top of its allowance, as a press does. It records at the rate it is asked for."""

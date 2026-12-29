@@ -20,7 +20,8 @@ States, in the order a dictation goes through them:
                   Use Original with nothing to use, in its own words
     COPIED        the words are only on the clipboard, because no text field had the focus:
                   "Copied. Press Command-V to paste"
-    ATTENTION     a problem, with one Fix… button that opens the fix for that kind of problem
+    ATTENTION     a problem, with one Fix… button that opens the fix for that kind of problem. When
+                  macOS did not let go of the microphone, the button says Restart Sayso
 """
 from __future__ import annotations
 
@@ -35,7 +36,8 @@ from ..original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, SAME as ORIGINAL_
 from ..session import IDLE as SESSION_IDLE
 from ..session import PROCESSING as SESSION_PROCESSING
 from ..session import RECORDING as SESSION_RECORDING
-from ..status import COPIED_NO_FIELD, ON_CLIPBOARD
+from ..status import COPIED_NO_FIELD, MIC_STUCK, ON_CLIPBOARD
+from .errors import ACTION_RESTART, mic_stuck
 from .state import LINE_LISTENING, LINE_TRANSCRIBING, NO_OUTCOME, READY, Outcome
 
 # ---- states, settings and words -------------------------------------------------------------
@@ -119,6 +121,7 @@ class BarInput:
     session: str = SESSION_IDLE    # IDLE, RECORDING or PROCESSING
     hands_free: bool = False       # this recording is in hands-free mode
     error: object | None = None    # the current FriendlyError (title, action), or None
+    stuck: object | None = None    # the one for a microphone that macOS did not let go of, or None
     outcome: Outcome = NO_OUTCOME  # what came of the last dictation (state.Outcome)
     hotkey_words: str = ""         # "Fn or right Option"
     can_start: bool = False        # a click can start hands-free mode right now
@@ -184,6 +187,7 @@ class BarModel:
         self._started = 0.0                 # when the current recording began, for the timer
         self._prev_session = SESSION_IDLE
         self._seen_error: object | None = None    # the last problem already shown or settled
+        self._seen_stuck: object | None = None    # the last `BarInput.stuck` that was shown
         self._error: object | None = None         # the problem ATTENTION shows
         self._seen_seq: int | None = None   # the last dictation outcome already accounted for
         self._app_name, self._measure = app_name, measure
@@ -244,9 +248,10 @@ class BarModel:
         elif prev in (SESSION_RECORDING, SESSION_PROCESSING) or self._is_new(inp.outcome):
             # A dictation just ended (or ended between two reads, unseen): show what came of it.
             self._finish(inp, now)
-        elif inp.error is not None and inp.error is not self._seen_error:
+        elif inp.error is not None and inp.error is not self._seen_error and inp.stuck is None:
             # A problem outside a dictation (the engine could not start), or one recorded just
-            # after the session went idle (a microphone that never delivered).
+            # after the session went idle (a microphone that never delivered). It waits while no
+            # dictation can work at all.
             self._seen_error = self._error = inp.error
             self._enter(ATTENTION, now)
 
@@ -273,6 +278,9 @@ class BarModel:
         out = inp.outcome if self._is_new(inp.outcome) else None
         if out is not None:
             self._seen_seq = out.seq
+            if out.code == MIC_STUCK and inp.stuck is not None:
+                self._show_stuck(inp, now)   # a press that was refused: the reason, at once
+                return
         if inp.error is not None and inp.error is not self._seen_error:
             self._seen_error = self._error = inp.error
             self._enter(ATTENTION, now)
@@ -314,6 +322,18 @@ class BarModel:
             return ""
         return name if fits else ""
 
+    def _show_stuck(self, inp: BarInput, now: float) -> None:
+        self._seen_stuck = self._error = inp.stuck
+        self._result(ATTENTION, now)
+
+    def _next(self, inp: BarInput, now: float) -> None:
+        """What was on show had its time, or nothing was: back to rest. But first a stuck
+        microphone, if that has not been shown yet, or somebody points at the bar."""
+        if inp.stuck is not None and (inp.stuck is not self._seen_stuck or self.hover):
+            self._show_stuck(inp, now)
+        else:
+            self._enter(self._rest_state(inp, now), now)
+
     def _expire(self, inp: BarInput, now: float) -> None:
         holds = {PASTED: (PASTED_ORIGINAL_HOLD_S if self._original else
                           PASTED_NAMED_HOLD_S if self._app else PASTED_HOLD_S),
@@ -321,12 +341,13 @@ class BarModel:
                  NOTHING_PASTED: NO_SPEECH_HOLD_S, COPIED: COPIED_HOLD_S,
                  ATTENTION: ATTENTION_HOLD_S}
         if self.state in holds:
-            if self.state == ATTENTION and inp.error is None:
-                self._enter(self._rest_state(inp, now), now)   # fixed (Try Again worked)
+            problem = inp.stuck if self._error is self._seen_stuck else inp.error
+            if self.state == ATTENTION and problem is None:
+                self._next(inp, now)   # fixed (Try Again worked, or macOS let go after all)
             elif not self.hover and now - self._since >= holds[self.state]:
-                self._enter(self._rest_state(inp, now), now)
+                self._next(inp, now)
         elif self.state in (HIDDEN, RESTING):
-            self._enter(self._rest_state(inp, now), now)
+            self._next(inp, now)
         if self.state == HIDDEN:
             self.hover = False   # nothing on screen to be over
 
@@ -344,7 +365,7 @@ class BarModel:
         if s == HIDDEN:
             return BarView(HIDDEN, "none")
         if s == RESTING:
-            if self.hover and inp.hotkey_words:
+            if self.hover and inp.hotkey_words and inp.stuck is None:
                 hint = f"Hold {first_key(inp.hotkey_words)} to talk"
                 return BarView(RESTING, "capsule", label=hint,
                                meta=HOVER_META if inp.can_start else "", spoken=SPOKEN_RESTING)
@@ -372,8 +393,13 @@ class BarModel:
         if s == COPIED:
             return BarView(s, "capsule", label=LABEL_COPIED, lamp=LAMP_DONE, spoken=LABEL_COPIED)
         title = getattr(self._error, "title", "") or "Something went wrong"
-        return BarView(ATTENTION, "capsule", label=title, action=ACTION_FIX_TITLE,
-                       action_do=DO_FIX, lamp=LAMP_ATTENTION, spoken=title)
+        more = getattr(self._error, "more", "")
+        # A click on Fix… opens something. After this one Sayso is gone for a moment, so it says so.
+        restarts = self.fix_action == ACTION_RESTART
+        return BarView(ATTENTION, "capsule", label=title,
+                       action=self._error.action_label if restarts else ACTION_FIX_TITLE,
+                       action_do=DO_FIX, lamp=LAMP_ATTENTION,
+                       spoken=f"{title}. {more}" if more else title)
 
     @property
     def fix_action(self) -> str:
@@ -434,7 +460,8 @@ def read_input(controller) -> BarInput:
         except Exception:  # noqa: BLE001 - a bar must never break on a read
             hands_free = False
     return BarInput(ready=snap.phase == READY, session=session, hands_free=hands_free,
-                    error=snap.error, outcome=outcome, hotkey_words=snap.hotkey_words,
+                    error=snap.error, stuck=snap.stuck, outcome=outcome,
+                    hotkey_words=snap.hotkey_words,
                     can_start=remote is not None and snap.phase == READY)
 
 
@@ -771,6 +798,7 @@ def sample_views(hotkey_words: str = "Fn or right Option") -> list[BarView]:
     for seq, app in ((1, 0), (2, 1)):
         pasted = Outcome(seq, "ok", True, "", 5, original=True, app=app)
         views.append(m.update(BarInput(ready=True, outcome=pasted), 11.0))
+    views.append(m.update(BarInput(ready=True, outcome=pasted, stuck=mic_stuck(True)), 15.0))
     # Use Original with nothing to use comes before "Nothing pasted", which is drawn the same.
     for seq, (out, error) in enumerate(((Outcome(0, "empty"), None),
                                         (Outcome(0, "ok", False, NO_ORIGINAL), None),

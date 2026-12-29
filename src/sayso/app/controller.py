@@ -14,7 +14,7 @@ from typing import Callable, Protocol
 
 from .. import config as config_module
 from ..config import Config, SttCfg
-from . import bar_model, errors, menu_model as mm, report, settings
+from . import bar_model, errors, menu_model as mm, report, restart, settings
 from .download import ModelDownload, source_for
 from .engine import Engine, prepare_config
 from .guide import SCRIPT, TODO, FileStore, Guide, GuideStore
@@ -23,13 +23,14 @@ from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissio
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_LIMITED,
                        PASTE_NOT_ALLOWED, PASTE_NOT_PASTED, PASTED)
-from .. import keylayout, original as original_module, status
+from .. import keylayout, original as original_module, recorder, status
 from .state import NEEDS_SETUP, READY, STARTING, STOPPED, AppState
 
 LOGIN_APPROVAL = ("To finish, turn on Sayso in System Settings > General > Login Items & "
                   "Extensions.")
 OPEN_SYSTEM_SETTINGS = "Open System Settings"
 STILL_STOPPING = "Sayso is still stopping. Wait a moment, then choose Try Again."
+CANNOT_RESTART = "Sayso could not restart by itself. Choose Quit Sayso, then open it again."
 MIC_IN_USE = "Sayso is using the microphone. To test it, hold your shortcut and say something."
 NOTHING_TO_PASTE = "There is no dictation to paste yet."
 NOTHING_TO_COPY = "There is no dictation to copy yet."
@@ -121,6 +122,7 @@ class AppController:
                  model_source: Callable[[Config], object] = source_for,
                  guide_store: GuideStore | None = None,
                  held_keys: Callable[[], int] | None = None,
+                 reopen: Callable[[], restart.Helper] = restart.reopen,
                  sleep: Callable[[float], None] = time.sleep,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.shell = shell
@@ -146,6 +148,8 @@ class AppController:
         self._using_original = False
         self._held_keys = held_keys
         self._sleep, self._clock = sleep, clock
+        self._reopen = reopen
+        self._restart: restart.Restart | None = None   # since a click on Restart Sayso
         self.use_original_status = ""
         self._next_look = 0.0   # when to look for missing words (_look_for_words)
         self._next_ask = 0.0    # when to ask for permissions and the model again (_time_to_ask)
@@ -326,10 +330,12 @@ class AppController:
 
     def tick(self) -> None:
         """About every 200 ms: keep the keyboard layout for the engine's threads, copy the session
-        state to the icon, start the engine when the guide has just finished or brought what a
-        start was missing, and look for the words of a Dictionary that Sayso could not read."""
+        state to the icon, notice a microphone that macOS does not let go of, start the engine when
+        the guide has just finished or brought what a start was missing, and look for the words of a
+        Dictionary that Sayso could not read."""
         keylayout.keep()
         self.state.observe_session(self.engine.session_state())
+        self.state.observe_microphone(recorder.stuck())
         snap = self.state.snapshot()
         try:
             if self._brought(snap):
@@ -725,6 +731,8 @@ class AppController:
             self._handle(mm.ACT_OPEN_SETTINGS)
         elif action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_DICTIONARY:
             self.shell.show_home(TAB_DICTIONARY)
+        elif action == mm.ACT_FIX_PREFIX + errors.ACTION_RESTART:
+            self.restart()
         elif action == mm.ACT_QUIT:
             self.quit()
 
@@ -756,13 +764,42 @@ class AppController:
     def quit(self) -> None:
         """Stop on a worker: closing the microphone and waiting for a dictation in flight can take
         seconds, and the main thread has to keep the menu bar alive meanwhile."""
+        if self._restart is not None:
+            self._restart.call_off()
+        self._run_async(self._end)
+
+    def _end(self) -> None:
+        try:
+            self.engine.stop()
+        finally:
+            self.shell.on_main(self.shell.quit)
+
+    def restart(self) -> None:
+        """Restart Sayso was clicked. Nothing else may call this: Sayso never restarts by itself. A
+        dictation that is still being transcribed is finished first (`Restart.get_ready`)."""
+        if self._restart is not None:
+            return   # clicked twice
+        self._restart = begun = restart.Restart(self.engine.session, self.cfg, self._reopen)
+        self.state.restarting(True)
+
         def work() -> None:
             try:
-                self.engine.stop()
-            finally:
-                self.shell.on_main(self.shell.quit)
+                ready = begun.get_ready()
+            except Exception:  # noqa: BLE001 - nothing has ended yet: all goes on as before
+                self.shell.on_main(self._cannot_restart)
+                return
+            if ready:
+                self._end()
 
-        self._run_async(work)
+        try:
+            self._run_async(work)
+        except Exception:  # noqa: BLE001 - no thread for it
+            self._cannot_restart()
+
+    def _cannot_restart(self) -> None:
+        self._restart = None
+        self.state.restarting(False)
+        self.shell.alert("Sayso", CANNOT_RESTART)
 
     # ---- clean-up tier -----------------------------------------------------------------------
 
@@ -856,7 +893,7 @@ class AppController:
     def check_setup(self) -> None:
         self.shell.show_report(None)
         cfg, last = self.cfg, self.state.snapshot().last_problem
-        address = self._server_address_error()
+        address, stuck = self._server_address_error(), self._stuck_help()
 
         def work() -> None:
             try:
@@ -867,15 +904,28 @@ class AppController:
             if address is not None:
                 label = "Speech server" if "speech" in address.title else "Clean-up server"
                 lines = [report.ReportLine(label, report.ATTENTION, address.help), *lines]
+            if stuck:
+                lines = report.with_stuck_microphone(lines, stuck)
             self.shell.on_main(lambda: self.shell.show_report(lines))
 
         self._run_async(work)
 
+    def _stuck_help(self) -> str:
+        """What to do about a microphone that macOS does not let go of, or "" when it does."""
+        stuck = self.state.snapshot().stuck
+        # While Sayso isn't ready the menu says something else, and has no Restart Sayso.
+        return stuck.help if stuck is not None else report.MIC_STUCK if recorder.stuck() else ""
+
+    def no_mic_test(self) -> str:
+        """Why Test Microphone can't be used now, or ""."""
+        # Ready: the session may open the microphone at any moment; a second stream would compete.
+        return self._stuck_help() or (MIC_IN_USE if self.state.snapshot().phase == READY else "")
+
     def test_microphone(self) -> None:
         """Only reached from the Test Microphone button."""
-        if self.state.snapshot().phase == "ready":
-            # The session already holds the microphone open; a second stream would compete.
-            self.shell.show_mic_result(MIC_IN_USE)
+        why_not = self.no_mic_test()
+        if why_not:
+            self.shell.show_mic_result(why_not)
             return
         self.shell.show_mic_result(None)
 

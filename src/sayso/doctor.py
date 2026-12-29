@@ -160,8 +160,8 @@ def _mic_rms(sample_rate: int = 16000):
     `close()` in the finally covers a capture that raised in between, and waits until the stream is
     closed, because `sayso doctor` is over soon after this.
     """
-    from .recorder import (LAST_SOUND_WAIT_S, MIC_STALL_HINT, MicOpenTimeout, MicStalled, Recorder,
-                           drop_exit_handler)
+    from .recorder import (LAST_SOUND_WAIT_S, MIC_STALL_HINT, MicOpenTimeout, MicStalled, MicStuck,
+                           Recorder, drop_exit_handler)
 
     result: dict = {}
     # Not `Thread.is_alive()`: after a Ctrl+C in `join()`, Python 3.11 and 3.12 take a thread that
@@ -176,6 +176,8 @@ def _mic_rms(sample_rate: int = 16000):
             stall_deadline = time.monotonic() + MIC_PROBE_STALL_S
             try:
                 rec.start()
+            except MicStuck:
+                raise
             except MicOpenTimeout:
                 raise MicStalled(MIC_STALL_HINT.format(seconds=MIC_PROBE_STALL_S)) from None
             # As for a press, a first sound that came in time may still be on its way.

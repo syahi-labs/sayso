@@ -16,6 +16,7 @@ import pytest
 from no_network import sitecustomize as network_guard
 
 from sayso import cli, recorder
+from sayso.app import restart
 
 # No test reaches the network: a connection to another computer, or a name lookup for one, ends the
 # test with a message that says what it tried. This starts here, so that it also holds while pytest
@@ -134,6 +135,24 @@ def no_real_audio_devices(monkeypatch):
         first = _tried_the_microphone[0]
         _tried_the_microphone.clear()
         pytest.fail(f"{NO_MICROPHONE}\n{first}")
+
+
+@pytest.fixture(autouse=True)
+def no_microphone_is_stuck(monkeypatch):
+    """sayso.recorder counts the ends of recordings for the whole process. A thread that a test left
+    behind on purpose, in the end of a made-up stream, must not count in the next one."""
+    monkeypatch.setattr(recorder, "_ending", {}, raising=False)
+    monkeypatch.setattr(recorder, "_heard_at", float("-inf"), raising=False)
+
+
+REAL_OPEN = restart.OPEN
+
+
+@pytest.fixture(autouse=True)
+def no_app_opens(monkeypatch):
+    """Restart Sayso has a helper open the app (app/restart.py). A test that gets as far opens
+    nothing; the ones about it have a stand-in of their own."""
+    monkeypatch.setattr(restart, "OPEN", ("/usr/bin/false",))
 
 
 @pytest.fixture(autouse=True)

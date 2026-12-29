@@ -12,6 +12,8 @@ from ..connect import REDIRECTS, UNVERIFIED
 from ..doctor import (CHOSEN_APPS_ONLY, GLOBE_KEY_ACTIONS, MIC_PROBE_TIMEOUT, Check, remote_hosts, run_checks,
                       uses_a_server)
 from ..history import describe_retention
+from ..recorder import MicStuck
+from ..status import MIC_STUCK as MIC_STUCK_CODE, TEXT as STATUS_TEXT
 
 OK, ATTENTION, NOTE = "ok", "attention", "note"
 
@@ -22,6 +24,7 @@ NOT_ALLOWED = "Not allowed yet. Choose Setup Guide and allow Sayso."
 NOT_FOR_ALL_APPS = ("Allowed for chosen apps only, so Sayso cannot paste. Choose Setup Guide to change "
                     "that.")
 NOT_CHECKED = "Not checked, because Sayso cannot reach your server."
+MIC_STUCK = STATUS_TEXT[MIC_STUCK_CODE] + " Quit Sayso, then open it again."
 
 
 class _MicSkipped(Exception):
@@ -229,12 +232,21 @@ def run_setup_checks(cfg: Config, last_problem: str = "", *, runner=run_checks) 
     return format_report(checks, cfg, last_problem)
 
 
+def with_stuck_microphone(lines: list[ReportLine], text: str) -> list[ReportLine]:
+    """Before all others, and in the place of the line that says which microphone was found: it is
+    there, but Sayso can't hear it."""
+    return [ReportLine("Microphone", ATTENTION, text),
+            *(line for line in lines if line.label != "Microphone")]
+
+
 def mic_test_message(result) -> str:
     """The Test Microphone button's answer. `result` is the RMS float, MIC_PROBE_TIMEOUT or an
     exception."""
     if result is MIC_PROBE_TIMEOUT:
         return ("The microphone did not respond. Check that Sayso is turned on in System "
                 "Settings > Privacy & Security > Microphone.")
+    if isinstance(result, MicStuck):
+        return MIC_STUCK
     if isinstance(result, BaseException):
         return ("Sayso could not use the microphone. Check that it is connected and that Sayso "
                 "is turned on in System Settings > Privacy & Security > Microphone.")

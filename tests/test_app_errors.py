@@ -35,7 +35,8 @@ def test_each_problem_gets_its_kind(problem, kind):
                                   errors.SETTINGS_NOT_SAVED, errors.SETTINGS_NOT_WRITTEN,
                                   errors.SETTINGS_DISK_FULL, errors.SETTINGS_NOT_READ,
                                   errors.DICTIONARY_UNREADABLE, errors.PASTE_LIMITED,
-                                  errors.PASTE_NOT_ALLOWED, errors.NO_FULL_ACCESS, errors.OTHER])
+                                  errors.PASTE_NOT_ALLOWED, errors.NO_FULL_ACCESS,
+                                  errors.MIC_STUCK, errors.OTHER])
 def test_the_words_are_short_plain_and_free_of_dashes_and_tracebacks(kind):
     err = errors.make_error(kind, "Traceback")
     for text in (err.title, err.help, err.action_label):
@@ -156,6 +157,7 @@ def test_a_silent_allowed_microphone_is_its_own_kind_not_a_permission_problem():
 
 @pytest.mark.parametrize("code,kind", [("mic_no_sound", errors.MIC_NO_SOUND),
                                        ("mic_permission", errors.MIC_PERMISSION),
+                                       ("mic_stuck", errors.MIC_STUCK),
                                        ("copied_limited", errors.PASTE_LIMITED),
                                        ("copied_not_allowed", errors.PASTE_NOT_ALLOWED)])
 def test_a_record_code_picks_the_kind(code, kind):
@@ -176,3 +178,30 @@ def test_busy_and_copied_are_notices_not_errors():
             "Copied. Press Command-V to paste.")
     assert errors.record_notice({"status": "ok"}) is None
     assert errors.record_notice({"status": "error", "code": "mic_no_sound"}) is None
+
+
+# ---- macOS did not let go of the microphone (#170) ----------------------------------------------
+
+def test_a_stuck_microphone_says_what_happened_what_is_safe_and_what_helps():
+    err = errors.mic_stuck(last_is_safe=True)
+    assert err.title == "macOS did not let go of the microphone"
+    assert err.more == "Sayso can't hear you. Your last dictation is safe."
+    assert (err.action, err.action_label) == (errors.ACTION_RESTART, "Restart Sayso")
+    assert err.help == ("macOS did not let go of the microphone, so Sayso can't hear you. Your "
+                        "last dictation is safe. Choose Restart Sayso in the Sayso menu.")
+
+
+def test_a_dictation_that_failed_is_not_called_safe():
+    err = errors.mic_stuck(last_is_safe=False)
+    assert err.more == "Sayso can't hear you."
+    assert err.help == ("macOS did not let go of the microphone, so Sayso can't hear you. Choose "
+                        "Restart Sayso in the Sayso menu.")
+    assert err == errors.make_error(errors.MIC_STUCK)   # nobody knows here how the last one ended
+
+
+def test_no_other_problem_has_a_second_line_or_restarts_sayso():
+    kinds = [k for k in errors._MESSAGES if k != errors.MIC_STUCK]
+    assert len(kinds) > 10
+    for kind in kinds:
+        err = errors.make_error(kind)
+        assert err.more == "" and err.action != errors.ACTION_RESTART

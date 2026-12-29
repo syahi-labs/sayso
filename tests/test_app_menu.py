@@ -176,6 +176,38 @@ def test_a_retry_fix_is_not_listed_twice():
     assert items[1].action == mm.ACT_FIX_PREFIX + ACTION_RETRY
 
 
+def first_part(items):
+    """What the menu says and offers above the first line."""
+    kinds = [i.kind for i in items]
+    return [(i.kind, i.title, i.action) for i in items[:kinds.index(mm.KIND_SEPARATOR)]]
+
+
+def test_a_stuck_microphone_says_what_is_safe_and_has_one_button():
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "ok", "refined": "Kal tak bhej dena.", "injected": True})
+    st.fail(make_error(MIC_MISSING))     # an older problem, with a button of its own
+    st.observe_microphone(True)
+    assert first_part(menu(st)) == [
+        (mm.KIND_HEADER, "macOS did not let go of the microphone", ""),
+        (mm.KIND_HEADER, "Sayso can't hear you. Your last dictation is safe.", ""),
+        (mm.KIND_ITEM, "Restart Sayso", "fix:restart")]
+    assert all(i.enabled for i in menu(st) if i.title == "Restart Sayso")
+    st.observe_microphone(False)
+    assert first_part(menu(st)) == [(mm.KIND_HEADER, "No microphone found", ""),
+                                    (mm.KIND_ITEM, "Try Again", "fix:retry")]
+
+
+def test_while_sayso_restarts_the_menu_offers_nothing_about_it():
+    st = AppState("Fn")
+    st.ready()
+    st.observe_microphone(True)
+    st.restarting(True)
+    for complete in (True, False):
+        assert first_part(menu(st, complete=complete)) == [(mm.KIND_HEADER, "Restarting…", "")]
+    assert menu(st)[-1].title == "Quit Sayso" and menu(st)[-1].enabled
+
+
 def test_setup_needed_points_at_the_guide():
     st = AppState("Fn")
     st.needs_setup()
