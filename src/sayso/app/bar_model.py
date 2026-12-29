@@ -334,6 +334,12 @@ class BarModel:
         else:
             self._enter(self._rest_state(inp, now), now)
 
+    def _kept(self, inp: BarInput, now: float) -> bool:
+        """The pointer keeps what it lies on, so that nobody has to hurry. But it can lie there for
+        long (whoever clicked Done has it there), and a stuck microphone has to be said. So then it
+        keeps only what has a button: a click meant for that one would hit Restart Sayso."""
+        return self.hover and (inp.stuck is None or self.view(now).action != "")
+
     def _expire(self, inp: BarInput, now: float) -> None:
         holds = {PASTED: (PASTED_ORIGINAL_HOLD_S if self._original else
                           PASTED_NAMED_HOLD_S if self._app else PASTED_HOLD_S),
@@ -344,7 +350,7 @@ class BarModel:
             problem = inp.stuck if self._error is self._seen_stuck else inp.error
             if self.state == ATTENTION and problem is None:
                 self._next(inp, now)   # fixed (Try Again worked, or macOS let go after all)
-            elif not self.hover and now - self._since >= holds[self.state]:
+            elif now - self._since >= holds[self.state] and not self._kept(inp, now):
                 self._next(inp, now)
         elif self.state in (HIDDEN, RESTING):
             self._next(inp, now)
