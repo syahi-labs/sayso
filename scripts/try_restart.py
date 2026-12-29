@@ -218,7 +218,7 @@ def point_at_the_bar() -> None:
     """The message may have had its time by now. Pointing at the bar shows it again."""
     fr.wait_for("the message on the recording bar when the pointer comes to it",
                 lambda: to_the_bar() > MESSAGE_WIDTH, 20)
-    time.sleep(0.5)   # it has grown to its full width
+    time.sleep(1)   # it has grown to its full width, and its button takes clicks by now
     take_a_picture()
 
 

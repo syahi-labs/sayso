@@ -286,6 +286,7 @@ class RecordingBar:
         self._frame: bm.Rect | None = None
         self._visible: bm.Rect | None = None   # the visible frame of the screen in use
         self._drag: dict | None = None
+        self._pressed = 0.0     # when the last press of the mouse button began
         self._dropped = False   # a lost drag has been dropped, and its end may still be told
         self._tapped = None                      # the recorder the level meter is attached to
         self._timer = None
@@ -649,6 +650,7 @@ class RecordingBar:
         start = NSEvent.mouseLocation()
         origin = self.panel.frame().origin
         self._dropped = False
+        self._pressed = time.monotonic()
         self._drag = {"start": (start.x, start.y), "origin": (origin.x, origin.y), "moved": False,
                       "up": 0}
 
@@ -701,7 +703,9 @@ class RecordingBar:
         self._move(bm.bar_frame(self.edge, visible, self.lay), bm.SHRINK_S)
 
     def _click(self, x: float, y: float) -> None:
-        self.do(bm.click(self.current, bm.hit(self.lay, x, y)))
+        what = bm.click(self.current, bm.hit(self.lay, x, y))
+        if self.model.takes(what, self._pressed):   # VoiceOver names a button, so it need not ask
+            self.do(what)
 
     def do(self, what: str) -> None:
         """Carry out a click (or the same VoiceOver action): one of bar_model's CLICK_ values."""

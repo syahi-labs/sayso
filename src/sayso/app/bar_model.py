@@ -105,6 +105,7 @@ PASTED_HOLD_S = 0.6        # how long Pasted stays before the bar shrinks back
 PASTED_NAMED_HOLD_S = 1.2  # the same with the name of the app: long enough to read it
 PASTED_ORIGINAL_HOLD_S = 3.0   # the same with Use Original on it: long enough to reach it
 NAME_WAIT_S = 0.5          # how long VoiceOver waits for the app, longer than macOS may take to say
+NEW_BUTTON_S = 0.5         # how long a button that a message brings takes no click
 NO_SPEECH_HOLD_S = 1.5
 COPIED_HOLD_S = 4.0        # long enough to read what to press
 ATTENTION_HOLD_S = 8.0
@@ -184,6 +185,8 @@ class BarModel:
         self.hidden_until = float("-inf")   # wall clock: Hide for 1 Hour hides the resting bar
         self._wall = wall
         self._since = 0.0                   # when the current state began
+        self._button: tuple = ()            # the button on show, and the message it belongs to
+        self._came = 0.0                    # when that button came
         self._started = 0.0                 # when the current recording began, for the timer
         self._prev_session = SESSION_IDLE
         self._seen_error: object | None = None    # the last problem already shown or settled
@@ -235,7 +238,7 @@ class BarModel:
             self._seen_seq = inp.outcome.seq   # what happened before the bar existed is not news
         if self.show == SHOW_OFF:
             self._enter(HIDDEN, now)
-            return self.view(now)
+            return self._on_show(now)
 
         if session == SESSION_RECORDING:
             if prev != SESSION_RECORDING:
@@ -260,7 +263,7 @@ class BarModel:
             # Which app it was is found out beside the paste, so it can come a moment later.
             self._app, self._asked = self._name_that_fits(inp.outcome.app), inp.outcome.app
         self._expire(inp, now)
-        return self.view(now)
+        return self._on_show(now)
 
     def _is_new(self, outcome: Outcome) -> bool:
         return self._seen_seq is not None and outcome.seq > self._seen_seq
@@ -356,6 +359,23 @@ class BarModel:
             self._next(inp, now)
         if self.state == HIDDEN:
             self.hover = False   # nothing on screen to be over
+
+    # ---- a click ------------------------------------------------------------------------------
+
+    def _on_show(self, now: float) -> BarView:
+        """What to draw from now on, and since when its button is there. Another message brings
+        a new button, also in the same place: the next Fix… does something else."""
+        view = self.view(now)
+        button = view.action, self._error if view.state == ATTENTION else self._seen_seq
+        if button != self._button:
+            self._button, self._came = button, now
+        return view
+
+    def takes(self, what: str, pressed: float) -> bool:
+        """Whether a click whose press began at `pressed` may do `what`. A message comes by itself,
+        and its button can come right under a pointer that was about to click Done or the resting
+        bar. So for a moment it takes no click. What begins or ends a dictation never waits."""
+        return what not in (CLICK_FIX, CLICK_USE_ORIGINAL) or pressed - self._came >= NEW_BUTTON_S
 
     # ---- what to draw -------------------------------------------------------------------------
 

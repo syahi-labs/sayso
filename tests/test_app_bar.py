@@ -538,6 +538,7 @@ def test_a_pointer_that_moves_on_right_after_a_click_does_not_change_it(resting,
     b.view.mouseEntered_(None)
     b.tick()
     piece = next(p for p in b.lay.pieces if p.kind == button)
+    resting.now.time += 1    # a button that has just come takes no click yet
     resting.now.button = 1
     b.mouse_down()
     b.tick()
@@ -1051,6 +1052,194 @@ def test_the_bar_learns_about_the_microphone_from_the_app_and_its_button_restart
     assert fix.action == mm.ACT_FIX_PREFIX + m.fix_action and fix.title == "Restart Sayso"
     c.state.restarting(True)                       # clicked: the bar has nothing more to offer
     assert m.update(bm.read_input(c), 2).state == bm.HIDDEN
+
+
+# ---- a button that has just come -----------------------------------------------------------------
+
+BROUGHT = [   # what a message brings, its button, and what a click on that one does
+    ({"outcome": out(words=9, original=True)}, "Use Original", bm.CLICK_USE_ORIGINAL),
+    ({"error": Problem()}, "Fix…", bm.CLICK_FIX),
+    ({"stuck": mic_stuck(True)}, "Restart Sayso", bm.CLICK_FIX),
+]
+
+
+def point_at_the_button(resting):
+    """Near its right end: with the bar's own fonts every other button comes there too."""
+    bar = resting.bar
+    piece, (x, y, _, height) = bar.lay.pieces[-1], bar._frame
+    assert piece.kind == "action"
+    place = x + piece.x + piece.width - 12, y + height / 2
+    resting.at(*place)
+    bar.view.mouseEntered_(None)
+    return place
+
+
+def let_go(resting, place):
+    bar = resting.bar
+    bar.mouse_up(place[0] - bar._frame[0], place[1] - bar._frame[1])
+
+
+def click_at(resting, place):
+    resting.bar.mouse_down()
+    let_go(resting, place)
+
+
+def early_clicks(resting, place):
+    """The message comes now, and is clicked again and again until just before half a second."""
+    came = resting.now.time
+    for after in (0, 0.25, 0.4375):
+        resting.now.time = came + after
+        resting.bar.tick()
+        click_at(resting, place)
+    resting.now.time = came + 0.5
+
+
+@pytest.mark.parametrize("edge", ["centre", "right"])
+@pytest.mark.parametrize("brings, button, what", BROUGHT, ids=[row[1] for row in BROUGHT])
+def test_a_click_meant_for_done_does_not_hit_the_button_that_comes_there(resting, edge, brings,
+                                                                         button, what):
+    """A double click, say, or the shortcut had ended the dictation already."""
+    b, did = resting.bar, []
+    b.do, b.edge = did.append, edge
+    resting.now.app = inp(R, hands_free=True)
+    b.tick()
+    place = point_at_the_button(resting)
+    click_at(resting, place)
+    assert did == [bm.CLICK_FINISH]              # Done itself is as quick as ever
+    resting.now.app = inp(**brings)
+    resting.now.time += 3
+    early_clicks(resting, place)
+    assert did == [bm.CLICK_FINISH] and b.current.action == button     # still there
+    click_at(resting, place)
+    assert did == [bm.CLICK_FINISH, what]
+
+
+def test_a_click_meant_for_the_resting_bar_does_not_restart_sayso(resting):
+    """Whoever wants to begin a dictation points at the bar, and that shows the message again. On
+    the right of the screen its button comes where the resting bar was."""
+    b, asked = resting.bar, []
+    b.controller.handle, b.edge = asked.append, "right"
+    resting.now.app = inp(stuck=mic_stuck(True))
+    b.tick()
+    resting.now.time += bm.ATTENTION_HOLD_S
+    b.tick()
+    assert b.current.state == bm.RESTING
+    place = b._frame[0] + 14, b._frame[1] + b._frame[3] / 2
+    resting.at(*place)
+    b.view.mouseEntered_(None)
+    early_clicks(resting, place)
+    assert asked == [] and b.current.action == "Restart Sayso"
+    click_at(resting, place)
+    assert asked == [mm.ACT_FIX_PREFIX + "restart"]
+
+
+def test_a_message_that_changes_under_the_pointer_has_a_new_button(resting):
+    """Fix… is where it was, and does something else now."""
+    b, did = resting.bar, []
+    b.do, b.edge = lambda what: did.append((what, b.model.fix_action)), "right"
+    resting.now.app = inp(error=Problem())
+    b.tick()
+    place = point_at_the_button(resting)
+    for app, action in ((inp(error=Problem("Speech model not downloaded", "guide")), "guide"),
+                        (inp(stuck=mic_stuck(True)), "restart")):
+        resting.now.time += 3
+        resting.now.app = app
+        early_clicks(resting, place)
+        assert did == [] and b.model.fix_action == action
+        click_at(resting, place)
+        assert did == [(bm.CLICK_FIX, action)]
+        did.clear()
+
+
+@pytest.mark.parametrize("held", [0.25, 2])
+def test_a_press_that_began_before_the_button_came_does_not_count(resting, held):
+    """It was meant for the line before, however long the mouse button stays down."""
+    b, did, nothing = resting.bar, [], out("empty", False)
+    b.do = did.append
+    resting.now.app = inp(outcome=nothing)
+    b.tick()
+    assert b.current.label == "No speech detected"
+    place = middle_of(b)[0] + 92, middle_of(b)[1]
+    resting.at(*place)
+    b.view.mouseEntered_(None)
+    resting.now.button = 1
+    b.mouse_down()
+    resting.now.app = inp(outcome=nothing, stuck=mic_stuck(False))
+    resting.now.time += bm.NO_SPEECH_HOLD_S
+    b.tick()
+    assert b.current.action == "Restart Sayso"
+    resting.now.time += held
+    b.tick()
+    resting.now.button = 0
+    let_go(resting, place)
+    assert did == []
+    resting.now.time += 1
+    click_at(resting, place)
+    assert did == [bm.CLICK_FIX]
+
+
+def test_voiceover_names_the_button_and_does_not_have_to_wait(resting):
+    b, asked = resting.bar, []
+    b.controller.handle = asked.append
+    resting.now.app = inp(stuck=mic_stuck(True))
+    b.tick()
+    [action] = b.accessibility_actions()
+    assert action.name() == "Restart Sayso"
+    action.target().perform_(action)
+    assert asked == [mm.ACT_FIX_PREFIX + "restart"]
+
+
+@pytest.mark.parametrize("shows, target, what", [
+    (inp(), "", bm.CLICK_START),
+    (inp(R, hands_free=True), "cancel", bm.CLICK_CANCEL),
+    (inp(R, hands_free=True), "action", bm.CLICK_FINISH)])
+def test_a_click_that_begins_or_ends_a_dictation_never_has_to_wait(shows, target, what):
+    m = bm.BarModel()
+    m.update(inp(P), 0)
+    v = m.update(shows, 5)
+    assert bm.click(v, target) == what and m.takes(what, 5)
+
+
+@pytest.mark.parametrize("away", ["at rest", "listening", "turned off"])
+def test_a_button_that_comes_back_is_new(away):
+    m = bm.BarModel()
+    stuck = mic_stuck(True)
+    m.update(inp(stuck=stuck), 0)
+    if away == "turned off":
+        m.set_show(bm.SHOW_OFF)
+    assert m.update(inp(R if away == "listening" else I, stuck=stuck), 60).action == ""
+    m.set_show(bm.SHOW_ALWAYS)
+    m.hover = True
+    assert m.update(inp(stuck=stuck), 61).action == "Restart Sayso"
+    assert not m.takes(bm.CLICK_FIX, 61.25) and m.takes(bm.CLICK_FIX, 61.5)
+
+
+def test_use_original_of_the_next_dictation_is_a_new_button():
+    """The bar can miss a dictation that is over quickly. The button then has another text."""
+    m = bm.BarModel()
+    m.update(inp(), 0)
+    m.update(inp(outcome=out(words=9, original=True)), 1)
+    v = m.update(inp(outcome=out(words=2, original=True)), 3)
+    assert (v.meta, v.action) == ("2 words", "Use Original")
+    assert not m.takes(bm.CLICK_USE_ORIGINAL, 3.25) and m.takes(bm.CLICK_USE_ORIGINAL, 3.5)
+
+
+def test_a_button_that_stays_is_not_new_again():
+    """A press that was refused shows the same message once more. And the name of the app can come a
+    moment after Pasted."""
+    from dataclasses import replace
+
+    m = bm.BarModel()
+    m.update(inp(stuck=mic_stuck(True)), 0)
+    refused = out("error", False, code="mic_stuck")
+    assert m.update(inp(stuck=mic_stuck(True), outcome=refused), 5).action == "Restart Sayso"
+    assert m.takes(bm.CLICK_FIX, 5)
+    m, _ = naming({11: "Mail"})
+    done = out(words=9, original=True, asking=True)
+    assert m.update(inp(outcome=done), 1).label == "Pasted"
+    v = m.update(inp(outcome=replace(done, app=11, asking=False)), 1.375)
+    assert (v.label, v.action) == ("Pasted in Mail", "Use Original")
+    assert m.takes(bm.CLICK_USE_ORIGINAL, 1.5)
 
 
 # ---- results and the pointer ---------------------------------------------------------------------
