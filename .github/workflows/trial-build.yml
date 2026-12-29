@@ -94,6 +94,9 @@ jobs:
           # windows build, and a macOS runner is expected to have one.
           sayso selftest --ui | tee ui.txt
           grep -q "selftest ui ok" ui.txt
+          # Another PortAudio on the Mac, which must not be taken instead of the app's own.
+          mkdir "$HOME/lib"
+          cp .venv/lib/python3.11/site-packages/_sounddevice_data/portaudio-binaries/libportaudio.dylib "$HOME/lib/"
           # doctor may report a missing model or permissions on a runner, and exits 1 then.
           # What must not happen is a crash: a traceback, a signal, or an exit code above 1.
           set +e
@@ -147,7 +150,7 @@ jobs:
       matrix:
         os: [macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps: &first-run
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -172,8 +175,10 @@ jobs:
           find /Applications/Sayso.app -name "libportaudio*" -exec ls -l {} +
           mkdir -p with/app
           cp -R .venv/lib/python3.11/site-packages/{sounddevice.py,_sounddevice.py,_sounddevice_data} with/app/
-          cp /Applications/Sayso.app/Contents/Frameworks/libportaudio.dylib with/app/_sounddevice_data/portaudio-binaries/
+          cp /Applications/Sayso.app/Contents/Frameworks/_sounddevice_data/portaudio-binaries/libportaudio.dylib with/app/_sounddevice_data/portaudio-binaries/
           .venv/bin/python -u trial/stop.py app
+      - name: Which PortAudio the app takes when the Mac has others
+        run: .venv/bin/python -u trial/which.py /Applications/Sayso.app
       - name: Crash reports
         if: failure()
         # macOS writes a report some seconds after the end.
@@ -184,5 +189,5 @@ jobs:
     # release doesn't wait for one: docs/maintainers.md looks at this job before Publish.
     needs: build
     runs-on: xcode-27
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps: *first-run

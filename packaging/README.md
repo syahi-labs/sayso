@@ -125,7 +125,7 @@ So the app gets its own copy. `build_dmg.sh` calls `portaudio/build.sh`, which
 - applies `portaudio/stop-hang.patch`, the lines of that pull request and nothing else, and checks the SHA256 of the two files it changes,
 - builds `libportaudio.dylib` like [the makers of sounddevice](https://github.com/spatialaudio/portaudio-binaries), for Apple Silicon and macOS 14.
 
-A failure stops the build, and nothing is cached. `sayso.spec` leaves out the library of the sounddevice package and puts ours at the top of the app, where sounddevice finds it before any other PortAudio on the Mac.
+A failure stops the build, and nothing is cached. `sayso.spec` puts ours where the library of the sounddevice package would be, and `entry.py` has sounddevice take this one, whatever other PortAudio is on the Mac.
 
 `Sayso doctor` shows in the line `sound_library` which one is in use. Ours says `revision 147dd72+sayso.1175`: the commit of 19.7.0, and the number of the pull request. The one in the sounddevice package says `revision unknown`. `check_bundle.py` refuses an app with any other than ours, and CI asks both apps which one they load. Sayso run from source uses the one in the package.
 

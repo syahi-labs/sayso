@@ -93,6 +93,9 @@ jobs:
           # windows build, and a macOS runner is expected to have one.
           sayso selftest --ui | tee ui.txt
           grep -q "selftest ui ok" ui.txt
+          # Another PortAudio on the Mac, which must not be taken instead of the app's own.
+          mkdir "$HOME/lib"
+          cp .venv/lib/python3.11/site-packages/_sounddevice_data/portaudio-binaries/libportaudio.dylib "$HOME/lib/"
           # doctor may report a missing model or permissions on a runner, and exits 1 then.
           # What must not happen is a crash: a traceback, a signal, or an exit code above 1.
           set +e

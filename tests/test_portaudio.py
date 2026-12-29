@@ -195,45 +195,79 @@ def test_the_app_is_built_after_its_portaudio_and_never_without(tmp_path, fails)
         assert ended.returncode == 7 and len(did) == 2 and " pyinstaller packaging/sayso.spec " in did[1]
 
 
-def spec_swaps(root: Path, binaries: list) -> list:
-    """The spec's own lines, run on a list as PyInstaller makes it: name in the app, source, kind."""
+def spec_swaps(root: Path, binaries: list, datas: list) -> tuple[list, list]:
+    """The spec's own lines, run on lists as PyInstaller makes them: name in the app, source, kind."""
     spec = (PACKAGING / "sayso.spec").read_text(encoding="utf-8")
     code = spec[spec.index("PORTAUDIO = "):spec.index("# The sounddevice wheel holds")]
-    a = types.SimpleNamespace(binaries=binaries)
+    a = types.SimpleNamespace(binaries=binaries, datas=datas)
     exec(compile(code, "sayso.spec", "exec"), {"a": a, "ROOT": root, "Path": Path})
-    return a.binaries
+    return a.binaries, a.datas
+
+
+def our_library(root: Path) -> str:
+    file = root / "build" / "portaudio" / "libportaudio.dylib"
+    file.parent.mkdir(parents=True)
+    file.write_text("ours")
+    return str(file)
 
 
 def test_the_wheels_portaudio_makes_way_for_ours(tmp_path):
-    ours = tmp_path / "build" / "portaudio" / "libportaudio.dylib"
-    ours.parent.mkdir(parents=True)
-    ours.write_text("ours")
+    """With what its makers say about it."""
+    ours = our_library(tmp_path)
     other = ("libwhisper.dylib", "/wheel/libwhisper.dylib", "BINARY")
-    assert spec_swaps(tmp_path, [(WHEELS, "/wheel/libportaudio.dylib", "BINARY"), other]) == [
-        other, ("libportaudio.dylib", str(ours), "BINARY")]
+    readme = ("other/README.md", "/other/README.md", "DATA")
+    binaries, datas = spec_swaps(
+        tmp_path, [(WHEELS, "/wheel/libportaudio.dylib", "BINARY"), other],
+        [(WHEELS.replace("libportaudio.dylib", "README.md"), "/wheel/README.md", "DATA"), readme])
+    assert binaries == [other, (WHEELS, ours, "BINARY")] and datas == [readme]
 
 
 def test_no_app_is_packed_without_our_portaudio(tmp_path):
     with pytest.raises(SystemExit, match="packaging/portaudio/build.sh"):
-        spec_swaps(tmp_path, [(WHEELS, "/wheel/libportaudio.dylib", "BINARY")])
+        spec_swaps(tmp_path, [(WHEELS, "/wheel/libportaudio.dylib", "BINARY")], [])
+
+
+# sounddevice itself is asked, up to where it opens the library. With a second argument the app's
+# first lines (packaging/entry.py) run before it.
+WHAT_SOUNDDEVICE_OPENS = """
+import ctypes.util, runpy, sys, types
+
+def dlopen(name):
+    print(name)
+    raise SystemExit
+
+sys.modules["_sounddevice"] = types.SimpleNamespace(ffi=types.SimpleNamespace(dlopen=dlopen))
+if sys.argv[2:]:
+    before = ctypes.util.find_library("c")
+    sys._MEIPASS = sys.argv[1]
+    runpy.run_path(sys.argv[2], run_name="entry")
+    assert ctypes.util.find_library("c") == before, "it is only about PortAudio"
+import sounddevice
+"""
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="other systems look elsewhere")
-@pytest.mark.parametrize("place, found", [("libportaudio.dylib", "app"), (WHEELS, "home/lib")])
-def test_the_app_takes_its_own_portaudio_before_another_on_the_mac(tmp_path, place, found):
-    """sounddevice first asks for any PortAudio, and PyInstaller has the top of the app looked at
-    before the Mac's own folders. In the folder of the wheel it would only come after those."""
-    for file in (tmp_path / "app" / place, tmp_path / "home" / "lib" / "libportaudio.dylib"):
+@pytest.mark.parametrize("folder, setting", [("home/lib", None), ("old", "DYLD_FALLBACK_LIBRARY_PATH")])
+def test_the_app_takes_its_own_portaudio_and_no_other_on_the_mac(tmp_path, folder, setting):
+    """PyInstaller's start code means to have the app looked at first, but in a packed app that part
+    of it does nothing. So nothing of PyInstaller runs here either."""
+    app, home, old = tmp_path / "app", tmp_path / "home", tmp_path / folder / "libportaudio.dylib"
+    our_library(tmp_path)
+    (place, _, _), = spec_swaps(tmp_path, [], [])[0]
+    for file in (app / place, old):
         file.parent.mkdir(parents=True)
         file.write_text("a library")
-    ask = ("import ctypes.util, pathlib, runpy, sys, PyInstaller; sys._MEIPASS = sys.argv[1]; "
-           "runpy.run_path(pathlib.Path(PyInstaller.__file__).parent / 'loader' / 'pyimod03_ctypes.py'); "
-           "print(ctypes.util.find_library('portaudio'))")
     env = {name: value for name, value in os.environ.items() if not name.startswith("DYLD_")}
-    said = subprocess.run([sys.executable, "-c", ask, str(tmp_path / "app")], cwd=tmp_path,
-                          env={**env, "HOME": str(tmp_path / "home")}, capture_output=True, text=True,
-                          check=True).stdout
-    assert said.strip() == str(tmp_path / found / "libportaudio.dylib")
+    env |= {"HOME": str(home)} | ({setting: str(old.parent)} if setting else {})
+
+    def opened(*first: str) -> str:
+        said = subprocess.run([sys.executable, "-c", WHAT_SOUNDDEVICE_OPENS, str(app), *first],
+                              cwd=tmp_path, env=env, capture_output=True, text=True, check=False)
+        assert said.returncode == 0, said.stderr[-600:]
+        return said.stdout.strip()
+
+    assert opened() == str(old)     # it is one that sounddevice would take
+    assert opened(str(PACKAGING / "entry.py")) == str(app / place)
 
 
 # ---- the check of the built app -------------------------------------------------------------------
@@ -280,13 +314,19 @@ def test_the_check_looks_for_code_that_only_the_cure_brings(check):
 
 
 def test_the_build_asks_the_app_itself_which_portaudio_it_loads():
-    """In both apps. The check of the bundle reads files. This is the one that runs."""
+    """In both apps, and in the first with the wheel's one lying where sounddevice would look before.
+    The check of the bundle reads files. This is the one that runs."""
     flow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
     for step, output in (("Smoke test the bundled binary", "doctor.txt"),
                          ("Smoke test the offline app", "doctor-offline.txt")):
         lines = flow.split(f"- name: {step}\n")[1].split("\n      - ")[0].splitlines()
+        doctor_runs = next(i for i, line in enumerate(lines) if f"doctor > {output}" in line)
         asked = f'          grep -qF "revision {of_the_script("REVISION")}" {output}'
-        assert asked in lines[next(i for i, line in enumerate(lines) if f"doctor > {output}" in line):], step
+        assert asked in lines[doctor_runs:], step
+        if output == "doctor.txt":
+            home = lines.index('          export HOME="$(mktemp -d)"')
+            old = f'          cp .venv/lib/python3.11/site-packages/{WHEELS} "$HOME/lib/"'
+            assert lines[home:doctor_runs].index(old) > lines[home:].index('          mkdir "$HOME/lib"') > 0
 
 
 # ---- what Sayso and the pages say -----------------------------------------------------------------
