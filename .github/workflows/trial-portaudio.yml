@@ -1,7 +1,8 @@
 name: trial, the end of a recording
 
-# Only on this branch, never on main. Each Mac builds the libraries for itself, so that none has to
-# wait for another: GitHub drops a job that gets no Mac within 15 minutes.
+# Only on this branch, never on main. trial/macs.json says which Macs to use. Each builds the
+# libraries for itself, so that none waits for another: GitHub drops a job that gets no Mac within 15
+# minutes.
 on:
   push:
     branches: [trial/portaudio-stop]
@@ -10,11 +11,24 @@ permissions:
   contents: read
 
 jobs:
+  macs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      os: ${{ steps.read.outputs.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: read
+        run: echo "os=$(jq -c . trial/macs.json)" >> "$GITHUB_OUTPUT"
+
   recordings:
+    needs: macs
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26, xcode-27]
+        os: ${{ fromJSON(needs.macs.outputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
     steps:
