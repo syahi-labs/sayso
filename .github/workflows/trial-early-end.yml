@@ -1,0 +1,44 @@
+name: trial, a dictation whose microphone changes
+
+# Only on this branch, never on main. With the PortAudio out of the finished image that the app build
+# made in run 52593333880 of this repository, and with the recorder of main.
+on:
+  push:
+    branches: [trial/portaudio-stop]
+    paths: [trial/early-end-on]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  early-end:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - run: echo "BEGAN=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Sync
+        run: uv sync --locked --python 3.11
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Sayso.dmg
+          path: dist
+          run-id: 52593333880
+          github-token: ${{ github.token }}
+      - name: The sounddevice package with the app's PortAudio
+        run: |
+          sw_vers
+          git hash-object src/sayso/recorder.py src/sayso/session.py
+          hdiutil attach dist/Sayso.dmg -mountpoint "$PWD/image" -nobrowse -quiet
+          mkdir -p with/app
+          cp -R .venv/lib/python3.11/site-packages/{sounddevice.py,_sounddevice.py,_sounddevice_data} with/app/
+          cp image/Sayso.app/Contents/Frameworks/_sounddevice_data/portaudio-binaries/libportaudio.dylib with/app/_sounddevice_data/portaudio-binaries/
+          shasum -a 256 with/app/_sounddevice_data/portaudio-binaries/libportaudio.dylib
+      - name: What is left of a dictation
+        env:
+          PYTHONPATH: with/app
+        run: .venv/bin/python -u trial/early_end.py $((BEGAN + 565 - $(date +%s)))
