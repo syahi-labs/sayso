@@ -115,6 +115,15 @@ a = Analysis(
 # must not ship in a public download. Nothing reads it at run time. check_bundle.py fails if one
 # is left, or if any file holds the builder's home path.
 a.datas = [d for d in a.datas if Path(d[0]).name != "direct_url.json"]
+# The recording goes through PortAudio, and the end of one can hang for good in the copy that the
+# sounddevice wheel holds. The app gets ours, which has its makers' cure (packaging/portaudio), at the
+# top of the app: there sounddevice finds it before any other PortAudio on the person's Mac.
+# check_bundle.py fails if a copy without the cure is left.
+PORTAUDIO = ROOT / "build" / "portaudio" / "libportaudio.dylib"
+if not PORTAUDIO.is_file():
+    raise SystemExit(f"{PORTAUDIO} is missing: packaging/portaudio/build.sh makes it")
+a.binaries = [b for b in a.binaries if Path(b[0]).name != "libportaudio.dylib"]
+a.binaries.append(("libportaudio.dylib", str(PORTAUDIO), "BINARY"))
 # The sounddevice wheel holds PortAudio for macOS and for Windows, and PyInstaller's hook for it
 # collects both. The Windows files are of no use on a Mac, and three of them contain Steinberg's
 # ASIO SDK (GPL-3.0, or a licence that Steinberg has to sign), so none of them ships.

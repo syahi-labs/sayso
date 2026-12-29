@@ -99,9 +99,14 @@ def _add_icon(app: Path) -> None:
                         "LSMinimumSystemVersion": "14.0"}))
 
 
+# As much of the app's PortAudio as the check looks at (tests/test_portaudio.py).
+CURED = b"PortAudio V19.7.0-devel, revision 147dd72+sayso.1175\0PortAudio.CoreAudio.startStop\0"
+
+
 def _make_app(tmp_path: Path, with_stub: bool = True) -> Path:
     app = tmp_path / "Sayso.app"
     (app / "Contents" / "Resources").mkdir(parents=True)
+    (app / "Contents" / "Resources" / "libportaudio.dylib").write_bytes(CURED)
     _add_notices(app)
     _add_icon(app)
     if with_stub:

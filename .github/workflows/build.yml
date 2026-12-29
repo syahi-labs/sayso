@@ -104,6 +104,8 @@ jobs:
             echo "doctor crashed (exit $code)"
             exit 1
           fi
+          # The PortAudio that the app loads is the one with the cure (packaging/portaudio).
+          grep -qF "revision 147dd72+sayso.1175" doctor.txt
       - name: The app can fetch its speech model
         # It stops after the first megabyte.
         run: ./packaging/smoke_download.sh dist/Sayso.app
@@ -123,6 +125,7 @@ jobs:
             exit 1
           fi
           grep -q "bundled in the app" doctor-offline.txt
+          grep -qF "revision 147dd72+sayso.1175" doctor-offline.txt
           ls -l dist/Sayso.dmg dist/Sayso-offline.dmg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

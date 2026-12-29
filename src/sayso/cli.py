@@ -753,11 +753,11 @@ def cmd_vocab(args) -> int:
 
 
 def cmd_doctor(args) -> int:
-    from .doctor import run_checks
+    from .doctor import run_checks, sound_library
 
     cfg = _cfg_from_args(args)
     say_ollama_removed(cfg)
-    checks = run_checks(cfg)
+    checks = [*run_checks(cfg), sound_library()]
     fatal = False
     for c in checks:
         mark = "ok " if c.ok else ("WARN" if not c.fix else "FAIL")

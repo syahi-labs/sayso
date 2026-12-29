@@ -272,6 +272,7 @@ def old_file(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
     monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
     monkeypatch.setattr("sayso.doctor.run_checks", lambda cfg: [])
+    monkeypatch.setattr("sayso.doctor.sound_library", lambda: doctor.Check("sound_library", True, ""))
     path = tmp_path / "config.toml"
 
     def write(more=""):
