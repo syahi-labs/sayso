@@ -50,9 +50,11 @@ AGAIN, AGAIN_WORKING = "Transcribe Again", "Transcribing…"
 AGAIN_MARK = "Transcribed again"
 # In place of the text of a dictation that failed, and under one that only the paste failed.
 HISTORY_FAILED = "Sayso could not transcribe this dictation."
+HISTORY_SILENT = "Sayso heard no words in this dictation."
 HISTORY_NOT_PASTED = "Sayso could not paste this dictation."
 AGAIN_DONE = "Transcribed again. The new text is at the top of History."
-AGAIN_DONE_SEARCH = "Transcribed again. Clear the search to see the new text at the top."
+AGAIN_DONE_BELOW = "Transcribed again. The new text is in History, marked \"Transcribed again\"."
+AGAIN_DONE_SEARCH = "Transcribed again. Clear the search to see the new text."
 AGAIN_WHILE_DICTATING = "A dictation is in progress. Choose Transcribe Again when it is done."
 # Why there is no new text (sayso/again.py).
 AGAIN_SAYS = {

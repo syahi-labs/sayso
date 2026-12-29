@@ -139,6 +139,18 @@ def test_the_per_app_mode_reaches_the_server_through_finalize(fake):
     assert out.refine_backend == "openai" and not out.used_fallback
 
 
+@pytest.mark.parametrize("half, shown", [("\\ud83d", "\ufffd"), ("\\ude00", "\ufffd"),
+                                         ("\\ud83d\\ude00", "\U0001f600")])
+def test_half_an_emoji_from_the_server_costs_no_dictation(fake, half, shown):
+    """JSON can hold half an emoji. No clipboard and no history file takes one, and formal, which
+    may change words, let it through. A whole emoji stays what it is."""
+    fake.body = ('{"choices": [{"message": {"content": "We meet tomorrow. ' + half
+                 + '"}, "finish_reason": "stop"}]}').encode()
+    r = make(fake).refine("um we meet tomorrow", "formal")
+    assert (r.text, r.used_fallback) == (f"We meet tomorrow. {shown}", False)
+    r.text.encode()
+
+
 # --- the key ---------------------------------------------------------------------------------
 
 def test_no_authorization_header_without_a_key(fake):
@@ -685,6 +697,23 @@ def test_told_to_stop_the_request_ends_at_once(fake):
     r = make(fake).refine(RAW, "clean", stop=lambda: bool(fake.requests))
     assert time.monotonic() - began < 2.0
     assert (r.text, r.used_fallback, r.reason) == (RAW, True, "stopped")
+
+
+def test_told_to_stop_it_hangs_up_so_that_the_server_can_stop_too():
+    at_work, alone = threading.Event(), threading.Event()
+
+    def work(conn):
+        at_work.set()
+        conn.settimeout(20)
+        if conn.recv(1) == b"":   # nobody listens any more
+            alone.set()
+
+    srv = RawServer(work)
+    try:
+        r = OpenAIRefiner("m", srv.url, 20.0).refine(RAW, "clean", stop=at_work.is_set)
+        assert r.reason == "stopped" and alone.wait(5)
+    finally:
+        srv.close()
 
 
 def test_with_a_question_whether_to_stop_the_answer_and_the_deadline_are_the_same(fake):

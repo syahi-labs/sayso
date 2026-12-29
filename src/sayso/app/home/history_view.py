@@ -2,10 +2,10 @@
 
 Everything is computed on this Mac from `history.jsonl`, read on a worker thread. Listed are the
 dictations that pasted or kept text (status ok with text), the texts that came from Transcribe Again
-(status again), and, while Transcribe Again can help with them, the dictations that failed and have
-their recording. The text before clean-up is the record's `raw` field; a record without one shows no
-Show Original button. What clean-up did to the words is worked out from those two texts and never
-saved."""
+(status again), and, while their recording is there and can be read again, the dictations that
+failed and the longer ones in which Sayso heard no words. The text before clean-up is the record's
+`raw` field; a record without one shows no Show Original button. What clean-up did to the words is
+worked out from those two texts and never saved."""
 from __future__ import annotations
 
 import functools
@@ -29,6 +29,9 @@ MAX_ROWS = 200
 MAX_QUERY = 200
 # Words named in the line about clean-up. The others are counted.
 MAX_NAMED = 5
+# From this length on, a dictation in which Sayso heard no words is listed. A key tapped by accident
+# records until the next tap (hotkey.mode), so a second or two without a word are nobody's loss.
+SILENT_S = 3.0
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
@@ -45,16 +48,12 @@ class Dictation:
     recording: bool = False   # its recording is there and can be read again
     again: bool = False       # Transcribe Again made this text
     unpasted: bool = False    # it has a text, and the paste failed
+    silent: bool = False      # Sayso heard no words in it
+    audio: str = ""           # the recording its line names, also one that is gone
 
     @property
     def words(self) -> int:
         return len(self.text.split())
-
-    @property
-    def counted(self) -> bool:
-        """Whether the numbers at the top of the page count it. A recording read again was spoken
-        only once."""
-        return bool(self.text) and not self.again and not self.unpasted
 
     @functools.cached_property
     def note(self) -> str:
@@ -115,8 +114,12 @@ def read_dictations(path: Path, names: NameCorrector | None = None,
             continue
         text, status, audio = rec.get("refined"), rec.get("status"), rec.get("audio_path")
         text = text.strip() if isinstance(text, str) else ""
-        recording = bool(recordings) and isinstance(audio, str) and audio in recordings
-        failed = status in ("error", "low_confidence") and recordings is not None
+        audio = audio if isinstance(audio, str) else ""
+        audio_s = rec.get("audio_s")
+        audio_s = float(audio_s) if isinstance(audio_s, (int, float)) else 0.0
+        recording = audio in (recordings or ())
+        silent = status == "empty" and audio_s >= SILENT_S
+        failed = (silent or status in ("error", "low_confidence")) and recordings is not None
         if not failed and status not in ("ok", "again"):
             continue
         if not text and not (failed and recording):
@@ -128,12 +131,11 @@ def read_dictations(path: Path, names: NameCorrector | None = None,
         if when.tzinfo is not None:
             when = when.astimezone().replace(tzinfo=None)
         original = rec.get("raw")
-        audio_s = rec.get("audio_s")
         out.append(Dictation(line_id(line), when, text,
                              original.strip() if text and isinstance(original, str) else "",
-                             float(audio_s) if isinstance(audio_s, (int, float)) else 0.0,
-                             wrote_roman(rec), names if rec.get("names_corrected") else None,
-                             recording, status == "again", failed and bool(text)))
+                             audio_s, wrote_roman(rec),
+                             names if rec.get("names_corrected") else None, recording,
+                             status == "again", failed and bool(text), silent, audio))
     out.sort(key=lambda d: d.when, reverse=True)
     for d in out[:MAX_ROWS]:
         d.note   # kept from here on: this is the worker, and the page is drawn on the main thread
@@ -153,11 +155,24 @@ def week_start(now: datetime) -> datetime:
     return datetime(day.year, day.month, day.day)
 
 
+def counted(dictations: list[Dictation]) -> list[Dictation]:
+    """What the numbers at the top of the page count: the dictations that went well, and the newest
+    text that Transcribe Again made of one that did not. A recording was spoken only once, however
+    often it is read."""
+    out = [d for d in dictations if d.text and not d.again and not d.unpasted]
+    spoken = {d.audio for d in out} | {""}
+    for d in dictations:
+        if d.again and d.audio not in spoken:
+            spoken.add(d.audio)
+            out.append(d)
+    return out
+
+
 def stats(dictations: list[Dictation], now: datetime) -> Stats:
     """This week's numbers. Time saved is the time typing the words would take at TYPING_WPM,
     less the time spent speaking them, never below zero for one dictation."""
     start = week_start(now)
-    week = [d for d in dictations if d.when >= start and d.counted]
+    week = [d for d in counted(dictations) if d.when >= start]
     words = sum(d.words for d in week)
     saved = sum(max(0.0, d.words / TYPING_WPM * 60 - d.audio_s) for d in week)
     return Stats(words, saved, len(week))
@@ -234,8 +249,8 @@ class HistoryPage:
 def _row(d: Dictation, opened: bool, working: bool) -> Row:
     again = t.AGAIN_WORKING if working else t.AGAIN if d.recording else ""
     if not d.text:
-        return Row(d.id, format_time(d.when), "", t.HISTORY_FAILED, "", False, again=again,
-                   failed=True)
+        why = t.HISTORY_SILENT if d.silent else t.HISTORY_FAILED
+        return Row(d.id, format_time(d.when), "", why, "", False, again=again, failed=True)
     # An original to show: not blank, and not the text itself after NFC. Use Original
     # compares a Roman script row's again, in that script (home.py, _original_for_use).
     original = d.original if has_original(d.text, d.original) else ""

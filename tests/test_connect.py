@@ -5,6 +5,7 @@ Nothing leaves the Mac in here. `socket.create_connection` is replaced, and each
 addresses Sayso wanted to reach: the server itself, or the made-up proxy in front of it.
 """
 import ast
+import contextlib
 import dataclasses
 import os
 import re
@@ -24,7 +25,7 @@ from sayso import connect, doctor
 from sayso.app import report
 from sayso.config import load_config
 from sayso.refine.openai_refiner import OpenAIRefiner
-from sayso.stt.remote import RemoteTranscriber, _default_get, _default_post
+from sayso.stt.remote import RemoteTranscriber, _default_get, _default_post, _Upload
 
 PROXY = ("proxy.example.com", 3128)
 PROXY_URL = "http://proxy.example.com:3128"
@@ -32,12 +33,19 @@ ON_THIS_MAC = ("127.0.0.1", 8765)
 LIMIT_S = 2.25
 
 
-# ---- the two places that reach the speech server ---------------------------------------------
+# ---- what reaches the speech server ----------------------------------------------------------
 
 def send_the_audio(server):
     """stt/remote.py: the recording of a dictation."""
     with pytest.raises(OSError):
         _default_post(f"{server}/v1/audio/transcriptions", b"RIFF", "audio/wav", LIMIT_S)
+
+
+def send_a_recording_of_the_history(server):
+    """The same place, for Transcribe Again: a request that can be ended."""
+    with pytest.raises(OSError):
+        _default_post(f"{server}/v1/audio/transcriptions", _Upload(b"RIFF", lambda: False),
+                      "audio/wav", LIMIT_S)
 
 
 def ask_the_speech_server_if_it_is_ready(server):
@@ -46,7 +54,8 @@ def ask_the_speech_server_if_it_is_ready(server):
         _default_get(f"{server}/health", LIMIT_S)
 
 
-both_places = pytest.mark.parametrize("ask", [send_the_audio, ask_the_speech_server_if_it_is_ready])
+every_way = pytest.mark.parametrize("ask", [
+    send_the_audio, send_a_recording_of_the_history, ask_the_speech_server_if_it_is_ready])
 
 
 # ---- the made-up proxy, and the address that was wanted first -------------------------------
@@ -94,13 +103,13 @@ def wanted(monkeypatch, limits):
 
 # ---- the rule --------------------------------------------------------------------------------
 
-@both_places
+@every_way
 def test_a_server_on_this_mac_is_reached_without_the_proxy(ask, proxy, wanted):
     ask("http://127.0.0.1:8765")
     assert wanted == [ON_THIS_MAC]
 
 
-@both_places
+@every_way
 @pytest.mark.parametrize("server", ["http://server.example.com:8080", "https://server.example.com"])
 def test_a_server_on_another_machine_is_reached_through_the_proxy_as_before(ask, server, proxy,
                                                                             wanted):
@@ -108,19 +117,41 @@ def test_a_server_on_another_machine_is_reached_through_the_proxy_as_before(ask,
     assert wanted == [PROXY]
 
 
-@both_places
+@every_way
 def test_without_a_proxy_both_are_reached_as_before(ask, no_proxy_set, wanted):
     ask("http://127.0.0.1:8765")
     ask("http://server.example.com:8080")
     assert wanted == [ON_THIS_MAC, ("server.example.com", 8080)]
 
 
-@both_places
+@every_way
 @pytest.mark.parametrize("server", ["http://127.0.0.1:8765", "http://server.example.com:8080"])
 def test_every_request_keeps_its_time_limit(ask, server, no_proxy_set, wanted, limits):
     """Without one, a server that takes the audio and never answers holds up the paste for good."""
     ask(server)
     assert limits == [LIMIT_S]
+
+
+def test_hanging_up_never_sends_a_block_without_its_encryption(monkeypatch):
+    """Another thread is sending the recording at that moment. ssl's own shutdown would let it."""
+    ours, theirs = socket.socketpair()
+    line = ssl.create_default_context().wrap_socket(ours, server_hostname="localhost",
+                                                    do_handshake_on_connect=False)
+    line.settimeout(0.2), theirs.settimeout(0.2)
+    real, got = socket.socket.shutdown, b""
+
+    def shutdown(sock, how):
+        with contextlib.suppress(OSError):
+            line.send(b"a block of the recording")
+        real(sock, how)
+
+    with monkeypatch.context() as m:
+        m.setattr(socket.socket, "shutdown", shutdown, raising=False)
+        connect.hang_up(line)
+    while more := theirs.recv(4096):   # to the end of the line
+        got += more
+    line.close(), theirs.close()
+    assert b"recording" not in got
 
 
 # What opens a connection: these libraries, and these functions of urllib.
@@ -153,8 +184,8 @@ def test_only_these_files_open_a_connection():
              what_opens_a_connection(file.read_text(encoding="utf-8"))
              for file in source.rglob("*.py")}
     assert {file: what for file, what in found.items() if what} == {
-        "connect.py": {"build_opener"},
-        "refine/openai_refiner.py": {"http.client", "socket"},   # never uses a proxy
+        "connect.py": {"build_opener", "socket"},   # the socket only to end a connection
+        "refine/openai_refiner.py": {"http.client"},   # never uses a proxy
         "stt/models.py": {"build_opener"},   # downloads, always from another machine
     }
 
@@ -210,7 +241,7 @@ def sends_on(no_proxy_set, monkeypatch):
     sends_on.server_close()
 
 
-@both_places
+@every_way
 @pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
 @pytest.mark.parametrize("to", ["http://server.example.com/there", "/there"])
 def test_a_server_on_this_mac_is_not_followed_to_another_address(ask, code, to, sends_on):
@@ -225,7 +256,7 @@ def no_tls(monkeypatch):
     monkeypatch.setattr(ssl.SSLContext, "wrap_socket", lambda self, sock, *args, **kwargs: sock)
 
 
-@both_places
+@every_way
 @pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
 @pytest.mark.parametrize("to", ["http://other.example.com/there", "HTTP://other.example.com/there",
                                 "http://127.0.0.1/there"])

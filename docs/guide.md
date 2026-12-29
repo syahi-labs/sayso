@@ -152,9 +152,9 @@ When clean-up took words out, a line under the text names up to five of them, fo
 
 Transcribe Again is there while the recording of a dictation is still on your Mac, which is three days unless you [changed that](settings.md#privacy-settings). Use it when Sayso heard something wrong, for example after you added a name to your Dictionary. Sayso listens to the recording once more with the settings you have now (language, Dictionary and clean-up) and puts the new text at the top, marked "Transcribed again". Nothing is pasted and your clipboard stays as it is: copy or paste the new text from there. The old text stays too, and the numbers count the dictation once.
 
-A new dictation always goes first. When you press your key meanwhile, Sayso stops transcribing the recording and History says so. Choose Transcribe Again once more when you are done.
+A new dictation always goes first. When you press your key meanwhile, Sayso stops transcribing the recording and History says so. Choose Transcribe Again once more when you are done. With [a speech server](settings.md#where-speech-becomes-text), Sayso closes the connection at that moment. A server that does not notice goes on with the recording, and your dictation may have to wait until it is done.
 
-A dictation that Sayso could not turn into text is listed too while its recording is there, with a line that says so, Transcribe Again and Delete.
+A dictation that Sayso could not turn into text is listed too while its recording is there, with a line that says so, Transcribe Again and Delete. So is one of three seconds or more in which Sayso heard no words. A shorter one is mostly a key pressed by accident.
 
 Time saved is the time typing the words would take at 40 words a minute, less the time you spent speaking them.
 

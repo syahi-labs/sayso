@@ -13,11 +13,14 @@ The OpenAI-compatible clean-up opens its connections itself and never uses a pro
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import ipaddress
 import re
+import socket
 import ssl
 import urllib.request
+from typing import Callable
 from urllib.parse import urlsplit
 
 # What stands right before the host: "//", at the start or behind the scheme. Further on in the
@@ -72,18 +75,67 @@ class _HttpsRedirectOnly(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def hang_up(line: socket.socket) -> None:
+    """End a connection that another thread is using; closing it would not wake that thread. An ssl
+    socket's own `shutdown` takes the encryption off first, and what the other thread sends at that
+    moment would go out as plain text, so this ends the line under it."""
+    with contextlib.suppress(OSError):   # it has ended by itself
+        socket.socket.shutdown(line, socket.SHUT_RDWR)
+
+
+class _Tells:
+    """Connections of urllib that say so once they stand: `opened` gets what ends one."""
+
+    def __init__(self, opened: Callable[[Callable[[], None]], None]) -> None:
+        super().__init__()
+        self._opened = opened
+
+    def do_open(self, http_class, req, **settings):
+        def connection(*args, **kwargs):
+            made = http_class(*args, **kwargs)
+            connect = made.connect
+
+            def connect_and_tell() -> None:
+                connect()
+                self._opened(functools.partial(hang_up, made.sock))
+
+            made.connect = connect_and_tell
+            return made
+
+        return super().do_open(connection, req, **settings)
+
+
+class _TellsHttp(_Tells, urllib.request.HTTPHandler):
+    pass
+
+
+class _TellsHttps(_Tells, urllib.request.HTTPSHandler):
+    pass
+
+
 @functools.cache
 def _straight() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
-def open_url(request: str | urllib.request.Request, timeout_s: float):
+def open_url(request: str | urllib.request.Request, timeout_s: float,
+             opened: Callable[[Callable[[], None]], None] | None = None):
     """`urllib.request.urlopen`, but to this Mac without a proxy and without following redirects, and
-    to another machine following them only to https."""
+    to another machine following them only to https. For a request that another thread may have to
+    end, `opened` is called with the function that does it, as soon as there is a connection."""
     url = request if isinstance(request, str) else request.full_url
-    if is_this_mac(hostname_of(url)):
+    here = is_this_mac(hostname_of(url))
+    if here and opened is None:
         return _straight().open(request, timeout=timeout_s)
-    return urllib.request.build_opener(_HttpsRedirectOnly).open(request, timeout=timeout_s)
+    rules = (urllib.request.ProxyHandler({}), _NoRedirect) if here else (_HttpsRedirectOnly,)
+    tells = () if opened is None else (_TellsHttp(opened), _TellsHttps(opened))
+    return urllib.request.build_opener(*rules, *tells).open(request, timeout=timeout_s)
+
+
+def whole_text(value: object) -> str:
+    """A text from a server's answer. JSON can hold half an emoji, which no clipboard and no file
+    takes: it becomes the sign for an unknown character, and the dictation around it stays."""
+    return str(value or "").encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 def is_redirect(error: Exception) -> bool:

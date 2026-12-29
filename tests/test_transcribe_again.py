@@ -1,10 +1,12 @@
 """Transcribe Again behind the window: a recording of the history read once more (again.py), the line
 it adds and the recording two lines share (history.py), and the engine that starts and ends it. Real
 history files, a real Session and a real Engine; speech and clean-up are stand-ins."""
+import contextlib
 import dataclasses
 import http.server
 import json
 import os
+import ssl
 import threading
 import time
 import urllib.error
@@ -14,7 +16,7 @@ import numpy as np
 import pytest
 from fakes import FakeInjector, FakeRefiner, FakeTranscriber, build, with_own_server
 
-from sayso import again, cli, session as session_module, status
+from sayso import again, cli, connect, session as session_module, status
 from sayso.app.engine import Engine
 from sayso.app.home.history_view import read_dictations
 from sayso.app.state import AppState
@@ -234,6 +236,15 @@ def test_a_server_of_the_persons_own_gets_the_recording_and_nobody_else(tmp_path
     assert new["stt_backend"] == "remote"
 
 
+def test_it_is_read_at_its_own_speed_whatever_rate_is_set_for_the_microphone(tmp_path):
+    cfg = with_own_server(Config())
+    mac = Mac(tmp_path, cfg=dataclasses.replace(cfg, audio=dataclasses.replace(
+        cfg.audio, sample_rate=48000)))
+    assert mac.again() == again.DONE
+    assert [heard[:2] for heard in mac.speech.heard] == [(32000, 16000)]     # two seconds
+    assert mac.recs()[-1]["audio_s"] == 2.0
+
+
 def test_transcribe_while_talking_has_nothing_to_do_with_it(tmp_path, monkeypatch):
     cfg = with_own_server(Config())
     mac = Mac(tmp_path, cfg=dataclasses.replace(cfg, stt=dataclasses.replace(
@@ -283,6 +294,62 @@ def test_a_dictation_that_is_over_before_the_next_look_still_ends_it(mac):
 
     mac.speech.during = tap
     assert mac.again() == again.DICTATION and len(mac.lines()) == 1
+
+
+@pytest.mark.parametrize("far, scheme", [("at work", "http"), ("in its answer", "http"),
+                                         ("at work", "https")])
+def test_a_server_that_takes_one_at_a_time_is_free_for_the_dictation_at_once(tmp_path, monkeypatch,
+                                                                             request, far, scheme):
+    """It stops when nobody listens any more, so Sayso has to hang up."""
+    at_work, noticed, result = threading.Event(), [], []
+    answer = json.dumps({"text": "um we meet tomorrow", "language": "hi"}).encode()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            first = not at_work.is_set()
+            if first and far == "at work":
+                self.work()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(answer)))
+            self.end_headers()
+            if first and far == "in its answer":
+                self.work()
+            self.wfile.write(answer)
+
+        def work(self):
+            at_work.set()
+            self.connection.settimeout(20)
+            noticed.append(self.connection.recv(1) == b"")
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    server.handle_error = lambda *args: None      # its answer to somebody who has hung up
+    if scheme == "https":
+        known = request.getfixturevalue("server_nobody_vouches_for").certificate
+        monkeypatch.setenv("SSL_CERT_FILE", known)
+        monkeypatch.setattr(connect, "_straight", connect._straight.__wrapped__)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(known, tmp_path / "key.pem")
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        speech = RemoteTranscriber(f"{scheme}://localhost:{server.server_address[1]}", 30.0, "", 5)
+        mac = Mac(tmp_path, transcriber=speech)
+        reading = threading.Thread(target=lambda: result.append(mac.again()), daemon=True)
+        reading.start()
+        wait_for(at_work)
+        start_dictation(mac)
+        begun = time.monotonic()
+        text = speech.transcribe(np.zeros(16000, np.float32), 16000, "hi").text
+        assert text == "um we meet tomorrow" and time.monotonic() - begun < 5
+        reading.join(5)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert result == [again.DICTATION] and noticed == [True] and len(mac.lines()) == 1
 
 
 @pytest.mark.parametrize("state", [RECORDING, PROCESSING])
@@ -380,8 +447,10 @@ def test_quitting_ends_it_and_waits_until_the_model_is_let_go(mac, monkeypatch):
     mac.speech.during = during
     threading.Thread(target=lambda: result.append(mac.again()), daemon=True).start()
     wait_for(inside)
+    begun = time.monotonic()
     mac.engine.stop()
     assert armed == [1] and mac.engine._turn is None
+    assert time.monotonic() - begun < 5      # no longer than that takes
     assert len(mac.lines()) == 1
     deadline = time.monotonic() + 10
     while not result and time.monotonic() < deadline:
@@ -563,21 +632,55 @@ def test_it_waits_for_a_delete_that_has_the_lock_and_then_sees_that_the_line_is_
     assert result == [False] and mac.lines() == []
 
 
-def test_a_disk_that_fills_up_in_the_new_line_costs_no_dictation(mac, monkeypatch):
-    """A piece of the line is in the file then. What is dictated next gets a line of its own."""
+def fill_the_disk(monkeypatch, short=20, then=lambda: None):
+    """The next line goes in up to its last `short` bytes, `then` happens, and the disk is full."""
     real = os.write
 
-    def full(fd, data):
-        if len(data) < 30:
+    def write(fd, data):
+        if len(data) == short:
+            then()
             raise OSError(28, "No space left on device")
-        return real(fd, bytes(data)[:len(data) - 20])
+        return real(fd, bytes(data)[:len(data) - short])
 
+    monkeypatch.setattr(os, "write", write)
+
+
+@pytest.mark.parametrize("line", ["read again", "dictated"])
+def test_a_disk_that_fills_up_in_a_new_line_leaves_nothing_of_it(mac, monkeypatch, line):
+    """No Delete and no pruning would find a piece of a line, and it has words in it."""
+    before = mac.path.read_bytes()
     with monkeypatch.context() as m:
-        m.setattr(os, "write", full)
-        assert mac.again() == again.NOT_SAVED
-    assert len(mac.lines()) == 2 and not mac.path.read_bytes().endswith(b"\n")
+        fill_the_disk(m)
+        if line == "read again":
+            assert mac.again() == again.NOT_SAVED
+        else:
+            with pytest.raises(OSError):
+                mac.history.append({"status": "ok", "refined": "Call the office."})
+    assert mac.path.read_bytes() == before
     mac.dictated("um call the office", "Call the office.")
     assert {d.text for d in read_dictations(mac.path)} == {"We meat tomorrow.", "Call the office."}
+
+
+@pytest.mark.parametrize("held, short", [(True, 20), (True, 1), (False, 20)])
+def test_a_piece_of_a_line_stays_when_a_dictation_could_go_with_it(mac, monkeypatch, held, short):
+    """One that waited too long for the lock is written without it, so it can be behind the piece,
+    also behind one that only lacks the end of its line."""
+    theirs = b'\n{"status": "ok", "refined": "Call the office."}\n' if held else b""
+
+    def somebody_else():
+        with open(mac.path, "ab") as f:
+            f.write(theirs)
+
+    before = mac.path.read_bytes()
+    with monkeypatch.context() as m:
+        if not held:
+            m.setattr(History, "_locked", lambda self, **kw: contextlib.nullcontext(False))
+        fill_the_disk(m, short, somebody_else)
+        with pytest.raises(OSError):
+            mac.history.append({"status": "ok", "refined": "um we meet"})
+    after = mac.path.read_bytes()
+    assert after.startswith(before + b"{") and after.endswith(theirs)
+    assert len(after) > len(before + theirs)
 
 
 def test_a_last_line_that_was_cut_off_does_not_swallow_the_new_one(mac):
@@ -609,6 +712,7 @@ def test_no_recordings_folder_or_one_that_is_a_link_has_none(mac, tmp_path):
     assert mac.history.recordings() == frozenset()
     folder.symlink_to(tmp_path / "moved")
     assert mac.history.recordings() == frozenset()
+    assert mac.again() == again.NO_RECORDING and mac.speech.heard == []
 
 
 # ---- the whole way with the real clean-up --------------------------------------------------------

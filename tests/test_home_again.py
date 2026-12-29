@@ -96,6 +96,17 @@ def test_a_dictation_that_failed_is_shown_with_its_recording(paths):
     assert home.sidebar().tabs[0].count == "3"
 
 
+def test_a_longer_dictation_without_words_is_shown_with_its_recording(paths):
+    """Forty seconds that came out as nothing are worth another try. A key tapped by accident is
+    not."""
+    save(paths, {"status": "empty", "audio_s": 40.0}, {"status": "empty", "audio_s": 3.0},
+         {"status": "empty", "audio_s": 2.9}, {"status": "empty"},
+         {"status": "empty", "audio_s": 40.0, "audio_path": None})
+    home, *_ = start(paths)
+    assert [(row.text, row.failed, row.words, row.again) for row in rows(home)] == [
+        ("Sayso heard no words in this dictation.", True, "", "Transcribe Again")] * 2
+
+
 def test_a_dictation_that_was_transcribed_and_not_pasted_shows_its_text(paths):
     """The text is what the person wants back, so the row has it, also when the recording is gone."""
     save(paths, {**FAILED, **SAID}, {**FAILED, **SAID, "audio_path": recording(77)})
@@ -142,9 +153,18 @@ def test_a_second_reading_says_so_and_is_not_counted_at_the_top(paths):
     assert home.sidebar().tabs[0].count == "4"        # every row of the list
 
 
+def test_a_dictation_that_failed_is_counted_once_when_it_was_read_again(paths):
+    second = {**SAID, "status": "again"}
+    save(paths, {**second, "refined": "Kal hi milte hain.", "audio_path": recording(2)},
+         {**second, "audio_path": recording(2)}, FAILED,            # no text at first, read twice
+         {**second, "audio_path": recording(4)}, {**FAILED, **SAID})      # only the paste failed
+    home, *_ = start(paths)
+    assert [value for _, value in home.history_page().stats] == ["7", "0 min", "2"]
+
+
 @pytest.mark.parametrize("why", ["recordings off", "faster-whisper runs", "faster-whisper is set"])
 def test_where_nothing_can_be_read_again_the_page_is_as_before(paths, why):
-    save(paths, FAILED, SAID, {**FAILED, **SAID})
+    save(paths, FAILED, SAID, {**FAILED, **SAID}, {"status": "empty", "audio_s": 40.0})
     cfg = Config()
     if why == "faster-whisper is set":
         cfg = dataclasses.replace(cfg, stt=dataclasses.replace(cfg.stt, backend="whisper"))
@@ -352,12 +372,36 @@ def test_it_waits_for_the_history_page_when_another_page_is_shown(paths, outcome
 def test_a_search_that_hides_the_new_text_is_named(paths):
     home = finish(paths, again.DONE, before=lambda home: home.act(m.A_SEARCH, "kal"))
     assert [row.text for row in rows(home)] == ["Kal milte hain."]
-    assert said(home) == "Transcribed again. Clear the search to see the new text at the top."
+    assert said(home) == "Transcribed again. Clear the search to see the new text."
 
 
 def test_a_search_that_finds_the_new_text_is_not_in_the_way(paths):
     home = finish(paths, again.DONE, before=lambda home: home.act(m.A_SEARCH, "milte"))
     assert said(home) == t.AGAIN_DONE
+
+
+def test_the_new_text_is_only_said_to_be_at_the_top_when_it_is(paths):
+    home = finish(paths, again.DONE)      # while the Settings page is shown
+    with open(paths["history"], "ab") as f:
+        later = {**SAID, "status": "ok", "ts": (NOW + timedelta(hours=1)).isoformat()}
+        f.write(json.dumps(later).encode() + b"\n")
+    home.refresh()
+    assert [row.mark for row in rows(home)] == ["", "Transcribed again", ""]
+    assert said(home) == ('Transcribed again. The new text is in History, marked "Transcribed '
+                          'again".')
+    home = finish(paths, again.DONE)
+    paths["history"].write_bytes(b"")     # everything deleted, on the Settings page
+    home.refresh()
+    assert said(home) == ""
+
+
+@pytest.mark.parametrize("outcome", [again.DONE, again.NO_ANSWER])
+def test_a_new_text_is_no_news_after_the_window_was_closed(paths, outcome):
+    """It can be a day later. Why there is none is news then too."""
+    home = finish(paths, outcome)         # while the Settings page is shown
+    home.forget()
+    home.refresh()
+    assert said(home) == ("" if outcome == again.DONE else t.AGAIN_SAYS[outcome])
 
 
 def test_after_the_window_was_closed_only_what_history_does_not_show_is_said(paths):
@@ -399,6 +443,30 @@ def test_deleting_the_dictation_that_is_read_again_ends_that(paths):
     shell.alert = lambda *a, **k: True
     home.act(m.A_DELETE_ALL)
     assert engine.stopped == [ids[1], None]
+
+
+@pytest.mark.parametrize("action, words", [
+    (m.A_DELETE, "Deleted."), (m.A_DELETE, "The text is deleted, but its recording may still be"),
+    (m.A_DELETE_ALL, "Your history is deleted.")])
+def test_what_the_page_says_about_delete_stays_when_the_reading_ends(paths, monkeypatch, action,
+                                                                    words):
+    [did] = save(paths, SAID)
+    home, _, shell, engine = start(paths)
+    shell.alert = lambda *a, **k: True
+    if words.startswith("The text"):
+        monkeypatch.setattr(History, "remove_recording", lambda self, rel: False)
+    engine.outcome = again.ENTRY_GONE
+    engine.meanwhile = lambda: home.act(action, did if action == m.A_DELETE else None)
+    home.act(m.A_AGAIN, did)
+    assert said(home).startswith(words) and rows(home) == []
+
+
+def test_a_delete_that_fails_ends_no_reading(paths, monkeypatch):
+    [did] = save(paths, SAID)
+    home, _, _, engine = start(paths)
+    monkeypatch.setattr(History, "remove", lambda self, did: False)
+    home.act(m.A_DELETE, did)
+    assert engine.stopped == [] and said(home) == t.DELETE_FAILED
 
 
 def test_deleting_the_second_reading_keeps_the_last_dictation_in_memory(paths):

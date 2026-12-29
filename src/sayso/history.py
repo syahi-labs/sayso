@@ -265,7 +265,7 @@ class History:
         if not self.enabled:
             return False
         line = _new_line(record)
-        with self._locked(create=True, wait_s=APPEND_LOCK_WAIT_S):
+        with self._locked(create=True, wait_s=APPEND_LOCK_WAIT_S) as held:
             if not self.enabled:   # turned off while this line waited
                 return False
             # The lock can be missing when another process (or a prune or wipe in this one)
@@ -277,7 +277,7 @@ class History:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             if not self._history_file_exists():
                 self._move_mark()
-            self._append(line)
+            self._append(line, held)
         return True
 
     def append_again(self, wanted: str, record: dict, stop: Callable[[], bool]) -> bool:
@@ -291,18 +291,28 @@ class History:
                 return False
             if _find(self._read().split(b"\n"), wanted) is None or stop():
                 return False
-            self._append(line)
+            self._append(line, held)
         return True
 
-    def _append(self, line: bytes) -> None:
-        """Write `line` at the end of the file, on a line of its own also when a full disk cut the
-        last one off."""
+    def _append(self, line: bytes, held: bool) -> None:
+        """Write `line` at the end of the file, on a line of its own also when the last one was cut
+        off. A full disk can take a piece of `line`: with the lock `held` it goes again, because no
+        Delete and no pruning finds a piece."""
         fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_RDWR, 0o600)
         try:
             size = os.fstat(fd).st_size
             if size and os.pread(fd, 1, size - 1) != b"\n":
                 line = b"\n" + line
-            _write_all(fd, line)
+            try:
+                _write_all(fd, line)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    # One byte more than the line: a dictation that did not wait for the lock can
+                    # have written behind the piece, and then the piece stays.
+                    piece = os.pread(fd, len(line) + 1, size)
+                    if held and piece and line.startswith(piece):
+                        os.ftruncate(fd, size)
+                raise
         finally:
             os.close(fd)
 

@@ -25,7 +25,7 @@ from typing import Callable
 
 import numpy as np
 
-from ..connect import is_unverified, open_url, why_failed
+from ..connect import is_unverified, open_url, whole_text, why_failed
 from ..refine.endpoint import validate_remote_url
 from .base import WHISPER_SR, DecodeAborted, Transcript, is_prompt_echo, to_16k
 from .guards import latin_only_prompt
@@ -148,11 +148,12 @@ def encode_multipart(fields: dict[str, str], file_field: str, filename: str, con
 
 
 class _Upload:
-    """A request's body that ends the request when `stop` says so: a dictation needs the line for
-    its own. http.client reads it in small blocks."""
+    """The body of a request that ends when `stop` says so: a dictation needs the server for its
+    own. http.client reads it in small blocks."""
 
     def __init__(self, body: bytes, stop: Callable[[], bool]) -> None:
         self._body, self._size, self._stop = io.BytesIO(body), len(body), stop
+        self._hang_up: Callable[[], None] | None = None
 
     def __len__(self) -> int:
         return self._size
@@ -162,10 +163,21 @@ class _Upload:
             raise DecodeAborted()
         return self._body.read(size)
 
+    def connected(self, hang_up: Callable[[], None]) -> None:
+        """The request has its connection, and `hang_up` ends it (`connect.open_url`)."""
+        self._hang_up = hang_up
 
-def _until(stop: Callable[[], bool], call: Callable, *args):
-    """`call(*args)`, left behind with `DecodeAborted` as soon as `stop` says so. It runs on a
-    thread of its own, because a server can take a minute to answer and nothing wakes a wait."""
+    def end(self) -> None:
+        """Hang up, also while the server works on the answer or sends it. One that notices is then
+        free for the dictation."""
+        if self._hang_up is not None:
+            self._hang_up()
+
+
+def _until(stop: Callable[[], bool], call: Callable, *args,
+           leave: Callable[[], None] = lambda: None):
+    """`call(*args)`, left behind with `DecodeAborted` as soon as `stop` says so; `leave` ends what
+    it is doing. It runs on a thread of its own, because a server can take a minute to answer."""
     done: list[tuple[bool, object]] = []
 
     def run() -> None:
@@ -181,6 +193,7 @@ def _until(stop: Callable[[], bool], call: Callable, *args):
     while worker.is_alive():
         worker.join(STOP_POLL_S)
         if stop():
+            leave()
             raise DecodeAborted()
     [(ok, value)] = done
     if ok:
@@ -192,7 +205,7 @@ def _default_post(url: str, body: bytes | _Upload, content_type: str, timeout_s:
     # The length is said here because urllib knows it only of plain bytes.
     req = urllib.request.Request(url, data=body, headers={"Content-Type": content_type,
                                                           "Content-Length": str(len(body))})
-    with open_url(req, timeout_s) as resp:
+    with open_url(req, timeout_s, body.connected if isinstance(body, _Upload) else None) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -211,12 +224,6 @@ def _default_get(url: str, timeout_s: float) -> dict:
             except (ValueError, UnicodeDecodeError):
                 pass
         raise
-
-
-def _text(value: object) -> str:
-    """A text from the server's answer. JSON can hold half an emoji, which no clipboard and no file
-    takes: it becomes the sign for an unknown character, and the dictation around it stays."""
-    return str(value or "").encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 class RemoteTranscriber:
@@ -293,10 +300,12 @@ class RemoteTranscriber:
         reader.fallback = reader.on_wait = None
 
         def post(url: str, body: bytes, content_type: str, timeout_s: float) -> dict:
-            return self._post(url, _Upload(body, stop), content_type, timeout_s)
+            upload = _Upload(body, stop)
+            return _until(stop, self._post, url, upload, content_type, timeout_s, leave=upload.end)
 
-        reader._post, reader._get, reader._sleep = (
-            functools.partial(_until, stop, call) for call in (post, self._get, self._sleep))
+        reader._post = post
+        reader._get, reader._sleep = (functools.partial(_until, stop, call)
+                                      for call in (self._get, self._sleep))
         return reader
 
     # The session passes `mode=` to a transcriber that sets this, so a per-app style reaches the
@@ -358,31 +367,32 @@ class RemoteTranscriber:
                 return self._fall_back(audio, sample_rate, language, f"{UNREACHABLE}:{name}", e)
 
         extra = data.get("syahi") or {}
-        raw = _text(extra.get("raw") if extra.get("raw") is not None else data.get("text"))
+        raw = whole_text(extra.get("raw") if extra.get("raw") is not None else data.get("text"))
         # Only a reply that actually ran the refiner (the refined model, and refine was asked
         # for) is treated as finished text; otherwise `final_text` stays None so `Session.
         # process_audio` runs its own local finalize, exactly as it would offline (I3).
         reply_model = str(data.get("model") or "")
-        final = _text(data.get("text")) if reply_model == DEFAULT_MODEL and self.refine else None
+        refined = reply_model == DEFAULT_MODEL and self.refine
+        final = whole_text(data.get("text")) if refined else None
         if is_prompt_echo(prompt, raw):
             self.last_reason = "prompt_echo"
             raw = ""
             if final is not None:
                 final = ""
         elif not raw.strip() and extra.get("reason"):
-            self.last_reason = _text(extra["reason"])
+            self.last_reason = whole_text(extra["reason"])
         duration = data.get("duration")
         return Transcript(
             text=raw,
-            language=_text(data.get("language")) or language,
+            language=whole_text(data.get("language")) or language,
             duration_s=float(duration) if duration is not None else len(audio) / max(sample_rate, 1),
             backend=self.name,
             final_text=final,
             used_fallback=bool(extra.get("used_fallback", False)),
-            refine_reason=_text(extra.get("reason")),
-            refine_skipped=_text(extra.get("skipped")),
+            refine_reason=whole_text(extra.get("reason")),
+            refine_skipped=whole_text(extra.get("skipped")),
             refine_ms=int(extra.get("refine_ms") or 0),
-            refine_backend=_text(extra.get("refine_backend")),
+            refine_backend=whole_text(extra.get("refine_backend")),
             loop_trimmed=bool(extra.get("loop_trimmed", False)),
             collapsed_implausible_rate=bool(extra.get("collapsed_implausible_rate", False)),
             names_corrected=int(extra.get("names_corrected") or 0),

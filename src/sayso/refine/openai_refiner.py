@@ -11,14 +11,13 @@ from __future__ import annotations
 import http.client
 import json
 import os
-import socket
 import ssl
 import threading
 import time
 from typing import Callable
 from urllib.parse import urlsplit
 
-from ..connect import why_failed
+from ..connect import hang_up, whole_text, why_failed
 from .base import REASON_STOPPED, RefineResult, system_prompt
 from .endpoint import DEFAULT_KEY_ENV, host_of, is_loopback_host, validate_base_url
 from .guards import fallback_result, guard_reply, prepare_input
@@ -64,10 +63,7 @@ class _Call:
             return
         sock = getattr(conn, "sock", None)
         if sock is not None:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)  # wakes a recv blocked in the worker
-            except OSError:
-                pass
+            hang_up(sock)  # wakes a recv blocked in the worker
         try:
             conn.close()
         except Exception:  # noqa: BLE001
@@ -224,7 +220,7 @@ class OpenAIRefiner:
             content = ""
         if not isinstance(content, str):
             raise _Failure("bad_json")
-        return content, finish if isinstance(finish, str) else ""
+        return whole_text(content), finish if isinstance(finish, str) else ""
 
     # `refine` takes a `stop` (Transcribe Again, sayso.again): once it says so the request ends, and
     # what comes back is a fallback that nobody wants.

@@ -131,6 +131,8 @@ class Home:
         # the History page has said it.
         self._again_id: str | None = None
         self._again_outcome = ""
+        # The dictations somebody chose to delete in this window: the page says what came of it.
+        self._deleted: set[str | None] = set()
         # Set when an Add went in, so the window clears the field (and keeps it on a refusal).
         self.word_added = False
         # Set by the window: redraw (main thread), hide Sayso before a paste, and the app name
@@ -211,6 +213,8 @@ class Home:
             self._dictations, self._history_key = None, object()
             self.open_ids.clear()
             self.notices = {tab: "" for tab in t.TABS}
+            if self._again_outcome == again.DONE:   # no news by then, and the new text says it
+                self._again_outcome = ""
 
     def _read(self, what: str, key, reader) -> None:
         if what in self._reading:
@@ -489,6 +493,8 @@ class Home:
                 outcome = self.app.engine.read_again(did, path)
             except Exception:  # noqa: BLE001 - a worker must end in a message
                 outcome = again.FAILED
+            if outcome == again.ENTRY_GONE and did in self._deleted:
+                outcome = ""   # what the page says about Delete stays
 
             def done() -> None:
                 self._again_id = None
@@ -518,8 +524,13 @@ class Home:
             self._notice(t.TAB_HISTORY, t.AGAIN_SAYS[outcome])
             return
         new = next((d for d in self._dictations if d.again), None)
-        hidden = new is not None and not history_view.matches(new, self.query)
-        self._notice(t.TAB_HISTORY, t.AGAIN_DONE_SEARCH if hidden else t.AGAIN_DONE)
+        if new is None:   # deleted by now
+            return
+        if not history_view.matches(new, self.query):
+            words = t.AGAIN_DONE_SEARCH
+        else:   # dictations can have come after it
+            words = t.AGAIN_DONE if new is self._dictations[0] else t.AGAIN_DONE_BELOW
+        self._notice(t.TAB_HISTORY, words)
 
     def _history_delete(self, did: str):
         d = self._dictation(did)
@@ -531,6 +542,7 @@ class Home:
         # that is still in History keeps both.
         shared = d.again and any(other.id != did and original_module.same_text(other.text, d.text)
                                  for other in self._dictations)
+        self._deleted.add(did)
 
         def work() -> None:
             try:
@@ -579,6 +591,7 @@ class Home:
             return
         h = self.cfg.history
         history = History(h.path, h.enabled, h.keep_audio_days, h.recordings_days, h.history_days)
+        self._deleted.add(self._again_id)
 
         def work() -> None:
             busy = False
