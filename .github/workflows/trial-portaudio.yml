@@ -6,6 +6,7 @@ name: trial, the end of a recording
 on:
   push:
     branches: [trial/portaudio-stop]
+    paths: [trial/macs.json]
 
 permissions:
   contents: read
