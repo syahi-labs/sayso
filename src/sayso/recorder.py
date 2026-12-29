@@ -169,6 +169,13 @@ BUFFERED_RATE = 16000
 # How often the thread that fetches the sound looks for more.
 FETCH_EVERY_S = 0.01
 
+# The longest that sound is on its way from the microphone to the recording. It comes with the
+# microphone's next step: after about 20 ms on a MacBook, up to 0.15 s with a headset, 0.28 s with
+# the slowest one. So a press waits this much longer for its first sound, and a stop at most this
+# long for its last. Only a microphone that has stopped delivering, or a very busy Mac, needs all
+# of it.
+LAST_SOUND_WAIT_S = 0.3
+
 
 class _Microphone:
     """The default input device, read by a thread of our own. To the recorder it looks like a

@@ -605,9 +605,10 @@ def test_the_start_cue_waits_for_the_first_frame():
     as `प्लान है` -- the first three words were spoken into a stream with nothing in it yet."""
     s, p = build()
     s.start_recording()
-    # One budget from the press: the wait gets what the (instant) open left of it.
+    # One budget from the press: the wait gets what the (instant) open left of it, and the time
+    # that a sound of the last moment needs to get here.
     [waited] = p["recorder"].ready_waits
-    assert READY_S - 0.5 < waited <= READY_S
+    assert READY_S - 0.5 < waited - LAST_SOUND_WAIT_S <= READY_S
     assert p["sounds"].events == ["start"]
 
 
@@ -1757,7 +1758,8 @@ def test_the_open_and_the_first_block_share_one_budget():
     [waited] = rec_.ready_waits                        # the fake answers at once, so read it
     # 1.0 less what the open took, or the floor after a very slow one. Measured, not 0.3: a busy
     # machine sleeps longer than asked.
-    assert 1.0 - pressed_for <= waited <= max(FIRST_FRAME_FLOOR_S, 1.0 - rec_.opened_in)
+    left = waited - LAST_SOUND_WAIT_S
+    assert 1.0 - pressed_for <= left <= max(FIRST_FRAME_FLOOR_S, 1.0 - rec_.opened_in)
     assert s.state == "IDLE" and p["history"].records[0]["status"] == "error"
 
 
@@ -1799,7 +1801,8 @@ def test_an_open_that_used_up_the_budget_still_gives_the_first_block_a_moment():
     s.cfg = load_config(None, overrides={"audio.stall_seconds": 0.5})
     s.start_recording()
     [waited] = rec_.ready_waits
-    assert 0.05 < waited <= FIRST_FRAME_FLOOR_S         # without the floor: 0.05 at the very most
+    # Without the floor it would be 0.05 at the very most.
+    assert 0.05 < waited - LAST_SOUND_WAIT_S <= FIRST_FRAME_FLOOR_S
 
 
 def test_an_esc_that_lands_with_the_first_block_skips_the_start_cue():

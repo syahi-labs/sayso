@@ -1021,9 +1021,9 @@ def test_every_microphone_has_room_for_half_a_second_and_is_waited_for(microphon
     assert step >= 160 and room >= 8192
     # How long a stop may have to wait: two looks for sound and the step in between.
     assert step / rate + 2 * recorder.FETCH_EVERY_S < session.LAST_SOUND_WAIT_S
-    # And how long a press: the first step, one of our blocks and one look.
+    # And how much later the first sound of a press gets here: a step, one of our blocks and a look.
     first = step / rate + streams[0].settings["blocksize"] / 16000 + recorder.FETCH_EVERY_S
-    assert first < session.FIRST_FRAME_FLOOR_S
+    assert first < session.LAST_SOUND_WAIT_S
 
 
 @pytest.mark.parametrize("rate", [8000, 22050, 44100, 48000, 96000])
@@ -1038,7 +1038,9 @@ def test_another_sample_rate_opens_the_microphone_as_before(microphone, rate):
     sound = np.arange(1, rate + 1, dtype=np.float32)
     for at in range(0, rate, 4096):
         callback(sound[at:at + 4096, None], len(sound[at:at + 4096]), None, None)
+    began = time.monotonic()
     r.catch_up(30)                                  # it comes at once or not at all: no wait
+    assert time.monotonic() - began < 5
     assert np.array_equal(r.stop(), sound)
     until(lambda: stream.calls == ["start", "stop", "close"])
     assert not stream.looks                         # nobody fetches

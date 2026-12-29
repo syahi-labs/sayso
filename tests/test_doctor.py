@@ -609,7 +609,35 @@ def test_the_mic_probe_names_a_hung_open_as_the_stall_hint(monkeypatch):
         doctor._mic_rms()
     assert str(info.value) == MIC_STALL_HINT.format(seconds=doctor.MIC_PROBE_STALL_S)
     assert made[0]["open_timeout"] == doctor.MIC_PROBE_STALL_S
-    assert doctor.MIC_PROBE_TIMEOUT_S > doctor.MIC_PROBE_STALL_S + 2.0
+    assert doctor.MIC_PROBE_TIMEOUT_S > doctor.MIC_PROBE_STALL_S + recorder.LAST_SOUND_WAIT_S + 2.0
+
+
+@pytest.mark.parametrize("rate", [16000, 44100])
+def test_the_mic_probe_waits_for_a_first_sound_that_is_on_its_way(monkeypatch, rate):
+    """On top of its allowance, as a press does. It records at the rate it is asked for."""
+    from sayso import doctor, recorder
+
+    asked = []
+
+    class Silent:
+        def __init__(self, sample_rate, **kw):
+            asked.append(sample_rate)
+
+        def start(self):
+            pass
+
+        def wait_ready(self, timeout):
+            asked.append(timeout)
+            return False
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(recorder, "Recorder", Silent)
+    monkeypatch.setattr(doctor, "time", types.SimpleNamespace(monotonic=lambda: 100.0))
+    with pytest.raises(recorder.MicStalled):
+        doctor._mic_rms(rate)
+    assert asked == [rate, pytest.approx(doctor.MIC_PROBE_STALL_S + recorder.LAST_SOUND_WAIT_S)]
 
 
 @pytest.mark.parametrize("ends", ["after its time", "with Ctrl+C"])

@@ -1552,7 +1552,7 @@ def test_check_setup_shows_checking_then_the_lines_and_never_opens_the_mic():
     runs = []
     lines = [report.ReportLine("Memory", report.OK, "6.0 GB free")]
     c, shell, *_ = make(granted(), check_runner=lambda cfg, last: runs.append(last) or lines,
-                        mic_tester=lambda: mic.append(1) or "x")
+                        mic_tester=lambda **asked: mic.append(1) or "x")
     c.check_setup()
     assert shell.events == [("report", None), ("report", lines)]
     assert mic == []
@@ -1579,11 +1579,12 @@ def test_a_failing_check_is_a_plain_line():
 
 def test_the_microphone_is_opened_only_by_the_test_button():
     mic = []
-    c, shell, *_ = make(granted(), mic_tester=lambda: mic.append(1) or "The microphone works.")
+    c, shell, *_ = make(granted(), cfg=config.load_config(None, {"audio.sample_rate": 44100}),
+                        mic_tester=lambda **asked: mic.append(asked) or "The microphone works.")
     c.check_setup()
     assert mic == []
     c.test_microphone()
-    assert mic == [1]
+    assert mic == [{"sample_rate": 44100}]          # as a dictation opens it
     assert shell.events[-2:] == [("mic", None), ("mic", "The microphone works.")]
 
 
@@ -1731,7 +1732,7 @@ def test_smart_is_downloaded_when_there_is_nothing_in_the_way(text, kw):
 
 def test_test_microphone_while_listening_does_not_open_a_second_stream():
     mic = []
-    c, shell, engine, state, _ = make(granted(), mic_tester=lambda: mic.append(1) or "x")
+    c, shell, engine, state, _ = make(granted(), mic_tester=lambda **asked: mic.append(1) or "x")
     state.ready()
     c.test_microphone()
     assert mic == [] and shell.events[-1] == ("mic", ctl.MIC_IN_USE)

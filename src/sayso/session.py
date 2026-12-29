@@ -20,8 +20,8 @@ from .original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, UseOriginal, Used,
 from .pipeline import (SKIP_SHORT_CLEAN, finalize, name_step, roman_original, script_step,
                        wants_roman)
 from . import status
-from .recorder import (MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT, MicOpenAborted,
-                       MicOpenTimeout)
+from .recorder import (LAST_SOUND_WAIT_S, MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT,
+                       MicOpenAborted, MicOpenTimeout)
 from .stt.remote import FALLBACK_NAME
 from .styles import StyleResolver
 from .textnorm import normalize
@@ -43,16 +43,9 @@ MIN_MIC_OPEN_SECONDS = 0.5
 FRAME_WAIT_SLICE_S = 0.025
 
 # The least a press waits for its first block once the device is running, even when opening it
-# used up nearly all of `stall_seconds`: a device that has just started delivers its first step
-# 13 to 130 ms later (0.26 s for the slowest, see `LATENCY_S` in recorder.py), and must not be
-# called dead before it had the chance.
-FIRST_FRAME_FLOOR_S = 0.35
-
-# The longest a stop waits for the sound that the microphone has collected by then. It comes with the
-# microphone's next step (see `LATENCY_S` in recorder.py): after about 20 ms on a MacBook, up to
-# 0.15 s with a headset. Only a microphone that has stopped delivering, or a very busy Mac, needs
-# all of it.
-LAST_SOUND_WAIT_S = 0.3
+# used up nearly all of `stall_seconds`: a device that has just started delivers one buffer
+# (10 to 50 ms) later, and must not be called dead before it had the chance.
+FIRST_FRAME_FLOOR_S = 0.25
 
 # The post-release buffer is waited out in slices this long, so an Esc during the buffer is
 # acted on within 25 ms instead of at the end of it.
@@ -703,13 +696,15 @@ class Session:
 
         `pressed` is when the press began (time.monotonic): the wait gets whatever is left of
         `stall_seconds` after the open, so the open and the first block share one budget, but
-        never less than FIRST_FRAME_FLOOR_S."""
+        never less than FIRST_FRAME_FLOOR_S. LAST_SOUND_WAIT_S comes on top: a first sound that
+        the microphone had in time may still be on its way to us."""
         wait_ready = getattr(self.recorder, "wait_ready", None)
         grace = self.cfg.audio.stall_seconds
         if wait_ready is None:
             return True
         now = time.monotonic()
         deadline = max((now if pressed is None else pressed) + grace, now + FIRST_FRAME_FLOOR_S)
+        deadline += LAST_SOUND_WAIT_S
         if abort_if is None:
             if wait_ready(max(0.0, deadline - time.monotonic())):
                 return True

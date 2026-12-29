@@ -875,7 +875,7 @@ class AppController:
         self.shell.show_mic_result(None)
 
         def work() -> None:
-            text = self._mic_tester()
+            text = self._mic_tester(sample_rate=self.cfg.audio.sample_rate)
             self.shell.on_main(lambda: self.shell.show_mic_result(text))
 
         self._run_async(work)
