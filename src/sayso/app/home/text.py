@@ -67,6 +67,8 @@ AGAIN_SAYS = {
     "no_words": "Sayso heard no words in this recording.",
     "no_answer": "Sayso got no text from your speech server. Try again in a moment.",
     "not_saved": "Sayso could not save the new text. Try again in a moment.",
+    "disk_full": ("Sayso could not save the new text, because the disk is full. Free some space, "
+                  "then try again."),
     "failed": "Sayso could not transcribe this recording.",
 }
 HISTORY_OFF = "History is off. Sayso does not save your dictations."

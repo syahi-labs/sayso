@@ -13,6 +13,7 @@ from sayso.app.home import history_view as hv, model as m, text as t
 from sayso.app.state import NEEDS_SETUP
 from sayso.config import Config
 from sayso.history import History, line_id
+from sayso.pipeline import roman_original
 from sayso.session import PROCESSING, RECORDING
 
 
@@ -107,6 +108,20 @@ def test_a_longer_dictation_without_words_is_shown_with_its_recording(paths):
         ("Sayso heard no words in this dictation.", True, "", "Transcribe Again")] * 2
 
 
+def test_a_longer_dictation_of_which_clean_up_left_nothing_is_shown_too(paths):
+    """Ten seconds in which Sayso heard only "um". Of a second reading like that it says that it
+    heard no words."""
+    um = {"status": "ok", "refined": "", "raw": "um um", "inject_skipped": "nothing_to_paste"}
+    save(paths, {**um, "audio_s": 10.0}, {**um, "audio_s": 2.9}, um,
+         {**um, "audio_s": 10.0, "audio_path": None}, {**SAID, "audio_s": 10.0})
+    home, *_ = start(paths)
+    row, went_well = rows(home)
+    assert (row.text, row.failed) == ("Sayso heard no words in this dictation.", True)
+    assert (row.words, row.original, row.note, row.again) == ("", "", "", "Transcribe Again")
+    assert (went_well.text, went_well.note) == ("Kal milte hain.", "Clean-up removed: um")
+    assert [value for _, value in home.history_page().stats] == ["3", "0 min", "1"]
+
+
 def test_a_dictation_that_was_transcribed_and_not_pasted_shows_its_text(paths):
     """The text is what the person wants back, so the row has it, also when the recording is gone."""
     save(paths, {**FAILED, **SAID}, {**FAILED, **SAID, "audio_path": recording(77)})
@@ -129,13 +144,15 @@ def test_a_dictation_that_is_only_on_the_clipboard_is_a_row_like_any_other(paths
 
 
 def test_a_failed_dictation_has_nothing_to_find_copy_or_paste(paths):
-    [failed, good] = save(paths, FAILED, SAID)
+    [failed, unsure, good] = save(paths, FAILED, {"status": "low_confidence", "raw": "sab sab sab"},
+                                  SAID)
     home, _, shell, engine = start(paths)
     for action in (m.A_COPY, m.A_PASTE, m.A_ORIGINAL, m.A_USE_ORIGINAL):
-        assert home.act(action, failed) is False
+        assert home.act(action, failed) is False and home.act(action, unsure) is False
     assert shell.events == [] and engine.session.pasted == [] and home.hidden == []
-    home.act(m.A_SEARCH, "sayso")      # a word of the line that says it failed
-    assert rows(home) == []
+    for words in ("sayso", "sab"):     # of the line that says it failed, of what the row hides
+        home.act(m.A_SEARCH, words)
+        assert rows(home) == []
     home.act(m.A_SEARCH, "kal")
     assert [row.id for row in rows(home)] == [good]
 
@@ -299,6 +316,8 @@ def test_a_click_on_a_row_without_a_recording_does_nothing(paths):
     (again.FAILED, "Sayso could not transcribe this recording."),
     (again.NO_ANSWER, "Sayso got no text from your speech server. Try again in a moment."),
     (again.NOT_SAVED, "Sayso could not save the new text. Try again in a moment."),
+    (again.DISK_FULL, ("Sayso could not save the new text, because the disk is full. "
+                       "Free some space, then try again.")),
     (again.NOT_READY, "Sayso is not ready, so it cannot transcribe now."),
     (again.BUSY, "Sayso is still transcribing another recording."),
     (again.ENTRY_GONE, "This dictation is no longer in History."),
@@ -461,12 +480,16 @@ def test_what_the_page_says_about_delete_stays_when_the_reading_ends(paths, monk
     assert said(home).startswith(words) and rows(home) == []
 
 
-def test_a_delete_that_fails_ends_no_reading(paths, monkeypatch):
+def test_a_delete_that_fails_has_ended_the_reading_too(paths, monkeypatch):
+    """The reading ends at the click, before Sayso knows whether Delete can."""
     [did] = save(paths, SAID)
     home, _, _, engine = start(paths)
     monkeypatch.setattr(History, "remove", lambda self, did: False)
-    home.act(m.A_DELETE, did)
-    assert engine.stopped == [] and said(home) == t.DELETE_FAILED
+    engine.outcome = again.ENTRY_GONE
+    engine.meanwhile = lambda: home.act(m.A_DELETE, did)
+    home.act(m.A_AGAIN, did)
+    assert engine.stopped == [did] and said(home) == t.DELETE_FAILED
+    assert [row.again for row in rows(home)] == ["Transcribe Again"]
 
 
 def test_deleting_the_second_reading_keeps_the_last_dictation_in_memory(paths):
@@ -484,13 +507,55 @@ def test_deleting_the_second_reading_keeps_the_last_dictation_in_memory(paths):
 
 
 def test_deleting_a_second_reading_that_was_pasted_forgets_that_paste(paths):
-    """Its text is in no other row, so nothing keeps it."""
+    """Its text is in no other row, though its words before clean-up are, so nothing keeps it."""
     ids = save(paths, SAID | {"status": "again", "refined": "Parso milte hain."}, SAID)
     home, app, _, engine = start(paths)
     app.state.observe_record({"status": "ok", **SAID})
-    engine.session.originals.last = ("Parso milte hain.", "um parso milte hain")
+    engine.session.originals.last = ("Parso milte hain.", SAID["raw"])
     home.act(m.A_DELETE, ids[0])
     assert in_memory(app, engine) == ("Kal milte hain.", None)
+
+
+@pytest.mark.parametrize("words", ["uh to kal milte hain", None])
+def test_deleting_a_second_reading_forgets_words_that_only_it_had(paths, words):
+    """The same text, but other words before clean-up. Use Original would still give them. None: a
+    paste that was kept without any."""
+    ids = save(paths, SAID | {"status": "again", "raw": "uh to kal milte hain"}, SAID)
+    home, app, _, engine = start(paths)
+    app.state.observe_record({"status": "ok", **SAID})
+    engine.session.originals.last = (SAID["refined"], words)   # pasted from History
+    home.act(m.A_DELETE, ids[0])
+    assert in_memory(app, engine) == ("Kal milte hain.", None)
+
+
+def test_two_deletes_right_after_each_other_forget_what_both_rows_had(paths):
+    """The second click comes before the page has let go of the first row."""
+    again_and_same = SAID | {"status": "again"}
+    ids = save(paths, again_and_same, again_and_same)
+    home, app, _, engine = start(paths)
+    engine.session.originals.last = (SAID["refined"], SAID["raw"])
+    jobs, run = [], app._run_async
+    app._run_async = jobs.append
+    for did in ids:
+        home.act(m.A_DELETE, did)
+    app._run_async = run
+    for work in jobs:
+        work()
+    assert rows(home) == [] and engine.session.originals.last is None
+
+
+def test_words_that_were_pasted_in_roman_script_are_known_again(paths):
+    """The history has them as they were heard, and memory as Use Original puts them back."""
+    roman = {"refined": "Kal milte hain.", "raw": "um कल मिलते हैं",
+             "romanized": 3, "roman_reason": ""}
+    ids = save(paths, roman | {"status": "again"}, roman)
+    home, _, _, engine = start(paths)
+    kept = engine.session.originals.last = ("Kal milte hain.", roman_original(roman["raw"]))
+    assert kept[1] != roman["raw"]
+    home.act(m.A_DELETE, ids[0])
+    assert engine.session.originals.last == kept
+    home.act(m.A_DELETE, ids[1])
+    assert engine.session.originals.last is None
 
 
 def test_deleting_the_dictation_forgets_it_though_a_second_reading_has_its_text(paths):
@@ -563,3 +628,25 @@ def test_from_the_click_to_the_new_row_with_the_real_engine(paths):
     assert row.again == "Transcribe Again" and len(mac.recordings()) == 1
     home.act(m.A_DELETE, row.id)
     assert rows(home) == [] and mac.recordings() == []
+
+
+def test_no_new_text_comes_after_a_click_on_delete(paths):
+    """With the real engine. Delete waits for the history file, for example, and the reading is at
+    its end."""
+    from test_transcribe_again import Mac
+
+    mac = Mac(paths["history"].parent.parent)
+    home, app, *_ = make(paths, keep_audio_days=3)
+    app.engine = mac.engine
+    home.refresh()
+    jobs, run = [], app._run_async
+    app._run_async = jobs.append
+    mac.clean_up.during = lambda: home.act(m.A_DELETE, mac.did)
+    home.act(m.A_AGAIN, mac.did)
+    jobs.pop(0)()                          # the reading, and the click in the middle of it
+    assert len(mac.lines()) == 1 and len(jobs) >= 1
+    app._run_async = run
+    while jobs:                            # now Delete has its turn
+        jobs.pop(0)()
+    assert mac.lines() == [] and mac.recordings() == []
+    assert rows(home) == [] and said(home) == "Deleted."

@@ -96,8 +96,10 @@ def read_dictations(path: Path, names: NameCorrector | None = None,
     """Every saved dictation with text, newest first. A missing file is an empty list; a line that
     cannot be read is skipped, never fatal. `names` is the Dictionary, for the line about clean-up.
     That line is ready for as many dictations as a page shows; an older one gets its own when a
-    search finds it. `recordings` are the ones that are there (`History.recordings`), or None where
-    none can be read again: then a dictation that failed is not listed."""
+    search finds it. `recordings` are the ones that are there (`History.recordings`), and with them
+    come the dictations that went wrong: one with a text that could not be pasted, and one without
+    a text while its recording is there. With None, where nothing can be read again, neither kind
+    is listed, on purpose: History is then as it was before there was Transcribe Again."""
     try:
         raw = Path(path).read_bytes()
     except FileNotFoundError:
@@ -118,7 +120,8 @@ def read_dictations(path: Path, names: NameCorrector | None = None,
         audio_s = rec.get("audio_s")
         audio_s = float(audio_s) if isinstance(audio_s, (int, float)) else 0.0
         recording = audio in (recordings or ())
-        silent = status == "empty" and audio_s >= SILENT_S
+        # "ok" without a text: what Sayso heard was only "um", and clean-up took it out.
+        silent = not text and status in ("empty", "ok") and audio_s >= SILENT_S
         failed = (silent or status in ("error", "low_confidence")) and recordings is not None
         if not failed and status not in ("ok", "again"):
             continue

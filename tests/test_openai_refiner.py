@@ -1,4 +1,5 @@
 """The OpenAI-compatible refiner, against a fake server on 127.0.0.1. No real LLM is contacted."""
+import contextlib
 import json
 import threading
 import time
@@ -712,6 +713,40 @@ def test_told_to_stop_it_hangs_up_so_that_the_server_can_stop_too():
     try:
         r = OpenAIRefiner("m", srv.url, 20.0).refine(RAW, "clean", stop=at_work.is_set)
         assert r.reason == "stopped" and alone.wait(5)
+    finally:
+        srv.close()
+
+
+@pytest.mark.parametrize("ended_by", ["a dictation", "the time limit"])
+@pytest.mark.parametrize("head", [
+    b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", b"HTTP/1.0 200 OK\r\n\r\n",
+    b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 500\r\n\r\n"])
+def test_it_hangs_up_in_the_middle_of_an_answer_after_which_the_server_closes(head, ended_by):
+    """http.client lets go of such a connection as soon as it has read the head."""
+    begun, alone, looks = threading.Event(), threading.Event(), []
+
+    def work(conn):
+        conn.sendall(head)
+        begun.set()
+        conn.settimeout(0.1)
+        with contextlib.suppress(ConnectionError):   # a byte on its way can reset the line
+            for _ in range(200):   # a byte at a time, until nobody listens any more
+                conn.sendall(b" ")
+                with contextlib.suppress(TimeoutError):
+                    if conn.recv(1) == b"":
+                        break
+        alone.set()
+
+    def stop():
+        if begun.is_set():
+            looks.append(1)
+        return len(looks) > 5   # a quarter of a second later: the head is read
+
+    srv, dictation = RawServer(work), ended_by == "a dictation"
+    try:
+        r = OpenAIRefiner("m", srv.url, 20.0 if dictation else 0.5).refine(
+            RAW, "clean", stop=stop if dictation else None)
+        assert r.reason == ("stopped" if dictation else "timeout") and alone.wait(5)
     finally:
         srv.close()
 

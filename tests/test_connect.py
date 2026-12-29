@@ -154,6 +154,15 @@ def test_hanging_up_never_sends_a_block_without_its_encryption(monkeypatch):
     assert b"recording" not in got
 
 
+def test_hanging_up_on_somebody_who_is_gone_already_is_no_error():
+    """It would hide why the request ended: "error" in the history instead of "timeout"."""
+    ours, theirs = socket.socketpair()
+    theirs.close(), ours.close()
+    connect.hang_up(ours)
+    with socket.socket() as never_connected:
+        connect.hang_up(never_connected)
+
+
 # What opens a connection: these libraries, and these functions of urllib.
 LIBRARIES = re.compile(r"(aiohttp|http\.client|httpx|ollama|pycurl|requests|socket|urllib3)(\.|$)")
 FUNCTIONS = {"urlopen", "urlretrieve", "build_opener", "URLopener", "FancyURLopener"}

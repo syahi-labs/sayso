@@ -101,6 +101,7 @@ class Engine:
         self.bar_shows: Callable[[], bool] = lambda: False
         # The recording that is being read again, if one is (read_again).
         self._turn: again.Turn | None = None
+        self._quitting = False   # Sayso is on its way out (stop), and stays so
 
     @staticmethod
     def _thread(fn: Callable[[], None]) -> None:
@@ -280,7 +281,7 @@ class Engine:
 
     def _ends_reading(self, session) -> str | None:
         """Why the models of `session` are not free for a recording of the history, or None."""
-        if session is None or self.session is not session:
+        if self._quitting or session is None or self.session is not session:
             return again.NOT_READY
         if session.state != IDLE:
             return again.DICTATION
@@ -298,15 +299,19 @@ class Engine:
         """Give the microphone back. Called as the app quits."""
         from .. import cli
 
+        # First, and `_turn` is read after it: the window still takes clicks, and a reading that
+        # begins from here on ends at its first look, before it has a model (_ends_reading). One
+        # that is under way ends at its next.
+        self._quitting = True
         # Same order as `sayso run` on its way out: arm the hard exit first, because closing a
         # wedged audio stream can block, then give the mic back, then let a dictation that is
         # still being written finish (briefly: the user asked to quit). Armed even when there is
-        # no session yet (a model still loading): the process must end either way.
+        # no session yet (a model still loading): the process must end either way. It gives a
+        # model that is at work for a reading as long as it gives a dictation.
         session, turn = self.session, self._turn
-        cli.force_exit_after(QUIT_FORCE_EXIT_S, 0, max_grace_s=QUIT_GRACE_S,
-                             still_working=lambda: getattr(session, "state", None) == PROCESSING)
-        if turn is not None:
-            turn.end(again.NOT_READY)
+        cli.force_exit_after(QUIT_FORCE_EXIT_S, 0, max_grace_s=QUIT_GRACE_S, still_working=lambda: (
+            getattr(session, "state", None) == PROCESSING
+            or (turn is not None and not turn.finished.is_set())))
         if session is not None:
             cli.shutdown(session)
             wait_idle = getattr(session, "wait_idle", None)

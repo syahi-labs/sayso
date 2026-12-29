@@ -16,6 +16,7 @@ import pytest
 from sayso.stt.base import DecodeAborted, Transcript, is_prompt_echo
 from sayso.stt.remote import (
     RemoteTranscriber,
+    _Upload,
     busy_retry_wait,
     encode_multipart,
     encode_wav,
@@ -277,6 +278,8 @@ def test_half_an_emoji_from_the_server_costs_no_dictation(tone_audio, half, show
     assert (t.text, t.final_text, t.refine_reason, t.refine_skipped, t.refine_backend) == (whole,) * 5
     assert t.language == "hi" + shown
     json.dumps(dataclasses.asdict(t), ensure_ascii=False).encode("utf-8")
+    silent = make(FakePost({**reply, "text": "", "syahi": {"raw": "", "reason": said}}))
+    assert silent.transcribe(audio, sr, "hi").text == "" and silent.last_reason == whole
 
 
 # ---- the echo guard, shared with the local backend ------------------------------------------
@@ -1073,9 +1076,10 @@ def test_a_second_reading_has_no_stand_in_and_says_nothing_about_waiting(tone_au
     assert tr.last_reason and bool(lines) == (error is LOADING)
 
 
-@pytest.mark.parametrize("silent", ["the answer", "the check", "the pause"])
+@pytest.mark.parametrize("silent", ["the answer", "the refusal", "the check", "the pause"])
 def test_a_second_reading_does_not_wait_for_a_silent_server(tone_audio, silent):
-    """A server can take a minute to answer, or to come back. A dictation cannot wait for that."""
+    """A server can take a minute to answer, to say why not, or to come back. A dictation cannot
+    wait for that."""
     audio, sr = tone_audio
     stopped, answers = threading.Event(), threading.Event()
 
@@ -1083,7 +1087,10 @@ def test_a_second_reading_does_not_wait_for_a_silent_server(tone_audio, silent):
         stopped.set()   # the key is pressed now
         answers.wait(20)
 
-    tr = make(hang if silent == "the answer" else ScriptedPost(LOADING()),
+    refusal = LOADING()
+    if silent == "the refusal":
+        refusal.read = hang
+    tr = make(hang if silent == "the answer" else ScriptedPost(refusal),
               get=hang if silent == "the check" else lambda *args: NOT_READY,
               sleep=hang if silent == "the pause" else (lambda seconds: None))
     begun = time.monotonic()
@@ -1110,6 +1117,66 @@ def test_a_second_reading_sends_no_more_of_the_recording_once_it_is_stopped(tone
     with pytest.raises(DecodeAborted):
         make(post).stoppable(stopped.is_set).transcribe(audio, sr, "hi")
     assert ended.wait(5) and sent == [8192]
+
+
+def test_a_second_reading_that_stops_in_its_upload_hangs_up_first():
+    """http.client only closes the connection. Over https something that the server sent lies unread
+    in it by then, and macOS resets such a line instead of ending it: a server on the same Mac that
+    waits for the rest is often not told."""
+    told = []
+    upload = _Upload(b"RIFF", lambda: True)
+    upload.connected(lambda: told.append("the line has ended"))
+    with pytest.raises(DecodeAborted):
+        upload.read(4)
+    assert told == ["the line has ended"]
+
+
+def test_a_second_reading_looks_many_times_a_second_whether_to_stop(tone_audio):
+    """Until then the server is at work for it, and the dictation waits."""
+    audio, sr = tone_audio
+    asked, often = [], threading.Event()
+
+    def stop():
+        asked.append(1)
+        if len(asked) == 8:
+            often.set()
+        return False
+
+    def post(*args):
+        assert often.wait(4), "it looks too seldom"
+        return CANNED
+
+    assert make(post).stoppable(stop).transcribe(audio, sr, "hi").text
+
+
+def broken_off():
+    """The connection ends in the middle of the reason."""
+    err = PROXY_502()
+    err.read = lambda size: err.nothing_more_comes
+    return err
+
+
+@pytest.mark.parametrize("refuse", [
+    LOADING, GPU_GONE, PROXY_502, PROXY_504, broken_off, lambda: busy("1.5"),
+    lambda: api_error(503, "queue_full", "9")],
+    ids=["LOADING", "GPU_GONE", "PROXY_502", "PROXY_504", "BROKEN_OFF", "BUSY", "OTHER"])
+def test_a_second_reading_takes_a_refusal_as_a_dictation_does(tone_audio, refuse, request):
+    """It waits for the server as long, asks as often, and keeps the same marks."""
+    audio, sr = tone_audio
+    seen = []
+    for second in (False, True):
+        ft = FakeTime()
+        get, post = ScriptedGet(ft, NOT_READY, READY), ScriptedPost(refuse(), CANNED)
+        tr = waiter(ft, get, post)
+        if second:
+            tr = tr.stoppable(lambda: False)
+        try:
+            text = tr.transcribe(audio, sr, "hi").text
+        except urllib.error.HTTPError as exc:
+            text = exc.code
+        seen.append((text, ft.sleeps, len(get.calls), len(post.calls), tr.last_busy_retry,
+                     tr.last_ready_wait))
+    assert seen[0] == seen[1] and (seen[0][0] == 503) == ("OTHER" in request.node.name)
 
 
 def test_a_second_reading_that_is_stopped_already_asks_nobody(tone_audio):

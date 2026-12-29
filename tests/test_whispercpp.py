@@ -1834,6 +1834,29 @@ def test_told_to_stop_a_second_reading_gives_no_text(kind, three_pieces, capsys)
     assert capsys.readouterr().err == ""   # a dictation went first: nothing failed
 
 
+@pytest.mark.parametrize("vote", ["works", "fails too"])
+def test_a_language_step_that_fails_costs_a_second_reading_no_words_either(three_pieces, vote):
+    """At the second of three pieces. A dictation reads that piece as Hindi and goes on."""
+    class Fails(Asking):
+        def top_language(self, audio, abort=None):
+            top = super().top_language(audio, abort)
+            if len(self.top_calls) == 2:
+                raise RuntimeError("the mel step failed")
+            return top
+
+        def language_probs(self, audio):
+            probs = super().language_probs(audio)
+            if vote == "fails too":
+                raise RuntimeError("the mel step failed")
+            return probs
+
+    e = Fails([raw(" one")], [raw(" two")], [raw(" three")], top="en", probs={"en": 0.9})
+    assert second(e).transcribe(tone(70), SR, "hi").text == "one two three"
+    assert [params["language"] for _, params in e.calls] == [
+        "en", "en" if vote == "works" else "hi", "en"]
+    assert (len(e.top_calls), len(e.lang_calls)) == (3, 1)
+
+
 @pytest.mark.parametrize("step", ["_decode", "_language_probs", "_top_language"])
 def test_a_second_reading_that_waited_for_the_model_looks_before_it_takes_it(step):
     """A dictation has the model and the next one is on its way: the reading behind them must not

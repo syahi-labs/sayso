@@ -60,6 +60,9 @@ class FakeOriginals:
     def already_in_place(self, text, original):
         return self.used and self.last == (text, original)
 
+    def original_of(self, text):
+        return self.last[1] if self.last is not None and self.last[0] == text else None
+
     def forget(self, text=None):
         """As UseOriginal.forget: the text alone decides, whatever original the paste holds."""
         self.forgot += 1

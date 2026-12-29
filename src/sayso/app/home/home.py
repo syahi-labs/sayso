@@ -537,24 +537,23 @@ class Home:
         if d is None:
             return False
         history = History(self.cfg.history.path, True)
-        # A text that Transcribe Again made was never dictated: Copy Last Transcript does not mean
-        # it, and Use Original only when it was pasted from here. A dictation with the same words
-        # that is still in History keeps both.
-        shared = d.again and any(other.id != did and original_module.same_text(other.text, d.text)
-                                 for other in self._dictations)
         self._deleted.add(did)
+        # At the click, not after `remove`: only a new line that is being written now still comes.
+        self.app.engine.stop_reading(did)
+        # A text that Transcribe Again made was never dictated: Copy Last Transcript does not mean
+        # it, and Use Original only when it was pasted from here. Often another row has the same
+        # text, and the paste in memory can be that one's.
+        others = [row for row in self._dictations if d.again and row.id not in self._deleted]
 
         def work() -> None:
             try:
                 ok = history.remove(did)
             except Exception:  # noqa: BLE001
                 ok = False
-            if ok:
-                self.app.engine.stop_reading(did)
             if ok and d.text:   # nothing of a dictation that failed is in memory
                 # When it was the last paste, the copy held in memory for Use Original goes too,
-                # whatever original that paste was kept with.
-                if not shared:
+                # whatever original that paste was kept with, unless it is that of a row that stays.
+                if not self._last_paste_is_of(others, d.text):
                     self._forget_original(d.text)
                 if not d.again:
                     self.app.state.forget_text(d.text)
@@ -573,6 +572,16 @@ class Home:
             self.app.shell.on_main(done)
 
         self.app._run_async(work)
+
+    def _last_paste_is_of(self, dictations: list, text: str) -> bool:
+        """Whether the last paste, as memory holds it for Use Original, has this text and is one of
+        `dictations`, with its words before clean-up. Two readings of one recording can come out
+        with the same text and other words."""
+        originals = getattr(self._session(), "originals", None)
+        kept = originals.original_of(text) if originals is not None else None
+        return kept is not None and any(
+            original_module.same_text(d.text, text)
+            and original_module.same_text(kept, self._original_for_use(d)) for d in dictations)
 
     def _forget_original(self, text: str | None = None) -> None:
         """Drop the last paste the running session holds for Use Original: any, or only one

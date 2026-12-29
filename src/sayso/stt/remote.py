@@ -68,6 +68,7 @@ GPU_RESTART_WAIT_S = 45.0
 RECENT_TIMEOUT_S = 60.0
 # How often Transcribe Again looks whether a dictation has begun while it waits for the server.
 STOP_POLL_S = 0.05
+REASON_BYTES = 4096   # of the body of a refusal
 
 
 def error_type(err: urllib.error.HTTPError) -> str | None:
@@ -75,7 +76,7 @@ def error_type(err: urllib.error.HTTPError) -> str | None:
     another shape. The 503s mean different things (busy, loading, GPU gone) and each has its own
     answer, so they are identified by this type, never by the status alone."""
     try:
-        body = json.loads(err.read(4096).decode("utf-8"))
+        body = json.loads(err.read(REASON_BYTES).decode("utf-8"))
         kind = body["error"]["type"]
     except Exception:  # noqa: BLE001 - no body, a non-JSON body, another shape: unknown
         return None
@@ -160,6 +161,10 @@ class _Upload:
 
     def read(self, size: int = -1) -> bytes:
         if self._stop():
+            # http.client only closes the connection now. Over https something that the server sent
+            # lies unread in it, macOS then resets the line instead of ending it, and a server on
+            # this Mac that waits for the rest is often not told.
+            self.end()
             raise DecodeAborted()
         return self._body.read(size)
 
@@ -199,6 +204,20 @@ def _until(stop: Callable[[], bool], call: Callable, *args,
     if ok:
         return value
     raise value
+
+
+def _answer_or_refusal(post: Callable[..., dict], *args) -> dict:
+    """`post(*args)`. When the server refuses, the reason it gives is read here too, on the thread
+    of the request, and goes on in memory (`refusal_kind`): a server can stall in that as well."""
+    try:
+        return post(*args)
+    except urllib.error.HTTPError as err:
+        try:
+            reason = err.read(REASON_BYTES)
+        except Exception:  # noqa: BLE001 - as for `error_type`: no reason
+            reason = b""
+        raise urllib.error.HTTPError(err.filename, err.code, err.msg, err.headers,
+                                     io.BytesIO(reason)) from None
 
 
 def _default_post(url: str, body: bytes | _Upload, content_type: str, timeout_s: float) -> dict:
@@ -301,7 +320,8 @@ class RemoteTranscriber:
 
         def post(url: str, body: bytes, content_type: str, timeout_s: float) -> dict:
             upload = _Upload(body, stop)
-            return _until(stop, self._post, url, upload, content_type, timeout_s, leave=upload.end)
+            return _until(stop, _answer_or_refusal, self._post, url, upload, content_type,
+                          timeout_s, leave=upload.end)
 
         reader._post = post
         reader._get, reader._sleep = (functools.partial(_until, stop, call)

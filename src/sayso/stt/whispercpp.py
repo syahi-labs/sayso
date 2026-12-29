@@ -900,9 +900,15 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
         """As the parent, and for Transcribe Again the same pick from the language on top where that
         settles it. Hindi or English on top wins the vote between the two. Urdu on top is Hindi in
         another script: the vote said so on each piece it was measured on (docs/maintainers.md).
-        Only another language on top, a rare thing, needs the vote itself."""
+        Only another language on top, a rare thing, needs the vote itself. So does a step that
+        failed: the vote goes on without it, as in a dictation."""
         if self._stop is not None:
-            top = self._top_language(piece)
+            try:
+                top = self._top_language(piece)
+            except DecodeAborted:
+                raise
+            except Exception:  # noqa: BLE001 - one piece must not cost the whole recording
+                top = None
             if top in ("hi", "en", "ur"):
                 return "en" if top == "en" else "hi"
         return super()._detect_hi_or_en(piece)

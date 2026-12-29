@@ -12,6 +12,7 @@ there Sayso offers none."""
 from __future__ import annotations
 
 import dataclasses
+import errno
 import sys
 import threading
 import wave
@@ -35,6 +36,7 @@ NO_RECORDING = "no_recording"
 NO_WORDS = "no_words"
 NO_ANSWER = "no_answer"            # the person's own speech server gave no text
 NOT_SAVED = "not_saved"
+DISK_FULL = "disk_full"            # why it was not saved
 FAILED = "failed"
 
 
@@ -147,8 +149,8 @@ def read(session, path: Path, turn: Turn) -> str:
     try:
         if history.append_again(turn.did, new, turn.over):
             return DONE
-    except OSError:
-        return NOT_SAVED
+    except OSError as exc:
+        return DISK_FULL if exc.errno == errno.ENOSPC else NOT_SAVED
     if turn.over():
         return turn.why
     return NOT_SAVED if history.find(turn.did) is not None else ENTRY_GONE

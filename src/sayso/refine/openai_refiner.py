@@ -53,17 +53,19 @@ class _Call:
         self.lock = threading.Lock()
         self.cancelled = False
         self.conn: http.client.HTTPConnection | None = None
+        # The socket of `conn`, kept here because http.client lets go of it once it has read the
+        # head of an answer after which the server closes, while the answer still comes in.
+        self.line = None
         self.outcome: tuple[str, object] | None = None  # ("ok", parsed) or ("fail", reason)
 
     def kill(self) -> None:
         with self.lock:
             self.cancelled = True
-            conn = self.conn
+            conn, line = self.conn, self.line
         if conn is None:
             return
-        sock = getattr(conn, "sock", None)
-        if sock is not None:
-            hang_up(sock)  # wakes a recv blocked in the worker
+        if line is not None:
+            hang_up(line)  # wakes a recv blocked in the worker
         try:
             conn.close()
         except Exception:  # noqa: BLE001
@@ -86,6 +88,7 @@ def _work(call: _Call, method: str, parts, headers: dict, data: bytes | None,
             call.conn = conn
         conn.connect()
         with call.lock:
+            call.line = conn.sock
             if call.cancelled:  # the deadline passed while connecting: send nothing
                 conn.close()
                 return

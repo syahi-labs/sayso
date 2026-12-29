@@ -113,7 +113,7 @@ Sayso runs whisper.cpp on the Mac GPU through Metal, which is fast. The app incl
 `stt.backend` picks the way.
 
 - **Automatic (the default).** `stt.backend = "auto"`. whisper.cpp on the Mac GPU, and faster-whisper on the CPU when pywhispercpp does not import. The fallback is logged once and `sayso doctor` explains it. Your audio stays on this Mac either way.
-- **Local on the CPU.** `stt.backend = "whisper"`. faster-whisper always. Your audio stays on this Mac. History has no Transcribe Again with it: faster-whisper cannot stop part way when you start a new dictation.
+- **Local on the CPU.** `stt.backend = "whisper"`. faster-whisper always. Your audio stays on this Mac. History has no Transcribe Again with it, and does not list [dictations that went wrong](guide.md#history): faster-whisper cannot stop part way when you start a new dictation.
 - **Local on the Mac GPU.** `stt.backend = "whispercpp"`. whisper.cpp always, through Metal, and its default model is 574 MB. Your audio stays on this Mac. The Sayso app already includes it; from source, install it first:
 
       uv sync --extra whispercpp --extra smart

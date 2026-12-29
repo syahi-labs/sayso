@@ -3,6 +3,7 @@ it adds and the recording two lines share (history.py), and the engine that star
 history files, a real Session and a real Engine; speech and clean-up are stand-ins."""
 import contextlib
 import dataclasses
+import errno
 import http.server
 import json
 import os
@@ -15,6 +16,8 @@ import wave
 import numpy as np
 import pytest
 from fakes import FakeInjector, FakeRefiner, FakeTranscriber, build, with_own_server
+from test_openai_refiner import RawServer
+from test_smart_refiner import FakeLlama, refiner as smart
 
 from sayso import again, cli, connect, session as session_module, status
 from sayso.app.engine import Engine
@@ -24,6 +27,7 @@ from sayso.config import Config
 from sayso.history import RECORDING_STAYED, SECONDS_PER_DAY, History, line_id
 from sayso.names import NameCorrector
 from sayso.refine.base import RefineResult
+from sayso.refine.openai_refiner import OpenAIRefiner
 from sayso.session import IDLE, PROCESSING, RECORDING
 from sayso.stt.base import DecodeAborted, Transcript
 from sayso.stt.remote import RemoteTranscriber
@@ -296,8 +300,41 @@ def test_a_dictation_that_is_over_before_the_next_look_still_ends_it(mac):
     assert mac.again() == again.DICTATION and len(mac.lines()) == 1
 
 
+def test_a_dictation_ends_the_real_clean_up_on_this_mac_at_its_next_word(tmp_path):
+    written = []
+
+    def write(word):
+        written.append(word)
+        if word == 1:
+            start_dictation(mac)
+
+    model = FakeLlama(pieces=["We ", "meet ", "to", "morrow."], on_piece=write)
+    mac = Mac(tmp_path, refiner=smart(model))
+    assert mac.again() == again.DICTATION and len(mac.lines()) == 1
+    assert written == [0, 1] and model.closed_streams == 1
+
+
+def test_a_dictation_ends_the_real_clean_up_on_a_server_at_once(tmp_path):
+    alone = threading.Event()
+
+    def work(conn):
+        start_dictation(mac)
+        conn.settimeout(20)
+        if conn.recv(1) == b"":   # nobody listens any more
+            alone.set()
+
+    server = RawServer(work)
+    mac = Mac(tmp_path, refiner=OpenAIRefiner("m", server.url, 20.0))
+    try:
+        begun = time.monotonic()
+        assert mac.again() == again.DICTATION and time.monotonic() - begun < 5
+        assert alone.wait(5) and len(mac.lines()) == 1
+    finally:
+        server.close()
+
+
 @pytest.mark.parametrize("far, scheme", [("at work", "http"), ("in its answer", "http"),
-                                         ("at work", "https")])
+                                         ("in its refusal", "http"), ("at work", "https")])
 def test_a_server_that_takes_one_at_a_time_is_free_for_the_dictation_at_once(tmp_path, monkeypatch,
                                                                              request, far, scheme):
     """It stops when nobody listens any more, so Sayso has to hang up."""
@@ -310,10 +347,10 @@ def test_a_server_that_takes_one_at_a_time_is_free_for_the_dictation_at_once(tmp
             first = not at_work.is_set()
             if first and far == "at work":
                 self.work()
-            self.send_response(200)
+            self.send_response(503 if first and far == "in its refusal" else 200)
             self.send_header("Content-Length", str(len(answer)))
             self.end_headers()
-            if first and far == "in its answer":
+            if first and far in ("in its answer", "in its refusal"):
                 self.work()
             self.wfile.write(answer)
 
@@ -341,6 +378,8 @@ def test_a_server_that_takes_one_at_a_time_is_free_for_the_dictation_at_once(tmp
         reading = threading.Thread(target=lambda: result.append(mac.again()), daemon=True)
         reading.start()
         wait_for(at_work)
+        if far == "in its refusal":
+            time.sleep(0.3)   # by now it waits for the reason
         start_dictation(mac)
         begun = time.monotonic()
         text = speech.transcribe(np.zeros(16000, np.float32), 16000, "hi").text
@@ -409,6 +448,17 @@ def test_the_window_can_end_the_reading_of_one_dictation(mac):
     mac.engine.stop_reading()                   # none is under way
 
 
+def test_the_first_reason_is_the_one_that_is_said(mac):
+    """Delete, and then a press of the key: "Stopped, because you started to dictate" would be about
+    a dictation that is gone."""
+    def delete_and_press():
+        mac.engine.stop_reading(mac.did)
+        start_dictation(mac)
+
+    mac.speech.during = delete_and_press
+    assert mac.again() == again.ENTRY_GONE
+
+
 def wait_for(event):
     assert event.wait(10), "it never got there"
 
@@ -432,9 +482,22 @@ def test_one_at_a_time(mac):
     assert mac.again() == again.DONE            # the next one can start
 
 
+def test_an_error_that_nobody_expected_keeps_no_later_click_out(mac, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(again, "read", lambda *args: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            mac.again()
+    assert mac.again() == again.DONE
+
+
 def test_quitting_ends_it_and_waits_until_the_model_is_let_go(mac, monkeypatch):
-    armed = []
-    monkeypatch.setattr(cli, "force_exit_after", lambda *a, **k: armed.append(1))
+    armed, waits_for_it = threading.Event(), []
+
+    def force_exit_after(*args, still_working, **kw):
+        waits_for_it.append(still_working)
+        armed.set()
+
+    monkeypatch.setattr(cli, "force_exit_after", force_exit_after)
     inside, result = threading.Event(), []
 
     def during():
@@ -443,19 +506,33 @@ def test_quitting_ends_it_and_waits_until_the_model_is_let_go(mac, monkeypatch):
         while not mac.engine._turn.over() and time.monotonic() < deadline:
             time.sleep(0.005)
         time.sleep(0.1)   # the encoder pass under way
+        wait_for(armed)   # the exit that comes after three seconds, whatever else hangs
+        result.append(waits_for_it[0]())
 
     mac.speech.during = during
     threading.Thread(target=lambda: result.append(mac.again()), daemon=True).start()
     wait_for(inside)
     begun = time.monotonic()
     mac.engine.stop()
-    assert armed == [1] and mac.engine._turn is None
+    assert mac.engine._turn is None
     assert time.monotonic() - begun < 5      # no longer than that takes
+    [still_working] = waits_for_it
+    assert result.pop(0) is True and still_working() is False
     assert len(mac.lines()) == 1
     deadline = time.monotonic() + 10
     while not result and time.monotonic() < deadline:
         time.sleep(0.005)
     assert result == [again.NOT_READY]
+
+
+@pytest.mark.parametrize("step", ["force_exit_after", "shutdown"])
+def test_a_click_while_sayso_quits_begins_none(mac, monkeypatch, step):
+    """The window stays until the app has ended, and a headset can take a moment to close."""
+    clicked = []
+    monkeypatch.setattr(cli, step, lambda *args, **kw: clicked.append(mac.again()))
+    mac.engine.stop()
+    assert clicked == [again.NOT_READY]
+    assert mac.speech.heard == [] and len(mac.lines()) == 1
 
 
 # ---- when there is no new text -------------------------------------------------------------------
@@ -478,6 +555,8 @@ def test_a_server_that_does_not_answer_has_a_word_of_its_own(mac, monkeypatch):
     monkeypatch.setattr(Reader, "name", "remote")
     mac.speech.error = urllib.error.URLError("refused")
     assert mac.again() == again.NO_ANSWER and len(mac.lines()) == 1
+    mac.speech.error, mac.clean_up.during = None, lambda: 1 / 0
+    assert mac.again() == again.FAILED       # it did answer
 
 
 def test_a_recording_that_is_gone_or_cannot_be_read(mac):
@@ -511,12 +590,14 @@ def test_a_dictation_that_is_not_in_the_history(mac):
     assert mac.again("0" * 64) == again.ENTRY_GONE
 
 
-def test_a_line_that_cannot_be_written_is_said_and_costs_nothing(mac, monkeypatch):
-    def full(self, *args):
-        raise OSError(28, "No space left on device")
+@pytest.mark.parametrize("number, outcome", [(errno.ENOSPC, again.DISK_FULL),
+                                             (errno.EACCES, again.NOT_SAVED)])
+def test_a_line_that_cannot_be_written_is_said_and_costs_nothing(mac, monkeypatch, number, outcome):
+    def fail(self, *args):
+        raise OSError(number, os.strerror(number))
 
-    monkeypatch.setattr(History, "append_again", full)
-    assert mac.again() == again.NOT_SAVED and len(mac.lines()) == 1
+    monkeypatch.setattr(History, "append_again", fail)
+    assert mac.again() == outcome and len(mac.lines()) == 1
 
 
 def test_without_a_session_nothing_is_read(mac):
@@ -608,6 +689,25 @@ def test_nothing_is_written_without_the_lock(mac, monkeypatch):
     assert mac.again() == again.NOT_SAVED and len(mac.lines()) == 1
 
 
+def test_a_lock_that_stays_taken_does_not_hold_the_button(mac, monkeypatch):
+    """By another process that hangs. The button would say "Transcribing…" for as long."""
+    monkeypatch.setattr("sayso.history.APPEND_LOCK_WAIT_S", 0.1)
+    held, let_go, result = threading.Event(), threading.Event(), []
+
+    def hang():
+        with History(mac.path)._locked():
+            held.set()
+            let_go.wait(20)
+
+    threading.Thread(target=hang, daemon=True).start()
+    wait_for(held)
+    reading = threading.Thread(target=lambda: result.append(mac.again()), daemon=True)
+    reading.start()
+    reading.join(5)
+    let_go.set()
+    assert result == [again.NOT_SAVED] and len(mac.lines()) == 1
+
+
 def test_it_waits_for_a_delete_that_has_the_lock_and_then_sees_that_the_line_is_gone(mac):
     held, go_on, result = threading.Event(), threading.Event(), []
 
@@ -652,7 +752,7 @@ def test_a_disk_that_fills_up_in_a_new_line_leaves_nothing_of_it(mac, monkeypatc
     with monkeypatch.context() as m:
         fill_the_disk(m)
         if line == "read again":
-            assert mac.again() == again.NOT_SAVED
+            assert mac.again() == again.DISK_FULL
         else:
             with pytest.raises(OSError):
                 mac.history.append({"status": "ok", "refined": "Call the office."})
