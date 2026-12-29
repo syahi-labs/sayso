@@ -25,7 +25,7 @@ Sayso needs three permissions, and from the terminal they belong to your termina
 
 To start the menu bar app from the terminal, use `uv run sayso app`.
 
-With the `whispercpp` extra, the first run downloads the speech model from `models.syahi.sh`. An install without that extra uses faster-whisper, which downloads its model from Hugging Face. After that download, dictation works with the network off, apart from two cases with faster-whisper that [PRIVACY.md](../PRIVACY.md#local-mode-the-default) describes. The `whispercpp` extra is the fast engine on the Mac GPU and the `smart` extra is the Smart clean-up tier.
+With the `whispercpp` extra, the first run downloads the speech model from `models.syahi.sh`. An install without that extra uses faster-whisper, which downloads its model from Hugging Face. After that download, dictation works with the network off, apart from two cases with faster-whisper that [PRIVACY.md](../PRIVACY.md#local-mode-the-default) describes. The `whispercpp` extra is the fast engine on the Mac GPU and the `smart` extra is what the Polished clean-up runs on.
 
 The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-licensed FFmpeg codecs. Sayso never calls PyAV for decoding, and the Sayso app does not include it.
 

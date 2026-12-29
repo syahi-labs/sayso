@@ -10,8 +10,8 @@ Reads heard lines, one per line, asks the clean-up model for each, and prints co
 `--show` also prints each line that only the number check rejected, with the answer, to judge by
 hand whether the answer was a good one. The settings are Sayso's defaults plus `--set key=value`, as
 `sayso --set` takes them; the real config file is not read. Every line goes to the model, also one
-the app would paste without asking it. Smart's model has to be in Sayso's models folder, or in the
-one `--set stt.whispercpp_models_dir=FOLDER` names.
+the app would paste without asking it. The Polished clean-up model has to be in Sayso's models
+folder, or in the one `--set stt.whispercpp_models_dir=FOLDER` names.
 
     uv run --extra smart python scripts/eval_number_check.py --set refine.backend=smart
     uv run python scripts/eval_number_check.py LINES.txt --show \\
@@ -76,7 +76,7 @@ def main(argv: list[str]) -> int:
     with tempfile.TemporaryDirectory() as empty:
         cfg = load_config(Path(empty) / "none.toml", parse_overrides(args.overrides))
     if refine_backend(cfg) in ("basic", "none"):
-        parser.error("no model to ask: set refine.backend to smart or openai, and leave "
+        parser.error('no model to ask: set refine.backend to "smart" or "openai", and leave '
                      "refine.strength on")
     lines = [line.strip() for line in args.lines.read_text(encoding="utf-8").splitlines() if line.strip()]
     counts, why, rejected = evaluate(make_refiner(cfg), lines, cfg.refine.mode)

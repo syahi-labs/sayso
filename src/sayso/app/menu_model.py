@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from .. import __version__
 from ..config import CLEANUP_OFF, Config
+from .home.text import OLLAMA_REMOVED
 from .settings import TIERS, tier_of, tier_title
 from .state import Snapshot
 
@@ -88,11 +89,11 @@ def speech_line(cfg: Config) -> str:
 
 def cleanup_line(cfg: Config) -> str:
     """Said when neither tier in the menu runs, because the settings file names a server, and when
-    Basic runs because Ollama was removed."""
+    Light runs because Ollama was removed."""
     from ..factories import basic_replaces_ollama, refine_backend
 
     if basic_replaces_ollama(cfg):
-        return "Ollama was removed. Sayso uses Basic now."
+        return OLLAMA_REMOVED
     return "Clean-up goes through your server" if refine_backend(cfg) == "openai" else ""
 
 
@@ -106,8 +107,8 @@ def login_title(status: str) -> str:
 
 def _smart_progress(view) -> str:
     if view.state == "verifying":
-        return "Verifying Smart Download…"
-    return f"Downloading Smart… {round(view.fraction * 100)}%"
+        return "Verifying Polished Download…"
+    return f"Downloading Polished… {round(view.fraction * 100)}%"
 
 
 def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status: str,
@@ -146,7 +147,7 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
             # Downloading: the row shows the progress and cannot be clicked until it ends.
             items.append(MenuItem(title=_smart_progress(smart_view), action=ACT_TIER + tier,
                                   enabled=False, indent=1))
-            items.append(MenuItem(title="Cancel Smart Download", action=ACT_SMART_CANCEL,
+            items.append(MenuItem(title="Cancel Polished Download", action=ACT_SMART_CANCEL,
                                   indent=1))
             continue
         items.append(MenuItem(title=tier_title(tier, smart_present), action=ACT_TIER + tier,

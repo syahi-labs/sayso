@@ -20,9 +20,9 @@ changed counts twice, as lost and as added, and so does a changed "no".
     uv run --extra smart python scripts/eval_meaning.py
     uv run --extra smart python scripts/eval_meaning.py --show --set stt.whispercpp_models_dir=DIR
 
-It downloads nothing: the Smart model has to be in Sayso's models folder already, or in DIR. The
-settings are Sayso's defaults with `refine.backend = "smart"` and plenty of time to answer, plus
-each `--set key=value`. The real settings file and Dictionary are not read. Exit code 0: the bar is
+It downloads nothing: the Polished clean-up model has to be in Sayso's models folder already, or in
+DIR. The settings are Sayso's defaults with `refine.backend = "smart"` and plenty of time to answer,
+plus each `--set key=value`. The real settings file and Dictionary are not read. Exit code 0: the bar is
 met. 1: it is missed. 2: the model is not there, or gave no answer to a line.
 """
 from __future__ import annotations
@@ -175,7 +175,7 @@ def main(argv: list[str]) -> int:
         cfg = load_config(Path(empty) / "none.toml", parse_overrides(
             ["refine.backend=smart", "refine.timeout_s=60", *args.overrides]))
     if refine_backend(cfg) in ("basic", "none"):
-        parser.error("no model to ask: set refine.backend to smart or openai, and leave "
+        parser.error('no model to ask: set refine.backend to "smart" or "openai", and leave '
                      "refine.strength on")
     lines = read_lines()
     results = evaluate(make_refiner(cfg), cfg.refine, lines)

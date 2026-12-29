@@ -150,8 +150,8 @@ STRENGTH_NOTES = {
 # Polished on a server of the person's own: the text goes there, so not "on this Mac".
 STRENGTH_POLISHED_SERVER = ("Also removes harder filler words and can add a missing question mark. "
                             "Clean-up goes through your server. Never changes your words.")
-# Behind the note, until the person chooses. Light is Basic.
-STRENGTH_OLLAMA_REMOVED = "Ollama was removed. Sayso uses Light now."
+# Behind the note and in the menu, until the person chooses.
+OLLAMA_REMOVED = "Ollama was removed. Sayso uses Light now."
 STRENGTH_DOWNLOADING = "Polished needs a one-time download. {progress}"
 BY_APP = "By app"
 BY_APP_NONE = "Sayso uses the same style in every app."
@@ -213,9 +213,8 @@ TALKING_RULED_OUT = {
     "length": ("Does not work when your settings file limits a dictation to 20 seconds or less. "
                + _EDITED),
 }
-SMART = "Smart clean-up"
+SMART = "Polished clean-up"
 SMART_DESC = "Better punctuation and fewer filler words, on this Mac. One download of {size}."
-SMART_OLLAMA_REMOVED = "Ollama was removed. Sayso uses Basic now."
 SMART_DOWNLOAD = "Download…"
 SMART_DOWNLOADED = "Downloaded"
 SMART_CANCEL = "Cancel"

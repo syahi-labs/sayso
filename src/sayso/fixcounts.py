@@ -56,6 +56,9 @@ _BACKENDS = {"whispercpp": "whispercpp", "whisper": "whisper", "remote": "remote
              "whisper(fallback)": "fallback"}
 TIER_LABELS = ("basic", "smart", "power", "server", "none", "other")
 BACKEND_LABELS = ("whispercpp", "whisper", "remote", "fallback", "other")
+# What `sayso stats` says in place of a label of the file: the names the app has for the levels.
+TIER_NAMES = {"basic": "Light", "smart": "Polished", "power": "your own server",
+              "server": "speech server", "none": "Off"}
 
 
 def tier_label(refine_backend: object) -> str:
@@ -318,8 +321,9 @@ def report(counts: FixCounts, enabled: bool = True) -> list[str]:
     lines = [f"said again within {REDICTATE_WINDOW_S:.0f} s of a paste, counts only, no text",
              f"this week ({key}): {_rate(_pair(week))}",
              f"all time: {_rate(data['total'])}"]
-    for title, group in (("by clean-up tier", "tiers"), ("by speech backend", "backends")):
-        parts = [f"{label} {_rate(pair)}" for label, pair in sorted(week.get(group, {}).items())]
+    for title, group in (("by clean-up level", "tiers"), ("by speech backend", "backends")):
+        parts = [f"{TIER_NAMES.get(label, label)} {_rate(pair)}"
+                 for label, pair in sorted(week.get(group, {}).items())]
         if parts:
             lines.append(f"{title} this week: " + ", ".join(parts))
     if not enabled:

@@ -307,8 +307,8 @@ def test_the_other_commands_say_nothing_about_an_old_file(old_file, capsys, comm
 
 
 @pytest.mark.parametrize("settings,pasted", [
-    ([], "the Basic clean-up"),   # the default
-    (["--set", "refine.fallback=basic"], "the Basic clean-up"),
+    ([], "the Light clean-up"),   # the default
+    (["--set", "refine.fallback=basic"], "the Light clean-up"),
     (["--set", "refine.fallback=raw"], "raw text"),
 ])
 def test_run_warns_once_when_the_refiner_never_reached_its_server(settings, pasted, monkeypatch,
@@ -338,7 +338,7 @@ def test_run_does_not_wait_for_a_server_that_is_running_already(why, until, monk
                      "--set", "refine.backend=openai", "--set", "refine.model=m",
                      "--set", "refine.base_url=http://127.0.0.1:1234/v1"]) == 0
     assert capsys.readouterr().err.strip() == (
-        f"refiner unreachable ({why}); pasting the Basic clean-up until {until}")
+        f"refiner unreachable ({why}); pasting the Light clean-up until {until}")
 
 
 def test_run_warns_when_the_models_ate_the_ram_it_checked_for(monkeypatch, tmp_path, capsys):

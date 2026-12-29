@@ -768,7 +768,7 @@ class AppController:
             # back (from any thread) when Smart may be switched on.
             self.smart.select(lambda: self.shell.on_main(self._smart_ready),
                               lambda text: self.shell.on_main(
-                                  lambda: self.shell.alert("Smart Clean-up", text)))
+                                  lambda: self.shell.alert("Polished Clean-up", text)))
             return
         self._apply_tier(tier)
 
@@ -804,7 +804,7 @@ class AppController:
 
     def cleanup_on(self, tier: str, *, apply: bool = True) -> None:
         """Choosing a tier turns clean-up back on when the Sayso window turned it off
-        (refine.strength = "off"), writing the strength that tier gives: Basic is light, Smart
+        (refine.strength = "off"), writing the strength that tier gives: "basic" is light, "smart"
         and a server of the person's own are polished. Clean-up that is on is left as it is, and
         the file is not touched. With `apply`, a change reaches the running session."""
         if self.cfg.refine.strength != config_module.CLEANUP_OFF:
@@ -833,7 +833,7 @@ class AppController:
             else:
                 self._apply_tier(TIER_SMART)
         except Exception as exc:  # noqa: BLE001 - called from a callback, not from handle()
-            self.shell.alert("Smart Clean-up", errors.friendly_error(exc).help)
+            self.shell.alert("Polished Clean-up", errors.friendly_error(exc).help)
 
     # ---- open at login -----------------------------------------------------------------------
 

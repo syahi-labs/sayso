@@ -1,4 +1,5 @@
-"""The Smart clean-up model file: where it lives and how it is fetched.
+"""The Smart clean-up model file (the Polished clean-up model in the app): where it lives and how
+it is fetched.
 
 Smart is our own LoRA fine-tune of Qwen3-0.6B (Apache-2.0), merged and quantised to one GGUF
 (q4_k_m, about 397 MB) that llama.cpp runs on the Mac. This file is the single place that says
@@ -44,7 +45,7 @@ URL_TEMPLATE = HOST + "/{filename}"
 SIZE = 396_704_608
 SHA256 = "892fa1cd309d6cb5f9a7def0a42eb35f57fb9f91d674e50be4703db44462f4af"
 NAME = "smart-v3-q4_k_m"
-LABEL = "Smart clean-up model"
+LABEL = "Polished clean-up model"   # what a person reads
 
 
 def is_published() -> bool:
@@ -189,8 +190,8 @@ def _ensure_locked(folder: Path, target: Path, progress, opener, free) -> Path:
         target.unlink()  # a final file of the wrong size is never right
     if not is_published():
         raise ModelDownloadError(
-            "the Smart clean-up model is not published yet, so there is nothing to download; put "
-            f"{FILENAME} in {folder} yourself, or use Basic")
+            f"the {LABEL} is not published yet, so there is nothing to download; put {FILENAME} in "
+            f"{folder} yourself, or use Light")
     opener = opener or _m._https_urlopen
     free = free or (lambda p: shutil.disk_usage(p).free)
     part = target.with_name(target.name + ".part")
@@ -201,23 +202,23 @@ def _ensure_locked(folder: Path, target: Path, progress, opener, free) -> Path:
     need = int((SIZE - have) * (1 + _m.DISK_MARGIN))
     if free(folder) < need:
         raise ModelDownloadError(
-            f"not enough disk space for the Smart model: needs about {need // 1_000_000} MB free "
-            f"in {folder}")
+            f"not enough disk space for the {LABEL}: needs about {need // 1_000_000} MB free in "
+            f"{folder}")
     if have < SIZE:
-        _m.fetch_part(url(), part, SIZE, have, opener, report, "the Smart model",
+        _m.fetch_part(url(), part, SIZE, have, opener, report, f"the {LABEL}",
                       f"run again to resume, or put {FILENAME} in {folder} yourself")
     size = part.stat().st_size
     if size > SIZE:
         part.unlink()
         raise ModelDownloadError(
-            f"the download of the Smart model came out larger than expected ({size} bytes, "
+            f"the download of the {LABEL} came out larger than expected ({size} bytes, "
             f"expected {SIZE}) and was deleted; run again")
     if size != SIZE:
         raise ModelDownloadError(
-            f"download of the Smart model stopped at {size} of {SIZE} bytes; run again to resume")
+            f"download of the {LABEL} stopped at {size} of {SIZE} bytes; run again to resume")
     if _m._sha256(part, (lambda n: report("verify", n)) if report else None) != SHA256:
         part.unlink()
-        raise ModelDownloadError("the Smart model failed its SHA256 check and was deleted; run again")
+        raise ModelDownloadError(f"the {LABEL} failed its SHA256 check and was deleted; run again")
     _m._fsync(part)  # the bytes are on the disk before the file gets its real name
     os.replace(part, target)
     _remember_verified(folder)

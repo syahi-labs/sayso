@@ -55,7 +55,7 @@ The whisper.cpp backend (the default on Apple Silicon, `stt.backend = "auto"` or
 
 ### llama.cpp and ggml, in the llama-cpp-python 0.3.38 wheel (in the app; optional extra `smart` from source)
 
-The Smart clean-up tier (`refine.backend = "smart"`; from source it comes with the extra `smart`, Apple Silicon only) runs a small language model with llama-cpp-python, which is MIT, Copyright (c) 2023 Andrei Betlen. Its macOS wheel bundles shared libraries built from llama.cpp (`libllama`, `libmtmd`) and its own copy of ggml (`libggml*`, including the Metal backend `libggml-metal` and the CPU and Accelerate (BLAS) backends), version 1 in their file names. Both projects are MIT, Copyright (c) 2023-2026 The ggml authors (https://github.com/ggml-org/llama.cpp, https://github.com/ggml-org/ggml). The full MIT text is in `licenses/MIT.txt`; it applies to these libraries and its notice must travel with them. They sit in `llama_cpp/lib` inside the app, apart from the whisper.cpp copy of ggml (version 0.13.1 in its file names), so the two never share a file. The wheel comes from the llama-cpp-python project's own wheel index (https://abetlen.github.io/llama-cpp-python/whl/metal), and `uv.lock` pins its SHA256. Unmodified. It needs three small packages that are in the table below: diskcache, jinja2 and markupsafe.
+The Polished clean-up (`refine.backend = "smart"`; from source it comes with the extra `smart`, Apple Silicon only) runs a small language model with llama-cpp-python, which is MIT, Copyright (c) 2023 Andrei Betlen. Its macOS wheel bundles shared libraries built from llama.cpp (`libllama`, `libmtmd`) and its own copy of ggml (`libggml*`, including the Metal backend `libggml-metal` and the CPU and Accelerate (BLAS) backends), version 1 in their file names. Both projects are MIT, Copyright (c) 2023-2026 The ggml authors (https://github.com/ggml-org/llama.cpp, https://github.com/ggml-org/ggml). The full MIT text is in `licenses/MIT.txt`; it applies to these libraries and its notice must travel with them. They sit in `llama_cpp/lib` inside the app, apart from the whisper.cpp copy of ggml (version 0.13.1 in its file names), so the two never share a file. The wheel comes from the llama-cpp-python project's own wheel index (https://abetlen.github.io/llama-cpp-python/whl/metal), and `uv.lock` pins its SHA256. Unmodified. It needs three small packages that are in the table below: diskcache, jinja2 and markupsafe.
 
 ### Code inside other compiled packages (in the app)
 
@@ -139,7 +139,7 @@ Both are used unmodified. certifi: Mozilla Foundation (CA bundle), packaged by K
 
 ## Models
 
-Model weights are not part of this repository. They are downloaded by the user or operator from their original hosts, except the default speech model and the Smart model, which Sayso downloads from `models.syahi.sh` (both described below).
+Model weights are not part of this repository. They are downloaded by the user or operator from their original hosts, except the default speech model and the Polished clean-up model, which Sayso downloads from `models.syahi.sh` (both described below).
 
 | Model | Used for | Licence | Copyright |
 |---|---|---|---|
@@ -148,7 +148,7 @@ Model weights are not part of this repository. They are downloaded by the user o
 | Whisper large-v3-turbo, 5-bit quantised, as ggml-large-v3-turbo-q5_0.bin from ggerganov/whisper.cpp | Speech recognition with the whisper.cpp backend (the default on Apple Silicon; bundled in `Sayso-offline.dmg`) | MIT (the repository card says MIT); original openai/whisper-large-v3-turbo is MIT | OpenAI; ggml conversion by the whisper.cpp project |
 | Whisper large-v3-turbo (16-bit, `ggml-large-v3-turbo.bin`) and Whisper medium (5-bit, `ggml-medium-q5_0.bin`), from ggerganov/whisper.cpp | Optional whisper.cpp models, chosen in config | MIT (the repository card says MIT) | OpenAI; ggml conversion by the whisper.cpp project |
 | Silero VAD v6 (`silero_vad_v6.onnx`, shipped inside faster-whisper) | Voice activity detection | MIT | Silero Team; see the silero-vad repository |
-| Sayso Smart (a fine-tune of Qwen3-0.6B, q4_k_m GGUF), see below | Text cleanup with the Smart tier | Apache-2.0 (base model); training text CC BY 4.0 and MIT, see below | Alibaba Cloud (Qwen Team) for the base model; training text by AI4Bharat |
+| Polished clean-up model (a fine-tune of Qwen3-0.6B, q4_k_m GGUF), see below | Text clean-up at the level Polished | Apache-2.0 (base model); training text CC BY 4.0 and MIT, see below | Alibaba Cloud (Qwen Team) for the base model; training text by AI4Bharat |
 
 ### The default speech model
 
@@ -161,7 +161,9 @@ Both the model and the conversion are MIT:
 
 The MIT text, with its permission notice, is in `licenses/MIT.txt`. It applies to this file under both copyright lines, and this notice and that text ship with the app that downloads and runs the model.
 
-### The Smart clean-up model
+<a name="the-smart-clean-up-model"></a>
+
+### The Polished clean-up model
 
 `sayso-smart-v3-q4_k_m.gguf` (about 397 MB) is a modified version of Qwen3-0.6B, Copyright 2024 Alibaba Cloud (Apache-2.0). The modification: a LoRA adapter trained for Sayso was merged into the base weights, and the result was converted to GGUF and quantised to 4 bits (q4_k_m) with llama.cpp (MIT, used as a tool only; nothing of it is in the model). The file is downloaded once from `https://models.syahi.sh/sayso-smart-v3-q4_k_m.gguf` and checked against a pinned SHA256 and size, or carried inside the app.
 

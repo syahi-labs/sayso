@@ -31,12 +31,12 @@ def test_the_menu_has_every_entry_the_brief_asks_for():
     st.ready()
     t = titles(menu(st))
     assert t[0] == "Ready. Hold Fn to talk."
-    for needed in ("Paste Last Transcript", "Copy Last Transcript", "Clean-up", "Basic",
+    for needed in ("Paste Last Transcript", "Copy Last Transcript", "Clean-up", "Light",
                    "Speech runs on this Mac", "Open at Login", "Sound Effects",
                    "Check Setup…", "Setup Guide…", "Settings…", "About Sayso",
                    "Open Download Page", "Quit Sayso"):
         assert needed in t
-    assert any(x.startswith("Smart") for x in t)
+    assert any(x.startswith("Polished") for x in t)
     assert [i.action for i in menu(st) if i.action.startswith(mm.ACT_TIER)] == [
         "tier:basic", "tier:smart"]
 
@@ -118,8 +118,8 @@ def test_off_checks_no_tier():
 
 def test_smart_says_download_when_absent_and_plain_when_present():
     smart = lambda items: next(i for i in items if i.action == "tier:smart")
-    assert smart(menu(smart=False)).title == "Smart (397 MB Download)…"
-    assert smart(menu(smart=True)).title == "Smart"
+    assert smart(menu(smart=False)).title == "Polished (397 MB Download)…"
+    assert smart(menu(smart=True)).title == "Polished"
 
 
 def test_a_smart_download_shows_its_progress_in_a_few_words():
@@ -127,11 +127,11 @@ def test_a_smart_download_shows_its_progress_in_a_few_words():
     view = DownloadView("downloading", 0.53, "Downloading… 212 MB of 397 MB (53%).", True, False)
     items = mm.build_menu(AppState("Fn").snapshot(), Config(), smart_present=False,
                           login_status=mm.LOGIN_OFF, setup_complete=True, smart_view=view)
-    assert "Downloading Smart… 53%" in titles(items) and "Cancel Smart Download" in titles(items)
+    assert "Downloading Polished… 53%" in titles(items) and "Cancel Polished Download" in titles(items)
     view = DownloadView("verifying", 1.0, "", False, False)
     items = mm.build_menu(AppState("Fn").snapshot(), Config(), smart_present=False,
                           login_status=mm.LOGIN_OFF, setup_complete=True, smart_view=view)
-    assert "Verifying Smart Download…" in titles(items)
+    assert "Verifying Polished Download…" in titles(items)
 
 
 def test_the_speech_line_follows_the_backend_in_plain_words():
@@ -230,7 +230,7 @@ def test_no_line_about_a_server_while_none_does_the_clean_up():
         assert ON_YOUR_SERVER not in titles(menu(cfg=cfg_with(**refine)))
 
 
-OLLAMA_REMOVED = "Ollama was removed. Sayso uses Basic now."
+OLLAMA_REMOVED = "Ollama was removed. Sayso uses Light now."
 
 
 def test_one_line_says_that_basic_runs_in_place_of_ollama():

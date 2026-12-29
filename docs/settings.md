@@ -31,7 +31,7 @@ Some common settings:
 | `audio.max_seconds` | `120.0` | The longest dictation. Sayso warns you 10 seconds before. |
 | `audio.sound_effects` | `true` | The start and stop sounds. |
 | `recording_bar.show` | `"always"` | `always`, `while_dictating` or `off`. |
-| `refine.backend` | `"basic"` | The [clean-up](clean-up.md) tier: `basic`, `smart`, `openai` or `none`. |
+| `refine.backend` | `"basic"` | The [clean-up](clean-up.md) level: `basic` is Light, `smart` is Polished, `none` is Off, and `openai` means your own server. |
 | `refine.hindi_script` | `"devanagari"` | `devanagari` or `roman`. |
 | `history.enabled` | `true` | `false` saves no text and no recordings. |
 | `stt.language` | `"hi"` | `hi`: Hindi, English and a mix of both. `en`: [only English](#if-you-dictate-only-in-english). `auto`: the speech model guesses the language of every dictation. |
@@ -66,7 +66,7 @@ In `~/.config/sayso/config.toml`:
 - Switching windows before the text lands does not change the style.
 - `sayso styles` lists the table and the app in front now, without recording; `sayso styles --wait 5` waits 5 seconds first so you can switch to the app you want to check.
 - `sayso once` always uses `refine.mode`, because no app is involved.
-- Basic treats every mode as `clean`, and Smart does `clean` only (in another mode it steps aside and the fallback cleans the text).
+- Light treats every mode as `clean`, and Polished does `clean` only (in another mode it steps aside and the fallback cleans the text).
 - Sayso uses the app only to pick the style, and never stores or sends which app it was. `history.jsonl` records the mode that was used.
 - With [Hindi words in Roman script](clean-up.md#hindi-words-devanagari-or-roman-script), an app whose style is `hindi` keeps Devanagari.
 

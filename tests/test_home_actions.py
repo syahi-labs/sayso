@@ -1385,14 +1385,14 @@ def test_a_broken_settings_file_refuses_every_setting_but_the_folder(paths):
 def test_a_choice_on_styles_ends_the_line_about_ollama(paths, choice):
     paths["config"].write_text('[refine]\nbackend = "ollama"\n', encoding="utf-8")
     home, app, *_ = make(paths, cfg=config.load_config())
-    said = t.STRENGTH_OLLAMA_REMOVED
+    said = t.OLLAMA_REMOVED
     assert said in home.styles_page().strength_note and home.styles_page().strength == "light"
-    assert t.SMART_OLLAMA_REMOVED in {r.id: r for r in home.settings_rows()}["smart"].desc
+    assert t.OLLAMA_REMOVED in {r.id: r for r in home.settings_rows()}["smart"].desc
     home.act(m.A_SOUNDS, False)   # another setting is saved, and is not that choice
     assert said in home.styles_page().strength_note and saved()["refine"]["backend"] == "ollama"
     home.act(m.A_STRENGTH, choice)
     assert said not in home.styles_page().strength_note
-    assert t.SMART_OLLAMA_REMOVED not in {r.id: r for r in home.settings_rows()}["smart"].desc
+    assert t.OLLAMA_REMOVED not in {r.id: r for r in home.settings_rows()}["smart"].desc
     home.act(m.A_STRENGTH, "light")
     assert said not in home.styles_page().strength_note and saved()["refine"]["backend"] == "basic"
 

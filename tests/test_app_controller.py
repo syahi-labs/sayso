@@ -707,7 +707,7 @@ def test_choosing_smart_goes_to_the_stub_and_changes_nothing():
     c, shell, engine, *_ = make(granted(), smart=StubSmartHook())
     c.handle("tier:smart")
     assert not config.DEFAULT_CONFIG_PATH.exists() and engine.applied == []
-    assert shell.events == [("alert", "Smart Clean-up", "Smart clean-up is not available in this version yet.")]
+    assert shell.events == [("alert", "Polished Clean-up", "Polished clean-up is not available in this version yet.")]
 
 
 def test_smart_uses_a_supplied_hook():
@@ -731,9 +731,9 @@ def test_smart_uses_a_supplied_hook():
             return False
 
     c, shell, *_ = make(granted(), smart=Hook())
-    assert any(i.title == "Smart" for i in c.menu())
+    assert any(i.title == "Polished" for i in c.menu())
     c.handle("tier:smart")
-    assert shell.events[-1] == ("alert", "Smart Clean-up", "hooked")
+    assert shell.events[-1] == ("alert", "Polished Clean-up", "hooked")
 
 
 def test_open_at_login_toggles_and_explains_a_failure():
@@ -1789,7 +1789,7 @@ def with_the_old_file(text=OLD_FILE, **kw):
 
 
 def said(c):
-    return "Ollama was removed. Sayso uses Basic now." in [i.title for i in c.menu()]
+    return "Ollama was removed. Sayso uses Light now." in [i.title for i in c.menu()]
 
 
 def test_an_old_file_that_asks_for_ollama_starts_with_basic_and_says_so():

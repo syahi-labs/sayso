@@ -30,8 +30,8 @@ OLLAMA_SETTINGS = ("host", "keep_alive", "num_ctx", "ollama_num_parallel",
 HINDI_SCRIPT_DEVANAGARI, HINDI_SCRIPT_ROMAN = "devanagari", "roman"
 HINDI_SCRIPTS = (HINDI_SCRIPT_DEVANAGARI, HINDI_SCRIPT_ROMAN)
 # How much clean-up edits, as the Sayso window offers it. Off runs no clean-up at all, whatever
-# refine.backend says; light and polished run the tier refine.backend names (Basic is light, Smart
-# or a server of one's own is polished), and choosing a tier sets the matching one.
+# refine.backend says; light and polished run the tier refine.backend names ("basic" is Light,
+# "smart" or a server of one's own is Polished), and choosing a tier sets the matching one.
 CLEANUP_OFF, CLEANUP_LIGHT, CLEANUP_POLISHED = "off", "light", "polished"
 CLEANUP_STRENGTHS = (CLEANUP_OFF, CLEANUP_LIGHT, CLEANUP_POLISHED)
 # (section, key) -> the only values it accepts

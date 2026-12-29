@@ -427,8 +427,9 @@ def say_ollama_removed(cfg: Config) -> None:
     from .factories import basic_replaces_ollama
 
     if basic_replaces_ollama(cfg):
-        print("clean-up: Ollama was removed, so Basic runs. Set refine.backend to \"basic\" or "
-              "\"smart\", or to \"openai\" to use Ollama as a server of your own (see docs/clean-up.md)",
+        print("clean-up: Ollama was removed, so Light runs. Set refine.backend to \"basic\" (Light) or "
+              "\"smart\" (Polished), or to \"openai\" to use Ollama as a server of your own (see "
+              "docs/clean-up.md)",
               file=sys.stderr, flush=True)
 
 
@@ -554,12 +555,12 @@ def cmd_run(args) -> int:
         warmup_error = getattr(session.refiner, "last_warmup_error", "")
         if warmup_error:
             if cfg.refine.backend == "smart":
-                print(f"smart clean-up unavailable ({warmup_error}); using the fallback until it "
-                      f"is", file=sys.stderr, flush=True)
+                print(f"Polished clean-up unavailable ({warmup_error}); using the fallback until "
+                      f"it is", file=sys.stderr, flush=True)
             else:
                 until = {REDIRECTS: "refine.base_url has that address",
                          UNVERIFIED: "it can be"}.get(warmup_error, "the refiner server is up")
-                pasted = "the Basic clean-up" if cfg.refine.fallback == "basic" else "raw text"
+                pasted = "the Light clean-up" if cfg.refine.fallback == "basic" else "raw text"
                 print(f"refiner unreachable ({warmup_error}); pasting {pasted} until {until}",
                       file=sys.stderr, flush=True)
         print(format_ready_line(cfg), flush=True)

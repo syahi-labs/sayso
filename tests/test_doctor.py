@@ -572,10 +572,10 @@ def test_smart_checks_appear_only_for_the_smart_backend_and_say_what_is_missing(
     cfg = load_config(None, {"refine.backend": "smart"})
     c = by_name(run_checks(cfg, probes(smart_model=lambda d: None,
                                        smart_runtime=lambda: {"installed": False, "error": "ImportError"})))
-    assert not c["smart_model"].ok and "Smart in the Sayso menu" in c["smart_model"].fix
-    assert not c["smart_runtime"].ok and "ImportError" in c["smart_runtime"].detail
-    assert c["smart_runtime"].fix == "uv sync --extra whispercpp --extra smart"
-    assert "smart_model" not in by_name(run_checks(Config(), probes()))
+    assert not c["polished_model"].ok and "Polished in the Sayso menu" in c["polished_model"].fix
+    assert not c["polished_runtime"].ok and "ImportError" in c["polished_runtime"].detail
+    assert c["polished_runtime"].fix == "uv sync --extra whispercpp --extra smart"
+    assert "polished_model" not in by_name(run_checks(Config(), probes()))
 
 
 def test_smart_checks_pass_with_the_model_and_metal(tmp_path):
@@ -583,7 +583,7 @@ def test_smart_checks_pass_with_the_model_and_metal(tmp_path):
     c = by_name(run_checks(cfg, probes(smart_model=lambda d: tmp_path / "m.gguf",
                                        smart_runtime=lambda: {"installed": True, "version": "0.3.38",
                                                               "metal": True})))
-    assert c["smart_model"].ok and c["smart_runtime"].ok and "Metal present" in c["smart_runtime"].detail
+    assert c["polished_model"].ok and c["polished_runtime"].ok and "Metal present" in c["polished_runtime"].detail
 
 
 def test_the_mic_probe_names_a_hung_open_as_the_stall_hint(monkeypatch):
@@ -745,6 +745,6 @@ def test_clean_up_off_asks_no_clean_up_server_and_checks_no_smart_model(backend)
                              "refine.model": "kavya-small"})
     c = by_name(run_checks(cfg, probes(openai_models=never,
                                        smart_present=never)))
-    assert not {"refiner_server", "refiner_model", "smart_model",
-                "smart_runtime"} & set(c)
+    assert not {"refiner_server", "refiner_model", "polished_model",
+                "polished_runtime"} & set(c)
     assert all(x.ok for x in c.values())

@@ -53,7 +53,7 @@ The menu has, from top to bottom:
 
 - What Sayso is doing now. When something goes wrong the menu says so in plain words and offers the fix.
 - Paste Last Transcript and Copy Last Transcript: from your history. With history off, or when your last dictation could not be saved there, it is the last one since Sayso started.
-- The clean-up tier: Basic or Smart, or a line that says clean-up runs on your own server. See [Clean-up](clean-up.md).
+- The clean-up level: Light or Polished, or a line that says clean-up runs on your own server. See [Clean-up](clean-up.md).
 - Where speech runs.
 - Open at Login.
 - Sound Effects.
@@ -167,15 +167,15 @@ The words and names in your [Dictionary file](settings.md#your-dictionary-file).
 
 Language display: Hindi words in Roman script, like you text (kal milte hain), or in Devanagari (कल मिलते हैं, the default); see [Hindi words: Devanagari or Roman script](clean-up.md#hindi-words-devanagari-or-roman-script).
 
-Then the clean-up strength and the [per-app styles](settings.md#a-different-style-for-each-app) you have set, each under the app's name (point at a name to see its bundle id).
+Then the clean-up level and the [per-app styles](settings.md#a-different-style-for-each-app) you have set, each under the app's name (point at a name to see its bundle id).
 
-Off, Light and Polished: Off runs no clean-up at all (`refine.strength = "off"`, with your tier kept for when you turn it back on), Light is Basic, and Polished is Smart (it downloads Smart once if needed) or keeps [your own server](clean-up.md#clean-up-on-your-own-server).
+[Off, Light and Polished](clean-up.md#off-light-and-polished-in-short): Off runs no clean-up at all, and Sayso remembers your level for when you turn it back on. Light is built in. Polished downloads its model once if needed, or keeps [your own server](clean-up.md#clean-up-on-your-own-server) if you have set one.
 
-Choosing a tier in the menu turns clean-up back on.
+Choosing Light or Polished in the menu turns clean-up back on.
 
 ### Settings
 
-The shortcut key and how it works, the Use Original shortcut, where speech runs (On This Mac, or Your Server… with its address), Transcribe while talking (off by default, see [Where speech becomes text](settings.md#where-speech-becomes-text)), the Smart clean-up download (not offered while your own server does the clean-up), the recording bar and sound effects, Open at Login, how long history is kept, Delete All History… (it asks first, and says so if something stayed) and Open Settings Folder.
+The shortcut key and how it works, the Use Original shortcut, where speech runs (On This Mac, or Your Server… with its address), Transcribe while talking (off by default, see [Where speech becomes text](settings.md#where-speech-becomes-text)), the Polished clean-up download (not offered while your own server does the clean-up), the recording bar and sound effects, Open at Login, how long history is kept, Delete All History… (it asks first, and says so if something stayed) and Open Settings Folder.
 
 The line at the bottom of the sidebar says where your audio and text go: it names every server in use now or after the next start, so it changes when you choose a server and keeps naming the old one until Sayso is reopened.
 
