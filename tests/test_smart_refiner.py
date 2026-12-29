@@ -1,4 +1,5 @@
 """The Smart clean-up tier with a fake llama.cpp. No model file, no llama library, no network."""
+import threading
 from pathlib import Path
 
 import pytest
@@ -508,3 +509,30 @@ def test_a_dictation_during_the_first_load_waits_briefly_then_falls_back():
         r._lock.release()
     assert res.used_fallback and res.reason == "loading"
     assert LOADING_WAIT_S <= waited < 2.0
+
+
+# ---- clean-up that gives way to a dictation (Transcribe Again, sayso/again.py) -------------------
+
+def test_told_to_stop_the_model_writes_no_further():
+    written = []
+    llm = FakeLlama(pieces=["Hello", " there", ", my", " friend."], on_piece=written.append)
+    r = refiner(llm)
+    res = r.refine("um hello there my friend", "clean", stop=lambda: len(written) >= 2)
+    assert (res.text, res.used_fallback, res.reason) == ("um hello there my friend", True, "stopped")
+    assert written == [0, 1] and llm.closed_streams == 1
+    assert r.refine("um hello there my friend", "clean", stop=lambda: False).text == (
+        "Hello there, my friend.")
+
+
+def test_told_to_stop_while_a_dictation_has_the_model_it_does_not_take_it():
+    llm, stopped, results = FakeLlama("Hello there."), threading.Event(), []
+    r = refiner(llm)
+    with r._lock:
+        worker = threading.Thread(target=lambda: results.append(
+            r.refine("um hello there", "clean", stop=stopped.is_set)), daemon=True)
+        worker.start()
+        worker.join(0.1)
+        assert worker.is_alive()
+        stopped.set()
+    worker.join(5)
+    assert [res.reason for res in results] == ["stopped"] and r.loads == [] and llm.prompts == []

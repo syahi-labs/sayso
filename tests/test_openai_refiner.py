@@ -675,3 +675,26 @@ def test_privacy_line_uses_the_validator_loopback_test():
     assert hosts("https://localhost./v1") == []
     assert hosts("https://0.0.0.0:1234/v1") == ["0.0.0.0"]
     assert hosts("https://evil.localhost/v1") == ["evil.localhost"]
+
+
+# --- clean-up that gives way to a dictation (Transcribe Again, sayso/again.py) -------------------
+
+def test_told_to_stop_the_request_ends_at_once(fake):
+    fake.delay = 3.0   # a server at work on a long text
+    began = time.monotonic()
+    r = make(fake).refine(RAW, "clean", stop=lambda: bool(fake.requests))
+    assert time.monotonic() - began < 2.0
+    assert (r.text, r.used_fallback, r.reason) == (RAW, True, "stopped")
+
+
+def test_with_a_question_whether_to_stop_the_answer_and_the_deadline_are_the_same(fake):
+    r = make(fake).refine(RAW, "clean", stop=lambda: False)
+    assert (r.text, r.used_fallback, r.reason) == (CLEAN, False, "")
+    srv = RawServer(_drip_body_chunked)
+    try:
+        began = time.monotonic()
+        r = OpenAIRefiner("m", srv.url, 0.5).refine(RAW, "clean", stop=lambda: False)
+        assert time.monotonic() - began < 2.0
+    finally:
+        srv.close()
+    assert (r.text, r.used_fallback, r.reason) == (RAW, True, "timeout")

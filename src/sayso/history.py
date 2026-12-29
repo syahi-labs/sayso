@@ -23,6 +23,7 @@ import time
 import wave
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
@@ -263,9 +264,7 @@ class History:
         the disk does not take it."""
         if not self.enabled:
             return False
-        rec = dict(record)
-        rec.setdefault("ts", datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"))
-        line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
+        line = _new_line(record)
         with self._locked(create=True, wait_s=APPEND_LOCK_WAIT_S):
             if not self.enabled:   # turned off while this line waited
                 return False
@@ -278,12 +277,46 @@ class History:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             if not self._history_file_exists():
                 self._move_mark()
-            fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
-            try:
-                _write_all(fd, line)
-            finally:
-                os.close(fd)
+            self._append(line)
         return True
+
+    def append_again(self, wanted: str, record: dict, stop: Callable[[], bool]) -> bool:
+        """Write the line of a second reading (Transcribe Again) of the dictation whose line has the
+        `line_id` `wanted`. Unlike a dictation's, it is written only under the lock, only while that
+        line is there, and only while `stop` does not object: a text must not come back after the
+        person deleted it. False when nothing was written. Raises OSError as `append` does."""
+        line = _new_line(record)
+        with self._locked(wait_s=APPEND_LOCK_WAIT_S) as held:
+            if not held:
+                return False
+            if _find(self._read().split(b"\n"), wanted) is None or stop():
+                return False
+            self._append(line)
+        return True
+
+    def _append(self, line: bytes) -> None:
+        """Write `line` at the end of the file, on a line of its own also when a full disk cut the
+        last one off."""
+        fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_RDWR, 0o600)
+        try:
+            size = os.fstat(fd).st_size
+            if size and os.pread(fd, 1, size - 1) != b"\n":
+                line = b"\n" + line
+            _write_all(fd, line)
+        finally:
+            os.close(fd)
+
+    def _read(self) -> bytes:
+        try:
+            return self.path.read_bytes()
+        except OSError:
+            return b""
+
+    def find(self, wanted: str) -> dict | None:
+        """The record of the line whose `line_id` is `wanted`. None when it is not there (any more)."""
+        lines = self._read().split(b"\n")
+        index = _find(lines, wanted)
+        return None if index is None else _record_of(lines[index])
 
     def save_audio(self, audio: np.ndarray, sample_rate: int) -> str | None:
         """Write one dictation as 16-bit PCM and return its path relative to the history dir.
@@ -536,7 +569,8 @@ class History:
             return entries, recordings, leftovers, left_alone
 
     def remove(self, wanted: str) -> bool | str:
-        """Delete one dictation, found by the `line_id` of its line, and the recording it names.
+        """Delete one dictation, found by the `line_id` of its line, and the recording it names,
+        unless another line names it too (Transcribe Again): then it goes with the last of them.
 
         For the Sayso window's Delete. The first line whose id matches goes; every other line is
         kept byte-identical. The file is replaced atomically with a 0600 temp file, under the same
@@ -555,35 +589,67 @@ class History:
             except OSError:
                 return False
             lines = raw.split(b"\n")
-            for index, line in enumerate(lines):
-                if line.strip() and line_id(line) == wanted:
-                    break
-            else:
+            index = _find(lines, wanted)
+            if index is None:
                 return False
-            audio = None
-            try:
-                rec = json.loads(lines[index].decode("utf-8"))
-                audio = rec.get("audio_path") if isinstance(rec, dict) else None
-            except ValueError:
-                pass
-            del lines[index]
+            audio = (_record_of(lines.pop(index)) or {}).get("audio_path")
             try:
                 self._replace(b"\n".join(lines))
             except OSError:
                 return False
-            return True if self.remove_recording(audio) else RECORDING_STAYED
+            if self._named_in(lines, audio) or self.remove_recording(audio):
+                return True
+            return RECORDING_STAYED
+
+    def _named_in(self, lines: list[bytes], rel: object) -> bool:
+        """Whether one of `lines` names the recording `rel`. Only a line with the file's name in it
+        is read, so a long history costs a search."""
+        ours = self._place_of(rel)
+        return ours is not None and any(
+            (_record_of(line) or {}).get("audio_path") == rel
+            for line in lines if ours.name.encode() in line)
+
+    def _place_of(self, rel: object) -> Path | None:
+        """Where `recordings/<name>.wav` is, as a history line or `save_audio` names it. None when
+        `rel` names no recording that `save_audio` could have written."""
+        if not isinstance(rel, str):
+            return None
+        folder, _, name = rel.partition("/")
+        if folder != AUDIO_DIR_NAME or not REC_RE.fullmatch(name):
+            return None
+        return self.audio_dir / name
+
+    def recording(self, rel: object) -> Path | None:
+        """The file of the recording that a history line names, or None when it is not there (any
+        more). A link is never followed."""
+        target = self._place_of(rel)
+        try:
+            there = target is not None and stat.S_ISREG(target.lstat().st_mode)
+        except OSError:
+            return None
+        return target if there and self._is_real_audio_dir() else None
+
+    def recordings(self) -> frozenset[str]:
+        """Every recording that is there, as history lines name them: one look into the folder for
+        the whole History page."""
+        try:
+            if not self._is_real_audio_dir():
+                return frozenset()
+            with os.scandir(self.audio_dir) as entries:
+                return frozenset(f"{AUDIO_DIR_NAME}/{entry.name}" for entry in entries
+                                 if REC_RE.fullmatch(entry.name)
+                                 and entry.is_file(follow_symlinks=False))
+        except OSError:
+            return frozenset()
 
     def remove_recording(self, rel: object) -> bool:
         """Delete `recordings/<name>.wav`, as a history line or `save_audio` names it, if it is one
         of ours. False when it may still be there: it could not be deleted, or is a link or a
         folder, or the recordings folder cannot be read or is a link, which is never followed.
         True when `rel` names none."""
-        if not isinstance(rel, str):
+        target = self._place_of(rel)
+        if target is None:
             return True
-        folder, _, name = rel.partition("/")
-        if folder != AUDIO_DIR_NAME or not REC_RE.fullmatch(name):
-            return True
-        target = self.audio_dir / name
         try:
             if not stat.S_ISREG(target.lstat().st_mode) or not self._is_real_audio_dir():
                 return False
@@ -652,6 +718,27 @@ def line_id(line: bytes) -> str:
     """A stable name for one history line: the SHA-256 of its bytes, as the window holds it to
     delete that line later. Two identical lines share it, and either is the same dictation."""
     return hashlib.sha256(line.strip()).hexdigest()
+
+
+def _find(lines: list[bytes], wanted: str) -> int | None:
+    """Which of `lines` is the first with the `line_id` `wanted`."""
+    return next((i for i, line in enumerate(lines) if line.strip() and line_id(line) == wanted), None)
+
+
+def _record_of(line: bytes) -> dict | None:
+    """The record in a history line, or None when the line is damaged."""
+    try:
+        rec = json.loads(line.decode("utf-8"))
+    except ValueError:   # UnicodeDecodeError and JSONDecodeError are both ValueErrors
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
+def _new_line(record: dict) -> bytes:
+    """The history line of `record`, with the time of this moment when it has none."""
+    rec = dict(record)
+    rec.setdefault("ts", datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"))
+    return (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def wrote_roman(rec: dict) -> bool:

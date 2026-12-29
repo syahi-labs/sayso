@@ -107,6 +107,9 @@ class FakeEngine:
     def look_for_words(self):
         pass   # the tests about that start the real one (test_dictionary_file.py)
 
+    def stop_reading(self, did=None):
+        pass   # as here (test_home_again.py)
+
     def apply_refine_backend(self, cfg, *, rebuild=False):
         """As the real one: only the clean-up settings reach the running session."""
         self.applied.append(cfg.refine.backend)

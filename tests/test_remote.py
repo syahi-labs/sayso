@@ -4,13 +4,15 @@ import email.policy
 import io
 import json
 import ssl
+import threading
+import time
 import urllib.error
 import wave
 
 import numpy as np
 import pytest
 
-from sayso.stt.base import Transcript, is_prompt_echo
+from sayso.stt.base import DecodeAborted, Transcript, is_prompt_echo
 from sayso.stt.remote import (
     RemoteTranscriber,
     busy_retry_wait,
@@ -1017,3 +1019,84 @@ def test_a_plain_success_clears_the_outage_marker(tone_audio):
     assert ft.now == 30.0
     tr.transcribe(audio, sr, "hi")                       # loading again, 30 s after: full wait
     assert ft.now == 60.0 and lines == [30.0, 30.0]
+
+
+# ---- a reading that gives way to a dictation (Transcribe Again, sayso/again.py) ------------------
+
+def test_a_second_reading_asks_the_server_as_a_dictation_does(tone_audio):
+    """The same address, fields and sound, in one request."""
+    audio, sr = tone_audio
+    sent = []
+
+    def post(url, body, content_type, timeout_s):
+        size, body = len(body), body if isinstance(body, bytes) else body.read()
+        assert size == len(body)
+        sent.append((url, parts_of(body, content_type), timeout_s))
+        return CANNED
+
+    tr = make(post, get=lambda *args: pytest.fail("a second request"))
+    first, second = (x.transcribe(audio, sr, "hi", mode="formal")
+                     for x in (tr, tr.stoppable(lambda: False)))
+    assert first == second and sent[0] == sent[1] and len(sent) == 2
+
+
+@pytest.mark.parametrize("error", [lambda: urllib.error.URLError("refused"), LOADING])
+def test_a_second_reading_has_no_stand_in_and_says_nothing_about_waiting(tone_audio, error):
+    """The model on this Mac cannot be stopped, and the line about waiting belongs to a dictation. The
+    dictations keep both."""
+    audio, sr = tone_audio
+    ft, local, lines = FakeTime(), FakeLocal(), []
+    tr = waiter(ft, ScriptedGet(ft, NOT_READY), ScriptedPost(error(), error()), local,
+                on_wait=lines.append)
+    with pytest.raises(urllib.error.URLError):
+        tr.stoppable(lambda: False).transcribe(audio, sr, "hi")
+    assert (local.transcribes, lines) == (0, [])
+    assert tr.transcribe(audio, sr, "hi").text == "local text" and local.transcribes == 1
+    assert tr.last_reason and bool(lines) == (error is LOADING)
+
+
+@pytest.mark.parametrize("silent", ["the answer", "the check", "the pause"])
+def test_a_second_reading_does_not_wait_for_a_silent_server(tone_audio, silent):
+    """A server can take a minute to answer, or to come back. A dictation cannot wait for that."""
+    audio, sr = tone_audio
+    stopped, answers = threading.Event(), threading.Event()
+
+    def hang(*args):
+        stopped.set()   # the key is pressed now
+        answers.wait(20)
+
+    tr = make(hang if silent == "the answer" else ScriptedPost(LOADING()),
+              get=hang if silent == "the check" else lambda *args: NOT_READY,
+              sleep=hang if silent == "the pause" else (lambda seconds: None))
+    begun = time.monotonic()
+    try:
+        with pytest.raises(DecodeAborted):
+            tr.stoppable(stopped.is_set).transcribe(audio, sr, "hi")
+        assert time.monotonic() - begun < 5 and not answers.is_set()
+    finally:
+        answers.set()
+
+
+def test_a_second_reading_sends_no_more_of_the_recording_once_it_is_stopped(tone_audio):
+    audio, sr = tone_audio
+    stopped, sent, ended = threading.Event(), [], threading.Event()
+
+    def post(url, body, content_type, timeout_s):
+        try:
+            while block := body.read(8192):   # as http.client reads it
+                sent.append(len(block))
+                stopped.set()
+        finally:
+            ended.set()
+
+    with pytest.raises(DecodeAborted):
+        make(post).stoppable(stopped.is_set).transcribe(audio, sr, "hi")
+    assert ended.wait(5) and sent == [8192]
+
+
+def test_a_second_reading_that_is_stopped_already_asks_nobody(tone_audio):
+    audio, sr = tone_audio
+    post = FakePost()
+    with pytest.raises(DecodeAborted):
+        make(post).stoppable(lambda: True).transcribe(audio, sr, "hi")
+    assert post.calls == []

@@ -55,7 +55,8 @@ What whisper.cpp does not give us, and what stands in:
   keeps Python's GIL through the mel step and an encoder pass, so transcribe-while-talking's
   background thread never calls it: it asks `whisper_full` for the top language instead
   (`PyWhisperCppEngine.top_language`), which lets the GIL go as a decode does. Where the top
-  language is Hindi or English, the vote between the two picks the same.
+  language is Hindi or English, the vote between the two picks the same. Transcribe Again asks
+  that way first too (`_detect_hi_or_en`): the key can be pressed at any moment of its work.
 - A reading that fills whisper.cpp's page of 220 tokens, as dense Hindi does, is not a
   repetition loop. The sound behind its last finished sentence is read again on a page of its own
   (`_run`, `MAX_READING_TOKENS`). When a loop did fill the page, the same sound is first read again
@@ -81,6 +82,7 @@ check it. On CPU they stay off, as on CPU faster-whisper.
 """
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -94,12 +96,12 @@ from typing import Callable
 
 import numpy as np
 
-from .base import WHISPER_SR
+from .base import WHISPER_SR, DecodeAborted
 from .chunking import CHUNK_NO_SPEECH_THRESHOLD
 from .guards import NO_SPEECH_PROB_SILENT, is_mostly_silent, is_stock_phrase
 from .models import (DEFAULT_MODEL, ProgressCallback, bundled_model_path, ensure_model,
                      models_dir)
-from .whisper_local import PROBE_MAX_NEW_TOKENS, DecodeAborted, WhisperLocalTranscriber
+from .whisper_local import PROBE_MAX_NEW_TOKENS, WhisperLocalTranscriber
 
 BACKEND_NAME = "whispercpp"
 # whisper.cpp refuses anything under 1.0 s; this leaves a little over for the mel rounding.
@@ -603,6 +605,8 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
     # Set on the first failure of the background's language detection (`_live_detect`), so a
     # broken one prints one line, not one per piece.
     _live_detect_failure_logged = False
+    # Asked by every decode that brings no question of its own. Only `stoppable` sets it.
+    _stop: Callable[[], bool] | None = None
 
     def __init__(self, model_name: str, initial_prompt: str, beam_size: int, *,
                  model_factory: Callable | None = None, chunk_language: str = "auto",
@@ -619,6 +623,22 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
                 name, ct, dev, beam_size=beam_size)
         super().__init__(model_name, "ggml", initial_prompt, beam_size, model_factory=model_factory,
                          device="metal" if use_gpu else "cpu", chunk_language=chunk_language)
+
+    def stoppable(self, stop: Callable[[], bool]) -> WhisperCppTranscriber | None:
+        """This transcriber over the same model, for a reading that gives way to a dictation
+        (Transcribe Again, `sayso.again`): once `stop` says so it ends with `DecodeAborted`, at the
+        latest after the encoder pass under way. None while no model is loaded: a second one is
+        never loaded for this."""
+        if self._model is None:
+            return None
+        reader = copy.copy(self)
+        reader._stop = stop
+        return reader
+
+    def _give_way(self) -> None:
+        """End a second reading that was told to stop, also while it waited for the model."""
+        if self._stop is not None and self._stop():
+            raise DecodeAborted()
 
     # ---- what is running on ----------------------------------------------------------------
 
@@ -684,13 +704,14 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
         # `abort` goes to whisper.cpp as its abort callback (pywhispercpp's `abort_callback`),
         # which whisper.cpp asks after the encoder pass and after each decoder step; asking takes
         # Python's GIL for the moment of the call. Only transcribe-while-talking's background
-        # thread passes one; every other decode runs exactly as before.
+        # thread and Transcribe Again pass one; every other decode runs exactly as before.
         #
         # Nearly always one reading. When it fills its page, what is finished on the page stays,
         # and the sound of the unfinished end gets a page of its own (`_after_full_page`).
         windows = math.ceil(len(audio) / (WINDOW_S * WHISPER_SR))
         parts, todo, readings, stuck = [], [(0, len(audio))], 0, 0
         with self._run_lock:
+            self._give_way()
             while todo:
                 start, end = todo.pop()
                 if readings == MAX_READINGS * windows or stuck == MAX_STUCK_PAGES * windows:
@@ -808,6 +829,8 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
 
     def _decode(self, audio16: np.ndarray, *, language: str | None, prompt: str | None,
                 vad_filter: bool, chunk: bool = False, abort: Callable[[], bool] | None = None):
+        in_background = abort is not None
+        abort = abort or self._stop
         engine = self._get_model()
         audio, restore = audio16, None
         if vad_filter:
@@ -818,8 +841,11 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
         if language is None:
             # The parent passes None for "let the model pick" and reads the answer back, so the
             # pick is made here, on the same cropped audio, and then fixed for the decode.
-            probs = self._language_probs_of(engine, audio)
-            language = max(probs, key=probs.get) if probs else None
+            if self._stop is not None:
+                language = self._top_language(audio)
+            else:
+                probs = self._language_probs_of(engine, audio)
+                language = max(probs, key=probs.get) if probs else None
         segs = self._segments(self._run(engine, audio, self._params(language, prompt, chunk=chunk),
                                         abort), restore)
         if abort is not None and abort():
@@ -832,7 +858,7 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
                     language, prompt, chunk=chunk, temperature=REPEAT_RETRY_TEMPERATURE), abort),
                     restore)
             except WhisperCppFailed as e:
-                if abort is not None:
+                if in_background:
                     # In the background: key-up decodes the piece again, so the text is the one
                     # the setting off gives.
                     raise
@@ -849,6 +875,7 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
 
     def _language_probs_of(self, engine, audio: np.ndarray) -> dict:
         with self._run_lock:
+            self._give_way()
             return dict(engine.language_probs(self._pad(audio)))
 
     def _language_probs(self, audio16: np.ndarray, vad_filter: bool = False) -> dict:
@@ -858,6 +885,27 @@ class WhisperCppTranscriber(WhisperLocalTranscriber):
             if spans:
                 audio, _ = _crop_to_speech(audio16, spans)
         return self._language_probs_of(self._get_model(), audio)
+
+    def _top_language(self, audio: np.ndarray) -> str | None:
+        """For Transcribe Again: the language whisper.cpp ranks first, found without holding
+        Python's GIL (`PyWhisperCppEngine.top_language`). `language_probs` holds it for a whole
+        encoder pass, and a press of the key would wait that long."""
+        with self._run_lock:
+            self._give_way()
+            top = self._get_model().top_language(self._pad(audio), self._stop)
+        self._give_way()
+        return top
+
+    def _detect_hi_or_en(self, piece: np.ndarray) -> str:
+        """As the parent, and for Transcribe Again the same pick from the language on top where that
+        settles it. Hindi or English on top wins the vote between the two. Urdu on top is Hindi in
+        another script: the vote said so on each piece it was measured on (docs/maintainers.md).
+        Only another language on top, a rare thing, needs the vote itself."""
+        if self._stop is not None:
+            top = self._top_language(piece)
+            if top in ("hi", "en", "ur"):
+                return "en" if top == "en" else "hi"
+        return super()._detect_hi_or_en(piece)
 
     def _live_detect(self, piece: np.ndarray, abort: Callable[[], bool] | None = None) -> str:
         """Hindi or English for a piece decoded before key-up, on transcribe-while-talking's

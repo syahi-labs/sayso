@@ -10,10 +10,13 @@ response_format=verbose_json.
 """
 from __future__ import annotations
 
+import copy
+import functools
 import io
 import json
 import math
 import secrets
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -24,7 +27,7 @@ import numpy as np
 
 from ..connect import is_unverified, open_url, why_failed
 from ..refine.endpoint import validate_remote_url
-from .base import WHISPER_SR, Transcript, is_prompt_echo, to_16k
+from .base import WHISPER_SR, DecodeAborted, Transcript, is_prompt_echo, to_16k
 from .guards import latin_only_prompt
 
 REMOTE_NAME = "remote"
@@ -63,6 +66,8 @@ GPU_RESTART_WAIT_S = 45.0
 # /health check and, if the server is still not ready, falls back at once. Repaying the wait
 # on every dictation of a long outage would be worse than the local model.
 RECENT_TIMEOUT_S = 60.0
+# How often Transcribe Again looks whether a dictation has begun while it waits for the server.
+STOP_POLL_S = 0.05
 
 
 def error_type(err: urllib.error.HTTPError) -> str | None:
@@ -142,8 +147,51 @@ def encode_multipart(fields: dict[str, str], file_field: str, filename: str, con
     return out.getvalue(), f"multipart/form-data; boundary={boundary}"
 
 
-def _default_post(url: str, body: bytes, content_type: str, timeout_s: float) -> dict:
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": content_type})
+class _Upload:
+    """A request's body that ends the request when `stop` says so: a dictation needs the line for
+    its own. http.client reads it in small blocks."""
+
+    def __init__(self, body: bytes, stop: Callable[[], bool]) -> None:
+        self._body, self._size, self._stop = io.BytesIO(body), len(body), stop
+
+    def __len__(self) -> int:
+        return self._size
+
+    def read(self, size: int = -1) -> bytes:
+        if self._stop():
+            raise DecodeAborted()
+        return self._body.read(size)
+
+
+def _until(stop: Callable[[], bool], call: Callable, *args):
+    """`call(*args)`, left behind with `DecodeAborted` as soon as `stop` says so. It runs on a
+    thread of its own, because a server can take a minute to answer and nothing wakes a wait."""
+    done: list[tuple[bool, object]] = []
+
+    def run() -> None:
+        try:
+            done.append((True, call(*args)))
+        except BaseException as exc:  # noqa: BLE001 - raised below, for the one who waits
+            done.append((False, exc))
+
+    if stop():
+        raise DecodeAborted()
+    worker = threading.Thread(target=run, name="sayso-again-request", daemon=True)
+    worker.start()
+    while worker.is_alive():
+        worker.join(STOP_POLL_S)
+        if stop():
+            raise DecodeAborted()
+    [(ok, value)] = done
+    if ok:
+        return value
+    raise value
+
+
+def _default_post(url: str, body: bytes | _Upload, content_type: str, timeout_s: float) -> dict:
+    # The length is said here because urllib knows it only of plain bytes.
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": content_type,
+                                                          "Content-Length": str(len(body))})
     with open_url(req, timeout_s) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
@@ -229,6 +277,21 @@ class RemoteTranscriber:
         self.ready_poll_interval_s = ready_poll_interval_s
         self._post = post or _default_post
         self._get = get or _default_get
+
+    def stoppable(self, stop: Callable[[], bool]) -> RemoteTranscriber:
+        """This transcriber for a reading that gives way to a dictation (Transcribe Again,
+        `sayso.again`): the same requests to the same server, ended with `DecodeAborted` once `stop`
+        says so. No local model stands in when the server does not answer: it cannot be stopped,
+        and the dictation it would keep waiting is the one that needs it."""
+        reader = copy.copy(self)
+        reader.fallback = reader.on_wait = None
+
+        def post(url: str, body: bytes, content_type: str, timeout_s: float) -> dict:
+            return self._post(url, _Upload(body, stop), content_type, timeout_s)
+
+        reader._post, reader._get, reader._sleep = (
+            functools.partial(_until, stop, call) for call in (post, self._get, self._sleep))
+        return reader
 
     # The session passes `mode=` to a transcriber that sets this, so a per-app style reaches the
     # server; every other transcriber is called without it.
