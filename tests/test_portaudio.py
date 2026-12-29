@@ -87,6 +87,7 @@ def build(tmp_path, source: dict[str, str], known: bool = True, configured: int 
     for name, text in (("curl", CURL), ("cmake", CMAKE)):
         (bin_dir / name).write_text(text, encoding="utf-8")
         (bin_dir / name).chmod(0o755)
+    (tmp_path / "a link").symlink_to(temporary)     # as the temporary folder of a Mac has one in its path
     here = tmp_path / "portaudio"
     shutil.copytree(SCRIPT.parent, here)
     if known:
@@ -97,7 +98,7 @@ def build(tmp_path, source: dict[str, str], known: bool = True, configured: int 
             text, times = ours.subn(hashlib.sha256(cured.encode()).hexdigest(), text)
             assert times == 1, name
         (here / "build.sh").write_text(text, encoding="utf-8")
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "TMPDIR": str(temporary),
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "TMPDIR": str(tmp_path / "a link"),
            "LOG": str(log), "CONFIGURED": str(configured), "BUILT": str(built)}
     ended = subprocess.run(["bash", str(here / "build.sh"), str(out)], env=env, capture_output=True,
                            text=True, check=False)
@@ -154,7 +155,7 @@ def test_the_cure_has_to_fit_exactly(tmp_path, other):
     source = with_and_without_the_cure()[0]
     assert other(source) != source
     ended, log, out = build(tmp_path, other(source))
-    assert ended.returncode != 0, ended.stdout
+    assert ended.returncode != 0 and "with fuzz" not in ended.stdout, ended.stdout
     assert not out.exists() and not (log / "cmake").exists()
 
 
@@ -256,12 +257,14 @@ def test_an_app_with_another_portaudio_fails(check, tmp_path, library):
     assert check.problems(app) == [f"{LACKS}Resources/libportaudio.dylib"]
 
 
-def test_a_second_portaudio_beside_the_cured_one_fails(check, tmp_path):
+def test_another_portaudio_beside_the_cured_one_fails(check, tmp_path):
+    """One that is looked at before the cured one, and one that is looked at after it."""
     app = _make_app(tmp_path)
-    second = app / "Contents" / "Frameworks" / WHEELS
-    second.parent.mkdir(parents=True)
-    second.write_bytes(b"PortAudio V19.7.0-devel, revision unknown")
-    assert check.problems(app) == [f"{LACKS}Frameworks/{WHEELS}"]
+    others = [f"Frameworks/{WHEELS}", "Resources/old/libportaudio.dylib"]
+    for other in others:
+        (app / "Contents" / other).parent.mkdir(parents=True)
+        (app / "Contents" / other).write_bytes(b"PortAudio V19.7.0-devel, revision unknown")
+    assert check.problems(app) == [LACKS + other for other in others]
 
 
 def test_an_app_without_portaudio_fails(check, tmp_path):
