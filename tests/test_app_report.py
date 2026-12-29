@@ -107,6 +107,13 @@ def test_test_microphone_uses_the_probe_and_catches_its_failures():
     assert "could not use the microphone" in report.test_microphone(boom)
 
 
+def test_test_microphone_opens_it_at_the_rate_of_a_dictation(monkeypatch):
+    rates = []
+    monkeypatch.setattr(doctor, "_mic_rms", lambda rate: rates.append(rate) or 0.5)
+    assert "works" in report.test_microphone(sample_rate=44100)
+    assert rates == [44100]
+
+
 def test_smart_lines_show_only_when_smart_is_chosen():
     smart_cfg = dataclasses.replace(Config(), refine=dataclasses.replace(Config().refine, backend="smart"))
     checks = [doctor.Check("smart_model", False, "x"), doctor.Check("smart_runtime", True, "llama ok")]

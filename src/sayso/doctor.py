@@ -146,7 +146,7 @@ def _input_devices() -> list[str]:
     return [d["name"] for d in sd.query_devices() if d["max_input_channels"] > 0]
 
 
-def _mic_rms():
+def _mic_rms(sample_rate: int = 16000):
     """Capture 0.5 s through the real Recorder and return its RMS.
 
     The capture (open the stream, record, close it) runs on a daemon thread with a bounded
@@ -161,7 +161,7 @@ def _mic_rms():
     `close()` in the finally covers a capture that raised in between, and waits until the stream is
     closed, because `sayso doctor` is over soon after this.
     """
-    from .recorder import (MIC_STALL_HINT, MicOpenTimeout, MicStalled, Recorder,
+    from .recorder import (LAST_SOUND_WAIT_S, MIC_STALL_HINT, MicOpenTimeout, MicStalled, Recorder,
                            drop_exit_handler)
 
     result: dict = {}
@@ -170,7 +170,7 @@ def _mic_rms():
     over = threading.Event()
 
     def _capture() -> None:
-        rec = Recorder(16000, max_seconds=0.5, open_timeout=MIC_PROBE_STALL_S)
+        rec = Recorder(sample_rate, max_seconds=0.5, open_timeout=MIC_PROBE_STALL_S)
         try:
             # One allowance for the open and the first block together, counted from before the
             # open, so a slow open cannot push the probe past its own join.
@@ -179,7 +179,8 @@ def _mic_rms():
                 rec.start()
             except MicOpenTimeout:
                 raise MicStalled(MIC_STALL_HINT.format(seconds=MIC_PROBE_STALL_S)) from None
-            if not rec.wait_ready(max(0.0, stall_deadline - time.monotonic())):
+            # As for a press, a first sound that came in time may still be on its way.
+            if not rec.wait_ready(max(0.0, stall_deadline - time.monotonic()) + LAST_SOUND_WAIT_S):
                 raise MicStalled(MIC_STALL_HINT.format(seconds=MIC_PROBE_STALL_S))
             deadline = time.monotonic() + 2.0
             while rec.is_recording and time.monotonic() < deadline:

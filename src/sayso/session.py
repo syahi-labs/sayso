@@ -20,8 +20,8 @@ from .original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, UseOriginal, Used,
 from .pipeline import (SKIP_SHORT_CLEAN, finalize, name_step, roman_original, script_step,
                        wants_roman)
 from . import status
-from .recorder import (MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT, MicOpenAborted,
-                       MicOpenTimeout)
+from .recorder import (LAST_SOUND_WAIT_S, MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT,
+                       MicOpenAborted, MicOpenTimeout)
 from .stt.remote import FALLBACK_NAME
 from .styles import StyleResolver
 from .textnorm import normalize
@@ -160,7 +160,8 @@ class Session:
         Push-to-talk ends on a key release the user reliably performs a little early, which
         clips the last word; the buffer is the smallest fix for that. Default
         None means the caller wants no buffer at all, which is every caller but a push-to-talk
-        stop: the duration cap, Esc, toggle mode and a deliberate tap-to-stop all mean "now".
+        stop: the duration cap, Esc, toggle mode and a deliberate tap-to-stop all mean "now". Toggle
+        mode and a tap still wait for the sound that is on its way (`LAST_SOUND_WAIT_S`).
 
         `should_abort` is polled during the buffer and abandons it (leaving the recording
         armed for whoever asked) when it answers True. The hotkey layer passes one because Esc
@@ -695,13 +696,15 @@ class Session:
 
         `pressed` is when the press began (time.monotonic): the wait gets whatever is left of
         `stall_seconds` after the open, so the open and the first block share one budget, but
-        never less than FIRST_FRAME_FLOOR_S."""
+        never less than FIRST_FRAME_FLOOR_S. LAST_SOUND_WAIT_S comes on top: a first sound that
+        the microphone had in time may still be on its way to us."""
         wait_ready = getattr(self.recorder, "wait_ready", None)
         grace = self.cfg.audio.stall_seconds
         if wait_ready is None:
             return True
         now = time.monotonic()
         deadline = max((now if pressed is None else pressed) + grace, now + FIRST_FRAME_FLOOR_S)
+        deadline += LAST_SOUND_WAIT_S
         if abort_if is None:
             if wait_ready(max(0.0, deadline - time.monotonic())):
                 return True
@@ -808,6 +811,13 @@ class Session:
         keyup = self.clock()
         if post_release_ms and not self._wait_post_release(post_release_ms, should_abort):
             return
+        # Not under the lock. After a release an Esc meanwhile still abandons the recording. After a
+        # tap or Done it comes too late, as it always did.
+        catch_up = getattr(self.recorder, "catch_up", None)
+        if catch_up is not None:
+            catch_up(LAST_SOUND_WAIT_S)
+            if should_abort is not None and should_abort():
+                return
         with self._lock:
             if self.state != RECORDING:
                 return

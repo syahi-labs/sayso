@@ -159,7 +159,7 @@ It stays off by default until a maintainer's check with the real model on a Mac 
 
 ## Privacy settings
 
-In local mode, which is the default, your audio and text stay on this Mac. The microphone is open only while you dictate or test it. For a dictation it opens when you press the key and closes when the dictation ends (about 200 ms after you let go), so between dictations nothing is captured and the macOS microphone indicator is off. A test takes half a second. There is no analytics, no crash report and no update check. Downloading a model sends no audio and no text. Your dictation history is a plain file on your Mac that you can turn off or wipe. The details, including what the optional backends send, are in [PRIVACY.md](../PRIVACY.md).
+In local mode, which is the default, your audio and text stay on this Mac. The microphone is open only while you dictate or test it. For a dictation it opens when you press the key and closes when the dictation ends (about 0.2 s after you let go, up to 0.35 s with a headset), so between dictations nothing is captured and the macOS microphone indicator is off. A test takes half a second. There is no analytics, no crash report and no update check. Downloading a model sends no audio and no text. Your dictation history is a plain file on your Mac that you can turn off or wipe. The details, including what the optional backends send, are in [PRIVACY.md](../PRIVACY.md).
 
 - In local mode, your audio stays on this Mac.
 - The microphone is open only while you dictate or test it. Between dictations nothing is captured.

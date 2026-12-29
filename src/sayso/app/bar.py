@@ -6,9 +6,9 @@ Rules it keeps, the same as `ui.py`:
 * Made and touched on the main thread only. Its own timer runs there only while something is
   happening: about 30 times a second while the bars or the dots move (10 under Reduce Motion),
   10 times a second while a result shows. Hidden or at rest there is no timer: the app's own
-  tick (`ui.AppKitShell.sync_bar`) looks in on it. The audio thread only ever writes one float
-  (`bar_model.LevelMeter`); clicks only queue work on the hotkey layer's dispatcher
-  (`hotkey.HotkeyRemote`), so nothing here waits for the microphone.
+  tick (`ui.AppKitShell.sync_bar`) looks in on it. The thread that fetches the sound only ever
+  hands over a few levels (`bar_model.LevelMeter`); clicks only queue work on the hotkey layer's
+  dispatcher (`hotkey.HotkeyRemote`), so nothing here waits for the microphone.
 * It sits just below the Dock's window level, so a Dock that slides in over it (an auto-hidden
   Dock) stays on top and keeps its clicks.
 * VoiceOver hears each change of state once the microphone has closed (Transcribing…, Pasted,
@@ -372,7 +372,7 @@ class RecordingBar:
         listening = inp.session == bm.SESSION_RECORDING
         if listening and not self.meter.active:
             self.smoother.reset()
-            self.meter.take()   # drop anything from before this recording
+            self.meter.reset()   # drop anything from before this recording
         self.meter.active = listening
         if listening:
             self.smoother.push(self.meter.take())

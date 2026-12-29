@@ -17,9 +17,16 @@ PortAudio and reads the device list so the first press pays only for the stream 
 the open and the first block took is kept per dictation (`last_open_ms`, `last_first_frame_ms`)
 so the session can write the numbers to history and a real-Mac check can read them.
 
+Keeping every other word. The thread on which macOS hands over sound runs PortAudio's own code and
+nothing of ours: that puts the sound into a buffer, and a thread of ours fetches it from there and
+calls the callback (`_Microphone` says why). Below, "the audio thread" is this thread of ours. What
+is said reaches the recording a moment later, so a stop that wants all of it calls `catch_up()`
+first. This holds for the usual 16,000 samples a second. With another `audio.sample_rate` there is
+no such buffer (`_default_stream_factory` says why).
+
 The duration cap is enforced from inside the callback, which stops appending once max_frames
 is reached and fires `on_limit` once, on a fresh thread. The callback never touches the stream:
-doing that from the audio thread deadlocks PortAudio on macOS.
+ending it waits for the audio thread, and a thread cannot wait for itself.
 
 Shortly before the cap (`warn_seconds` ahead of it) `on_warn` fires once per recording the same way,
 so the user can wrap up instead of being cut mid-sentence.
@@ -60,6 +67,7 @@ in flight) or that fails is tried again on the next press. No app restart."""
 from __future__ import annotations
 
 import atexit
+import contextlib
 import sys
 import threading
 import time
@@ -73,11 +81,13 @@ MIC_STALL_HINT = ("no audio from the microphone in {seconds}s: "
                   "System Settings > Privacy & Security > Microphone, allow your terminal app")
 # The press heard nothing although macOS says the microphone is allowed. Honest about what is
 # known: the device opened and stayed silent, which is what a Bluetooth headset that is still
-# waking up, a muted or unplugged input, or a device held by another app looks like. Deliberately
+# waking up, a muted or unplugged input, or a device held by another app looks like, and also a
+# stream that hangs in macOS, which only a new start of Sayso ends (see `LATENCY_S`). Deliberately
 # free of the words of the permission hint, so it is never shown as a permission problem.
 MIC_NO_SOUND_HINT = ("the microphone sent no sound within {seconds}s of the key press: a "
                      "Bluetooth headset can take a moment to wake up, so try again; if it keeps "
-                     "happening, check the input in System Settings > Sound")
+                     "happening, start Sayso again, and check the input in System Settings > "
+                     "Sound")
 
 # Longest that a press that needs a device refresh, and close(), wait for streams still closing. A
 # healthy close takes about a quarter of a second (213 to 308 ms on GitHub's Macs). No press waits
@@ -129,7 +139,148 @@ class _OpenAttempt:
         self.orphan: object | None = None
 
 
+# What Sayso asks PortAudio for. PortAudio makes two sizes out of it (CalculateOptimalBufferSize in
+# its pa_mac_core.c, computeRingBufferSize in pa_mac_core_utilities.c):
+# - Its buffer: twice the latency at our rate, rounded up to a power of two. 0.13 s makes 8,192
+#   samples, which is half a second at 16,000 a second. Sound comes in whole steps, so it can be
+#   full one step earlier: after 0.5 s with a MacBook's microphone, 0.38 s with the slowest headset
+#   of today.
+# - The step in which the device hands over its sound: what is left of the latency after the device's
+#   own delay, in whole blocks. That is 13 ms for a MacBook's microphone, 43 ms for a USB one, up to
+#   130 ms for a headset, and up to 0.26 s for an old headset with 8,000 samples a second.
+# Asked for nothing it takes the smallest step a device has, 15 samples for a MacBook's microphone:
+# it subtracts a delay counted at the device's 48,000 samples a second from one counted at our 16,000.
+#
+# The steps stay as PortAudio sets them. macOS tells every stream of ours when the step changes
+# (kAudioDevicePropertyBufferFrameSize), and a stream that is just stopping then waits for that news
+# while the news waits for the stream. On GitHub's Macs both hung for good, and no microphone opened
+# in that process any more. It is a known fault of PortAudio (its issue 1174), cured in its source in
+# October 2026 but in no release so far. PortAudio asks for the same step at every open, which changes
+# nothing after the first one. So all streams at 16,000 samples a second use the same two numbers:
+# don't make them depend on the microphone or on the recording.
+#
+# Both are chosen for 16,000 samples a second, what Sayso records at, and are only used there. At
+# 48,000 the buffer would last 0.34 s, and an old headset hands over up to 0.51 s at a time. With
+# another `audio.sample_rate` the microphone opens as it did before (`_default_stream_factory`).
+LATENCY_S = 0.13
+BLOCK_SAMPLES = 160
+BUFFERED_RATE = 16000
+
+# How often the thread that fetches the sound looks for more.
+FETCH_EVERY_S = 0.01
+
+# The longest that sound is on its way from the microphone to the recording. It comes with the
+# microphone's next step: after about 20 ms on a MacBook, up to 0.15 s with a headset, 0.28 s with
+# the slowest one. So a press waits this much longer for its first sound, and a stop at most this
+# long for its last. Only a microphone that has stopped delivering, or a very busy Mac, needs all
+# of it.
+LAST_SOUND_WAIT_S = 0.3
+
+
+class _Microphone:
+    """The default input device, read by a thread of our own. To the recorder it looks like a
+    PortAudio stream with a callback: `callback(block, frames, time_info, status)` gets every piece
+    of sound, in order.
+
+    It is not one, because macOS gives the thread that calls back a few milliseconds each time, and
+    a callback in Python first needs the interpreter. Another thread can hold that for longer (a
+    finished piece being made ready for the speech engine, any work of ours on a busy Mac), and then
+    macOS skips ahead and the sound is gone. PortAudio's own code needs no interpreter: it collects
+    the sound in a buffer, and we may come nearly half a second late (see `LATENCY_S`)."""
+
+    def __init__(self, sample_rate: int, callback) -> None:
+        import sounddevice as sd
+
+        self._callback = callback
+        self._over = threading.Event()
+        self._asked = threading.Event()       # somebody waits in catch_up()
+        self._caught_up = threading.Event()
+        self._fetcher: threading.Thread | None = None
+        self._stream = sd.InputStream(samplerate=sample_rate, channels=1, dtype="float32",
+                                      blocksize=BLOCK_SAMPLES, latency=LATENCY_S)
+
+    def start(self) -> None:
+        self._stream.start()
+        self._fetcher = threading.Thread(target=self._fetch, name="recorder-fetch", daemon=True)
+        self._fetcher.start()
+
+    def _fetch(self) -> None:
+        may_nap = None      # begun and ended here: a microphone can hang while it opens or closes
+        with contextlib.suppress(Exception):    # it records without that as well
+            may_nap = _stay_awake()
+        try:
+            noted = looked = False
+            while not self._over.is_set():
+                asked = self._asked.is_set()
+                try:
+                    # Only what is there: a read of more would wait inside PortAudio, and for good
+                    # when the device is gone.
+                    frames = self._stream.read_available
+                    block, lost = self._stream.read(frames) if frames else (None, False)
+                except Exception as e:  # noqa: BLE001 - what was recorded so far still counts
+                    _note(f"the microphone stopped ({type(e).__name__})")
+                    return
+                if lost and not noted:
+                    noted = True
+                    _note("this Mac was too busy to take all of the sound: some sound is missing")
+                if frames:
+                    self._callback(block, frames, None, None)
+                if asked:
+                    # The first look brings what was there when somebody asked. What the device was
+                    # still collecting at that moment comes with its next step.
+                    if looked and frames:
+                        self._asked.clear()
+                        self._caught_up.set()
+                    looked = not (looked and frames)
+                if not frames:
+                    self._over.wait(FETCH_EVERY_S)
+        finally:
+            self._caught_up.set()
+            if may_nap is not None:
+                may_nap()
+
+    def catch_up(self, timeout: float) -> None:
+        """Wait until all sound that the device has collected by now is handed over, about `timeout`
+        seconds at most. Less than a block (BLOCK_SAMPLES) can stay behind in PortAudio."""
+        self._caught_up.clear()
+        self._asked.set()
+        if self._fetcher is not None and self._fetcher.is_alive():
+            if not self._caught_up.wait(timeout):
+                # Python may have been held up all that time. Then the thread gets its turn now.
+                self._caught_up.wait(2 * FETCH_EVERY_S)
+
+    def stop(self) -> None:
+        """Ends the fetching first: PortAudio's stream must not be read while it ends."""
+        self._over.set()
+        if self._fetcher is not None and self._fetcher.is_alive():
+            self._fetcher.join()
+        self._stream.stop()
+
+    def close(self) -> None:
+        self._stream.close()
+
+
+def _stay_awake() -> Callable[[], None] | None:
+    """Tell macOS that this app is recording, and give back what tells it that this is over.
+
+    macOS slows an app down that shows no window, as Sayso with the recording bar switched off
+    (App Nap): a wait of FETCH_EVERY_S can then take longer than PortAudio's buffer lasts."""
+    foundation = sys.modules.get("Foundation")  # the app has loaded it, and only an app can nap
+    if foundation is None:
+        return None
+    process = foundation.NSProcessInfo.processInfo()
+    activity = process.beginActivityWithOptions_reason_(
+        foundation.NSActivityUserInitiatedAllowingIdleSystemSleep
+        | foundation.NSActivityLatencyCritical, "Recording")
+    return lambda: process.endActivity_(activity)
+
+
 def _default_stream_factory(sample_rate: int, callback):
+    if sample_rate == BUFFERED_RATE:
+        return _Microphone(sample_rate, callback)
+    # The way it was before the buffer: PortAudio chooses the step and calls us on macOS's thread.
+    # That can lose sound on a busy Mac (`_Microphone` says why), but the buffer would be too small
+    # here: with an old headset up to a third of the sound would be lost on any Mac (#171).
     import sounddevice as sd
 
     return sd.InputStream(samplerate=sample_rate, channels=1, dtype="float32", callback=callback)
@@ -210,7 +361,7 @@ class Recorder:
     # Called on the audio thread with every block the stream delivers, for the recording bar's
     # level meter (`app.bar_model.LevelMeter.feed`). It must be cheap and must never block, and it
     # must not keep `indata`, which is only valid during the callback. Anything it raises is
-    # swallowed here: a callback that raises aborts the stream. None (the default, and whenever
+    # swallowed here: a callback that raises ends the fetching. None (the default, and whenever
     # the bar is off) costs one attribute read.
     level_tap: Callable | None = None
 
@@ -581,6 +732,18 @@ class Recorder:
                     self._armed = False
                     self._started_at = None
             raise
+
+    def catch_up(self, timeout: float) -> None:
+        """Wait until the recording holds all sound that the device has collected by now, about
+        `timeout` seconds at most.
+
+        For a stop that keeps the recording. That sound gets here one step of the device later, more
+        when this Mac is busy, and `stop()` lets go of what is still on its way. A microphone's own
+        delay comes before that and is not waited for: about 30 ms on a MacBook."""
+        with self._lock:
+            stream, full = self._stream, self._limit_fired
+        if stream is not None and not full and hasattr(stream, "catch_up"):
+            stream.catch_up(timeout)
 
     def stop(self) -> np.ndarray:
         """Disarm, let the microphone go, and hand back what was captured.

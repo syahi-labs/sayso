@@ -236,12 +236,12 @@ def mic_test_message(result) -> str:
             "System Settings > Sound > Input.")
 
 
-def test_microphone(probe=None) -> str:
-    """Open the microphone for half a second and say what it heard. Only ever called from the
-    Test Microphone button."""
+def test_microphone(probe=None, *, sample_rate: int = 16000) -> str:
+    """Open the microphone for half a second, at `sample_rate` as a dictation does, and say what it
+    heard. Only ever called from the Test Microphone button."""
     from ..doctor import _mic_rms
 
     try:
-        return mic_test_message((probe or _mic_rms)())
+        return mic_test_message(probe() if probe else _mic_rms(sample_rate))
     except Exception as exc:  # noqa: BLE001 - MicStalled and friends read the same to a person
         return mic_test_message(exc)

@@ -735,9 +735,10 @@ class AutoBinding:
         aborter = self._cancels.aborter()
         before = self.machine.state
         effect = call(t_ms)
-        # Before the session call, not after it: a buffered stop can sit here for up to
-        # `audio.post_release_ms`, and a ticker still armed would spend that time queueing
-        # ticks behind it for a machine that has already left RELEASE_PENDING.
+        # Before the session call, not after it: a buffered stop can sit here for
+        # `audio.post_release_ms` and until the last sound is in (`LAST_SOUND_WAIT_S`), and a
+        # ticker still armed would spend that time queueing ticks behind it for a machine that
+        # has already left RELEASE_PENDING.
         self._sync_ticker()
         if effect is Effect.START:
             self._starts += 1  # dispatcher thread only; read by session_idle on another
@@ -753,7 +754,7 @@ class AutoBinding:
             # Out of RELEASE_PENDING the stop is a push-to-talk release, which users perform a
             # little early, so it gets the configured buffer, and an Esc landing inside that
             # buffer has to be able to reach past this thread. Out of LOCKED it is a deliberate
-            # tap on the chord and means now.
+            # tap on the chord and means now, with the sound that is on its way.
             if before == RELEASE_PENDING and self.post_release_ms:
                 self.session.stop_recording(post_release_ms=self.post_release_ms,
                                             should_abort=aborter)

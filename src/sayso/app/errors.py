@@ -93,8 +93,8 @@ _MESSAGES = {
                      "If it is already on, check that the microphone is not muted.",
                      ACTION_OPEN_GUIDE, "Open Setup Guide"),
     MIC_NO_SOUND: ("No sound from the microphone",
-                   status.TEXT[status.MIC_NO_SOUND] + " If it keeps happening, check the input "
-                   "in System Settings > Sound.",
+                   status.TEXT[status.MIC_NO_SOUND] + " If it keeps happening, quit and reopen "
+                   "Sayso, and check the input in System Settings > Sound.",
                    ACTION_CHECK_SETUP, "Check Setup…"),
     HOTKEY_PERMISSION: ("Sayso cannot detect your shortcut",
                         "Turn on Sayso in System Settings > Privacy & Security > Accessibility "

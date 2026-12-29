@@ -1154,16 +1154,91 @@ def test_the_meter_does_nothing_until_the_bar_is_listening():
     assert meter.take() == 0.0
 
 
-def test_the_meter_hands_over_the_loudest_block_since_the_last_read_then_starts_again():
+def test_the_meter_hands_over_the_loudest_sound_since_the_last_look_then_starts_again():
     meter = bm.LevelMeter()
     meter.active = True
     meter.feed(np.full((160, 1), 0.1, dtype=np.float32))
     meter.feed(np.full((160, 1), 0.4, dtype=np.float32))
     meter.feed(np.full((160, 1), 0.2, dtype=np.float32))
     assert math.isclose(meter.take(), 0.4, rel_tol=1e-5)
-    assert meter.take() == 0.0
     meter.feed(np.array([0.3, -0.3, 0.3, -0.3], dtype=np.float32))   # a flat block works too
     assert math.isclose(meter.take(), 0.3, rel_tol=1e-5)
+
+
+def test_a_block_that_is_late_does_not_make_the_bars_jump_and_a_silent_microphone_does_end_them():
+    meter = bm.LevelMeter()
+    meter.active = True
+    meter.feed(np.full((160, 1), 0.4, dtype=np.float32))
+    seen = [meter.take() for _ in range(6)]
+    assert seen == pytest.approx([0.4] * 4 + [0.0] * 2, rel=1e-5)
+
+
+def test_a_new_recording_starts_without_the_level_of_the_last_one():
+    meter = bm.LevelMeter()
+    meter.active = True
+    meter.feed(np.full((2080, 1), 0.4, dtype=np.float32))
+    meter.take()
+    meter.reset()
+    assert meter.take() == 0.0
+
+
+def test_the_bars_of_a_new_recording_start_low_whatever_the_last_one_left(resting):
+    b = resting.bar
+    resting.now.app = inp(session=bm.SESSION_RECORDING)
+    b.tick()
+    b.meter.feed(np.full((2080, 1), 0.4, dtype=np.float32))    # from a headset, for the next four looks
+    b.tick()
+    assert b.smoother.level > 0.3
+    resting.now.app = inp(session=bm.SESSION_PROCESSING)
+    b.tick()
+    resting.now.app = inp(session=bm.SESSION_RECORDING)
+    b.tick()
+    assert b.smoother.level == 0.0
+
+
+def levels_shown(sound, step):
+    """The bar's level at each of its looks, 30 a second, when the sound comes in blocks of `step`."""
+    meter, shown, done = bm.LevelMeter(), [], 0
+    meter.active = True
+    for look in range(1, len(sound) * 30 // 16000):
+        end = look * 16000 // 30 // step * step      # what the device has handed over by now
+        for start in range(done, end, step):
+            meter.feed(sound[start:start + step, None])
+        done = max(done, end)
+        shown.append(meter.take())
+    return np.array(shown)
+
+
+# What one step of a microphone brings: a MacBook's own, USB, two headsets and an old one (see
+# LATENCY_S in recorder.py), and the 15 samples of 48,000 a second that PortAudio takes by itself.
+STEPS = (5, 213, 693, 1387, 2080, 4160)
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_the_bars_follow_the_voice_whatever_a_microphone_brings_at_a_time(step):
+    """A sound that grows all the time: each level says which moment of it is shown."""
+    seconds = 6
+    shown = levels_shown(np.linspace(0, 1, seconds * 16000, dtype=np.float32), step) * seconds
+    now = np.arange(1, len(shown) + 1) / 30
+    settled = now > 0.6
+    late = (now - shown)[settled]
+    assert late.min() > -0.001 and late.max() < step / 16000 + 2 / 30
+    grows = np.diff(shown[settled])
+    assert grows.min() >= 0 and grows.max() < 3 / 30 and (grows > 0).mean() > 0.9
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_a_steady_sound_gives_steady_bars_at_the_same_height(step):
+    sound = np.random.default_rng(7).normal(0, 0.05, 10 * 16000).astype(np.float32)
+    smooth = bm.LevelSmoother()
+    shown = np.array([smooth.push(level) for level in levels_shown(sound, step)])[30:]
+    assert 0.74 < shown.min() and shown.max() < 0.86
+
+
+def test_one_loud_moment_is_never_missed():
+    sound = np.random.default_rng(1).normal(0, 0.01, 16000).astype(np.float32)
+    sound[4000:4040] = 0.5
+    assert [levels_shown(sound, step).max() for step in STEPS] == pytest.approx([0.5] * 6, rel=1e-3)
 
 
 def test_the_meter_never_raises_on_the_audio_thread():
@@ -1250,7 +1325,7 @@ def test_the_recorder_hands_every_block_to_the_level_tap_and_costs_nothing_witho
 
 
 def test_a_level_tap_that_raises_never_reaches_the_audio_stream():
-    """A callback that raises aborts a sounddevice stream: the recorder keeps the tap's faults."""
+    """A callback that raises ends the fetching of the sound: the recorder keeps the tap's faults."""
     streams = []
 
     def factory(rate, callback):
