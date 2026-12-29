@@ -12,11 +12,11 @@ call with which PortAudio ends a recording, for as long as a file is there. So i
 whether PortAudio still has the fault that brings this about in real life.
 
 Sayso lies in a folder with spaces and Hindi letters in its name. It has to say by itself that macOS
-did not let go of the microphone, refuse the next press at once, and take the message back when the
-microphone comes back after all. Then Restart Sayso is clicked, once in the menu and once on the
-recording bar. Each time the old Sayso has to end by itself, the same app has to open again, never
-two at a time, and the settings, the history and a half-finished download have to be as they were.
-Quit Sayso then has to end it for good.
+did not let go of the microphone, also on a recording bar that the pointer lies on, refuse the next
+press at once, and take the message back when the microphone comes back after all. Then Restart
+Sayso is clicked, once in the menu and once on the recording bar. Each time the old Sayso has to end
+by itself, the same app has to open again, never two at a time, and the settings, the history and a
+half-finished download have to be as they were. Quit Sayso then has to end it for good.
 
 Not covered: dictating after the restart. The Sayso that macOS opens has none of the permissions
 that GitHub gives to the programs of its own machine, so it shows the setup guide.
@@ -51,6 +51,8 @@ KEPT = (".config/sayso/config.toml", ".local/share/sayso/history.jsonl",
         f"Library/Application Support/Sayso/models/{FILENAME}.part")
 # From the right end of the recording bar to a point on its button (bar_model.layout).
 BAR_BUTTON = bm.PAD_R + bm.END_SPACER + bm.GAP + 20
+MESSAGE_WIDTH = 350   # only the message makes the bar wider than this here
+CLICK = Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp
 
 # Its first act is to take itself out of the environment: the programs that Sayso starts, and the
 # Sayso that opens after it, must not load it.
@@ -127,20 +129,6 @@ def menu_rows() -> list[str]:
     return [row for row in rows if row]
 
 
-def get_stuck() -> None:
-    """One recording whose end hangs. Nobody presses a key after it."""
-    held.unlink(missing_ok=True)
-    hold.touch()
-    fr.press(fr.RIGHT_OPTION, 1.0)
-    up = time.monotonic()
-    fr.wait_for("a recording whose end hangs (if not, this check is wrong, and not Sayso)",
-                held.exists, 10)
-    wanted = [STUCK.title, STUCK.more, STUCK.action_label]
-    fr.wait_for("the message in the menu", lambda: menu_rows()[:3] == wanted, 20)
-    fr.note(f"in the menu {time.monotonic() - up:.1f} s after the key went up: "
-            f"{' | '.join(wanted)}")
-
-
 def bar() -> tuple[float, float, float, float]:
     """Where the recording bar is, from the top left of the screen. The menu bar's icon is at the
     top, and a window is higher."""
@@ -160,30 +148,83 @@ def pointer(x: float, y: float, *kinds) -> None:
         time.sleep(0.05)
 
 
+def to_the_bar(*kinds) -> float:
+    """The pointer goes to the middle of the recording bar. The answer is how wide the bar was."""
+    x, y, width, height = bar()
+    pointer(x + width / 2, y + height / 2, *kinds)
+    return width
+
+
+def click_its_button() -> None:
+    """The one button of the recording bar: Done, or Restart Sayso."""
+    x, y, width, height = bar()
+    pointer(x + width - BAR_BUTTON, y + height / 2, *CLICK)
+
+
+def take_a_picture() -> None:
+    """For a person to look at. Not every machine allows one."""
+    file = Path(os.environ.get("RUNNER_TEMP", work)) / "restart-sayso.png"
+    subprocess.run(["/usr/sbin/screencapture", "-x", str(file)], check=False)
+    fr.note(f"a picture of the screen: {file}")
+
+
+def with_the_key() -> None:
+    fr.press(fr.RIGHT_OPTION, 1.0)
+
+
+def with_the_mouse() -> None:
+    """A click on the recording bar begins, and Done ends. The pointer stays where Done was."""
+    to_the_bar(*CLICK)
+    time.sleep(1.5)
+    click_its_button()
+
+
+def get_stuck(dictate) -> None:
+    """One recording whose end hangs. After it nobody touches a key or the mouse: the message has to
+    come by itself. When it came is read off the recording bar, whose widths tell its lines apart.
+    Opening the menu takes longer than a second."""
+    time.sleep(1)   # a recording before this one has ended by now
+    held.unlink(missing_ok=True)
+    hold.touch()
+    dictate()
+    over, clock, widths = time.monotonic(), time.time(), [(0.0, 0)]
+    fr.wait_for("a recording whose end hangs (if not, this check is wrong, and not Sayso)",
+                held.exists, 10)
+    while widths[-1][1] < MESSAGE_WIDTH and time.monotonic() < over + 20:
+        width = round(bar()[2])
+        time.sleep(0.05)
+        if width == round(bar()[2]) != widths[-1][1]:   # else it is growing
+            widths.append((time.monotonic() - over, width))
+    x, y, width, height = bar()
+    at = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+    on_it = x <= at.x <= x + width and y <= at.y <= y + height
+    fr.note(f"dictated {dictate.__name__.replace('_', ' ')}, the pointer lies "
+            f"{'on the bar' if on_it else 'elsewhere'}. Seconds after the recording: its end began "
+            f"at {held.stat().st_birthtime - clock:.2f}, and the bar was "
+            + ", ".join(f"{points} points wide at {seconds:.2f}" for seconds, points in widths[1:]))
+    if widths[-1][1] < MESSAGE_WIDTH:
+        take_a_picture()
+        fr.stop("the message on the recording bar did not come within 20 seconds")
+    wanted = [STUCK.title, STUCK.more, STUCK.action_label]
+    fr.wait_for("the message in the menu", lambda: menu_rows()[:3] == wanted, 20)
+    fr.note(f"in the menu: {' | '.join(wanted)}")
+
+
 def click_in_the_menu() -> None:
     fr.wait_for("Restart Sayso in the menu", lambda: fr.menu(STUCK.action_label), 20)
 
 
 def point_at_the_bar() -> None:
-    """The message may have had its time by now. Pointing at the bar shows it again. And a picture
-    of it, for a person to look at: not every machine allows one."""
-    def message_shows() -> bool:
-        x, y, width, height = bar()
-        pointer(x + width / 2, y + height / 2)
-        return width > 300   # wider than anything it says at rest
-
-    fr.wait_for("the message on the recording bar", message_shows, 20)
+    """The message may have had its time by now. Pointing at the bar shows it again."""
+    fr.wait_for("the message on the recording bar when the pointer comes to it",
+                lambda: to_the_bar() > MESSAGE_WIDTH, 20)
     time.sleep(0.5)   # it has grown to its full width
-    file = Path(os.environ.get("RUNNER_TEMP", work)) / "restart-sayso.png"
-    subprocess.run(["/usr/sbin/screencapture", "-x", str(file)], check=False)
-    fr.note(f"on the recording bar too, see {file}")
+    take_a_picture()
 
 
 def click_on_the_bar() -> None:
     point_at_the_bar()
-    x, y, width, height = bar()
-    pointer(x + width - BAR_BUTTON, y + height / 2, Quartz.kCGEventLeftMouseDown,
-            Quartz.kCGEventLeftMouseUp)
+    click_its_button()
 
 
 def kept() -> dict[str, bytes]:
@@ -249,7 +290,8 @@ def main() -> None:
                                "status": "ok", "raw": fr.TEXT, "refined": fr.TEXT}) + "\n")
     (fr.home / KEPT[2]).write_bytes(bytes(range(256)) * 4000)
 
-    get_stuck()
+    pointer(200, 300)   # not on the recording bar
+    get_stuck(with_the_key)
     point_at_the_bar()
     fr.press(fr.RIGHT_OPTION, 1.0)
     fr.wait_for("the answer to the next press",
@@ -262,13 +304,14 @@ def main() -> None:
         fr.stop("macOS let go of the microphone, but Sayso does not listen again")
     fr.note("macOS let go of the microphone after all: the message is gone, and Sayso listens")
 
-    get_stuck()
+    get_stuck(with_the_mouse)
     restart("in the menu", click_in_the_menu)
     quit_for_good()
 
     start()
     fr.wait_for("Sayso, ready once more", lambda: fr.status().startswith("Ready"), 120)
-    get_stuck()
+    to_the_bar()
+    get_stuck(with_the_key)
     restart("on the recording bar", click_on_the_bar)
     quit_for_good()
 

@@ -433,6 +433,21 @@ def test_a_result_stays_under_the_pointer_and_goes_once_it_has_left(resting):
     assert b.current.state == bm.RESTING and b.current.label == ""
 
 
+def test_the_bar_grows_into_the_message_under_a_resting_pointer(resting):
+    b = resting.bar
+    resting.now.app = inp(R)
+    b.tick()
+    resting.at(*middle_of(b))
+    b.view.mouseEntered_(None)
+    done = out("empty", False)
+    for app, label in ((inp(P), "Transcribing…"), (inp(outcome=done), "No speech detected"),
+                       (inp(outcome=done, stuck=mic_stuck(False)), STUCK_LABEL)):
+        resting.now.app = app
+        resting.now.time += 3
+        b.tick()
+        assert b.current.label == label and b.model.hover
+
+
 def test_a_bar_in_the_hand_does_not_shrink(resting):
     """During a drag the bar follows the pointer and is not where it last went."""
     b = resting.bar
@@ -871,6 +886,55 @@ def test_a_result_has_its_full_time_before_a_stuck_microphone_is_said(result, he
         STUCK_LABEL
     assert m.update(inp(outcome=done, stuck=stuck), 10.1 + held + bm.ATTENTION_HOLD_S).state == \
         bm.RESTING
+
+
+@pytest.mark.parametrize("result, held", [
+    ({"words": 3}, bm.PASTED_HOLD_S),
+    ({"words": 3, "code": bm.CODE_COPIED_NO_FIELD}, bm.COPIED_HOLD_S),
+    ({"status": "empty"}, bm.NO_SPEECH_HOLD_S),
+    ({"status": "low_confidence", "injected": False}, bm.NO_SPEECH_HOLD_S),
+])
+def test_a_pointer_that_lies_on_the_bar_does_not_hold_back_a_stuck_microphone(result, held):
+    """Whoever ends a dictation with Done has it there. It keeps a result on show for as long as it
+    lies there, and this message would never come."""
+    m = bm.BarModel()
+    m.hover = True
+    m.update(inp(R, hands_free=True), 0)
+    stuck, done = mic_stuck(True), out(**result)
+    first = m.update(inp(outcome=done), 1)
+    assert m.update(inp(outcome=done, stuck=stuck), 1 + held - 0.01).state == first.state
+    assert m.update(inp(outcome=done, stuck=stuck), 1 + held + 0.01).label == STUCK_LABEL
+    assert m.update(inp(outcome=done, stuck=stuck), 600).label == STUCK_LABEL    # kept in its turn
+    m.hover = False
+    assert m.update(inp(outcome=done, stuck=stuck), 601).state == bm.RESTING
+
+
+def test_a_line_that_comes_later_gives_the_pointer_back_to_a_stuck_microphone():
+    """The message is there under the pointer, and a Use Original finds nothing to use."""
+    m = bm.BarModel()
+    m.hover = True
+    stuck, nothing = mic_stuck(True), out(code=bm.NO_ORIGINAL, injected=False)
+    assert m.update(inp(stuck=stuck), 0).label == STUCK_LABEL
+    assert m.update(inp(stuck=stuck, outcome=nothing), 20).label == "No original to use"
+    assert m.update(inp(stuck=stuck, outcome=nothing), 20.1 + bm.NO_SPEECH_HOLD_S).label == \
+        STUCK_LABEL
+
+
+@pytest.mark.parametrize("before, button", [
+    ({"outcome": out(words=3, original=True)}, "Use Original"),
+    ({"outcome": out("error", False), "error": Problem("Your Mac is low on memory")}, "Fix…"),
+])
+def test_restart_sayso_does_not_take_the_place_of_another_button_under_the_pointer(before, button):
+    """The next click may be meant for the button that is there, and the two overlap."""
+    m = bm.BarModel()
+    m.update(inp(P), 0)
+    m.hover = True
+    stuck = mic_stuck(True)
+    for t in (1, 60, 600):
+        assert m.update(inp(stuck=stuck, **before), t).action == button
+    m.hover = False
+    assert m.update(inp(stuck=stuck, **before), 601).label == STUCK_LABEL
+    assert m.update(inp(stuck=stuck, **before), 600.9 + bm.ATTENTION_HOLD_S).label == STUCK_LABEL
 
 
 def test_a_dictation_that_failed_says_so_before_a_stuck_microphone():

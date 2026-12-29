@@ -107,7 +107,7 @@ The bar reads the microphone level only to draw it: the level is worked out on t
 
 ## Restart Sayso
 
-In rare cases macOS does not let go of the microphone after a recording. The microphone light stays on, and Sayso can't hear you any more. About three seconds after that recording Sayso says so, in the menu and on the recording bar, and offers one button: Restart Sayso. Your last dictation is safe. It is pasted like any other.
+In rare cases macOS does not let go of the microphone after a recording. The microphone light stays on, and Sayso can't hear you any more. A few seconds after that recording Sayso says so, in the menu and on the recording bar, and offers one button: Restart Sayso. Your last dictation is safe. It is pasted like any other.
 
 Click Restart Sayso. If a dictation is still being transcribed, it is finished and pasted first. Then Sayso closes and opens again. Your settings, your history and a download that has begun stay as they are. Only your click does this: Sayso never restarts by itself.
 
