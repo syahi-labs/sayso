@@ -777,12 +777,18 @@ class AppController:
         """What `_smart_ready` writes at the end, checked before the download starts: a settings
         file that cannot take it says so now, not after 400 MB."""
         path = config_module.DEFAULT_CONFIG_PATH
-        if settings.tier_of(self.cfg.refine.backend) != TIER_SMART:
+        if self._file_may_differ(TIER_SMART):
             settings.set_config_value(path, "refine", "backend", TIER_BACKENDS[TIER_SMART],
                                       only_check=True)
-        if self.cfg.refine.strength == config_module.CLEANUP_OFF:
+        if self._cleanup_may_be_off():
             settings.set_config_value(path, "refine", "strength", config_module.CLEANUP_POLISHED,
                                       only_check=True)
+
+    def _file_may_differ(self, tier: str) -> bool:
+        """Another tier runs, or the file may say something else although this one does: it still
+        says Ollama, or it is refused and the defaults stand in for it."""
+        return (self._file_refused or self.cfg.ollama_removed
+                or settings.tier_of(self.cfg.refine.backend) != tier)
 
     def _apply_tier(self, tier: str) -> None:
         if tier not in settings.TIERS:
@@ -790,10 +796,7 @@ class AppController:
         backend = TIER_BACKENDS[tier]
         if tier != TIER_SMART:
             self.smart.unwant()   # a Smart download still running must not flip back at its end
-        # The file may still say Ollama, or something Sayso refuses, while Light is the level here:
-        # then choosing Light is written too.
-        if (self._file_refused or self.cfg.ollama_removed
-                or settings.tier_of(self.cfg.refine.backend) != tier):
+        if self._file_may_differ(tier):
             settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "backend",
                                       backend)
             # Not re-read from disk: a misspelled setting elsewhere in the file must not turn a
@@ -805,12 +808,18 @@ class AppController:
         else:
             self.cleanup_on(tier)
 
+    def _cleanup_may_be_off(self) -> bool:
+        """Clean-up is off, or the settings file is refused, so that nobody here knows what it says
+        about that. The half of a choice that is left out then shows up once the file is mended."""
+        return self._file_refused or self.cfg.refine.strength == config_module.CLEANUP_OFF
+
     def cleanup_on(self, tier: str, *, apply: bool = True) -> None:
         """Choosing a tier turns clean-up back on when the Sayso window turned it off
         (refine.strength = "off"), writing the strength that tier gives: "basic" is light, "smart"
         and a server of the person's own are polished. Clean-up that is on is left as it is, and
-        the file is not touched. With `apply`, a change reaches the running session."""
-        if self.cfg.refine.strength != config_module.CLEANUP_OFF:
+        the file is not touched, unless the file is refused. With `apply`, a change reaches the
+        running session."""
+        if not self._cleanup_may_be_off():
             return
         wanted = (config_module.CLEANUP_LIGHT if tier == settings.TIER_BASIC
                   else config_module.CLEANUP_POLISHED)
@@ -826,7 +835,7 @@ class AppController:
         if not self.smart.claim():
             return
         try:
-            if settings.tier_of(self.cfg.refine.backend) == TIER_SMART:
+            if not self._file_may_differ(TIER_SMART):
                 # The config already says smart (set by hand, or the model was removed and
                 # fetched again): nothing to write, and nothing the refiner is built from
                 # changed, so the rebuild is asked for. The new refiner is warmed up, and a

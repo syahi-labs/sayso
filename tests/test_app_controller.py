@@ -718,20 +718,103 @@ def test_choosing_light_repairs_a_level_typed_as_the_value(typed):
     c.launch()
     assert ticked(c) == ["tier:basic"] and engine.starts == 0
     c.handle("tier:basic")
-    assert path.read_text(encoding="utf-8") == '# mine\n[refine]\nbackend = "basic"\n'
+    assert path.read_text(encoding="utf-8") == ('# mine\n[refine]\nbackend = "basic"\n'
+                                                'strength = "light"\n')
     c.handle(mm.ACT_RETRY)
     assert state.snapshot().error is None and engine.starts == 1
     assert ticked(c) == ["tier:basic"] and shell.events == []
 
 
-def test_choosing_light_says_so_when_the_file_cannot_take_it():
+# A mistake that has nothing to do with clean-up, and clean-up turned off, with a server for it.
+REFUSED = ('[hotkey]\nmode = "hodl"\n\n[refine]\nbackend = "openai"\nmodel = "my-model"\n'
+           'base_url = "http://localhost:1234/v1"\nstrength = "off"\n')
+
+
+@pytest.mark.parametrize("chosen, backend, strength", [
+    ("tier:basic", "basic", "light"), ("tier:smart", "smart", "polished")])
+def test_a_level_chosen_while_the_file_is_refused_runs_once_it_is_mended(chosen, backend, strength):
+    """The defaults stand in for the file, so Sayso does not know that clean-up is off in it. The
+    level that was clicked is the one that runs afterwards, not Off, and not half of the choice."""
     path = config.DEFAULT_CONFIG_PATH
-    path.write_text("[refine\n", encoding="utf-8")
-    c, shell, engine, *_ = make(granted(), seen=True, load_cfg=prepare_config)
+    path.write_text(REFUSED, encoding="utf-8")
+    c, shell, engine, state, _ = make(granted(), seen=True, load_cfg=prepare_config,
+                                      smart=ReadySmart())
     c.launch()
+    assert state.snapshot().error.kind == errors.BAD_CONFIG
+    c.handle(chosen)
+    c.handle(chosen)   # a second click changes nothing more
+    mended = path.read_text(encoding="utf-8").replace("hodl", "hold")
+    path.write_text(mended, encoding="utf-8")
+    c.handle(mm.ACT_RETRY)
+    assert state.snapshot().error is None and engine.starts == 1 and shell.events == []
+    assert (c.cfg.refine.backend, c.cfg.refine.strength) == (backend, strength)
+    assert ticked(c) == [chosen]
+    assert mended == (REFUSED.replace("hodl", "hold").replace('"openai"', f'"{backend}"')
+                      .replace('"off"', f'"{strength}"'))   # and nothing else was touched
+
+
+def test_a_level_chosen_again_goes_into_a_refused_file_that_was_changed_in_between():
+    path = config.DEFAULT_CONFIG_PATH
+    path.write_text(REFUSED, encoding="utf-8")
+    c, shell, *_ = make(granted(), seen=True, load_cfg=prepare_config, smart=ReadySmart())
+    c.launch()
+    c.handle("tier:smart")
+    path.write_text(REFUSED, encoding="utf-8")
+    c.handle("tier:smart")
+    text = path.read_text(encoding="utf-8")
+    assert 'backend = "smart"\n' in text and 'strength = "polished"\n' in text
+    assert shell.events == []
+
+
+def test_choosing_light_repairs_a_strength_typed_as_the_window_shows_it():
+    path = config.DEFAULT_CONFIG_PATH
+    path.write_text('[refine]\nstrength = "Light"\n', encoding="utf-8")
+    c, shell, engine, state, _ = make(granted(), seen=True, load_cfg=prepare_config)
+    c.launch()
+    assert state.snapshot().error.kind == errors.BAD_CONFIG
     c.handle("tier:basic")
-    assert [e[0] for e in shell.events] == ["alert"] and engine.applied == []
-    assert path.read_text(encoding="utf-8") == "[refine\n"
+    c.handle(mm.ACT_RETRY)
+    assert state.snapshot().error is None and engine.starts == 1 and shell.events == []
+    assert config.load_config(path).refine.strength == "light"
+
+
+def test_polished_is_not_downloaded_when_a_refused_file_cannot_take_the_strength(monkeypatch):
+    """Both halves of the choice are checked before the download, not only the level."""
+    path = config.DEFAULT_CONFIG_PATH
+    path.write_text(REFUSED, encoding="utf-8")
+    write = ctl.settings.set_config_value
+
+    def no_strength(path, section, key, value, **kw):
+        if key == "strength":
+            raise ctl.settings.UnsafeSettingsChange("refine.strength")
+        write(path, section, key, value, **kw)
+
+    monkeypatch.setattr(ctl.settings, "set_config_value", no_strength)
+    smart = DownloadingSmart()
+    c, shell, *_ = make(granted(), seen=True, load_cfg=prepare_config, smart=smart)
+    c.launch()
+    c.handle("tier:smart")
+    assert smart.downloads == 0 and [e[0] for e in shell.events] == ["alert"]
+    assert path.read_text(encoding="utf-8") == REFUSED
+
+
+@pytest.mark.parametrize("text, mode", [
+    ("[refine\n", 0o600),
+    pytest.param('[refine]\nbackend = "smart"\n', 0o000, marks=pytest.mark.skipif(
+        os.geteuid() == 0, reason="root reads every file"))], ids=["not TOML", "not allowed to open"])
+def test_choosing_light_says_so_when_the_file_cannot_take_it(text, mode):
+    path = config.DEFAULT_CONFIG_PATH
+    path.write_text(text, encoding="utf-8")
+    path.chmod(mode)
+    try:
+        c, shell, engine, *_ = make(granted(), seen=True, load_cfg=prepare_config)
+        c.launch()
+        assert ticked(c) == ["tier:basic"]   # the default: nobody could read what the file says
+        c.handle("tier:basic")
+        assert [e[0] for e in shell.events] == ["alert"] and engine.applied == []
+    finally:
+        path.chmod(0o600)
+    assert path.read_text(encoding="utf-8") == text
 
 
 def test_choosing_light_again_writes_nothing_once_the_file_is_mended():

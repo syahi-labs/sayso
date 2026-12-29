@@ -185,7 +185,8 @@ def main(argv: list[str]) -> int:
     named = Counter(kind for line in lines for kind, _ in line.named)
     named["respelled"], named["lines"] = named["name"], len(lines)
 
-    print(f"{len(lines)} lines, clean-up: {cfg.refine.backend}, {cfg.refine.mode}\n")
+    print(f"{len(lines)} lines, refine.backend={cfg.refine.backend}, "
+          f"refine.mode={cfg.refine.mode}\n")
     print("| | named | pasted text | the model's own answer |\n|---|---|---|---|")
     for kind, label in {**PROBLEMS, "lines": "lines with any of these"}.items():
         print(f"| {label} | {named[kind] or ''} | {pasted[kind]} | {wrote[kind]} |")

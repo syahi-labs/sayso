@@ -149,6 +149,8 @@ def test_the_bar():
 def test_a_model_that_changes_nothing_meets_the_bar(monkeypatch, capsys):
     assert run(monkeypatch, lambda heard: heard) == 0
     out = capsys.readouterr().out
+    # The settings, as they are typed: the value "smart" is not the name of a level.
+    assert out.startswith(f"{len(LINES)} lines, refine.backend=smart, refine.mode=clean\n")
     assert f"| lines with any of these | {len(LINES)} | 0 | 0 |" in out
     assert out.endswith("The bar is met.\n")
 

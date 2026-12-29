@@ -81,7 +81,8 @@ def main(argv: list[str]) -> int:
     lines = [line.strip() for line in args.lines.read_text(encoding="utf-8").splitlines() if line.strip()]
     counts, why, rejected = evaluate(make_refiner(cfg), lines, cfg.refine.mode)
     reasons = ", ".join(f"{reason} {n}" for reason, n in sorted(why.items()))
-    print(f"lines ({cfg.refine.backend}, {cfg.refine.mode}): {len(lines)}")
+    print(f"lines (refine.backend={cfg.refine.backend}, refine.mode={cfg.refine.mode}): "
+          f"{len(lines)}")
     print(f"  accepted: {counts['accepted']}")
     print(f"  rejected by another check: {counts['other']}")
     print(f"  rejected only by the number check: {counts['number']}")
