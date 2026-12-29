@@ -199,6 +199,7 @@ def test_the_menu_follows_the_permission_both_ways(macos, allowed):
     st.observe_access(allowed)
     shown = st.snapshot()
     assert shown.icon == ICON_ERROR and shown.status_line == NO_ACCESS
+    assert shown.error_stopped is False   # if Sayso ends by itself later, this is not why
     for again in (access.LIMITED, access.MISSING):   # the open guide reads it once a second
         st.observe_access(again)
         assert st.snapshot().error is shown.error    # another one would be news for the bar

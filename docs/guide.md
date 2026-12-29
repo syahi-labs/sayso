@@ -22,7 +22,7 @@ On a keyboard without Fn, use the right Option key the same way.
 
 If the Globe key also opens the emoji picker, go to System Settings > Keyboard and set "Press Globe key to" to "Do Nothing".
 
-Sayso pastes the text where your cursor is, then puts your previous clipboard back. If no text field has the focus, the text stays on the clipboard and the menu says "Copied. Press Command-V to paste." From macOS 27.3 on, macOS can also refuse the paste, when Sayso is allowed for chosen apps only or not at all. The text is on the clipboard then too, and in History, and the menu says "Copied, not pasted" and leads to the [setup guide](install.md#5-the-setup-guide).
+Sayso pastes the text where your cursor is, then puts your previous clipboard back. If no text field has the focus, the text stays on the clipboard and the menu says "Copied. Press Command-V to paste." From macOS 27.3 on, macOS can also refuse the paste, when Sayso is allowed for chosen apps only or not at all. The text is on the clipboard then too, the dictation is kept like any other, and the menu says "Copied, not pasted" and leads to the [setup guide](install.md#5-the-setup-guide).
 
 A sentence that mixes Hindi and English usually keeps each word in its own script, or, if you choose, comes out the way you would text it: Hindi words in Roman letters, English words in English. See [Hindi words](clean-up.md#hindi-words-devanagari-or-roman-script).
 
