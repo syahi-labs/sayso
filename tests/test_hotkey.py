@@ -1,9 +1,12 @@
+import sys
+
 import pytest
 from pynput import keyboard
 from pynput.keyboard import Key, KeyCode
 
+from fakes import FakeTrust
 from helpers import wait_until
-from sayso import hotkey
+from sayso import access, hotkey
 from sayso.dispatch import SessionDispatcher
 from sayso.hotkey import (
     TAP_DISABLED_BY_TIMEOUT,
@@ -154,6 +157,25 @@ def test_arming_error_reports_a_listener_that_never_armed():
     no_tap = arming_error(FakeListener(loop=None))  # trusted, but CGEventTapCreate returned None
     for msg in (untrusted, no_tap):
         assert "Accessibility" in msg and "Input Monitoring" in msg and "Secure Keyboard Entry" in msg
+
+
+@pytest.mark.parametrize("version, setting", [
+    ((26, 0), "Accessibility"), ((27, 0), "Device Control and Data Access"),
+    ((27, 3), "System & App Protection Override (choose Override System Protections, not Choose Apps)"),
+])
+def test_the_hint_names_the_setting_as_this_macos_does(macos, version, setting):
+    macos(*version)
+    assert arming_error(FakeListener(trusted=False)) == (
+        f"hotkey never armed: grant this terminal app {setting} and Input Monitoring in System "
+        "Settings > Privacy & Security, turn off Secure Keyboard Entry, then restart the terminal.")
+
+
+@pytest.mark.parametrize("state, armed", [(access.FULL, True), (access.LIMITED, False)])
+def test_a_grant_for_chosen_apps_only_does_not_count_as_armed(macos, monkeypatch, state, armed):
+    """macOS 27.3 says "trusted" and gives pynput its tap then, but no key ever comes through it."""
+    macos(27, 3)
+    monkeypatch.setitem(sys.modules, "ApplicationServices", FakeTrust(state))
+    assert (arming_error(FakeListener()) is None) == armed
 
 
 # ---- event tap recovery ----------------------------------------------------------------------

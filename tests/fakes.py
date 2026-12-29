@@ -7,7 +7,9 @@ in pyproject puts this directory on the path explicitly.
 import dataclasses
 
 import numpy as np
+import pytest
 
+from sayso import access
 from sayso.config import Config
 from sayso.original import utf16_len
 from sayso.refine.base import RefineResult
@@ -83,6 +85,27 @@ class FakeRefiner:
 
     def warmup(self, timeout_s=None):
         return 0.0
+
+
+class FakeTrust:
+    """The two questions about the permission to paste and to hear the shortcut, as macOS 27.3
+    answers them for `state` (access.FULL, LIMITED or MISSING). It stands in for
+    ApplicationServices, of which it has nothing else. `asked` is every question that came."""
+
+    def __init__(self, state):
+        self.state, self.asked = state, []
+
+    def AXIsProcessTrusted(self):
+        self.asked.append("trusted")
+        return self.state != access.MISSING
+
+    def AXIsProcessTrustedWithOptions(self, options):
+        self.asked.append(options)
+        if options != access._for_every_app():
+            # One of the other options shows the person a question. pytest.fail and not an assert:
+            # `status` takes an Exception for a question that failed.
+            pytest.fail(f"asked macOS with other options: {options}")
+        return self.state == access.FULL
 
 
 class FakeInjector:

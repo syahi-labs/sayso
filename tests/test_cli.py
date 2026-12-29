@@ -231,7 +231,7 @@ def test_run_exits_2_when_the_hotkey_never_arms(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
 
     def never_arms(chord, mode, session):
-        raise cli.HotkeyPermissionError(hotkey.PERMISSION_HINT)
+        raise cli.HotkeyPermissionError(hotkey.permission_hint())
 
     monkeypatch.setattr(cli, "run_hotkey_loop", never_arms)
     code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
@@ -531,7 +531,7 @@ def test_run_hands_the_microphone_back_however_the_hotkey_loop_ends(monkeypatch,
         if ending == "ctrl_c":
             raise KeyboardInterrupt
         if ending == "permission":
-            raise cli.HotkeyPermissionError(hotkey.PERMISSION_HINT)
+            raise cli.HotkeyPermissionError(hotkey.permission_hint())
         if ending == "crash":
             raise RuntimeError("the listener fell over")
 

@@ -8,13 +8,14 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass
 
-from .. import status
+from .. import access, status
 
 # Kinds. The menu offers a fix button for the kinds that have an action.
 MIC_MISSING = "mic_missing"            # no microphone is connected or selected
 MIC_PERMISSION = "mic_permission"      # a microphone exists but gives us nothing
 MIC_NO_SOUND = "mic_no_sound"          # allowed, but this press heard nothing (waking headset)
-HOTKEY_PERMISSION = "hotkey_permission"  # Accessibility or Input Monitoring is missing
+HOTKEY_PERMISSION = "hotkey_permission"  # Accessibility (see access.py) or Input Monitoring is missing
+PASTE_LIMITED = "paste_limited"        # copied, not pasted: allowed for chosen apps only
 MODEL_MISSING = "model_missing"
 OUT_OF_MEMORY = "out_of_memory"
 BAD_CONFIG = "bad_config"
@@ -82,6 +83,8 @@ class FriendlyError:
 
 # The setup guide leaves this sentence out: it is open already.
 OPEN_GUIDE_TO_DOWNLOAD = "Choose Open Setup Guide to download it."
+# Stands for the setting as this macOS names it (`_allow_sayso`).
+ALLOW_SAYSO = "{allow Sayso}"
 
 _MESSAGES = {
     MIC_MISSING: ("No microphone found",
@@ -97,11 +100,15 @@ _MESSAGES = {
                    "Sayso, and check the input in System Settings > Sound.",
                    ACTION_CHECK_SETUP, "Check Setup…"),
     HOTKEY_PERMISSION: ("Sayso cannot detect your shortcut",
-                        "Turn on Sayso in System Settings > Privacy & Security > Accessibility "
-                        "and Input Monitoring, then choose Try Again. If it still does not work, "
-                        "quit and reopen Sayso. If another app has Secure Keyboard Entry on, turn "
-                        "it off.",
+                        ALLOW_SAYSO + " and Input Monitoring, then choose Try Again. If it still "
+                        "does not work, quit and reopen Sayso. If another app has Secure Keyboard "
+                        "Entry on, turn it off.",
                         ACTION_OPEN_GUIDE, "Open Setup Guide"),
+    PASTE_LIMITED: ("Copied, not pasted: Sayso has limited access",
+                    "The text is on the clipboard: press Command-V to paste it. Sayso is allowed "
+                    "for chosen apps only, and with that it cannot paste. Choose Setup Guide to "
+                    "change that.",
+                    ACTION_OPEN_GUIDE, "Open Setup Guide"),
     MODEL_MISSING: ("Speech model not downloaded",
                     "Sayso needs the speech model before it can type what you say. "
                     + OPEN_GUIDE_TO_DOWNLOAD,
@@ -149,9 +156,16 @@ _MESSAGES = {
 }
 
 
+def _allow_sayso() -> str:
+    # From macOS 27.3 on Sayso is not in the list before the person adds it: nothing to turn on.
+    return (("Allow" if access.can_choose_apps() else "Turn on")
+            + f" Sayso in System Settings > Privacy & Security > {access.setting_name()}")
+
+
 def make_error(kind: str, detail: str = "") -> FriendlyError:
     title, help_text, action, label = _MESSAGES[kind]
-    return FriendlyError(kind, title, help_text, action, label, detail)
+    return FriendlyError(kind, title, help_text.replace(ALLOW_SAYSO, _allow_sayso()), action, label,
+                         detail)
 
 
 def _kind_of(name: str, text: str) -> str:
@@ -165,6 +179,8 @@ def _kind_of(name: str, text: str) -> str:
         return MIC_PERMISSION
     if name == "HotkeyPermissionError" or "hotkey never armed" in low:
         return HOTKEY_PERMISSION
+    if name == "PasteNotAllowed" or low.startswith("pastenotallowed:"):
+        return PASTE_LIMITED
     if name == "ConfigError":
         return BAD_CONFIG
     if name == "UnsafeSettingsChange":

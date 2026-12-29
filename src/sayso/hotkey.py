@@ -1,4 +1,5 @@
-"""Global hotkey via pynput. Needs Accessibility and Input Monitoring for the terminal app.
+"""Global hotkey via pynput. Needs Accessibility (its newer names are in access.py) and Input
+Monitoring for the terminal app.
 
 Two things silently kill a pynput hotkey on macOS and neither raises: Secure Keyboard Entry
 (Terminal menu, or any focused password field, or 1Password's prompt) and a missing Input
@@ -21,7 +22,7 @@ from typing import Callable
 from pynput import keyboard
 from pynput.keyboard import Key, KeyCode
 
-from . import pynput_layout
+from . import access, pynput_layout
 from .activation import HELD, HOLDING, IDLE, RELEASE_PENDING, ActivationMachine, Effect
 from .config import Config
 from .dispatch import SessionDispatcher
@@ -80,10 +81,12 @@ class CancelWatch:
         generation = self.generation()
         return lambda: self.since(generation)
 
-PERMISSION_HINT = (
-    "hotkey never armed: grant this terminal app Accessibility and Input Monitoring in System "
-    "Settings > Privacy & Security, turn off Secure Keyboard Entry, then restart the terminal."
-)
+
+def permission_hint() -> str:
+    """What to do when the listener never armed, with the setting as this macOS names it."""
+    setting = access.setting_name() + (f" ({access.CHOOSE})" if access.can_choose_apps() else "")
+    return (f"hotkey never armed: grant this terminal app {setting} and Input Monitoring in System "
+            "Settings > Privacy & Security, turn off Secure Keyboard Entry, then restart the terminal.")
 
 
 class HotkeyPermissionError(RuntimeError):
@@ -101,12 +104,13 @@ def arming_error(listener) -> str | None:
     then returns normally: no exception, no keys, nothing to tell the user what to fix. Not trusted
     means the Accessibility grant is missing. Trusted but no run loop (`_loop` still None once the
     listener is ready) means the event tap was refused: Input Monitoring or Secure Keyboard Entry.
+    A grant for chosen apps only (macOS 27.3) reads as trusted and arms a tap that no key reaches.
     `_loop` is private, so a pynput that no longer has it degrades to the IS_TRUSTED check alone."""
-    if not getattr(listener, "IS_TRUSTED", True):
-        return PERMISSION_HINT
+    if not getattr(listener, "IS_TRUSTED", True) or access.limited():
+        return permission_hint()
     loop = getattr(listener, "_loop", _UNSET)  # darwin sets it before _mark_ready when the tap armed
     if loop is None:
-        return PERMISSION_HINT
+        return permission_hint()
     return None
 
 
@@ -119,7 +123,7 @@ def _listen(listener) -> None:
         live.join()
     # A listener can also lose trust mid-session; do not report a clean exit in that case.
     if not getattr(listener, "IS_TRUSTED", True):
-        raise HotkeyPermissionError(PERMISSION_HINT)
+        raise HotkeyPermissionError(permission_hint())
 
 
 # macOS sends these two straight to the tap callback, whatever event mask the tap asked for.

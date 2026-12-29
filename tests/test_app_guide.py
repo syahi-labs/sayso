@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from app_fakes import FakePermissions, FakeSource, run_now
-from sayso import config, globe
+from sayso import access, config, globe
 from sayso.app import download as dl, errors, guide as g, menu_model as mm, permissions as pm
 from sayso.app.permissions import (MIC_DENIED, MIC_GRANTED, MIC_RESTRICTED, MIC_UNDETERMINED,
                                    PANE_ACCESSIBILITY, PANE_DICTATION, PANE_INPUT_MONITORING,
@@ -303,6 +303,75 @@ def test_accessibility_says_it_is_to_paste_and_prompts_first_then_opens_the_pane
     assert guide.view().primary == "Open System Settings"
     guide.primary()
     assert perms.calls == ["prompt_ax", f"open:{PANE_ACCESSIBILITY}"]
+
+
+OLD_WAY = "So Sayso can paste your words where your cursor is. Turn on Sayso in the list."
+NEW_WAY = ("So Sayso can tell when you press your shortcut, and paste your words where your cursor is. "
+           "In System Settings, click the plus button, choose Sayso, then choose Override System "
+           "Protections, not Choose Apps. macOS then shows several warnings, because this permission "
+           "covers your whole Mac. Confirm each one.")
+CHOSEN_APPS_ONLY = ("Sayso is allowed for chosen apps only. That is not enough: it cannot tell when you "
+                    "press your shortcut, and it cannot paste. In System Settings, remove Sayso with "
+                    "the minus button, add it again with the plus button, and this time choose Override "
+                    "System Protections, not Choose Apps.")
+REQUEST, PANE = "prompt_ax", f"open:{PANE_ACCESSIBILITY}"
+
+
+@pytest.mark.parametrize("version, name, short, words", [
+    ((26, 0), "Accessibility", "Accessibility", OLD_WAY),
+    ((27, 0), "Device Control and Data Access", "Device Control", OLD_WAY),
+    ((27, 3), "System & App Protection Override", "Protection Override", NEW_WAY),
+])
+def test_the_step_names_the_setting_as_this_macos_does_and_says_what_to_do(macos, version, name,
+                                                                           short, words):
+    macos(*version)
+    guide, perms, _ = make()
+    guide.go_to(g.ACCESSIBILITY)
+    view = guide.view()
+    assert (view.heading, view.primary, view.message) == (name, f"Allow {name}", words)
+    assert view.detail == g.UNSIGNED_NOTE and view.status == g.TODO
+    assert {r.step: r.title for r in guide.rows()}[g.ACCESSIBILITY] == short
+    perms.ax = True
+    guide.poll()
+    view = guide.view()
+    assert (view.heading, view.primary, view.message) == (name, "Continue", "Allowed.")
+    assert view.status == g.DONE and perms.calls == []
+
+
+@pytest.mark.parametrize("version, first, second", [
+    ((26, 0), [REQUEST], [PANE]), ((27, 0), [REQUEST], [PANE]), ((27, 2), [REQUEST], [PANE]),
+    # The request shows no question there. It puts Sayso behind the plus button of the pane, also
+    # when the person has just taken it out of the list.
+    ((27, 3), [REQUEST, PANE], [REQUEST, PANE]),
+])
+def test_what_the_button_of_that_step_does(macos, version, first, second):
+    macos(*version)
+    guide, perms, _ = make()
+    guide.go_to(g.ACCESSIBILITY)
+    guide.primary()
+    assert perms.calls == first and guide.view().primary == "Open System Settings"
+    guide.primary()
+    assert perms.calls == first + second and guide.view().primary == "Open System Settings"
+
+
+def test_access_for_chosen_apps_only_leaves_the_step_open_and_says_why(macos):
+    macos(27, 3)
+    perms = FakePermissions(mic=MIC_GRANTED, ax=True, im=True, limited=True)
+    guide, _, _ = make(perms, source="present", store=g.MemoryStore({"welcomed": True}))
+    view = guide.view()
+    assert guide.step == g.ACCESSIBILITY and not guide.setup_complete()
+    assert view.status == statuses(guide)[g.ACCESSIBILITY] == g.TODO
+    assert (view.message, view.primary) == (CHOSEN_APPS_ONLY, "Open System Settings")
+    assert view.detail == "If you already chose Override System Protections, quit and reopen Sayso."
+    assert perms.calls == []
+    guide.primary()
+    assert perms.calls == [REQUEST, PANE] and guide.step == g.ACCESSIBILITY
+    perms.ax = False                 # taken out of the list: the way to add it again
+    guide.poll()
+    assert (guide.view().message, guide.view().primary) == (NEW_WAY, "Open System Settings")
+    perms.ax, perms.limited = True, False
+    guide.poll()
+    assert guide.view().status == g.DONE and guide.setup_complete()
 
 
 def test_input_monitoring_requests_first_then_opens_the_pane():
@@ -1133,7 +1202,7 @@ def test_the_file_store_round_trips_and_survives_a_damaged_file(tmp_path):
 
 # ---- the words ---------------------------------------------------------------------------------
 
-def all_copy():
+def all_copy(macos):
     perms = FakePermissions(mic=MIC_DENIED, globe=2)
     guide, _, _ = make(perms)
     texts = [view_text(v) for v in every_view(guide)]
@@ -1142,6 +1211,14 @@ def all_copy():
         guide.refresh()
         guide.go_to(g.MICROPHONE)
         texts.append(view_text(guide.view()))
+    guide.go_to(g.ACCESSIBILITY)
+    for version, *names in access.NAMES:
+        macos(*version)
+        texts += [view_text(guide.view()), *names]
+    macos(27, 3)
+    perms.ax = perms.limited = True
+    guide.refresh()
+    texts.append(view_text(guide.view()))
     texts += list(g.TITLES.values()) + list(g.HEADINGS.values()) + list(g.SCRIPT_LABELS.values())
     texts += [g.UNSIGNED_NOTE, g.GLOBE_UNREADABLE, g.SCRIPT_NOT_SAVED, g.INTRO, g.DICTATION_ON,
               g.DICTATION_UNREADABLE, g.WHILE_DOWNLOADING, g.OPEN_DICTATION_SETTINGS]
@@ -1170,8 +1247,9 @@ def download_captions():
     return out
 
 
-def test_the_copy_has_no_em_dash_no_three_dots_and_no_engine_names():
-    text = all_copy()
+def test_the_copy_has_no_em_dash_no_three_dots_and_no_engine_names(macos):
+    text = all_copy(macos)
+    assert CHOSEN_APPS_ONLY in text and NEW_WAY in text and OLD_WAY in text
     assert EM_DASH not in text and "..." not in text
     for word in ("whisper", "Hugging Face", "hotkey", "dictation key", "mic ", "Ctrl", "Cmd"):
         assert word not in text, word

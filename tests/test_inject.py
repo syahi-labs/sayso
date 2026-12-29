@@ -1,8 +1,10 @@
+import sys
 from contextlib import contextmanager
 
 import pytest
 
-from sayso import keylayout, status
+from fakes import FakeTrust
+from sayso import access, keylayout, status
 from sayso.inject import (
     TRANSIENT_TYPES,
     Focus,
@@ -406,6 +408,26 @@ def test_a_resolver_that_raises_still_pastes_with_9_and_warns_once(keys, capsys)
     assert capsys.readouterr().err.count("paste keycode:") == 1
 
 
+def test_allowed_for_chosen_apps_only_the_text_is_copied_and_no_key_goes_out(keys, macos,
+                                                                             monkeypatch):
+    """macOS 27.3 would drop Command-V without a word, and put_back would then take the text away."""
+    macos(27, 3)
+    mac = FakeTrust(access.LIMITED)
+    monkeypatch.setitem(sys.modules, "ApplicationServices", mac)
+    cb = FakeClipboard()
+    inj, sched = injector(cb, paster=PynputPaster(
+        resolve_keycode=lambda: KeycodeResolution("U.S.", 9, False)))
+    with pytest.raises(access.PasteNotAllowed) as caught:
+        inj.inject("Meera ko kal call karna.")
+    assert keys == [] and cb.text == "Meera ko kal call karna." and sched.pending == []
+    # For `sayso run`: the app has words of its own.
+    assert str(caught.value) == (
+        "not pasted, the text is on the clipboard: in System Settings > Privacy & Security > System & "
+        "App Protection Override, choose Override System Protections, not Choose Apps")
+    mac.state = access.FULL
+    assert inj.inject("Kal milte hain.") == status.PASTED and len(keys) == 4
+
+
 def test_the_keycode_is_resolved_on_every_paste_not_once(keys):
     """So switching input source mid-session is picked up without a restart."""
     import pynput.keyboard as kbmod
@@ -427,11 +449,10 @@ def test_the_default_paster_resolves_through_carbon():
 # ---- round 1 review -------------------------------------------------------------------------------
 
 def fake_ax(monkeypatch, *, trusted=True, focused=(0, "el"), role=(0, "AXTextArea"),
-            selection=(0, "range"), settable=(0, True), unpack=None, pid=None):
+            selection=(0, "range"), settable=(0, True), unpack=None, pid=None, limited=False):
     """A fake ApplicationServices. Each answer is (error, value); 0 is success. `unpack`: what
     AXValueGetValue makes of the selection, as (ok, range); None leaves it out, as a framework
     that cannot unpack one. `pid`: what AXUIElementGetPid answers, None to leave it out too."""
-    import sys
     import types
 
     ax = types.ModuleType("ApplicationServices")
@@ -449,6 +470,7 @@ def fake_ax(monkeypatch, *, trusted=True, focused=(0, "el"), role=(0, "AXTextAre
         return settable
 
     ax.AXIsProcessTrusted = lambda: trusted
+    ax.AXIsProcessTrustedWithOptions = lambda _options: trusted and not limited
     ax.AXUIElementCreateSystemWide = lambda: "system"
     ax.AXUIElementSetMessagingTimeout = lambda element, seconds: None
     ax.AXUIElementCopyAttributeValue = copy
@@ -512,6 +534,15 @@ def test_a_read_that_times_out_is_unknown_and_stops_there(monkeypatch, where):
 def test_an_untrusted_process_is_unknown(monkeypatch):
     reads = fake_ax(monkeypatch, trusted=False)
     assert focused_text_field() is None and reads == []
+
+
+def test_allowed_for_chosen_apps_only_no_app_is_asked(monkeypatch, macos):
+    """macOS 27.3 could show the person a question for the app then. This one never may."""
+    macos(27, 3)
+    reads = fake_ax(monkeypatch, limited=True)
+    assert focused_text_field() is None and reads == []
+    fake_ax(monkeypatch)
+    assert focused_text_field() == Focus(True)
 
 
 class Range:

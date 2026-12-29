@@ -370,6 +370,7 @@ def test_paste_hides_sayso_waits_then_pastes_through_the_session(paths):
 @pytest.mark.parametrize("outcome, text", [
     (session_module.PASTE_BUSY, ctl.PASTE_BUSY_TEXT),
     (session_module.PASTE_COPIED, ctl.PASTE_COPIED_TEXT),
+    (session_module.PASTE_LIMITED, ctl.PASTE_LIMITED_TEXT),
     ("something new", ctl.PASTE_FAILED),
 ])
 def test_paste_says_why_when_it_could_not(paths, outcome, text):

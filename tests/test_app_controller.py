@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
-from sayso import config
+from sayso import access, config
 from sayso.app import controller as ctl, download, errors, guide as g, menu_model as mm, report
 from sayso.app.engine import Engine, prepare_config
 from sayso.app.permissions import LoginResult, MIC_GRANTED
@@ -127,6 +127,22 @@ def test_a_permission_macos_took_back_opens_a_finished_guide_again():
     assert shell.events == ["guide"] and engine.starts == 0
     c.guide.resume()
     assert c.guide.step == g.ACCESSIBILITY
+
+
+def test_access_for_chosen_apps_only_opens_the_guide_and_starts_nothing(macos):
+    """macOS 27.3: Sayso would neither hear its shortcut nor paste, and nothing would say so."""
+    macos(27, 3)
+    perms = granted()
+    perms.limited = True
+    c, shell, engine, _, _ = make(perms, seen=True, guide_store=g.MemoryStore({"welcomed": True}))
+    c.launch()
+    assert shell.events == ["guide"] and engine.starts == 0
+    c.guide.resume()
+    assert c.guide.step == g.ACCESSIBILITY
+    perms.limited = False
+    c.guide.poll()
+    c.tick()
+    assert engine.starts == 1
 
 
 def test_a_later_launch_with_a_missing_speech_model_opens_the_guide_again():
@@ -1017,8 +1033,8 @@ def test_waiting_for_a_permission_asks_macos_only_now_and_then(when, monkeypatch
     if when != "during the setup":
         permissions.ax = engine.running = False
         state.fail(HotkeyPermissionError("accessibility"), engine_stopped=True)
-    monkeypatch.setattr(permissions, "accessibility_trusted",
-                        lambda: asked.append(now[0]) or permissions.ax)
+    monkeypatch.setattr(permissions, "accessibility_status", lambda: asked.append(now[0])
+                        or (access.FULL if permissions.ax else access.MISSING))
     for _ in range(100):                      # twenty seconds
         c.tick()
         now[0] += 0.2
@@ -2263,12 +2279,13 @@ def test_a_refused_or_failed_paste_says_why_in_plain_words(tmp_path):
     for answer, text in ((session_mod.PASTE_BUSY, ctl.PASTE_BUSY_TEXT),
                          (session_mod.PASTE_CLOSING, ctl.PASTE_STOPPING),
                          (session_mod.PASTE_NOT_PASTED, ctl.PASTE_FAILED),
+                         (session_mod.PASTE_LIMITED, ctl.PASTE_LIMITED_TEXT),
                          (session_mod.PASTE_COPIED, ctl.PASTE_COPIED_TEXT)):
         engine.session.paste_answer = answer
         c.handle(mm.ACT_PASTE_LAST)
         assert shell.events[-1] == ("alert", "Sayso", text)
     assert len({ctl.PASTE_BUSY_TEXT, ctl.PASTE_STOPPING, ctl.PASTE_FAILED,
-                ctl.PASTE_COPIED_TEXT}) == 4
+                ctl.PASTE_LIMITED_TEXT, ctl.PASTE_COPIED_TEXT}) == 5
     # Review N13: no text field had the focus, so the transcript is on the clipboard. The
     # message says so, as after a dictation, instead of "could not paste".
     assert ctl.PASTE_COPIED_TEXT == "Copied. Press Command-V to paste."

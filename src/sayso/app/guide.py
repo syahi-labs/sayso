@@ -4,8 +4,9 @@
 
 One step at a time, each with one default button:
 
-Welcome, Microphone, Accessibility (to paste), Input Monitoring (for the shortcut), Speech model,
-Globe key, Language display (Roman script or Devanagari), Try it, Ready.
+Welcome, Microphone, Accessibility (to paste; from macOS 27 on under another name, see access.py),
+Input Monitoring (for the shortcut), Speech model, Globe key, Language display (Roman script or
+Devanagari), Try it, Ready.
 
 The Language display step saves `refine.hindi_script`, which the dictation output follows (see
 `pipeline.wants_roman`). A choice made on the Styles page of the Sayso window finishes the step
@@ -31,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 
+from .. import access
 from ..config import HINDI_SCRIPT_DEVANAGARI, HINDI_SCRIPT_ROMAN, HINDI_SCRIPTS
 from . import download as dl, errors
 from .menu_model import PRIVACY_LINE
@@ -55,11 +57,11 @@ TODO, DONE, SKIPPED = "todo", "done", "skipped"
 # choice while this is on (home/model.py, script_supported).
 HINDI_SCRIPT_STEP = True
 
-# The short names in the step list beside the step.
+# The short names in the step list beside the step. ACCESSIBILITY has the name this macOS gives it:
+# `title` and `heading` know all of them.
 TITLES = {
     WELCOME: "Welcome",
     MICROPHONE: "Microphone",
-    ACCESSIBILITY: "Accessibility",
     INPUT_MONITORING: "Input Monitoring",
     MODEL: "Speech model",
     GLOBE_KEY: "Globe key",
@@ -71,7 +73,6 @@ TITLES = {
 HEADINGS = {
     WELCOME: "Welcome to Sayso",
     MICROPHONE: "Microphone",
-    ACCESSIBILITY: "Accessibility",
     INPUT_MONITORING: "Input Monitoring",
     MODEL: "Speech model",
     GLOBE_KEY: "Globe key",
@@ -79,6 +80,15 @@ HEADINGS = {
     TRY_IT: "Try it",
     FINISHED: "You are ready",
 }
+
+
+def title(step: str) -> str:
+    return access.short_name() if step == ACCESSIBILITY else TITLES[step]
+
+
+def heading(step: str) -> str:
+    return access.setting_name() if step == ACCESSIBILITY else HEADINGS[step]
+
 
 # A made-up Hinglish sentence, shown on the welcome and Try it steps.
 EXAMPLE = "Kal ki meeting 4 baje shift kar do"
@@ -88,6 +98,19 @@ UNSIGNED_NOTE = ("This build is not signed, so macOS may ask for these permissio
                  "an update.")
 UNSIGNED_LINK = "https://github.com/syahi-labs/sayso/blob/main/docs/install.md#after-an-update"
 LEARN_MORE = "Learn More"
+
+# The permission to paste and to hear the shortcut. From macOS 27.3 on Sayso is not in the list
+# until the person adds it there, and it can be allowed for chosen apps only (access.py).
+ACCESS_WAY = "So Sayso can paste your words where your cursor is. Turn on Sayso in the list."
+OVERRIDE_WAY = ("So Sayso can tell when you press your shortcut, and paste your words where your cursor "
+                "is. In System Settings, click the plus button, choose Sayso, then "
+                f"{access.CHOOSE}. macOS then shows several warnings, because this permission covers "
+                "your whole Mac. Confirm each one.")
+CHOSEN_APPS_ONLY = ("Sayso is allowed for chosen apps only. That is not enough: it cannot tell when you "
+                    "press your shortcut, and it cannot paste. In System Settings, remove Sayso with "
+                    "the minus button, add it again with the plus button, and this time "
+                    f"{access.CHOOSE}.")
+ALREADY_CHOSEN = "If you already chose Override System Protections, quit and reopen Sayso."
 
 CONTINUE, DONE_BUTTON, SKIP, BACK, CANCEL = "Continue", "Done", "Skip", "Back", "Cancel"
 TRY_AGAIN = "Try Again"
@@ -254,7 +277,7 @@ class Guide:
         self._script_picked = False          # the person chose, and it is not saved yet
         self._saved = self._read_store()
         self._mic = MIC_UNDETERMINED
-        self._ax = self._im = False
+        self._ax, self._im = access.MISSING, False
         self._globe: int | None = None       # AppleFnUsageType; None is "never set"
         self._globe_unreadable = False
         self._dictation: bool | None = False  # macOS Dictation on; None when it cannot be read
@@ -302,7 +325,7 @@ class Guide:
         """Re-read the three permissions. Cheap and prompt-free: the app's timer and the menu
         call it to know when setup is complete. Reads nothing else."""
         self._mic = self.permissions.mic_status()
-        self._ax = self.permissions.accessibility_trusted()
+        self._ax = self.permissions.accessibility_status()
         self._im = self.permissions.input_monitoring_granted()
 
     def _read_globe(self) -> None:
@@ -352,7 +375,7 @@ class Guide:
         if step == MICROPHONE:
             return DONE if self._mic == MIC_GRANTED else TODO
         if step == ACCESSIBILITY:
-            return DONE if self._ax else TODO
+            return DONE if self._ax == access.FULL else TODO
         if step == INPUT_MONITORING:
             return DONE if self._im else TODO
         if step == MODEL:
@@ -556,11 +579,14 @@ class Guide:
             else:
                 self.permissions.open_pane(PANE_MICROPHONE)
         elif step == ACCESSIBILITY:
-            if "accessibility" in self._requested:
-                self.permissions.open_pane(PANE_ACCESSIBILITY)
-            else:
-                self._requested.add("accessibility")
+            # From macOS 27.3 on the request shows no question. It only puts Sayso behind the plus
+            # button of the pane, again after the person took it out of the list: so both, each time.
+            both, again = access.can_choose_apps(), "accessibility" in self._requested
+            self._requested.add("accessibility")
+            if both or not again:
                 self.permissions.prompt_accessibility()
+            if both or again:
+                self.permissions.open_pane(PANE_ACCESSIBILITY)
         elif step == INPUT_MONITORING:
             if "input_monitoring" in self._requested:
                 self.permissions.open_pane(PANE_INPUT_MONITORING)
@@ -578,7 +604,7 @@ class Guide:
         done = {s: self.status(s) for s in self.steps()}
         if not self._engine_running():
             done[FINISHED] = TODO   # as its page says
-        return [StepRow(s, TITLES[s], status, s == self.step) for s, status in done.items()]
+        return [StepRow(s, title(s), status, s == self.step) for s, status in done.items()]
 
     def _try_lines(self) -> tuple[str, str]:
         keys = self.hotkey_words
@@ -599,7 +625,7 @@ class Guide:
         step, status = self.step, self.status(self.step)
         order = self.steps()
         base = dict(step=step, number=order.index(step) + 1, total=len(order),
-                    heading=HEADINGS[step], status=status, can_back=self.can_back(),
+                    heading=heading(step), status=status, can_back=self.can_back(),
                     can_skip=self.can_skip())
         done_continue = dict(primary=CONTINUE)
         problem = self._problem_here()
@@ -630,10 +656,12 @@ class Guide:
             if status == DONE:
                 return StepView(**base, message="Allowed.", detail=UNSIGNED_NOTE, link=link,
                                 **done_continue)
+            if self._ax == access.LIMITED:
+                return StepView(**base, message=CHOSEN_APPS_ONLY, detail=ALREADY_CHOSEN, link=link,
+                                primary=OPEN_SYSTEM_SETTINGS)
             button = (OPEN_SYSTEM_SETTINGS if "accessibility" in self._requested
-                      else "Allow Accessibility")
-            return StepView(**base, message="So Sayso can paste your words where your cursor "
-                                            "is. Turn on Sayso in the list.",
+                      else f"Allow {access.setting_name()}")
+            return StepView(**base, message=OVERRIDE_WAY if access.can_choose_apps() else ACCESS_WAY,
                             detail=UNSIGNED_NOTE, link=link, primary=button)
         if step == INPUT_MONITORING:
             if status == DONE:

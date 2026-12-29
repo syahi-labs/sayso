@@ -21,8 +21,8 @@ from .guide import SCRIPT, TODO, FileStore, Guide, GuideStore
 from .home.text import TAB_DICTIONARY
 from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissions, Permissions
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
-from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_NOT_PASTED,
-                       PASTED)
+from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_LIMITED,
+                       PASTE_NOT_PASTED, PASTED)
 from .. import keylayout, original as original_module, status
 from .state import NEEDS_SETUP, READY, STARTING, STOPPED, AppState
 
@@ -41,6 +41,7 @@ PASTE_BUSY_TEXT = ("A dictation is in progress, so Sayso did not paste. Try agai
 PASTE_STOPPING = "Sayso is stopping, so it did not paste."
 # No text field had the focus: the transcript is on the clipboard, as after a dictation.
 PASTE_COPIED_TEXT = status.TEXT[status.COPIED_NO_FIELD]
+PASTE_LIMITED_TEXT = errors.make_error(errors.PASTE_LIMITED).help
 # Use Original (original.py). Copied says the same as a dictation that found no text field.
 NOTHING_TO_USE = "There is no original to use yet."
 ORIGINAL_IN_PLACE = "The original is already in place."
@@ -92,8 +93,8 @@ class Shell(Protocol):
 def paste_message(outcome: str) -> str | None:
     """What to tell the person after `Session.paste_text`; None when the text was pasted."""
     return {PASTED: None, PASTE_BLANK: NOTHING_TO_PASTE, PASTE_BUSY: PASTE_BUSY_TEXT,
-            PASTE_CLOSING: PASTE_STOPPING,
-            PASTE_COPIED: PASTE_COPIED_TEXT}.get(outcome, PASTE_FAILED)
+            PASTE_CLOSING: PASTE_STOPPING, PASTE_COPIED: PASTE_COPIED_TEXT,
+            PASTE_LIMITED: PASTE_LIMITED_TEXT}.get(outcome, PASTE_FAILED)
 
 
 def use_original_message(outcome: str) -> str | None:

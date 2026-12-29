@@ -4,8 +4,10 @@ import threading
 import numpy as np
 
 from fakes import FakeHistory, FakeInjector, FakeRecorder, FakeRefiner, FakeTranscriber
+from sayso import access
+from sayso.app import errors
 from sayso.config import Config
-from sayso.session import (IDLE, PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED,
+from sayso.session import (IDLE, PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_LIMITED,
                            PASTE_NOT_PASTED, PASTED, PROCESSING, RECORDING, Session)
 from sayso.sounds import NullSounds
 
@@ -86,6 +88,29 @@ def test_an_injector_that_says_it_did_not_paste_is_not_pasted():
 
     s, _ = session(Refused())
     assert s.paste_text("Meera ko call karo.") == PASTE_NOT_PASTED
+
+
+class ChosenAppsOnly(FakeInjector):
+    """macOS 27.3, and Sayso allowed for chosen apps only: the text is copied, no key goes out."""
+
+    def inject(self, text):
+        self.copied.append(text)
+        raise access.PasteNotAllowed()
+
+
+def test_a_paste_that_macos_would_drop_is_reported_as_that():
+    s, inj = session(ChosenAppsOnly())
+    assert s.paste_text("Meera ko call karo.") == PASTE_LIMITED
+    assert inj.copied == ["Meera ko call karo."] and s.state == IDLE
+
+
+def test_a_dictation_that_macos_would_not_let_paste_says_so():
+    s, inj = session(ChosenAppsOnly())
+    s.toggle()
+    s.toggle()
+    record = s.history.records[-1]
+    assert record["status"] == "error" and inj.copied == [record["refined"]]
+    assert errors.record_error(record).kind == errors.PASTE_LIMITED and s.state == IDLE
 
 
 def test_the_real_injector_outcome_for_a_good_paste_is_pasted():

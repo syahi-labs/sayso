@@ -19,7 +19,7 @@ from .names import NameCorrector
 from .original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, UseOriginal, Used, same_words
 from .pipeline import (SKIP_SHORT_CLEAN, finalize, name_step, roman_original, script_step,
                        wants_roman)
-from . import status
+from . import access, status
 from .recorder import (LAST_SOUND_WAIT_S, MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT,
                        MicOpenAborted, MicOpenTimeout)
 from .stt.remote import FALLBACK_NAME
@@ -29,8 +29,8 @@ from .textstats import implausible_rate
 
 IDLE, RECORDING, PROCESSING = "IDLE", "RECORDING", "PROCESSING"
 # What Session.paste_text did.
-PASTED, PASTE_BLANK, PASTE_CLOSING, PASTE_BUSY, PASTE_NOT_PASTED, PASTE_COPIED = (
-    "pasted", "blank", "closing", "busy", "not_pasted", "copied")
+PASTED, PASTE_BLANK, PASTE_CLOSING, PASTE_BUSY, PASTE_NOT_PASTED, PASTE_COPIED, PASTE_LIMITED = (
+    "pasted", "blank", "closing", "busy", "not_pasted", "copied", "limited")
 
 __all__ = ["IDLE", "MIC_NO_SOUND_HINT", "MIC_STALL_HINT", "PROCESSING", "RECORDING", "Session"]
 
@@ -220,7 +220,8 @@ class Session:
         dictation's own paste: under `_inject_lock`, never after close(), and only while no
         dictation is under way. Returns PASTED, PASTE_COPIED when no text field had the focus
         (the text is on the clipboard, for Command-V), or why not: PASTE_BLANK, PASTE_CLOSING,
-        PASTE_BUSY, or PASTE_NOT_PASTED when the injector says it did not paste.
+        PASTE_BUSY, PASTE_LIMITED when Sayso is allowed for chosen apps only (the text is on the
+        clipboard then too), or PASTE_NOT_PASTED when the injector says it did not paste.
 
         `original` is the text before clean-up as Use Original puts it back (`roman_original`),
         when the caller has it (a History row), so Use Original can replace this paste too;
@@ -232,7 +233,10 @@ class Session:
                 return PASTE_CLOSING
             if self.state != IDLE:
                 return PASTE_BUSY
-            outcome = self.injector.inject(text)
+            try:
+                outcome = self.injector.inject(text)
+            except access.PasteNotAllowed:
+                return PASTE_LIMITED
             if outcome is False:
                 return PASTE_NOT_PASTED
             self._remember(text, original, outcome)

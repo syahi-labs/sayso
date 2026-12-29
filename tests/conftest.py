@@ -19,10 +19,12 @@ from sayso import cli, recorder
 
 # No test reaches the network: a connection to another computer, or a name lookup for one, ends the
 # test with a message that says what it tried. This starts here, so that it also holds while pytest
-# reads the test files. The two variables hand it on to the Python processes that tests start.
+# reads the test files. The two variables hand it on to the Python processes that tests start. Those
+# start in other folders, where PYTHONPATH=src would lead to no sayso or to another one: whole paths.
 network_guard.install()
-os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [
-    str(Path(network_guard.__file__).parent), os.environ.get("PYTHONPATH")]))
+os.environ["PYTHONPATH"] = os.pathsep.join(os.path.abspath(path) for path in [
+    str(Path(network_guard.__file__).parent), *os.environ.get("PYTHONPATH", "").split(os.pathsep)]
+    if path)
 os.environ[network_guard.RECORD] = str(Path(tempfile.gettempdir()) / f"sayso-tests-network-{uuid.uuid4()}.txt")
 # A proxy on this Mac would take a request out, and the guard would only see 127.0.0.1. With "*"
 # nobody reads the proxy in System Settings either. A test about proxies deletes no_proxy first.
@@ -166,6 +168,27 @@ def no_real_text_field_or_held_keys(monkeypatch):
         pytest.fail("a test reached the real Carbon hot key functions")   # not an Exception
 
     monkeypatch.setattr(global_shortcut, "_Carbon", no_hot_key)
+
+
+@pytest.fixture(autouse=True)
+def macos(monkeypatch):
+    """The permission to paste and to hear the shortcut has another name in macOS 27, and other
+    rules from 27.3 on (sayso.access). The suite says the same on every Mac, so each test runs as on
+    macOS 26. `macos(27, 3)` in a test: that version from there on, with made-up words for the
+    question that came with it. Before 27.3 nobody may look for them."""
+    from sayso import access
+
+    def version(*number):
+        def words():
+            if number < (27, 3):
+                pytest.fail("looked for a question of macOS 27.3 on an older one")
+            return {"for which app": "for every app"}
+
+        monkeypatch.setattr(access, "macos_version", lambda: number)
+        monkeypatch.setattr(access, "_for_every_app", words)
+
+    version(26, 0)
+    return version
 
 
 @pytest.fixture(autouse=True)

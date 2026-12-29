@@ -36,7 +36,8 @@ Two cases keep the dictation on the clipboard instead of putting the old one bac
   "unknown" and pastes and restores as usual, so a wrong guess never costs the user their
   clipboard.
 
-A failed paste (Cmd+V could not be sent) also leaves the dictation on the clipboard. A paste made
+A failed paste (Cmd+V could not be sent, or macOS would drop it: access.PasteNotAllowed) also
+leaves the dictation on the clipboard. A paste made
 while an earlier restore is still waiting reuses that restore's snapshot, unless the clipboard
 changed in between; a no-field paste in that window keeps the new dictation, and the user's
 older clipboard is not put back.
@@ -57,7 +58,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-from . import pynput_layout, status
+from . import access, pynput_layout, status
 from .keylayout import KVK_ANSI_V, KeycodeResolution, fallback_resolution, resolve_paste_keycode
 
 __all__ = ["KVK_ANSI_V", "MacClipboard", "MacPasteboard", "PynputPaster", "Injector", "Focus",
@@ -177,7 +178,6 @@ def focused_text_field() -> Focus | None:
     permission and never shows a prompt."""
     try:
         from ApplicationServices import (
-            AXIsProcessTrusted,
             AXUIElementCopyAttributeValue,
             AXUIElementCreateSystemWide,
             AXUIElementIsAttributeSettable,
@@ -187,7 +187,7 @@ def focused_text_field() -> Focus | None:
             kAXErrorSuccess,
         )
 
-        if not AXIsProcessTrusted():
+        if access.status() != access.FULL:
             return None
         system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, FOCUS_TIMEOUT_S)
@@ -417,6 +417,8 @@ class PynputPaster:
     def paste(self) -> None:
         from pynput.keyboard import Controller, Key, KeyCode
 
+        if access.limited():
+            raise access.PasteNotAllowed()
         pynput_layout.install()   # `Controller()` asks for the layout too
         v_key = KeyCode.from_vk(self._resolution().keycode)
         kb = Controller()

@@ -1,6 +1,7 @@
 """Plain-English errors: a person never sees a traceback, a class name or a file path in the menu."""
 import pytest
 
+from sayso import access
 from sayso.app import errors
 from sayso.hotkey import HotkeyPermissionError
 from sayso.recorder import MicStalled
@@ -12,6 +13,8 @@ from sayso.stt.models import ModelDownloadError
     ("no audio from the microphone in 5.0s: System Settings", errors.MIC_PERMISSION),
     (HotkeyPermissionError("hotkey never armed: grant this terminal app Accessibility"),
      errors.HOTKEY_PERMISSION),
+    (access.PasteNotAllowed(), errors.PASTE_LIMITED),
+    (f"PasteNotAllowed: {access.PasteNotAllowed()}", errors.PASTE_LIMITED),   # as a record has it
     (RuntimeError("Error querying device -1"), errors.MIC_MISSING),
     (RuntimeError("PortAudio error: no input device"), errors.MIC_MISSING),
     (ModelDownloadError("could not download tiny (URLError)"), errors.MODEL_MISSING),
@@ -32,7 +35,7 @@ def test_each_problem_gets_its_kind(problem, kind):
                                   errors.MODEL_MISSING, errors.OUT_OF_MEMORY, errors.BAD_CONFIG,
                                   errors.SETTINGS_NOT_SAVED, errors.SETTINGS_NOT_WRITTEN,
                                   errors.SETTINGS_DISK_FULL, errors.SETTINGS_NOT_READ,
-                                  errors.DICTIONARY_UNREADABLE, errors.OTHER])
+                                  errors.DICTIONARY_UNREADABLE, errors.PASTE_LIMITED, errors.OTHER])
 def test_the_words_are_short_plain_and_free_of_dashes_and_tracebacks(kind):
     err = errors.make_error(kind, "Traceback")
     for text in (err.title, err.help, err.action_label):
@@ -78,7 +81,8 @@ def test_the_words_follow_the_wording_standard():
     titles = {k: errors.make_error(k) for k in (errors.MIC_MISSING, errors.MIC_PERMISSION,
                                                errors.HOTKEY_PERMISSION, errors.MODEL_MISSING,
                                                errors.OUT_OF_MEMORY, errors.BAD_CONFIG,
-                                               errors.DICTIONARY_UNREADABLE, errors.OTHER)}
+                                               errors.DICTIONARY_UNREADABLE,
+                                               errors.PASTE_LIMITED, errors.OTHER)}
     assert titles[errors.MIC_PERMISSION].title == "No audio from the microphone"
     assert titles[errors.HOTKEY_PERMISSION].title == "Sayso cannot detect your shortcut"
     assert titles[errors.MODEL_MISSING].title == "Speech model not downloaded"
@@ -91,6 +95,31 @@ def test_the_words_follow_the_wording_standard():
         assert "the setup guide" not in text
     assert "System Settings > Privacy & Security > Accessibility" in \
         titles[errors.HOTKEY_PERMISSION].help
+
+
+@pytest.mark.parametrize("version, way", [
+    ((26, 0), "Turn on Sayso in System Settings > Privacy & Security > Accessibility and Input "
+              "Monitoring, then choose Try Again."),
+    ((27, 0), "Turn on Sayso in System Settings > Privacy & Security > Device Control and Data Access "
+              "and Input Monitoring, then choose Try Again."),
+    # Sayso is not in that list before the person puts it there: nothing to turn on.
+    ((27, 3), "Allow Sayso in System Settings > Privacy & Security > System & App Protection Override "
+              "and Input Monitoring, then choose Try Again."),
+])
+def test_the_shortcut_help_names_the_setting_as_this_macos_does(macos, version, way):
+    macos(*version)
+    said = errors.make_error(errors.HOTKEY_PERMISSION).help
+    assert said == way + (" If it still does not work, quit and reopen Sayso. If another app has "
+                          "Secure Keyboard Entry on, turn it off.")
+
+
+def test_a_paste_that_macos_would_drop_says_where_the_text_is_and_why():
+    err = errors.make_error(errors.PASTE_LIMITED)
+    assert err.title == "Copied, not pasted: Sayso has limited access"
+    assert err.help == ("The text is on the clipboard: press Command-V to paste it. Sayso is allowed "
+                        "for chosen apps only, and with that it cannot paste. Choose Setup Guide to "
+                        "change that.")
+    assert (err.action, err.action_label) == (errors.ACTION_OPEN_GUIDE, "Open Setup Guide")
 
 
 # ---- record codes from the engine (P3) ------------------------------------------------------------

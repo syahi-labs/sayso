@@ -11,7 +11,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
-from .. import globe
+from .. import access, globe
 
 # Status words for the microphone.
 MIC_GRANTED, MIC_DENIED, MIC_UNDETERMINED, MIC_RESTRICTED = "granted", "denied", "undetermined", "restricted"
@@ -49,7 +49,9 @@ class Permissions(Protocol):
     def request_mic(self, done: Callable[[bool], None]) -> None:
         """Ask for the microphone. `done` is called, possibly on another thread, with the answer."""
         ...
-    def accessibility_trusted(self) -> bool: ...
+    def accessibility_status(self) -> str:
+        """The permission to paste and to hear the shortcut: access.FULL, LIMITED or MISSING."""
+        ...
     def prompt_accessibility(self) -> bool: ...
     def input_monitoring_granted(self) -> bool: ...
     def request_input_monitoring(self) -> bool: ...
@@ -80,10 +82,8 @@ class MacPermissions:
         AVCaptureDevice.requestAccessForMediaType_completionHandler_(
             AVMediaTypeAudio, lambda granted: done(bool(granted)))
 
-    def accessibility_trusted(self) -> bool:
-        from ApplicationServices import AXIsProcessTrusted
-
-        return bool(AXIsProcessTrusted())
+    def accessibility_status(self) -> str:
+        return access.status()
 
     def prompt_accessibility(self) -> bool:
         from ApplicationServices import AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt

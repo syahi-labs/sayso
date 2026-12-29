@@ -6,9 +6,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .. import access
 from ..config import Config
 from ..connect import REDIRECTS, UNVERIFIED
-from ..doctor import GLOBE_KEY_ACTIONS, MIC_PROBE_TIMEOUT, Check, remote_hosts, run_checks, uses_a_server
+from ..doctor import (CHOSEN_APPS_ONLY, GLOBE_KEY_ACTIONS, MIC_PROBE_TIMEOUT, Check, remote_hosts, run_checks,
+                      uses_a_server)
 from ..history import describe_retention
 
 OK, ATTENTION, NOTE = "ok", "attention", "note"
@@ -17,6 +19,8 @@ SKIP_MIC = "skip-mic"
 
 NOT_DOWNLOADED = "Not downloaded yet. Choose Setup Guide to download it."
 NOT_ALLOWED = "Not allowed yet. Choose Setup Guide and allow Sayso."
+NOT_FOR_ALL_APPS = ("Allowed for chosen apps only, so Sayso cannot hear your shortcut or paste. Choose "
+                    "Setup Guide to change that.")
 NOT_CHECKED = "Not checked, because Sayso cannot reach your server."
 
 
@@ -40,7 +44,7 @@ _BAD = {
     "ram": ("Memory", "Your Mac is low on memory. Close a few apps, then check again."),
     "microphone": ("Microphone", "No microphone found. Connect one, or choose one in System "
                                  "Settings > Sound > Input."),
-    "accessibility": ("Accessibility", NOT_ALLOWED),
+    "accessibility": (None, NOT_ALLOWED),   # its label is the name this macOS has for it
     "input_monitoring": ("Input Monitoring", NOT_ALLOWED),
     "secure_input": ("Secure Keyboard Entry",
                      "Another app has Secure Keyboard Entry on, which blocks your shortcut. Turn "
@@ -101,6 +105,8 @@ def _fallback_label(name: str) -> str:
 def _label(c: Check, cfg: Config) -> str:
     if c.name == "whisper_cache" and cfg.stt.whisper_weights:
         return "Custom speech model"
+    if c.name == "accessibility":
+        return access.setting_name()
     return _BAD.get(c.name, (None, ""))[0] or _LABELS.get(c.name) or _fallback_label(c.name)
 
 
@@ -145,6 +151,8 @@ def _ok_text(c: Check, cfg: Config) -> str:
 def _bad_text(c: Check, cfg: Config) -> str:
     if c.detail == "skipped":
         return NOT_CHECKED
+    if c.detail == CHOSEN_APPS_ONLY:
+        return NOT_FOR_ALL_APPS
     if c.name == "whisper_cache" and cfg.stt.whisper_weights:
         return "Your custom speech model was not found, so Sayso uses the standard one."
     if c.detail.endswith(REDIRECTS):

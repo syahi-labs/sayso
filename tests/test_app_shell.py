@@ -358,6 +358,24 @@ def test_voiceover_hears_that_sayso_started_did_not_start_or_ended(monkeypatch):
     assert draw(g.ALMOST_READY, g.STARTING, step=g.FINISHED) == []        # _step_changed tells it
 
 
+def test_voiceover_hears_that_access_for_chosen_apps_is_not_enough(monkeypatch):
+    """macOS 27.3. The person has just allowed Sayso, and the step stays open: only the page says
+    why."""
+    pytest.importorskip("AppKit")
+    from sayso.app import guide as g, ui
+
+    heard, window = [], mock.MagicMock(_step_rows={}, radios={}, _shown_step=None)
+    monkeypatch.setattr(ui, "_announce", lambda _window, text: heard.append(text))
+    window.controller.guide.rows.return_value = []
+    for message, status in ((g.OVERRIDE_WAY, g.TODO), (g.CHOSEN_APPS_ONLY, g.TODO),
+                            ("Allowed.", g.DONE)):
+        window.controller.guide.view.return_value = g.StepView(
+            step=g.ACCESSIBILITY, number=3, total=9, heading="Override", status=status,
+            message=message)
+        ui.GuideWindow.reload(window)
+    assert heard == [f"Override. {g.CHOSEN_APPS_ONLY}", "Override, done"]
+
+
 @pytest.mark.parametrize("heading, message, heard", [
     ("Sayso is not running", "Your settings file has a mistake.",
      "Sayso is not running. Your settings file has a mistake."),
@@ -514,6 +532,7 @@ def test_the_guide_window_has_a_default_button_voiceover_labels_and_reduce_motio
     text = (APP_DIR / "ui.py").read_text(encoding="utf-8")
     guide_window = text[text.index("class GuideWindow"):text.index("class ReportWindow")]
     assert 'self.primary.setKeyEquivalent_("\\r")' in guide_window     # blue, Return
+    assert "_label(guide_mod.title(step)" in guide_window    # one name depends on the macOS version
     assert "accessibilityDisplayShouldReduceMotion" in text
     assert "if animate and self.window.isVisible() and not _reduce_motion()" in guide_window
     assert guide_window.count("setAccessibilityLabel_") >= 4

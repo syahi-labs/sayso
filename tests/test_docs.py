@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from sayso import access
 from sayso.app import settings
 from sayso.config import SEED_CONFIG, Config, load_config
 from sayso.original import describe_shortcut
@@ -214,7 +215,7 @@ def test_the_pages_name_the_steps_and_the_setting_as_the_app_does():
     from sayso.app.home import text
 
     described = read("docs/install.md").split("\n## 5. The setup guide\n")[1].split("\n## ")[0]
-    assert re.findall(r"^\d\. \*\*(.+?)\.\*\* ", described, re.M) == [guide.TITLES[s] for s in guide.STEPS]
+    assert re.findall(r"^\d\. \*\*(.+?)\.\*\* ", described, re.M) == [guide.title(s) for s in guide.STEPS]
     name = guide.TITLES[guide.SCRIPT]
     assert name == guide.HEADINGS[guide.SCRIPT] == text.LANGUAGE_DISPLAY == "Language display"
     assert f"step 7 of 9, {name}." in described
@@ -226,6 +227,31 @@ def test_the_pages_name_the_steps_and_the_setting_as_the_app_does():
         ".github/ISSUE_TEMPLATE/2-wrong-words.yml")
     # The name does not say what it is about. The sentence below it does.
     assert "Hindi words" in guide.SCRIPT_MESSAGE and "Hindi words" in text.SCRIPT_APPLIES
+
+
+def test_the_pages_have_every_name_of_the_permission_with_its_versions(macos):
+    """System Settings has another name for Accessibility in macOS 27, and one more from 27.3 on."""
+    names = [name for _since, name, _short in access.NAMES]
+    for page in ("README.md", "README.hi.md", "docs/install.md", "docs/developers.md",
+                 "packaging/README.md"):
+        text = read(page)
+        for name in names:
+            assert name in text, (page, name)
+        assert "27.0" in text and "27.2" in text and "27.3" in text, page
+        # The front pages leave the way there to the guide. The others say what to choose.
+        assert page.startswith("README") or access.CHOOSE in text, page
+    # The install page says for each what the guide says there: its button, and what to do then.
+    from sayso.app import guide
+    _, old, device_control, override = read("docs/install.md").split(
+        "\n3. **Accessibility.** ")[1].split("\n4. ")[0].split("\n   - ")
+    for since, name, _short in access.NAMES:
+        line = {name: old, names[1]: device_control, names[0]: override}[name]
+        assert f":** {name}. Click Allow {name}" in line, name
+        way = "click the plus button, choose Sayso" if since == (27, 3) else "Turn on Sayso in the list."
+        assert way in (guide.OVERRIDE_WAY if since == (27, 3) else guide.ACCESS_WAY)
+    assert "In the list, turn on Sayso." in old and "In the list, turn on Sayso." in device_control
+    for words in (access.CHOOSE, "several warnings, because this permission covers your whole Mac"):
+        assert words in override and words in guide.OVERRIDE_WAY, words
 
 
 def test_the_front_page_numbers_are_the_defaults():

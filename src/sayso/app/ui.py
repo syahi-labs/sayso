@@ -197,9 +197,10 @@ class _GuideDelegate(NSObject):
 
 
 def _says_why(view) -> bool:
-    """The page says why Sayso does not run, or what it waits for."""
+    """The page says why Sayso does not run, what it waits for, or why a grant is not enough."""
     return (view.heading == guide_mod.NOT_RUNNING
-            or view.message in (guide_mod.STARTING, guide_mod.STEP_OPEN))
+            or view.message in (guide_mod.STARTING, guide_mod.STEP_OPEN,
+                                guide_mod.CHOSEN_APPS_ONLY))
 
 
 def _spoken(view) -> str:
@@ -241,7 +242,7 @@ class GuideWindow:
             mark.widthAnchor().constraintEqualToConstant_(16).setActive_(True)
             mark.heightAnchor().constraintEqualToConstant_(16).setActive_(True)
             mark.setAccessibilityElement_(False)   # the label says the status
-            name = _label(guide_mod.TITLES[step], wrap=False)
+            name = _label(guide_mod.title(step), wrap=False)
             row = _stack([mark, name], vertical=False, spacing=8)
             side.append(row)
             self._step_rows[step] = (row, mark, name)

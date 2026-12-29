@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from sayso import access
 from sayso.app import menu_model as mm
 from sayso.app.permissions import (MIC_GRANTED, MIC_UNDETERMINED, LoginResult)
 
@@ -11,10 +12,13 @@ class FakePermissions:
     """`globe` is what the Globe key setting reads as: 0 (Do Nothing, the default here, so a test
     that is not about it never meets the Globe key step as open), another number, None (never
     set) or an exception to raise (the setting cannot be read). `dictation` is whether macOS
-    Dictation is on (off by default), or an exception."""
+    Dictation is on (off by default), or an exception. `limited`: `ax` is there, but only for the
+    apps the person chose (macOS 27.3 and later)."""
 
-    def __init__(self, mic=MIC_UNDETERMINED, ax=False, im=False, globe=0, dictation=False):
+    def __init__(self, mic=MIC_UNDETERMINED, ax=False, im=False, globe=0, dictation=False,
+                 limited=False):
         self.mic, self.ax, self.im, self.globe, self.dictation = mic, ax, im, globe, dictation
+        self.limited = limited
         self.calls: list[str] = []
         self.globe_reads = 0       # how often "Press Globe key to" was read
         self.dictation_reads = 0   # how often the macOS Dictation setting was read
@@ -25,8 +29,10 @@ class FakePermissions:
     def request_mic(self, done):
         self.calls.append("request_mic")
 
-    def accessibility_trusted(self):
-        return self.ax
+    def accessibility_status(self):
+        if not self.ax:
+            return access.MISSING
+        return access.LIMITED if self.limited else access.FULL
 
     def prompt_accessibility(self):
         self.calls.append("prompt_ax")
