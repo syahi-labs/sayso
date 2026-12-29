@@ -29,7 +29,7 @@ With the `whispercpp` extra, the first run downloads the speech model from `mode
 
 The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-licensed FFmpeg codecs. Sayso never calls PyAV for decoding, and the Sayso app does not include it.
 
-From source, Sayso records with the PortAudio of the sounddevice package. The end of a recording can hang in it, and then no microphone opens until you start Sayso again. The Sayso app has [a PortAudio of its own](../packaging/README.md#portaudio-is-built-here), where this is cured except in one case.
+From source, Sayso records with the PortAudio of the sounddevice package, unless another one lies in `~/lib` or `/usr/local/lib`. The end of a recording can hang in it, and then no microphone opens until you start Sayso again. The Sayso app has [a PortAudio of its own](../packaging/README.md#portaudio-is-built-here), where this is cured except in one case.
 
 ## Command line
 

@@ -125,7 +125,7 @@ if not PORTAUDIO.is_file():
 PLACE = "_sounddevice_data/portaudio-binaries"
 a.binaries = [b for b in a.binaries if Path(b[0]).name != "libportaudio.dylib"]
 a.binaries.append((f"{PLACE}/libportaudio.dylib", str(PORTAUDIO), "BINARY"))
-a.datas = [d for d in a.datas if d[0] != f"{PLACE}/README.md"]
+a.datas = [d for d in a.datas if not d[0].startswith(f"{PLACE}/")]
 # The sounddevice wheel holds PortAudio for macOS and for Windows, and PyInstaller's hook for it
 # collects both. The Windows files are of no use on a Mac, and three of them contain Steinberg's
 # ASIO SDK (GPL-3.0, or a licence that Steinberg has to sign), so none of them ships.

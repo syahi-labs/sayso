@@ -129,7 +129,9 @@ So the app gets its own copy. `build_dmg.sh` calls `portaudio/build.sh`, which
 
 A failure stops the build, and nothing is cached. `sayso.spec` puts ours where the library of the sounddevice package would be, and `entry.py` has sounddevice take this one, also when another PortAudio is on the Mac.
 
-`Sayso doctor` shows in the line `sound_library` which one is in use. Ours says `revision 147dd72+sayso.1175`: the commit of 19.7.0, and the number of the pull request. The one in the sounddevice package says `revision unknown`. `check_bundle.py` refuses an app with any other than ours, and CI asks both apps which one they load. Sayso run from source uses the one in the package.
+`Sayso doctor` shows in the line `sound_library` which one is in use. Ours says `revision 147dd72+sayso.1175`: the commit of 19.7.0, and the number of the pull request. The one in the sounddevice package says `revision unknown`. `check_bundle.py` refuses an app with any other than ours, and CI asks both apps which one they load.
+
+Sayso run from source uses the one in the package, or another that lies in `~/lib` or `/usr/local/lib`: sounddevice looks there first. The app takes no other than its own, with one exception. When `DYLD_LIBRARY_PATH` is set, macOS takes a library from there first, as for any program that is signed the way Sayso is.
 
 The cure leaves one place: when macOS refuses the sound for a moment, PortAudio's sound thread stops the microphone itself, and that can still hang.
 
@@ -139,13 +141,21 @@ The cure leaves one place: when macOS refuses the sound for a moment, PortAudio'
 grep -c PortAudio.CoreAudio.startStop .venv/lib/python3.1*/site-packages/_sounddevice_data/portaudio-binaries/libportaudio.dylib
 ```
 
-If this prints 0, it has not. Then see whether its PortAudio is still 19.7.0 (`uv run sayso doctor`), and write the new version of sounddevice into `tests/test_portaudio.py`. If it prints another number, all of this can go: delete `packaging/portaudio` and `tests/test_portaudio.py`, and take out what belongs to them in the files that this names:
+If this prints 0, it has not. Then ask the file which PortAudio it is:
+
+```
+grep -a -o "PortAudio V[0-9.]*" .venv/lib/python3.1*/site-packages/_sounddevice_data/portaudio-binaries/libportaudio.dylib
+```
+
+If it is still 19.7.0, write the new version of sounddevice into `tests/test_portaudio.py` and `THIRD_PARTY_NOTICES.md`. If it is a newer one, look in its source, because the cure may be in there under another name. If it isn't, `portaudio/build.sh` needs that version: its address, the three check sums, `REVISION`, and a patch that fits.
+
+Once the package has the cure, all of this can go. Delete `packaging/portaudio` and `tests/test_portaudio.py`. The build then needs no CMake, which the top of this page and `docs/maintainers.md` ask for. What else belongs to it is in the files that this names:
 
 ```
 git grep -l -e packaging/portaudio -e portaudio-is-built-here -e sayso.1175
 ```
 
-The lines about PortAudio in `entry.py` stay. They keep the app from taking an older one that is on the Mac.
+Two things stay. The lines about PortAudio in `entry.py` keep the app from taking an older one that is on the Mac, and `sayso doctor` needs `sound_library` in `doctor.py`.
 
 ## Two installers
 

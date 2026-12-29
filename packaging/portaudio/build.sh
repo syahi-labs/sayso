@@ -40,7 +40,7 @@ cmake -S "$work/source" -B "$work/build" \
   -D CMAKE_POLICY_VERSION_MINIMUM=3.5 \
   -D CMAKE_OSX_ARCHITECTURES=arm64 \
   -D CMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
-  -D CMAKE_C_FLAGS="-DPA_GIT_REVISION=$REVISION -ffile-prefix-map=$work/="
+  -D CMAKE_C_FLAGS="-DPA_GIT_REVISION=$REVISION \"-ffile-prefix-map=$work/=\""
 cmake --build "$work/build" --target portaudio
 
 mkdir -p "$OUT"

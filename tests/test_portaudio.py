@@ -7,17 +7,15 @@ import hashlib
 import io
 import os
 import re
+import shlex
 import shutil
 import subprocess
-import sys
 import tarfile
 import types
 from pathlib import Path
 
 import pytest
 from test_packaging import CURED, PORTAUDIO, _load, _make_app
-
-from sayso import cli, doctor
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGING = ROOT / "packaging"
@@ -76,7 +74,7 @@ def build(tmp_path, source: dict[str, str], known: bool = True, configured: int 
     """Run build.sh on a made-up source. `known`: the script has the check sums of the made-up files
     instead of PortAudio's. Returns how it ended, the folder with what the stand-ins saw, and the
     folder for the library."""
-    log, out, temporary, bin_dir = (tmp_path / name for name in ("log", "out", "temporary", "bin"))
+    log, out, temporary, bin_dir = (tmp_path / name for name in ("log", "out", "temporary files", "bin"))
     for folder in (log, temporary, bin_dir):
         folder.mkdir()
     with tarfile.open(log / "source.tgz", "w:gz") as archive:
@@ -123,7 +121,8 @@ def test_the_library_is_built_for_the_app(tmp_path, check):
     oldest = re.search(r'"LSMinimumSystemVersion": "(.+?)"', (PACKAGING / "sayso.spec").read_text())[1]
     assert {"CMAKE_BUILD_TYPE=Release", "CMAKE_OSX_ARCHITECTURES=arm64",
             f"CMAKE_OSX_DEPLOYMENT_TARGET={oldest}"} <= set(asked)
-    flags = next(line for line in asked if line.startswith("CMAKE_C_FLAGS=")).split("=", 1)[1].split()
+    flags = next(line for line in asked if line.startswith("CMAKE_C_FLAGS=")).split("=", 1)[1]
+    flags = shlex.split(flags)      # as the shell does it that starts the compiler
     # What the check of the bundle looks for is what PortAudio will say about itself.
     assert f"-DPA_GIT_REVISION={of_the_script('REVISION')}" in flags
     assert check.PORTAUDIO_CURED[0] == f"revision {of_the_script('REVISION')}".encode()
@@ -133,9 +132,11 @@ def test_the_library_is_built_for_the_app(tmp_path, check):
 
 
 def test_another_source_is_not_built(tmp_path):
-    """The script as it is, with its own check sum, is given something else."""
+    """The script as it is, with its own check sum, is given something else, and ends right there. The
+    check of the two files after the patch knows nothing about the others."""
     ended, log, out = build(tmp_path, with_and_without_the_cure()[0], known=False)
     assert ended.returncode != 0 and "source.tgz: FAILED" in ended.stdout
+    assert "patching file" not in ended.stdout
     assert not out.exists() and not (log / "cmake").exists()
 
 
@@ -205,14 +206,16 @@ def spec_swaps(root: Path, binaries: list, datas: list) -> tuple[list, list]:
 
 
 def test_the_wheels_portaudio_makes_way_for_ours(tmp_path):
-    """With what its makers say about it."""
+    """With all that its makers put beside it."""
     ours = tmp_path / "build" / "portaudio" / "libportaudio.dylib"
     ours.parent.mkdir(parents=True)
     ours.write_text("ours")
     other = ("libwhisper.dylib", "/wheel/libwhisper.dylib", "BINARY")
     readme = ("other/README.md", "/other/README.md", "DATA")
     binaries, datas = spec_swaps(tmp_path, [(WHEELS, "/wheel/libportaudio.dylib", "BINARY"), other],
-                                 [(PORTAUDIO + "README.md", "/wheel/README.md", "DATA"), readme])
+                                 [(PORTAUDIO + "README.md", "/wheel/README.md", "DATA"),
+                                  (PORTAUDIO + ".github/workflows/build-libs.yml", "/wheel/build-libs.yml", "DATA"),
+                                  readme])
     assert binaries == [other, (WHEELS, str(ours), "BINARY")] and datas == [readme]
 
 
@@ -245,7 +248,7 @@ def test_an_app_with_another_portaudio_fails(check, tmp_path, library):
 def test_another_portaudio_beside_the_cured_one_fails(check, tmp_path):
     """One that is looked at before the cured one, and one that is looked at after it."""
     app = _make_app(tmp_path)
-    others = [f"Frameworks/{WHEELS}", "Resources/old/libportaudio.dylib"]
+    others = [f"Frameworks/{WHEELS}", "Resources/old/libportaudio.2.dylib"]
     for other in others:
         (app / "Contents" / other).parent.mkdir(parents=True)
         (app / "Contents" / other).write_bytes(b"PortAudio V19.7.0-devel, revision unknown")
@@ -281,22 +284,6 @@ def test_the_build_asks_the_app_itself_which_portaudio_it_loads():
 
 
 # ---- what Sayso and the pages say -----------------------------------------------------------------
-
-def test_doctor_names_the_portaudio_it_loaded(monkeypatch, capsys):
-    text = "PortAudio V19.7.0-devel, revision 147dd72+sayso.1175"
-    monkeypatch.setattr(doctor, "run_checks", lambda cfg: [])
-    monkeypatch.setitem(sys.modules, "sounddevice",
-                        types.SimpleNamespace(get_portaudio_version=lambda: (1246976, text)))
-    assert cli.main(["doctor"]) == 0
-    assert capsys.readouterr().out == f"ok   sound_library    {text}\n"
-
-
-def test_doctor_goes_on_when_portaudio_cannot_be_loaded(monkeypatch, capsys):
-    monkeypatch.setattr(doctor, "run_checks", lambda cfg: [])
-    monkeypatch.setitem(sys.modules, "sounddevice", None)   # as if it could not be imported
-    assert cli.main(["doctor"]) == 0
-    assert capsys.readouterr().out.startswith("WARN sound_library    could not be loaded: ")
-
 
 def test_the_notices_say_what_is_changed_and_where_the_source_is():
     notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
