@@ -692,6 +692,19 @@ def test_run_looks_no_more_after_its_end(terminal, capsys):
     assert "microphone" not in capsys.readouterr().err
 
 
+def test_a_run_that_ends_during_a_look_says_nothing_more(monkeypatch, capsys):
+    watch = cli.MicrophoneWatch()
+
+    def look():
+        watch.stop()
+        return True
+
+    monkeypatch.setattr(cli, "microphone_stuck", look)
+    monkeypatch.setattr(cli, "STUCK_LOOK_S", 0)
+    watch._watch(session=None)
+    assert capsys.readouterr().err == ""
+
+
 def test_a_press_that_was_refused_says_what_helps_in_the_terminal(capsys):
     cli.print_record({"status": "error", "code": "mic_stuck", "error": MIC_STUCK_HINT})
     assert capsys.readouterr().out == "[error] " + cannot_hear_you()

@@ -312,6 +312,8 @@ class MicrophoneWatch:
         said = False
         while not self._over.wait(STUCK_LOOK_S):
             stuck = microphone_stuck()
+            if self._over.is_set():
+                return   # the run ended during this look: nothing more is said
             if stuck == said:
                 continue
             said = stuck
