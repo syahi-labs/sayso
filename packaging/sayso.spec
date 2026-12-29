@@ -54,7 +54,7 @@ try:
     datas += collect_data_files("pywhispercpp")
 except metadata.PackageNotFoundError:
     pass
-# llama.cpp, the Smart clean-up tier (llama-cpp-python, MIT). Its wheel carries its own copy of
+# llama.cpp, the Polished clean-up (llama-cpp-python, MIT). Its wheel carries its own copy of
 # ggml (a different version from whisper.cpp's, so no file name is shared) in llama_cpp/lib, and the
 # Python wrapper loads libllama.dylib from that folder next to its own module, so the libraries
 # keep that folder inside the app. Three copies of each library are in the wheel (plain, .1 and

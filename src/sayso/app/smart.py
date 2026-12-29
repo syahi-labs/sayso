@@ -1,5 +1,5 @@
-"""The Smart clean-up tier in the menu bar app: its one-time model download and the checks before
-it is switched on. No AppKit.
+"""The Smart clean-up tier (Polished in the app) in the menu bar app: its one-time model download
+and the checks before it is switched on. No AppKit.
 
 Choosing Smart does one of three things. The model file is already there (downloaded earlier, or
 inside the app): check that the llama.cpp library loads and switch. It is not there but a public
@@ -18,25 +18,25 @@ from ..refine import smart as smart_refiner, smart_model
 from ..stt.models import models_dir as default_models_dir
 from . import download as dl
 
-TITLE = "Smart clean-up"
-INTRO = ("Smart clean-up needs a one-time download of about {size}. Its progress shows in the "
-         "Sayso menu, and Sayso switches to Smart by itself when it has finished. After that it "
-         "works offline, on this Mac only.")
-NOT_PUBLISHED = ("Smart clean-up cannot be downloaded yet, because its model has not been "
+INTRO = ("Polished clean-up needs a one-time download of about {size}. Its progress shows in the "
+         "Sayso menu, and Sayso switches to Polished by itself when it has finished. After that "
+         "it works offline, on this Mac only.")
+NOT_PUBLISHED = ("Polished clean-up cannot be downloaded yet, because its model has not been "
                  "published. Sayso keeps using your current clean-up.")
-UNAVAILABLE = ("The Smart model is not available from the server right now. Sayso keeps using "
-               "your current clean-up.")
-ALREADY = "The Smart download is already running. Its progress is in the Sayso menu."
-NEEDS_APPLE_SILICON = ("Smart clean-up needs a Mac with an Apple silicon chip. Sayso keeps using "
-                       "your current clean-up.")
-RUNTIME_BROKEN = ("Smart clean-up could not start on this Mac ({why}). Sayso keeps using your "
+UNAVAILABLE = ("The Polished clean-up model is not available from the server right now. Sayso "
+               "keeps using your current clean-up.")
+ALREADY = ("The Polished clean-up model is already being downloaded. Its progress is in the Sayso "
+           "menu.")
+NEEDS_APPLE_SILICON = ("Polished clean-up needs a Mac with an Apple silicon chip. Sayso keeps "
+                       "using your current clean-up.")
+RUNTIME_BROKEN = ("Polished clean-up could not start on this Mac ({why}). Sayso keeps using your "
                   "current clean-up.")
 
 
 class SmartSource:
     """The Smart model as a `download.ModelSource`."""
     label = smart_model.LABEL
-    noun = "Smart clean-up model"
+    noun = smart_model.LABEL
     size_bytes = smart_model.SIZE
     # What the download says when the server answers 4xx (the file is not there).
     unavailable = UNAVAILABLE

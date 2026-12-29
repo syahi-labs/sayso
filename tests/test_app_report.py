@@ -116,11 +116,11 @@ def test_test_microphone_opens_it_at_the_rate_of_a_dictation(monkeypatch):
 
 def test_smart_lines_show_only_when_smart_is_chosen():
     smart_cfg = dataclasses.replace(Config(), refine=dataclasses.replace(Config().refine, backend="smart"))
-    checks = [doctor.Check("smart_model", False, "x"), doctor.Check("smart_runtime", True, "llama ok")]
+    checks = [doctor.Check("polished_model", False, "x"), doctor.Check("polished_runtime", True, "llama ok")]
     assert report.format_report(checks, Config()) == []
     lines = report.format_report(checks, smart_cfg)
-    assert [l.label for l in lines] == ["Smart clean-up model", "Smart clean-up"]
-    assert "Choose Smart" in lines[0].text and lines[1].text == "Ready"
+    assert [l.label for l in lines] == ["Polished clean-up model", "Polished clean-up"]
+    assert "Choose Polished" in lines[0].text and lines[1].text == "Ready"
 
 
 JARGON = ("whisper", "pywhispercpp", "llama", "metal", "gguf", "hugging face", "sha256", "keycode",
@@ -212,7 +212,7 @@ def test_clean_up_off_shows_no_clean_up_line_and_nothing_needs_attention():
     # Clean-up checks made while it was on (a report built from older checks) are left out too.
     stale = [doctor.Check("refiner_server", False, "unreachable: x", "start the server"),
              doctor.Check("refiner_model", False, "skipped", ""),
-             doctor.Check("smart_model", False, "missing", "download it")]
+             doctor.Check("polished_model", False, "missing", "download it")]
     for backend in ("openai", "smart"):
         kept = dataclasses.replace(off, refine=dataclasses.replace(off.refine, backend=backend))
         assert report.format_report(stale, kept) == []

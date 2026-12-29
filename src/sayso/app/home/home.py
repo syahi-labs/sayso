@@ -601,8 +601,8 @@ class Home:
 
     def _styles_strength(self, strength: str):
         """Off runs no clean-up (refine.strength = "off"), with the tier kept for when it comes
-        back. Light is Basic. Polished is Smart (downloaded first if needed), or the person's own
-        server when the settings name one. refine.strength is written only once the tier really
+        back. Light is "basic". Polished is "smart" (downloaded first if needed), or the person's
+        own server when the settings name one. refine.strength is written only once the tier really
         runs."""
         tier = settings.tier_of(self.cfg.refine.backend)
         if strength == CLEANUP_OFF:
@@ -705,8 +705,8 @@ class Home:
             self.app.engine.apply_transcribe_while_talking(self.cfg)
 
     def _settings_smart(self, _value):
-        """Download Smart clean-up and switch to it, also when the settings already say Smart and
-        the model file is missing. Not offered while the person's own server does the
+        """Download the Polished clean-up model and switch to it, also when the settings say "smart"
+        already and the file is missing. Not offered while the person's own server does the
         clean-up."""
         if settings.tier_of(self.cfg.refine.backend) == settings.TIER_POWER:
             return False

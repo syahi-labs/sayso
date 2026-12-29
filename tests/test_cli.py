@@ -243,6 +243,7 @@ def test_run_exits_2_when_the_hotkey_never_arms(monkeypatch, tmp_path, capsys):
 @pytest.mark.parametrize("override, expected", [
     ("hotkey.mode=hodl", "hotkey.mode is 'hodl'"),
     ("refine.mode=clena", "refine.mode is 'clena'"),
+    ("refine.backend=polished", "refine.backend is 'polished'"),
     ("stt.language=hindi", "stt.language is 'hindi'"),
     ("stt.chunk_language=autox", "stt.chunk_language is 'autox'"),
 ])
@@ -307,8 +308,8 @@ def test_the_other_commands_say_nothing_about_an_old_file(old_file, capsys, comm
 
 
 @pytest.mark.parametrize("settings,pasted", [
-    ([], "the Basic clean-up"),   # the default
-    (["--set", "refine.fallback=basic"], "the Basic clean-up"),
+    ([], "the Light clean-up"),   # the default
+    (["--set", "refine.fallback=basic"], "the Light clean-up"),
     (["--set", "refine.fallback=raw"], "raw text"),
 ])
 def test_run_warns_once_when_the_refiner_never_reached_its_server(settings, pasted, monkeypatch,
@@ -338,7 +339,20 @@ def test_run_does_not_wait_for_a_server_that_is_running_already(why, until, monk
                      "--set", "refine.backend=openai", "--set", "refine.model=m",
                      "--set", "refine.base_url=http://127.0.0.1:1234/v1"]) == 0
     assert capsys.readouterr().err.strip() == (
-        f"refiner unreachable ({why}); pasting the Basic clean-up until {until}")
+        f"refiner unreachable ({why}); pasting the Light clean-up until {until}")
+
+
+def test_run_says_polished_when_its_model_is_not_there(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+    monkeypatch.setattr(cli, "build_session",
+                        lambda cfg, **kw: StubSession(refiner=FakeR(warmup_error="no_model")))
+    monkeypatch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: None)
+    assert cli.main(["run", "--config", str(tmp_path / "none.toml"),
+                     "--set", "refine.backend=smart"]) == 0
+    said = capsys.readouterr()
+    assert said.err.strip() == ("Polished clean-up unavailable (no_model); using the fallback until "
+                                "it is")
+    assert " refine=polished/clean. " in said.out
 
 
 def test_run_warns_when_the_models_ate_the_ram_it_checked_for(monkeypatch, tmp_path, capsys):
@@ -1141,6 +1155,12 @@ def test_format_record_lines():
     assert cli.format_record({"status": "busy"}) == "[busy]"
 
 
+def test_format_record_shows_when_light_cleaned_up_in_place_of_a_model():
+    assert cli.format_record({"status": "ok", "refined": "Hello.", "used_fallback": True,
+                              "fallback_basic": True, "fallback_reason": "timeout",
+                              "latency_ms": {"total": 900}}) == "[ok 0.9s light:timeout] Hello."
+
+
 def test_format_record_shows_when_cleanup_fell_back_to_raw():
     """Without this a dead clean-up server reads exactly like a healthy dictation that kept its fillers."""
     assert cli.format_record({"status": "ok", "refined": "um hello", "used_fallback": True,
@@ -1565,7 +1585,7 @@ def _cfg(**hotkey_values):
 def test_the_ready_line_says_the_auto_gesture_in_words():
     """`auto` as a mode name tells the person holding the key nothing about what to do."""
     line = cli.format_ready_line(_cfg(), version="9.9")
-    assert line == ("sayso 9.9 ready: stt=auto refine=basic/clean. "
+    assert line == ("sayso 9.9 ready: stt=auto refine=light/clean. "
                     "Fn or right Option: hold to talk, tap to lock. "
                     "Esc cancels a recording. Ctrl+C to quit.")
 
@@ -1580,7 +1600,7 @@ def test_the_ready_line_for_toggle_and_hold_is_unchanged():
         line = cli.format_ready_line(_cfg(mode=mode, chord="<ctrl>+<shift>+<space>"),
                                      version="9.9")
         assert line == (f"sayso 9.9 ready: <ctrl>+<shift>+<space> ({mode}) "
-                        "stt=auto refine=basic/clean. Esc cancels a recording. "
+                        "stt=auto refine=light/clean. Esc cancels a recording. "
                         "Ctrl+C to quit.")
 
 
@@ -2025,6 +2045,6 @@ def test_the_ready_line_says_clean_up_is_off_when_the_window_turned_it_off():
     cfg = _cfg()
     off = replace(cfg, refine=replace(cfg.refine, backend="smart", strength="off"))
     line = cli.format_ready_line(off, version="9.9")
-    assert "refine=off" in line and "smart" not in line
-    none = replace(cfg, refine=replace(cfg.refine, backend="none"))
-    assert "refine=none/clean" in cli.format_ready_line(none, version="9.9")
+    assert " refine=off. " in line
+    none = replace(cfg, refine=replace(cfg.refine, backend="none"))   # Off in the settings file
+    assert cli.format_ready_line(none, version="9.9") == line

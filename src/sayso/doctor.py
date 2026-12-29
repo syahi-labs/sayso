@@ -384,7 +384,7 @@ def _whispercpp_checks(cfg: Config, p: dict) -> list[Check]:
 
 
 def _smart_checks(cfg: Config, p: dict) -> list[Check]:
-    """The Smart clean-up tier: the model file and the llama.cpp library."""
+    """Polished (refine.backend = "smart"): the model file and the llama.cpp library."""
     from .refine import smart_model
 
     out: list[Check] = []
@@ -392,14 +392,14 @@ def _smart_checks(cfg: Config, p: dict) -> list[Check]:
     mb = smart_model.SIZE // 1_000_000
     where = ("bundled in the app" if smart_model.bundled_model_path() is not None
              else f"in {models_dir(cfg.stt.whispercpp_models_dir)}")
-    out.append(Check("smart_model", path is not None,
+    out.append(Check("polished_model", path is not None,
                      f"{smart_model.FILENAME} ({mb} MB) {where}" if path is not None
-                     else "the Smart model is not downloaded yet",
-                     "" if path is not None else "choose Smart in the Sayso menu to download it "
-                                                 "(Basic is used until then)"))
+                     else "the Polished clean-up model is not downloaded yet",
+                     "" if path is not None else "choose Polished in the Sayso menu to download it "
+                                                 "(Light is used until then)"))
     runtime = p["smart_runtime"]()
     ok = bool(runtime.get("installed"))
-    out.append(Check("smart_runtime", ok,
+    out.append(Check("polished_runtime", ok,
                      f"llama-cpp-python {runtime.get('version') or ''}, Metal "
                      f"{'present' if runtime.get('metal') else 'MISSING (CPU only)'}".strip() if ok
                      else f"llama-cpp-python not importable ({runtime.get('error', 'missing')})",

@@ -6,6 +6,8 @@ from sayso.app.state import AppState
 from sayso.config import Config
 import dataclasses
 
+import pytest
+
 
 def cfg_with(**refine):
     cfg = Config()
@@ -31,12 +33,12 @@ def test_the_menu_has_every_entry_the_brief_asks_for():
     st.ready()
     t = titles(menu(st))
     assert t[0] == "Ready. Hold Fn to talk."
-    for needed in ("Paste Last Transcript", "Copy Last Transcript", "Clean-up", "Basic",
+    for needed in ("Paste Last Transcript", "Copy Last Transcript", "Clean-up", "Light",
                    "Speech runs on this Mac", "Open at Login", "Sound Effects",
                    "Check Setup…", "Setup Guide…", "Settings…", "About Sayso",
                    "Open Download Page", "Quit Sayso"):
         assert needed in t
-    assert any(x.startswith("Smart") for x in t)
+    assert any(x.startswith("Polished") for x in t)
     assert [i.action for i in menu(st) if i.action.startswith(mm.ACT_TIER)] == [
         "tier:basic", "tier:smart"]
 
@@ -118,8 +120,8 @@ def test_off_checks_no_tier():
 
 def test_smart_says_download_when_absent_and_plain_when_present():
     smart = lambda items: next(i for i in items if i.action == "tier:smart")
-    assert smart(menu(smart=False)).title == "Smart (397 MB Download)…"
-    assert smart(menu(smart=True)).title == "Smart"
+    assert smart(menu(smart=False)).title == "Polished (397 MB Download)…"
+    assert smart(menu(smart=True)).title == "Polished"
 
 
 def test_a_smart_download_shows_its_progress_in_a_few_words():
@@ -127,11 +129,11 @@ def test_a_smart_download_shows_its_progress_in_a_few_words():
     view = DownloadView("downloading", 0.53, "Downloading… 212 MB of 397 MB (53%).", True, False)
     items = mm.build_menu(AppState("Fn").snapshot(), Config(), smart_present=False,
                           login_status=mm.LOGIN_OFF, setup_complete=True, smart_view=view)
-    assert "Downloading Smart… 53%" in titles(items) and "Cancel Smart Download" in titles(items)
+    assert "Downloading Polished… 53%" in titles(items) and "Cancel Polished Download" in titles(items)
     view = DownloadView("verifying", 1.0, "", False, False)
     items = mm.build_menu(AppState("Fn").snapshot(), Config(), smart_present=False,
                           login_status=mm.LOGIN_OFF, setup_complete=True, smart_view=view)
-    assert "Verifying Smart Download…" in titles(items)
+    assert "Verifying Polished Download…" in titles(items)
 
 
 def test_the_speech_line_follows_the_backend_in_plain_words():
@@ -224,13 +226,30 @@ def test_a_server_of_ones_own_ticks_no_tier_and_has_a_line():
     assert ticks(cfg=cfg_with(backend="openai")) == {"tier:basic": False, "tier:smart": False}
 
 
+@pytest.mark.parametrize("refine, present, title", [
+    ({"backend": "openai"}, True, "Polished on This Mac"),
+    ({"backend": "openai"}, False, "Polished on This Mac (397 MB Download)…"),
+    # Off: Polished on the Styles page brings the server back, and this row does not.
+    ({"backend": "openai", "strength": "off"}, True, "Polished on This Mac"),
+    ({"backend": "smart"}, True, "Polished"), ({"backend": "none"}, True, "Polished"),
+    # The address stays in the file when a level takes the server's place.
+    ({"backend": "basic", "base_url": "http://localhost:1234/v1"}, True, "Polished"),
+    ({"backend": "basic"}, False, "Polished (397 MB Download)…"),
+])
+def test_polished_says_where_it_runs_while_the_settings_name_a_server(refine, present, title):
+    """On the Styles page Polished then means the server, so the same word would do two things."""
+    rows = {i.action: i for i in menu(cfg=cfg_with(**refine), smart=present)}
+    assert rows["tier:smart"].title == title and rows["tier:smart"].enabled
+    assert rows["tier:basic"].title == "Light"
+
+
 def test_no_line_about_a_server_while_none_does_the_clean_up():
     for refine in ({"backend": "basic"}, {"backend": "smart"}, {"backend": "none"},
                    {"backend": "openai", "strength": "off"}):
         assert ON_YOUR_SERVER not in titles(menu(cfg=cfg_with(**refine)))
 
 
-OLLAMA_REMOVED = "Ollama was removed. Sayso uses Basic now."
+OLLAMA_REMOVED = "Ollama was removed. Sayso uses Light now."
 
 
 def test_one_line_says_that_basic_runs_in_place_of_ollama():

@@ -15,7 +15,7 @@ It is an allowlist, not a blocklist, so a renamed library cannot slip through:
     (LSMinimumSystemVersion): on that older macOS the file may fail to load;
   - with --require-whispercpp, libwhisper, the ggml CPU, base and Metal libraries and the
     compiled pywhispercpp module must all be there;
-  - with --require-llama, llama.cpp (the Smart clean-up tier, from llama-cpp-python) must be there:
+  - with --require-llama, llama.cpp (the Polished clean-up, from llama-cpp-python) must be there:
     libllama and its own ggml CPU, base and Metal libraries inside a `llama_cpp` folder;
   - no real PyAV files (av.libs, av-*.dist-info, compiled av modules, an `av` folder that is
     not our stub), and exactly one stub `av` package;
@@ -69,7 +69,7 @@ LIBRARIES = {
     # links a codec library, which the link and byte scans below confirm.
     "whisper": "### whisper.cpp and ggml",
     "ggml(?:-base|-blas|-cpu|-metal)?": "### whisper.cpp and ggml",
-    # From the llama-cpp-python wheel: the Smart clean-up tier. Its own ggml copy sits in
+    # From the llama-cpp-python wheel: the Polished clean-up. Its own ggml copy sits in
     # llama_cpp/lib and has other version numbers than whisper.cpp's, so the two never share a
     # file name. libmtmd (multimodal) is loaded by the Python wrapper at import.
     "llama": "### llama.cpp and ggml", "mtmd": "### llama.cpp and ggml",

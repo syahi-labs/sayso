@@ -48,9 +48,9 @@ _BAD = {
     "refiner_server": ("Clean-up server",
                        "Sayso cannot reach your server. Check that it is running."),
     "refiner_model": ("Clean-up model", "Your server does not have the model in your settings."),
-    "smart_model": ("Smart clean-up model", "Not downloaded yet. Choose Smart in the Sayso menu to "
-                    "download it. Sayso uses Basic until then."),
-    "smart_runtime": ("Smart clean-up", "Smart clean-up cannot start on this Mac."),
+    "polished_model": ("Polished clean-up model", "Not downloaded yet. Choose Polished in the Sayso "
+                       "menu to download it. Sayso uses Light until then."),
+    "polished_runtime": ("Polished clean-up", "Polished clean-up cannot start on this Mac."),
     "whisper_cache": ("Speech model", NOT_DOWNLOADED),
     "whispercpp_model": ("Speech model", NOT_DOWNLOADED),
     "whispercpp_install": ("Speech engine",
@@ -74,7 +74,7 @@ _OK = {
     "whispercpp_model": "Ready",
     "whisper_cache": "Ready",
     "whispercpp_metal": "Using the graphics chip",
-    "smart_model": "Ready",
+    "polished_model": "Ready",
     "refiner_server": "Running",
     "refiner_model": "Ready",
     "remote_stt": "Ready",
@@ -85,9 +85,9 @@ _NOTES = {"paste_keycode", "globe_key", "dictation_shortcut", "whispercpp_metal"
 # Failures that need the person even when doctor has no fix line for them. Any other failure with
 # no fix line is a note.
 _ATTENTION = {"ram", "microphone", "accessibility", "input_monitoring", "secure_input",
-              "smart_model", "smart_runtime", "whisper_cache", "whispercpp_model", "remote_stt"}
-# Only worth a line when Smart clean-up is chosen.
-_SMART_ONLY = {"smart_model", "smart_runtime"}
+              "polished_model", "polished_runtime", "whisper_cache", "whispercpp_model", "remote_stt"}
+# Only worth a line when Polished is chosen.
+_POLISHED_ONLY = {"polished_model", "polished_runtime"}
 # The OpenAI-compatible server's two checks: shown only while that server does the clean-up.
 _OPENAI_ONLY = {"refiner_server", "refiner_model"}
 # Problems first, then notes, then what is fine.
@@ -112,7 +112,7 @@ def format_report(checks: list[Check], cfg: Config, last_problem: str = "") -> l
     for c in checks:
         if c.name == "mic_rms":
             continue   # the microphone is only opened by the Test Microphone button
-        if c.name in _SMART_ONLY and backend != "smart":
+        if c.name in _POLISHED_ONLY and backend != "smart":
             continue
         if c.name in _OPENAI_ONLY and backend != "openai":
             continue
@@ -133,7 +133,7 @@ def _ok_text(c: Check, cfg: Config) -> str:
         return "Runs on your server" if cfg.stt.backend == "remote" else "Runs on this Mac"
     if c.name == "microphone":
         return f"Found: {c.detail}"   # the device names are the person's own words
-    if c.name == "smart_runtime":
+    if c.name == "polished_runtime":
         return "Ready, but slower on this Mac" if "MISSING" in c.detail else "Ready"
     if c.name == "paste_keycode":
         return _layout_name(c.detail)

@@ -20,6 +20,7 @@ from . import __version__, config as config_module, fixcounts
 from .config import Config, load_config, parse_overrides, seed_config
 from .connect import REDIRECTS, UNVERIFIED
 from .factories import make_local_transcriber, make_refiner, make_transcriber  # noqa: F401  (re-exported: tests and doctor patch them here)
+from .factories import refine_backend_problem
 from .history import History, WipeLockError, start_prune_loop, retention_warning
 from .hotkey import (HOTKEY_MODES, HotkeyPermissionError, chord_problem, describe_chord,
                      run_hotkey_loop)
@@ -127,7 +128,7 @@ def format_record(rec: dict) -> str:
         if rec.get("refine_skipped"):
             tags.append(f"skip:{rec['refine_skipped']}")
         elif rec.get("used_fallback"):
-            kind = "basic" if rec.get("fallback_basic") else "raw"
+            kind = config_module.CLEANUP_LIGHT if rec.get("fallback_basic") else "raw"
             tags.append(f"{kind}:{rec.get('fallback_reason') or 'fallback'}")
         # A trimmed repetition loop is a fact about the text on its own, independent of
         # whether the refiner ran, was skipped, or fell back: a whisper-side loop can be
@@ -217,6 +218,9 @@ def config_problem(cfg: Config) -> str | None:
                                   ("stt.chunk_language", cfg.stt.chunk_language, CHUNK_LANGUAGES)):
         if value not in allowed:
             return f"{where} is {value!r}, expected one of {', '.join(allowed)}."
+    problem = refine_backend_problem(cfg)
+    if problem:
+        return f"{problem}."
     for where, low, high in RANGED_HOTKEY_FIELDS:
         value = cfg_value(cfg, where)
         if not low <= value <= high:
@@ -240,9 +244,13 @@ def format_ready_line(cfg: Config, version: str = __version__) -> str:
     from .factories import refine_backend
 
     history_note = "" if cfg.history.enabled else " history=off"
-    # Clean-up turned off in the Sayso window (refine.strength) runs nothing, whatever the tier.
-    refine = ("off" if refine_backend(cfg) == "none" and cfg.refine.backend != "none"
-              else f"{cfg.refine.backend}/{cfg.refine.mode}")
+    # The levels by the names the app has for them. The person's own server, "openai", is no level.
+    levels = {"none": config_module.CLEANUP_OFF, "basic": config_module.CLEANUP_LIGHT,
+              "smart": config_module.CLEANUP_POLISHED}
+    backend = refine_backend(cfg)
+    refine = levels.get(backend, backend)
+    if refine != config_module.CLEANUP_OFF:
+        refine += f"/{cfg.refine.mode}"
     backends = f"stt={cfg.stt.backend} refine={refine}{history_note}"
     tail = "Esc cancels a recording. Ctrl+C to quit."
     if cfg.hotkey.mode == "auto":
@@ -427,8 +435,9 @@ def say_ollama_removed(cfg: Config) -> None:
     from .factories import basic_replaces_ollama
 
     if basic_replaces_ollama(cfg):
-        print("clean-up: Ollama was removed, so Basic runs. Set refine.backend to \"basic\" or "
-              "\"smart\", or to \"openai\" to use Ollama as a server of your own (see docs/clean-up.md)",
+        print("clean-up: Ollama was removed, so Light runs. Set refine.backend to \"basic\" (Light) or "
+              "\"smart\" (Polished), or to \"openai\" to use Ollama as a server of your own (see "
+              "docs/clean-up.md)",
               file=sys.stderr, flush=True)
 
 
@@ -554,12 +563,12 @@ def cmd_run(args) -> int:
         warmup_error = getattr(session.refiner, "last_warmup_error", "")
         if warmup_error:
             if cfg.refine.backend == "smart":
-                print(f"smart clean-up unavailable ({warmup_error}); using the fallback until it "
-                      f"is", file=sys.stderr, flush=True)
+                print(f"Polished clean-up unavailable ({warmup_error}); using the fallback until "
+                      f"it is", file=sys.stderr, flush=True)
             else:
                 until = {REDIRECTS: "refine.base_url has that address",
                          UNVERIFIED: "it can be"}.get(warmup_error, "the refiner server is up")
-                pasted = "the Basic clean-up" if cfg.refine.fallback == "basic" else "raw text"
+                pasted = "the Light clean-up" if cfg.refine.fallback == "basic" else "raw text"
                 print(f"refiner unreachable ({warmup_error}); pasting {pasted} until {until}",
                       file=sys.stderr, flush=True)
         print(format_ready_line(cfg), flush=True)
