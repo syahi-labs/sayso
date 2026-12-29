@@ -167,6 +167,13 @@ jobs:
           ditto image/Sayso.app /Applications/Sayso.app
       - name: The first run
         run: uv run python packaging/first_run.py /Applications/Sayso.app
+      - name: The library out of the app, with the trick
+        run: |
+          find /Applications/Sayso.app -name "libportaudio*" -exec ls -l {} +
+          mkdir -p with/app
+          cp -R .venv/lib/python3.11/site-packages/{sounddevice.py,_sounddevice.py,_sounddevice_data} with/app/
+          cp /Applications/Sayso.app/Contents/Frameworks/libportaudio.dylib with/app/_sounddevice_data/portaudio-binaries/
+          .venv/bin/python -u trial/stop.py app
       - name: Crash reports
         if: failure()
         # macOS writes a report some seconds after the end.

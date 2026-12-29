@@ -5,7 +5,7 @@ sounddevice package ("package"), 19.7.0 as we build it but without the cure ("un
 one for the app ("cured"). Every part is a program of its own. When one says nothing for 25 seconds,
 it hangs, and macOS's `sample` shows where its threads wait.
 
-    python trial/stop.py control | cured | plain | sound
+    python trial/stop.py control | cured | app | plain | sound
 """
 import ctypes
 import json
@@ -187,6 +187,12 @@ def cured():
     return figures.get("recordings") == 1200 and figures["steps_changed"] > 1000
 
 
+def app():
+    """The very file that is in the finished app."""
+    figures = part("app", "recordings", 300, "steps")
+    return figures.get("recordings") == 300 and figures["steps_changed"] > 250
+
+
 def plain():
     """In turns, so that both copies meet the same Mac."""
     ok = True
@@ -203,8 +209,10 @@ def sound():
     return max(lost) < 99
 
 
+PARTS = {"control": control, "cured": cured, "app": app, "plain": plain, "sound": sound}
+
 if __name__ == "__main__":
     if sys.argv[1] == "one":
         {"recordings": recordings, "long": long}[sys.argv[2]](int(sys.argv[3]), sys.argv[4])
         os._exit(0)
-    sys.exit(0 if {"control": control, "cured": cured, "plain": plain, "sound": sound}[sys.argv[1]]() else 1)
+    sys.exit(0 if PARTS[sys.argv[1]]() else 1)
