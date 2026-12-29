@@ -1,4 +1,5 @@
 """RemoteTranscriber: no network anywhere in here. `post` and `get` are injected."""
+import dataclasses
 import email
 import email.policy
 import io
@@ -259,6 +260,23 @@ def test_encode_wav_round_trips_amplitude():
     with wave.open(io.BytesIO(encode_wav(x, 16000)), "rb") as w:
         back = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
     assert list(back) == [0, 16383, -16383, 32767, -32767]
+
+
+@pytest.mark.parametrize("half, shown", [("\\ud83d", "\ufffd"), ("\\ude00", "\ufffd"),
+                                         ("\\ud83d\\ude00", "\U0001f600")])
+def test_half_an_emoji_from_the_server_costs_no_dictation(tone_audio, half, shown):
+    """JSON can hold half an emoji. No clipboard and no history file takes one, so the whole dictation
+    was lost. A whole emoji stays what it is."""
+    audio, sr = tone_audio
+    said = json.loads(f'"कल मिलते हैं {half} okay"')
+    reply = {**CANNED, "text": said, "language": "hi" + json.loads(f'"{half}"'),
+             "syahi": {**CANNED["syahi"], "raw": said, "reason": said, "skipped": said,
+                       "refine_backend": said}}
+    t = make(FakePost(reply)).transcribe(audio, sr, "hi")
+    whole = f"कल मिलते हैं {shown} okay"
+    assert (t.text, t.final_text, t.refine_reason, t.refine_skipped, t.refine_backend) == (whole,) * 5
+    assert t.language == "hi" + shown
+    json.dumps(dataclasses.asdict(t), ensure_ascii=False).encode("utf-8")
 
 
 # ---- the echo guard, shared with the local backend ------------------------------------------

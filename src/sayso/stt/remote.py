@@ -213,6 +213,12 @@ def _default_get(url: str, timeout_s: float) -> dict:
         raise
 
 
+def _text(value: object) -> str:
+    """A text from the server's answer. JSON can hold half an emoji, which no clipboard and no file
+    takes: it becomes the sign for an unknown character, and the dictation around it stays."""
+    return str(value or "").encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 class RemoteTranscriber:
     name = REMOTE_NAME
 
@@ -352,31 +358,31 @@ class RemoteTranscriber:
                 return self._fall_back(audio, sample_rate, language, f"{UNREACHABLE}:{name}", e)
 
         extra = data.get("syahi") or {}
-        raw = str(extra.get("raw") if extra.get("raw") is not None else data.get("text") or "")
+        raw = _text(extra.get("raw") if extra.get("raw") is not None else data.get("text"))
         # Only a reply that actually ran the refiner (the refined model, and refine was asked
         # for) is treated as finished text; otherwise `final_text` stays None so `Session.
         # process_audio` runs its own local finalize, exactly as it would offline (I3).
         reply_model = str(data.get("model") or "")
-        final = str(data.get("text") or "") if reply_model == DEFAULT_MODEL and self.refine else None
+        final = _text(data.get("text")) if reply_model == DEFAULT_MODEL and self.refine else None
         if is_prompt_echo(prompt, raw):
             self.last_reason = "prompt_echo"
             raw = ""
             if final is not None:
                 final = ""
         elif not raw.strip() and extra.get("reason"):
-            self.last_reason = str(extra["reason"])
+            self.last_reason = _text(extra["reason"])
         duration = data.get("duration")
         return Transcript(
             text=raw,
-            language=str(data.get("language") or language),
+            language=_text(data.get("language")) or language,
             duration_s=float(duration) if duration is not None else len(audio) / max(sample_rate, 1),
             backend=self.name,
             final_text=final,
             used_fallback=bool(extra.get("used_fallback", False)),
-            refine_reason=str(extra.get("reason") or ""),
-            refine_skipped=str(extra.get("skipped") or ""),
+            refine_reason=_text(extra.get("reason")),
+            refine_skipped=_text(extra.get("skipped")),
             refine_ms=int(extra.get("refine_ms") or 0),
-            refine_backend=str(extra.get("refine_backend") or ""),
+            refine_backend=_text(extra.get("refine_backend")),
             loop_trimmed=bool(extra.get("loop_trimmed", False)),
             collapsed_implausible_rate=bool(extra.get("collapsed_implausible_rate", False)),
             names_corrected=int(extra.get("names_corrected") or 0),
