@@ -3,6 +3,7 @@ terminal and on every page. "basic" and "smart" are what the settings file calls
 (refine.backend), and they stay there."""
 import ast
 import dataclasses
+import os
 import re
 
 import pytest
@@ -12,16 +13,36 @@ from sayso.app import menu_model as mm, settings, smart
 from sayso.app.home import model as m, text as t
 from sayso.app.state import AppState
 from sayso.config import Config, load_config
+from sayso.factories import make_refiner
 from sayso.refine import smart_model
 from test_docs import PAGES, ROOT, read
 
 OLD_NAME = re.compile(r"\b(Basic|Smart)\b")
 ANY_CASE = re.compile(r"\b(basic|smart)\b", re.I)
-# How a sentence may still say them: as a value of the settings file, or as the name of the part
-# that `uv sync` installs.
-AS_A_VALUE = re.compile(r'"(basic|smart)"|--extra smart')
-# Pages, and what GitHub shows: the forms for an issue and the steps of a run.
-SHOWN = [*PAGES, *(str(p.relative_to(ROOT)) for p in sorted((ROOT / ".github").rglob("*.yml")))]
+# How a text may still say them: as a value, if it names the setting too, and as the name of the
+# part that `uv sync` installs.
+AS_A_VALUE = re.compile(r'"(basic|smart)"|(?<=refine\.backend=)(basic|smart)\b')
+AS_A_PART = "--extra smart"
+# A value, a key or a file name by itself.
+CODE = re.compile(r"[a-z0-9_.-]+")
+
+
+def every_page() -> list[str]:
+    """Every .md file of the repository. None is left out, only folders that do not belong to it:
+    the hidden ones of git and other tools, and what a build makes."""
+    found = []
+    for folder, inside, files in os.walk(ROOT):
+        inside[:] = [name for name in inside if name == ".github"
+                     or not name.startswith(".") and name not in ("build", "dist")]
+        found += [os.path.relpath(os.path.join(folder, name), ROOT) for name in files
+                  if name.endswith(".md")]
+    return sorted(found)
+
+
+# The pages, what GitHub shows (the forms for an issue and the steps of a run), and the file of the
+# code to which docs/settings.md sends people for every setting.
+SHOWN = [*every_page(), *(str(p.relative_to(ROOT)) for p in sorted((ROOT / ".github").rglob("*.yml"))),
+         "src/sayso/config.py"]
 # The word list that writes Hindi in Roman script. Its words are what people dictate.
 WORD_LIST = ROOT / "src" / "sayso" / "roman" / "english.py"
 
@@ -30,14 +51,24 @@ def refine(**kw) -> Config:
     return dataclasses.replace(Config(), refine=dataclasses.replace(Config().refine, **kw))
 
 
+def from_file(folder, *lines) -> Config:
+    path = folder / "config.toml"
+    path.write_text("\n".join(["[refine]", *lines]) + "\n", encoding="utf-8")
+    return load_config(path)
+
+
 def level_in_the_window(cfg: Config) -> str:
     return t.STRENGTH_TITLES[m.styles_page(cfg).strength]
 
 
-def ticked_in_the_menu(cfg: Config) -> list[str]:
+def levels_in_the_menu(cfg: Config) -> list[mm.MenuItem]:
     items = mm.build_menu(AppState("Fn").snapshot(), cfg, smart_present=True,
                           login_status=mm.LOGIN_OFF, setup_complete=True)
-    return [i.title for i in items if i.action.startswith(mm.ACT_TIER) and i.checked]
+    return [i for i in items if i.action.startswith(mm.ACT_TIER)]
+
+
+def ticked_in_the_menu(cfg: Config) -> list[str]:
+    return [i.title for i in levels_in_the_menu(cfg) if i.checked]
 
 
 @pytest.mark.parametrize("backend, name", [("basic", "Light"), ("smart", "Polished")])
@@ -69,26 +100,44 @@ def test_an_old_settings_file_means_what_it_meant(tmp_path, file, level, ticked)
 
 
 def texts(path) -> list[tuple[int, str]]:
-    """Every string in a file of the code, but not the ones that only explain it."""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    notes = {id(node.value) for node in ast.walk(tree)
-             if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)}
-    return [(node.lineno, node.value) for node in ast.walk(tree)
-            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in notes]
+    """Every string in a file of the code, one with values in it as a whole ({} for each of them),
+    but not the ones that only explain the code."""
+    nodes = list(ast.walk(ast.parse(path.read_text(encoding="utf-8"))))
+    filled = [node for node in nodes if isinstance(node, ast.JoinedStr)]
+    skip = {id(part) for node in filled for part in node.values}
+    skip |= {id(node.value) for node in nodes if isinstance(node, ast.Expr)}
+    return [(node.lineno, "".join(part.value if isinstance(part, ast.Constant) else "{}"
+                                  for part in node.values)) for node in filled] + \
+           [(node.lineno, node.value) for node in nodes
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip]
+
+
+def test_a_string_with_values_in_it_is_read_as_one(tmp_path):
+    code = tmp_path / "code.py"
+    code.write_text('"""A note."""\nsay(f\'refine.backend is {x!r}, not "smart"\', "basic")\n',
+                    encoding="utf-8")
+    assert texts(code) == [(2, 'refine.backend is {}, not "smart"'), (2, "basic")]
 
 
 def old_name_in(text: str) -> bool:
-    """A sentence may say the values. A string without a space is a value, a key or a file name."""
-    return bool(OLD_NAME.search(text)
-                or " " in text and ANY_CASE.search(AS_A_VALUE.sub(" ", text)))
+    """A value by itself is fine. A line that the terminal puts together from one has a test of its
+    own: the ready line below, `light:timeout` in test_cli.py."""
+    if CODE.fullmatch(text):
+        return False
+    text = text.replace(AS_A_PART, " ")
+    if "refine.backend" in text:
+        text = AS_A_VALUE.sub(" ", text)
+    return bool(ANY_CASE.search(text))
 
 
 @pytest.mark.parametrize("text, old", [
     ("Smart", True), ("Downloading Smart… ", True), ("the Basic clean-up", True),
-    ("smart clean-up unavailable (", True), ("Basic (Light)", True),
+    ("smart clean-up unavailable (", True), ("Basic (Light)", True), ("basic:timeout", True),
+    ("refine=smart/clean", True), ('The "smart" clean-up needs a one-time download', True),
+    ('Set refine.backend to "smart" for the smart clean-up', True),
     ("smart", False), ("settings.smart", False), ("sayso-smart-v3-q4_k_m.gguf", False),
-    ("uv sync --extra whispercpp --extra smart", False), ('Set refine.backend to "basic"', False),
-    ("Polished", False), ("a smartphone", False),
+    ("refine.backend=smart", False), ('Set refine.backend to "basic"', False),
+    ("uv sync --extra whispercpp --extra smart", False), ("Polished", False), ("a smartphone", False),
 ])
 def test_what_counts_as_an_old_name(text, old):
     assert old_name_in(text) is old
@@ -111,12 +160,73 @@ def as_read(page: str) -> str:
     return re.sub(r'<a name="[^"]*"></a>', " ", page)
 
 
+def test_every_page_is_read():
+    assert {*PAGES, "tests/fixtures/README.md", ".github/PULL_REQUEST_TEMPLATE.md"} < set(SHOWN)
+
+
 @pytest.mark.parametrize("name", SHOWN)
 def test_no_page_uses_an_old_name(name):
     page = read(name)
     if name.endswith(".md"):   # the rest is YAML with commands in it
         assert not ANY_CASE.search(as_read(page)), ANY_CASE.search(as_read(page))
     assert not OLD_NAME.search(page), OLD_NAME.search(page)
+
+
+@pytest.mark.parametrize("change, said", [
+    ({}, "light/clean"), ({"backend": "smart", "mode": "formal"}, "polished/formal"),
+    ({"backend": "none"}, "off"), ({"backend": "smart", "strength": "off"}, "off"),
+    ({"backend": "openai"}, "openai/clean"),   # a server has no name of its own among the levels
+])
+def test_the_ready_line_in_the_terminal_says_the_level(change, said):
+    line = cli.format_ready_line(refine(**change), version="9.9")
+    assert f" refine={said}. " in line and not ANY_CASE.search(line)
+
+
+# The settings file. A person who types the name that Sayso shows gets the four values.
+FOUR_VALUES = ('expected one of "basic" (Light), "smart" (Polished), "none" (Off) or "openai" '
+               '(your own server)')
+A_SERVER = ('base_url = "http://localhost:1234/v1"', 'model = "a-model"')
+
+
+@pytest.mark.parametrize("typed", ["polished", "Light", "off", "Smart", "smart ", "Ollama", ""])
+def test_a_name_typed_as_the_value_is_a_mistake_that_lists_the_values(tmp_path, typed):
+    cfg = from_file(tmp_path, f'backend = "{typed}"', *A_SERVER)
+    said = f"refine.backend is {typed!r}, {FOUR_VALUES}"
+    assert cli.config_problem(cfg) == f"{said}."
+    with pytest.raises(ValueError) as raised:   # `sayso once` and the scripts
+        make_refiner(cfg)
+    assert str(raised.value) == said
+
+
+def test_the_list_of_values_has_the_names_of_the_window():
+    named = dict(re.findall(r'"(\w+)" \((\w+)\)', FOUR_VALUES))
+    assert list(named) == ["basic", "smart", "none"]
+    for backend, name in named.items():
+        assert level_in_the_window(refine(backend=backend)) == name
+
+
+@pytest.mark.parametrize("strength", ["off", "light", "polished", None])
+@pytest.mark.parametrize("backend", ["basic", "smart", "none", "openai", "ollama"])
+def test_every_value_that_worked_still_works(tmp_path, backend, strength):
+    cfg = from_file(tmp_path, f'backend = "{backend}"', *A_SERVER,
+                    *([f'strength = "{strength}"'] if strength else []))
+    runs = "none" if strength == "off" else "basic" if backend == "ollama" else backend
+    assert cli.config_problem(cfg) is None and make_refiner(cfg).name == runs
+
+
+@pytest.mark.parametrize("typed", ["polished", "Light", ""])
+def test_with_clean_up_off_no_value_is_a_mistake(tmp_path, typed):
+    """Nothing reads it then, so a file like this one has always worked."""
+    cfg = from_file(tmp_path, f'backend = "{typed}"', 'strength = "off"')
+    assert cli.config_problem(cfg) is None and make_refiner(cfg).name == "none"
+
+
+def test_the_pages_name_the_levels_that_take_the_place_of_a_server_as_the_menu_does():
+    """While the settings name a server of one's own, Polished in the menu says where it runs."""
+    rows = [i.title for i in levels_in_the_menu(refine(backend="openai"))]
+    assert rows == ["Light", "Polished on This Mac"]
+    for name in ("PRIVACY.md", "docs/clean-up.md"):
+        assert f"{' or '.join(rows)} in the menu" in read(name), name
 
 
 # The anchors GitHub made of the headings that had an old name, and the headings of today. A link
@@ -171,7 +281,7 @@ def test_the_counts_keep_their_labels_in_the_file_and_show_the_names(tmp_path):
         "basic", "smart", "power", "server", "none", "other"}
     line = next(x for x in fixcounts.report(counts) if x.startswith("by clean-up level this week: "))
     shown = [re.sub(r" \d+ of 1 \(\d+%\)$", "", part) for part in line.partition(": ")[2].split(", ")]
-    assert sorted(shown) == ["Light", "Off", "Polished", "other", "speech server", "your own server"]
+    assert shown == ["Off", "Light", "Polished", "your own server", "speech server", "other"]
 
 
 def test_a_fallback_line_in_the_terminal_says_light(capsys):

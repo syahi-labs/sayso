@@ -169,9 +169,9 @@ Language display: Hindi words in Roman script, like you text (kal milte hain), o
 
 Then the clean-up level and the [per-app styles](settings.md#a-different-style-for-each-app) you have set, each under the app's name (point at a name to see its bundle id).
 
-[Off, Light and Polished](clean-up.md#off-light-and-polished-in-short): Off runs no clean-up at all, and Sayso remembers your level for when you turn it back on. Light is built in. Polished downloads its model once if needed, or keeps [your own server](clean-up.md#clean-up-on-your-own-server) if you have set one.
+[Off, Light and Polished](clean-up.md#off-light-and-polished-in-short): Off runs no clean-up at all. To turn it back on, choose Light or Polished, here or in the menu. Light is built in. Polished downloads its model once if needed.
 
-Choosing Light or Polished in the menu turns clean-up back on.
+If [your own server](clean-up.md#clean-up-on-your-own-server) does the clean-up, this page shows Polished, and choosing Polished again after Off brings the server back. Choosing Light here, or a level in the menu, replaces the server.
 
 ### Settings
 

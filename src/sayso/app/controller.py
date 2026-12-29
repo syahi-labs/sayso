@@ -168,12 +168,13 @@ class AppController:
             cfg = self._load_cfg()
         except errors.ConfigError as exc:
             self.state.fail(errors.friendly_error(exc), engine_stopped=True)
+            self._file_refused = True   # these are the defaults, not what the file says
             # Smart can be chosen now too. Its file belongs in the folder the settings name.
             return Config(stt=SttCfg(whispercpp_models_dir=settings.models_folder(
                 config_module.DEFAULT_CONFIG_PATH)))
         from ..hotkey import describe_chord
 
-        self._settings_known = True
+        self._settings_known, self._file_refused = True, False
         self.state.set_hotkey_words(describe_chord(cfg.hotkey.chord))
         return cfg
 
@@ -789,8 +790,10 @@ class AppController:
         backend = TIER_BACKENDS[tier]
         if tier != TIER_SMART:
             self.smart.unwant()   # a Smart download still running must not flip back at its end
-        # The file may still say Ollama while Basic runs: then choosing Basic is written too.
-        if self.cfg.ollama_removed or settings.tier_of(self.cfg.refine.backend) != tier:
+        # The file may still say Ollama, or something Sayso refuses, while Light is the level here:
+        # then choosing Light is written too.
+        if (self._file_refused or self.cfg.ollama_removed
+                or settings.tier_of(self.cfg.refine.backend) != tier):
             settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "backend",
                                       backend)
             # Not re-read from disk: a misspelled setting elsewhere in the file must not turn a

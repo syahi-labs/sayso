@@ -757,6 +757,7 @@ def test_smart_offers_a_download_when_absent_and_nothing_is_checked_for_off():
     for backend in ("none", "openai"):
         assert not any(c.checked for c in tier_choices(backend, smart_present=True))
     assert {c.tier: c.title for c in tier_choices("basic", True)}[TIER_SMART] == "Polished"
+    assert [c.title for c in tier_choices("openai", True)] == ["Light", "Polished on This Mac"]
 
 
 def test_the_smart_stub_is_absent_and_says_so():

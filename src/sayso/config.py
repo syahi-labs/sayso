@@ -227,12 +227,13 @@ class SttCfg:
 
 @dataclass(frozen=True)
 class RefineCfg:
-    # basic (built in, rules only, the default) | smart (a small model, run on this Mac)
-    # | openai (a server of the person's own that speaks POST {base_url}/chat/completions:
-    # Ollama, LM Studio, llama.cpp, vLLM, a hosted API) | none (passthrough)
+    # basic (Light: built in, rules only, the default) | smart (Polished: a small model, run on
+    # this Mac) | openai (a server of the person's own that speaks
+    # POST {base_url}/chat/completions: Ollama, LM Studio, llama.cpp, vLLM, a hosted API)
+    # | none (Off: passthrough)
     backend: str = "basic"
     # What to paste when the smart or openai refiner is asked and its answer is rejected
-    # or never comes (a guardrail, a timeout, an error): "basic" runs the Basic rules on the
+    # or never comes (a guardrail, a timeout, an error): "basic" runs the rules of Light on the
     # transcript, "raw" pastes it as it arrived. Not used by the basic and none backends.
     # (smart uses `timeout_s` and `strict_word_guard` too, and only does `mode = clean`.)
     fallback: str = "basic"
@@ -243,10 +244,10 @@ class RefineCfg:
     # The `hindi` mode, which asks for every word in Devanagari, wins over it. Set by the setup
     # guide's Language display step and the Styles page.
     hindi_script: str = HINDI_SCRIPT_DEVANAGARI
-    # Basic tier only. Extra standalone filler tokens to remove, on top of the built-in list
+    # Light only. Extra standalone filler tokens to remove, on top of the built-in list
     # (um, uh, hmm, अं, हम्म ...). Whole tokens only, case-insensitive, one word each.
     basic_fillers_extra: tuple[str, ...] = ()
-    # Basic tier only. Tokens that are never removed, built-in or extra: a way to keep "ah".
+    # Light only. Tokens that are never removed, built-in or extra: a way to keep "ah".
     basic_keep: tuple[str, ...] = ()
     # backend = "openai" only, and needed there: a model id the server lists.
     model: str = ""
@@ -333,10 +334,10 @@ class RecordingBarCfg:
 class SafetyCfg:
     # Refuse to start below this much available memory (psutil's `available`, which on macOS is
     # free plus inactive pages and leaves out what macOS can still free by compressing idle apps).
-    # Sayso itself needs an estimated 1.3 to 1.6 GB with Basic (the 574 MB speech model, its
+    # Sayso itself needs an estimated 1.3 to 1.6 GB with Light (the 574 MB speech model, its
     # buffers and the runtime), of which a few hundred MB is already in use when this is checked.
     # 1.0 GB still covers loading the model without heavy swapping; the old 3.0 refused to start
-    # on many 8 GB Macs with a browser open. Smart adds about 0.6 GB, and nothing stops it loading
+    # on many 8 GB Macs with a browser open. Polished adds about 0.6 GB, and nothing stops it loading
     # under memory pressure (macOS swaps rather than failing the load); the check after warm-up
     # is what warns when the models left too little free.
     min_free_ram_gb: float = 1.0
@@ -353,7 +354,7 @@ class Config:
     safety: SafetyCfg = field(default_factory=SafetyCfg)
     recording_bar: RecordingBarCfg = field(default_factory=RecordingBarCfg)
     # Not a setting. True when the file still says refine.backend = "ollama", which Sayso no longer
-    # has: Basic runs, on this Mac, until the person chooses.
+    # has: Light runs, on this Mac, until the person chooses.
     ollama_removed: bool = False
 
 
@@ -482,7 +483,7 @@ def load_config(path: Path | None = None, overrides: dict[str, Any] | None = Non
     for dotted, value in (overrides or {}).items():
         section_name, _, key = dotted.partition(".")
         cfg = _apply(cfg, section_name, key, value)
-    if cfg.refine.backend == "ollama":   # read as Basic, then checked like any other settings
+    if cfg.refine.backend == "ollama":   # read as "basic", then checked like any other settings
         cfg = dataclasses.replace(cfg, ollama_removed=True,
                                   refine=dataclasses.replace(cfg.refine, backend="basic"))
     if cfg.stt.backend == "remote" and cfg.stt.remote_url.strip():

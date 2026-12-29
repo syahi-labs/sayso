@@ -41,12 +41,16 @@ def smart_size() -> str:
     return format_bytes(smart_model.SIZE)
 
 
-def tier_title(tier: str, smart_present: bool) -> str:
+def tier_title(tier: str, smart_present: bool, *, own_server: bool = False) -> str:
     """A tier's menu title. An ellipsis where choosing it asks something first: the Smart
-    download."""
+    download. `own_server`: the settings name a server of the person's own. Polished in the window
+    then keeps the server, and the row in the menu replaces it, so the row says where it runs."""
+    title = TIER_LABELS[tier]
+    if tier == TIER_SMART and own_server:
+        title += " on This Mac"
     if tier == TIER_SMART and not smart_present:
-        return f"{TIER_LABELS[tier]} ({smart_size()} Download)…"
-    return TIER_LABELS[tier]
+        title += f" ({smart_size()} Download)…"
+    return title
 
 
 def settings_dir() -> Path:
@@ -345,5 +349,6 @@ class TierChoice:
 
 def tier_choices(backend: str, smart_present: bool) -> list[TierChoice]:
     current = tier_of(backend)
-    return [TierChoice(tier, tier_title(tier, smart_present), current == tier, True)
+    return [TierChoice(tier, tier_title(tier, smart_present, own_server=current == TIER_POWER),
+                       current == tier, True)
             for tier in TIERS]

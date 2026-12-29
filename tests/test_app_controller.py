@@ -696,6 +696,56 @@ def test_a_broken_config_is_an_error_at_launch_not_a_crash():
     assert c.engine.starts == 0
 
 
+@pytest.mark.parametrize("typed", ["polished", "Light", ""])
+def test_a_level_typed_as_the_value_is_a_mistake_in_the_settings_file(typed):
+    """It used to be "Something went wrong", with a Check Setup that found nothing."""
+    config.DEFAULT_CONFIG_PATH.write_text(f'[refine]\nbackend = "{typed}"\n', encoding="utf-8")
+    c, _, engine, state, _ = make(granted(), seen=True, load_cfg=prepare_config)
+    c.launch()
+    error = state.snapshot().error
+    assert (error.title, error.action) == ("Your settings file has a mistake",
+                                           errors.ACTION_OPEN_SETTINGS_FOLDER)
+    assert engine.starts == 0
+
+
+@pytest.mark.parametrize("typed", ["polished", "Light", ""])
+def test_choosing_light_repairs_a_level_typed_as_the_value(typed):
+    """Light is ticked while Sayso refuses the file, because the defaults stand in for it. A click
+    on it goes into the file all the same, and Try Again starts Sayso."""
+    path = config.DEFAULT_CONFIG_PATH
+    path.write_text(f'# mine\n[refine]\nbackend = "{typed}"\n', encoding="utf-8")
+    c, shell, engine, state, _ = make(granted(), seen=True, load_cfg=prepare_config)
+    c.launch()
+    assert ticked(c) == ["tier:basic"] and engine.starts == 0
+    c.handle("tier:basic")
+    assert path.read_text(encoding="utf-8") == '# mine\n[refine]\nbackend = "basic"\n'
+    c.handle(mm.ACT_RETRY)
+    assert state.snapshot().error is None and engine.starts == 1
+    assert ticked(c) == ["tier:basic"] and shell.events == []
+
+
+def test_choosing_light_says_so_when_the_file_cannot_take_it():
+    path = config.DEFAULT_CONFIG_PATH
+    path.write_text("[refine\n", encoding="utf-8")
+    c, shell, engine, *_ = make(granted(), seen=True, load_cfg=prepare_config)
+    c.launch()
+    c.handle("tier:basic")
+    assert [e[0] for e in shell.events] == ["alert"] and engine.applied == []
+    assert path.read_text(encoding="utf-8") == "[refine\n"
+
+
+def test_choosing_light_again_writes_nothing_once_the_file_is_mended():
+    path = config.DEFAULT_CONFIG_PATH
+    path.write_text('[refine]\nbackend = "polished"\n', encoding="utf-8")
+    c, _, _, state, _ = make(granted(), seen=True, load_cfg=prepare_config)
+    c.launch()
+    path.write_text("[audio]\nsound_effects = false\n", encoding="utf-8")
+    c.handle(mm.ACT_RETRY)
+    assert state.snapshot().error is None
+    c.handle("tier:basic")
+    assert path.read_text(encoding="utf-8") == "[audio]\nsound_effects = false\n"
+
+
 def test_choosing_a_tier_writes_the_config_and_switches_live():
     c, shell, engine, *_ = make(granted(), cfg=openai_cfg())
     c.handle("tier:basic")
@@ -1760,16 +1810,37 @@ model = "my-model"
 """
 
 
-def test_choosing_a_tier_in_place_of_a_server_keeps_its_address_for_later():
+class ReadySmart(StubSmartHook):
+    """The model is there, and the person still wants it."""
+
+    def present(self):
+        return True
+
+    def select(self, ready, say):
+        ready()
+
+    def claim(self):
+        return True
+
+
+@pytest.mark.parametrize("backend", ["basic", "smart"])
+def test_choosing_a_tier_in_place_of_a_server_keeps_its_address_for_later(backend):
+    """And no text goes to the server any more, as PRIVACY.md says."""
+    from sayso.doctor import uses_a_server
+
     path = config.DEFAULT_CONFIG_PATH
     path.write_text(OWN_SERVER_FILE, encoding="utf-8")
-    c, _, engine, *_ = make(granted(), load_cfg=prepare_config)
+    c, _, engine, *_ = make(granted(), load_cfg=prepare_config, smart=ReadySmart())
     c.launch()
-    assert any(i.title == "Clean-up goes through your server" for i in c.menu())
-    c.handle("tier:basic")
-    assert engine.applied == ["basic"]
-    assert not any(i.title == "Clean-up goes through your server" for i in c.menu())
-    assert path.read_text(encoding="utf-8") == OWN_SERVER_FILE.replace('"openai"', '"basic"')
+    titles = [i.title for i in c.menu()]
+    assert "Clean-up goes through your server" in titles and "Polished on This Mac" in titles
+    assert uses_a_server(c.cfg)
+    c.handle(f"tier:{backend}")
+    assert engine.applied == [backend]
+    titles = [i.title for i in c.menu()]
+    assert "Clean-up goes through your server" not in titles and "Polished" in titles
+    assert path.read_text(encoding="utf-8") == OWN_SERVER_FILE.replace('"openai"', f'"{backend}"')
+    assert not uses_a_server(prepare_config())
 
 
 # ---- clean-up with Ollama, which Sayso no longer has ----------------------------------------
@@ -1808,17 +1879,7 @@ def test_choosing_basic_then_writes_it_and_ends_the_line():
 
 
 def test_choosing_smart_then_switches_to_it_and_ends_the_line():
-    class Smart(StubSmartHook):
-        def present(self):
-            return True
-
-        def select(self, ready, say):
-            ready()
-
-        def claim(self):
-            return True
-
-    c, _, engine, *_ = with_the_old_file(smart=Smart())
+    c, _, engine, *_ = with_the_old_file(smart=ReadySmart())
     c.handle("tier:smart")
     assert engine.applied == ["smart"] and engine.starts == 1
     assert not said(c) and ticked(c) == ["tier:smart"]

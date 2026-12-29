@@ -1040,6 +1040,16 @@ def test_polished_on_a_server_of_ones_own_keeps_the_server_and_says_so(paths):
     assert "on this Mac" not in page.strength_note
 
 
+def test_light_takes_the_place_of_a_server_and_polished_is_then_the_model_on_this_mac(paths):
+    smart = FakeSmart()
+    home, app, *_ = make(paths, cfg=with_refine(backend="openai"), smart=smart)
+    home.act(m.A_STRENGTH, "light")
+    assert app.cfg.refine.backend == "basic" and home.styles_page().strength == "light"
+    home.act(m.A_STRENGTH, "polished")
+    assert smart.selected == 1 and app.cfg.refine.backend == "smart"
+    assert home.styles_page().strength_note == t.STRENGTH_NOTES["polished"]
+
+
 def test_the_hindi_script_choice_is_hidden_and_refused_while_the_guide_step_is_off(
         paths, monkeypatch):
     from sayso.app import guide

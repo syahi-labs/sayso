@@ -81,7 +81,9 @@ It is `refine.backend = "openai"`, in the settings file only (`~/.config/sayso/c
     base_url = "http://localhost:11434/v1"   # LM Studio: http://localhost:1234/v1
     model = "your-model-id"                  # as listed by the server; for Ollama, by `ollama list`
 
-Quit and reopen Sayso. The menu then says "Clean-up goes through your server" and ticks neither Light nor Polished, and the Styles page shows Polished with the same words. Choosing Light or Polished in the menu switches to it and sets `backend`; your address and model stay in the file. To go back to your server, set `backend = "openai"` again.
+Quit and reopen Sayso. The menu then says "Clean-up goes through your server" and ticks no level, and the Styles page shows Polished with the same words. Choosing Polished on the Styles page keeps your server, also after Off.
+
+To stop using the server, choose Light or Polished on This Mac in the menu, or Light on the Styles page. That sets `backend`; your address and model stay in the file. If Polished on This Mac has to download its model first, your server goes on until the model is there. To go back to your server, set `backend = "openai"` again.
 
 - **The address (`refine.base_url`).** There is no default. A server on this Mac may use `http://`. Any other host must use `https://`, and Sayso refuses to start with `http://` to a host that is not on this Mac. The server's certificate has to come from a public authority. One you made yourself is refused. Proxy settings are ignored, and redirects are not followed.
 - **The key.** If the server needs one, put it in the `SAYSO_REFINE_API_KEY` environment variable (or name another variable in `refine.api_key_env`; set it to `""` to never use a key). The key is never read from the config file, never printed, and never written to history. A local server needs no key.
@@ -103,7 +105,7 @@ The settings that only Ollama read (`refine.host`, `keep_alive`, `num_ctx`, `oll
 
 `off` runs no clean-up, whatever `refine.backend` says (a speech server that also cleans up is told not to). Check Setup and `sayso doctor` then check and contact no clean-up server, and the `sayso run` ready line says `refine=off`.
 
-`light` and `polished` both run the level `refine.backend` names. So to choose Polished in the file, set `backend = "smart"`: `strength = "polished"` alone still runs Light.
+`light` and `polished` both run the level `refine.backend` names. So to choose Polished in the file, set `backend = "smart"`: `strength = "polished"` alone still runs Light. The file downloads nothing, so choose Polished in the menu once to get the model. Until then Light runs.
 
 Choosing Light or Polished in the menu while `strength` is `off` sets it back to `light` or `polished`.
 
@@ -134,9 +136,9 @@ Sayso writes the words on this Mac after the clean-up, from spelling rules and t
 
 ### Capitals and full stops
 
-A sentence that starts with a Hindi word gets a capital wherever a clean-up had the text, as Light gives an English word one: after a clean-up, and when the Polished model or your own server is not asked about a short line because it is already clean.
+A sentence that starts with a Hindi word gets a capital after a clean-up, as Light gives an English word one, and also when Polished or your own server is not asked about a short line because it is already clean.
 
-With clean-up Off, whichever level is kept for when it comes back, or when a failed clean-up pastes the text as it came, no word gets a capital.
+With clean-up Off, or when a failed clean-up pastes the text as it came, no word gets a capital.
 
 A danda after a word now in Roman letters becomes a full stop, and so does one after a number that is a sentence of its own next to such a word (Theek hai. 500.).
 

@@ -12,9 +12,9 @@ The file is served from our own host, `https://models.syahi.sh/<FILENAME>`. That
 to a commit the way a Hugging Face link is, so the SHA256 and size below are what pin it: a file
 that does not match them is deleted and never used. The file name carries the model version, so a
 new model is a new name, a new hash and a new size, never a new file under an old name.
-`DOWNLOAD_ENABLED = False` turns the download off (`is_published()` is False and the app says
-Smart cannot be downloaded yet; a file already in the models folder, or inside the app, still
-works).
+`DOWNLOAD_ENABLED = False` turns the download off (`is_published()` is False and the app says that
+Polished clean-up cannot be downloaded yet; a file already in the models folder, or inside the
+app, still works).
 
 Only the model file is fetched. No audio and no text is ever sent. The one network call is a plain
 GET of that file, which is why this file is on the list of changes a maintainer merges.
@@ -33,7 +33,7 @@ from ..stt.models import ModelDownloadError, Progress, ProgressCallback
 # model uses too. Layout: each model file sits at the root of HOST under its own FILENAME; there
 # are no folders and no commits in the URL.
 HOST = _m.HOST
-# False turns the download off; the app then says Smart cannot be downloaded yet.
+# False turns the download off; the app then says that Polished clean-up cannot be downloaded yet.
 DOWNLOAD_ENABLED = True
 FILENAME = "sayso-smart-v3-q4_k_m.gguf"
 URL_TEMPLATE = HOST + "/{filename}"

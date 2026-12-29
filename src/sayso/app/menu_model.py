@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from .. import __version__
 from ..config import CLEANUP_OFF, Config
 from .home.text import OLLAMA_REMOVED
-from .settings import TIERS, tier_of, tier_title
+from .settings import TIER_POWER, TIERS, tier_of, tier_title
 from .state import Snapshot
 
 # Login item states, as the shell reports them.
@@ -139,9 +139,9 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
     items.append(separator())
 
     items.append(MenuItem(KIND_HEADER, "Clean-up"))
+    named = tier_of(cfg.refine.backend)   # by the settings, whether clean-up is on or off
     # Clean-up turned off in the Sayso window: no tier runs, so none is ticked.
-    off = cfg.refine.strength == CLEANUP_OFF
-    current = None if off else tier_of(cfg.refine.backend)
+    current = None if cfg.refine.strength == CLEANUP_OFF else named
     for tier in TIERS:
         if tier == "smart" and smart_view is not None:
             # Downloading: the row shows the progress and cannot be clicked until it ends.
@@ -150,8 +150,8 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
             items.append(MenuItem(title="Cancel Polished Download", action=ACT_SMART_CANCEL,
                                   indent=1))
             continue
-        items.append(MenuItem(title=tier_title(tier, smart_present), action=ACT_TIER + tier,
-                              checked=current == tier, indent=1))
+        items.append(MenuItem(title=tier_title(tier, smart_present, own_server=named == TIER_POWER),
+                              action=ACT_TIER + tier, checked=current == tier, indent=1))
     if cleanup_line(cfg):
         items.append(MenuItem(KIND_HEADER, cleanup_line(cfg)))
     items.append(MenuItem(KIND_HEADER, speech_line(cfg)))

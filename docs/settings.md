@@ -31,7 +31,7 @@ Some common settings:
 | `audio.max_seconds` | `120.0` | The longest dictation. Sayso warns you 10 seconds before. |
 | `audio.sound_effects` | `true` | The start and stop sounds. |
 | `recording_bar.show` | `"always"` | `always`, `while_dictating` or `off`. |
-| `refine.backend` | `"basic"` | The [clean-up](clean-up.md) level: `basic` is Light, `smart` is Polished, `none` is Off, and `openai` means your own server. |
+| `refine.backend` | `"basic"` | The [clean-up](clean-up.md) level: `basic` is Light, `smart` is Polished, `none` is Off, and `openai` means your own server. Off in the Sayso window sets `refine.strength = "off"` instead, and that [wins over this setting](clean-up.md#off). |
 | `refine.hindi_script` | `"devanagari"` | `devanagari` or `roman`. |
 | `history.enabled` | `true` | `false` saves no text and no recordings. |
 | `stt.language` | `"hi"` | `hi`: Hindi, English and a mix of both. `en`: [only English](#if-you-dictate-only-in-english). `auto`: the speech model guesses the language of every dictation. |

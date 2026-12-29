@@ -150,7 +150,8 @@ STRENGTH_NOTES = {
 # Polished on a server of the person's own: the text goes there, so not "on this Mac".
 STRENGTH_POLISHED_SERVER = ("Also removes harder filler words and can add a missing question mark. "
                             "Clean-up goes through your server. Never changes your words.")
-# Behind the note and in the menu, until the person chooses.
+# Behind a note on the Styles page and on the Settings page, and in the menu, until the person
+# chooses.
 OLLAMA_REMOVED = "Ollama was removed. Sayso uses Light now."
 STRENGTH_DOWNLOADING = "Polished needs a one-time download. {progress}"
 BY_APP = "By app"

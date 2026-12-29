@@ -6,6 +6,8 @@ from sayso.app.state import AppState
 from sayso.config import Config
 import dataclasses
 
+import pytest
+
 
 def cfg_with(**refine):
     cfg = Config()
@@ -222,6 +224,23 @@ def test_a_server_of_ones_own_ticks_no_tier_and_has_a_line():
     assert line.kind == mm.KIND_HEADER and not line.action
     assert titles(items).index(ON_YOUR_SERVER) < titles(items).index("Speech runs on this Mac")
     assert ticks(cfg=cfg_with(backend="openai")) == {"tier:basic": False, "tier:smart": False}
+
+
+@pytest.mark.parametrize("refine, present, title", [
+    ({"backend": "openai"}, True, "Polished on This Mac"),
+    ({"backend": "openai"}, False, "Polished on This Mac (397 MB Download)…"),
+    # Off: Polished on the Styles page brings the server back, and this row does not.
+    ({"backend": "openai", "strength": "off"}, True, "Polished on This Mac"),
+    ({"backend": "smart"}, True, "Polished"), ({"backend": "none"}, True, "Polished"),
+    # The address stays in the file when a level takes the server's place.
+    ({"backend": "basic", "base_url": "http://localhost:1234/v1"}, True, "Polished"),
+    ({"backend": "basic"}, False, "Polished (397 MB Download)…"),
+])
+def test_polished_says_where_it_runs_while_the_settings_name_a_server(refine, present, title):
+    """On the Styles page Polished then means the server, so the same word would do two things."""
+    rows = {i.action: i for i in menu(cfg=cfg_with(**refine), smart=present)}
+    assert rows["tier:smart"].title == title and rows["tier:smart"].enabled
+    assert rows["tier:basic"].title == "Light"
 
 
 def test_no_line_about_a_server_while_none_does_the_clean_up():
