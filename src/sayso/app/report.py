@@ -6,10 +6,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .. import access
 from ..config import Config
 from ..connect import REDIRECTS, UNVERIFIED
-from ..doctor import GLOBE_KEY_ACTIONS, MIC_PROBE_TIMEOUT, Check, remote_hosts, run_checks, uses_a_server
+from ..doctor import (CHOSEN_APPS_ONLY, GLOBE_KEY_ACTIONS, MIC_PROBE_TIMEOUT, Check, remote_hosts, run_checks,
+                      uses_a_server)
 from ..history import describe_retention
+from ..recorder import MicStuck
+from ..status import MIC_STUCK as MIC_STUCK_CODE, TEXT as STATUS_TEXT
 
 OK, ATTENTION, NOTE = "ok", "attention", "note"
 
@@ -17,7 +21,10 @@ SKIP_MIC = "skip-mic"
 
 NOT_DOWNLOADED = "Not downloaded yet. Choose Setup Guide to download it."
 NOT_ALLOWED = "Not allowed yet. Choose Setup Guide and allow Sayso."
+NOT_FOR_ALL_APPS = ("Allowed for chosen apps only, so Sayso cannot paste. Choose Setup Guide to change "
+                    "that.")
 NOT_CHECKED = "Not checked, because Sayso cannot reach your server."
+MIC_STUCK = STATUS_TEXT[MIC_STUCK_CODE] + " Quit Sayso, then open it again."
 
 
 class _MicSkipped(Exception):
@@ -40,7 +47,7 @@ _BAD = {
     "ram": ("Memory", "Your Mac is low on memory. Close a few apps, then check again."),
     "microphone": ("Microphone", "No microphone found. Connect one, or choose one in System "
                                  "Settings > Sound > Input."),
-    "accessibility": ("Accessibility", NOT_ALLOWED),
+    "accessibility": (None, NOT_ALLOWED),   # its label is the name this macOS has for it
     "input_monitoring": ("Input Monitoring", NOT_ALLOWED),
     "secure_input": ("Secure Keyboard Entry",
                      "Another app has Secure Keyboard Entry on, which blocks your shortcut. Turn "
@@ -48,9 +55,9 @@ _BAD = {
     "refiner_server": ("Clean-up server",
                        "Sayso cannot reach your server. Check that it is running."),
     "refiner_model": ("Clean-up model", "Your server does not have the model in your settings."),
-    "smart_model": ("Smart clean-up model", "Not downloaded yet. Choose Smart in the Sayso menu to "
-                    "download it. Sayso uses Basic until then."),
-    "smart_runtime": ("Smart clean-up", "Smart clean-up cannot start on this Mac."),
+    "polished_model": ("Polished clean-up model", "Not downloaded yet. Choose Polished in the Sayso "
+                       "menu to download it. Sayso uses Light until then."),
+    "polished_runtime": ("Polished clean-up", "Polished clean-up cannot start on this Mac."),
     "whisper_cache": ("Speech model", NOT_DOWNLOADED),
     "whispercpp_model": ("Speech model", NOT_DOWNLOADED),
     "whispercpp_install": ("Speech engine",
@@ -74,7 +81,7 @@ _OK = {
     "whispercpp_model": "Ready",
     "whisper_cache": "Ready",
     "whispercpp_metal": "Using the graphics chip",
-    "smart_model": "Ready",
+    "polished_model": "Ready",
     "refiner_server": "Running",
     "refiner_model": "Ready",
     "remote_stt": "Ready",
@@ -85,9 +92,9 @@ _NOTES = {"paste_keycode", "globe_key", "dictation_shortcut", "whispercpp_metal"
 # Failures that need the person even when doctor has no fix line for them. Any other failure with
 # no fix line is a note.
 _ATTENTION = {"ram", "microphone", "accessibility", "input_monitoring", "secure_input",
-              "smart_model", "smart_runtime", "whisper_cache", "whispercpp_model", "remote_stt"}
-# Only worth a line when Smart clean-up is chosen.
-_SMART_ONLY = {"smart_model", "smart_runtime"}
+              "polished_model", "polished_runtime", "whisper_cache", "whispercpp_model", "remote_stt"}
+# Only worth a line when Polished is chosen.
+_POLISHED_ONLY = {"polished_model", "polished_runtime"}
 # The OpenAI-compatible server's two checks: shown only while that server does the clean-up.
 _OPENAI_ONLY = {"refiner_server", "refiner_model"}
 # Problems first, then notes, then what is fine.
@@ -101,6 +108,8 @@ def _fallback_label(name: str) -> str:
 def _label(c: Check, cfg: Config) -> str:
     if c.name == "whisper_cache" and cfg.stt.whisper_weights:
         return "Custom speech model"
+    if c.name == "accessibility":
+        return access.setting_name()
     return _BAD.get(c.name, (None, ""))[0] or _LABELS.get(c.name) or _fallback_label(c.name)
 
 
@@ -112,7 +121,7 @@ def format_report(checks: list[Check], cfg: Config, last_problem: str = "") -> l
     for c in checks:
         if c.name == "mic_rms":
             continue   # the microphone is only opened by the Test Microphone button
-        if c.name in _SMART_ONLY and backend != "smart":
+        if c.name in _POLISHED_ONLY and backend != "smart":
             continue
         if c.name in _OPENAI_ONLY and backend != "openai":
             continue
@@ -133,7 +142,7 @@ def _ok_text(c: Check, cfg: Config) -> str:
         return "Runs on your server" if cfg.stt.backend == "remote" else "Runs on this Mac"
     if c.name == "microphone":
         return f"Found: {c.detail}"   # the device names are the person's own words
-    if c.name == "smart_runtime":
+    if c.name == "polished_runtime":
         return "Ready, but slower on this Mac" if "MISSING" in c.detail else "Ready"
     if c.name == "paste_keycode":
         return _layout_name(c.detail)
@@ -145,6 +154,8 @@ def _ok_text(c: Check, cfg: Config) -> str:
 def _bad_text(c: Check, cfg: Config) -> str:
     if c.detail == "skipped":
         return NOT_CHECKED
+    if c.detail == CHOSEN_APPS_ONLY:
+        return NOT_FOR_ALL_APPS
     if c.name == "whisper_cache" and cfg.stt.whisper_weights:
         return "Your custom speech model was not found, so Sayso uses the standard one."
     if c.detail.endswith(REDIRECTS):
@@ -221,12 +232,21 @@ def run_setup_checks(cfg: Config, last_problem: str = "", *, runner=run_checks) 
     return format_report(checks, cfg, last_problem)
 
 
+def with_stuck_microphone(lines: list[ReportLine], text: str) -> list[ReportLine]:
+    """Before all others, and in the place of the line that says which microphone was found: it is
+    there, but Sayso can't hear it."""
+    return [ReportLine("Microphone", ATTENTION, text),
+            *(line for line in lines if line.label != "Microphone")]
+
+
 def mic_test_message(result) -> str:
     """The Test Microphone button's answer. `result` is the RMS float, MIC_PROBE_TIMEOUT or an
     exception."""
     if result is MIC_PROBE_TIMEOUT:
         return ("The microphone did not respond. Check that Sayso is turned on in System "
                 "Settings > Privacy & Security > Microphone.")
+    if isinstance(result, MicStuck):
+        return MIC_STUCK
     if isinstance(result, BaseException):
         return ("Sayso could not use the microphone. Check that it is connected and that Sayso "
                 "is turned on in System Settings > Privacy & Security > Microphone.")

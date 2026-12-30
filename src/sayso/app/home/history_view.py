@@ -17,6 +17,7 @@ from ...cleaned import left_out
 from ...history import line_id, wrote_roman
 from ...names import NameCorrector
 from ...original import has_original
+from ...status import INTERRUPTED_TEXT, interrupted
 from . import text as t
 
 # Typing speed used for "Time saved": a common figure for typing on a keyboard, in words a minute.
@@ -38,6 +39,7 @@ class Dictation:
     original: str      # the text before clean-up, or "" when the record has none
     audio_s: float
     roman: bool = False   # it wrote its Hindi words in Roman script (history.wrote_roman)
+    interrupted: bool = False   # the microphone was interrupted (status.interrupted)
     # The Dictionary, when it spelled a name in this dictation: its work is not clean-up's.
     names: NameCorrector | None = field(default=None, repr=False, compare=False)
 
@@ -114,7 +116,8 @@ def read_dictations(path: Path, names: NameCorrector | None = None) -> list[Dict
         out.append(Dictation(line_id(line), when, text.strip(),
                              original.strip() if isinstance(original, str) else "",
                              float(audio_s) if isinstance(audio_s, (int, float)) else 0.0,
-                             wrote_roman(rec), names if rec.get("names_corrected") else None))
+                             wrote_roman(rec), interrupted(rec),
+                             names if rec.get("names_corrected") else None))
     out.sort(key=lambda d: d.when, reverse=True)
     for d in out[:MAX_ROWS]:
         d.note   # kept from here on: this is the worker, and the page is drawn on the main thread
@@ -228,8 +231,9 @@ def build_page(dictations: list[Dictation] | None, *, enabled: bool, query: str,
         # An original to show: not blank, and not the text itself after NFC. Use Original
         # compares a Roman script row's again, in that script (home.py, _original_for_use).
         original = d.original if has_original(d.text, d.original) else ""
+        lines = INTERRUPTED_TEXT if d.interrupted else "", d.note if original else ""
         row = Row(d.id, format_time(d.when), format_words(d.words), d.text, original,
-                  d.id in open_ids and bool(original), d.note if original else "")
+                  d.id in open_ids and bool(original), " ".join(filter(None, lines)))
         if groups and groups[-1].title == title:
             groups[-1] = Group(title, groups[-1].rows + (row,))
         else:

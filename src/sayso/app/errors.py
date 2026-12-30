@@ -8,13 +8,18 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass
 
-from .. import status
+from .. import access, status
 
 # Kinds. The menu offers a fix button for the kinds that have an action.
 MIC_MISSING = "mic_missing"            # no microphone is connected or selected
 MIC_PERMISSION = "mic_permission"      # a microphone exists but gives us nothing
 MIC_NO_SOUND = "mic_no_sound"          # allowed, but this press heard nothing (waking headset)
-HOTKEY_PERMISSION = "hotkey_permission"  # Accessibility or Input Monitoring is missing
+MIC_STUCK = "mic_stuck"                # macOS keeps it since an earlier recording (recorder.stuck)
+HOTKEY_PERMISSION = "hotkey_permission"  # Accessibility (see access.py) or Input Monitoring is missing
+# From macOS 27.3 on: copied, not pasted, because Sayso is allowed for chosen apps only, or not at
+# all. And either of the two while there is no dictation yet.
+PASTE_LIMITED, PASTE_NOT_ALLOWED = "paste_limited", "paste_not_allowed"
+NO_FULL_ACCESS = "no_full_access"
 MODEL_MISSING = "model_missing"
 OUT_OF_MEMORY = "out_of_memory"
 BAD_CONFIG = "bad_config"
@@ -32,6 +37,7 @@ ACTION_OPEN_SETTINGS_FOLDER = "settings_folder"
 ACTION_CHECK_SETUP = "check_setup"
 ACTION_RETRY = "retry"
 ACTION_OPEN_DICTIONARY = "dictionary"
+ACTION_RESTART = "restart"
 
 
 class ConfigError(RuntimeError):
@@ -78,10 +84,15 @@ class FriendlyError:
     action: str         # one of the ACTION_ constants
     action_label: str
     detail: str = ""    # exception class and message, for Check Setup only
+    more: str = ""      # a second line under the title in the menu, for what cannot wait
 
 
 # The setup guide leaves this sentence out: it is open already.
 OPEN_GUIDE_TO_DOWNLOAD = "Choose Open Setup Guide to download it."
+# These stand for the setting as this macOS names it (`make_error`).
+ALLOW_SAYSO, SETTING = "{allow Sayso}", "{setting}"
+# This one for the sentence about the last dictation, or for nothing (`mic_stuck`).
+LAST_IS_SAFE = "{last is safe}"
 
 _MESSAGES = {
     MIC_MISSING: ("No microphone found",
@@ -96,12 +107,29 @@ _MESSAGES = {
                    status.TEXT[status.MIC_NO_SOUND] + " If it keeps happening, quit and reopen "
                    "Sayso, and check the input in System Settings > Sound.",
                    ACTION_CHECK_SETUP, "Check Setup…"),
+    MIC_STUCK: ("macOS did not let go of the microphone",
+                status.TEXT[status.MIC_STUCK] + LAST_IS_SAFE + " Choose Restart Sayso in the Sayso "
+                "menu.",
+                ACTION_RESTART, "Restart Sayso"),
     HOTKEY_PERMISSION: ("Sayso cannot detect your shortcut",
-                        "Turn on Sayso in System Settings > Privacy & Security > Accessibility "
-                        "and Input Monitoring, then choose Try Again. If it still does not work, "
-                        "quit and reopen Sayso. If another app has Secure Keyboard Entry on, turn "
-                        "it off.",
+                        ALLOW_SAYSO + " and Input Monitoring, then choose Try Again. If it still "
+                        "does not work, quit and reopen Sayso. If another app has Secure Keyboard "
+                        "Entry on, turn it off.",
                         ACTION_OPEN_GUIDE, "Open Setup Guide"),
+    PASTE_LIMITED: ("Copied, not pasted: Sayso has limited access",
+                    "The text is on the clipboard: press Command-V to paste it. Sayso is allowed "
+                    "for chosen apps only, and with that it cannot paste. Choose Setup Guide to "
+                    "change that.",
+                    ACTION_OPEN_GUIDE, "Open Setup Guide"),
+    PASTE_NOT_ALLOWED: ("Copied, not pasted: Sayso has no access",
+                        "The text is on the clipboard: press Command-V to paste it. Sayso is not "
+                        f"allowed under {SETTING}, and without that it cannot paste. Choose Setup "
+                        "Guide to change that.",
+                        ACTION_OPEN_GUIDE, "Open Setup Guide"),
+    NO_FULL_ACCESS: ("Sayso cannot paste: it needs full access",
+                     f"Sayso needs {SETTING} for your whole Mac, and without that it cannot paste. "
+                     "Choose Setup Guide to change that.",
+                     ACTION_OPEN_GUIDE, "Open Setup Guide"),
     MODEL_MISSING: ("Speech model not downloaded",
                     "Sayso needs the speech model before it can type what you say. "
                     + OPEN_GUIDE_TO_DOWNLOAD,
@@ -149,9 +177,37 @@ _MESSAGES = {
 }
 
 
-def make_error(kind: str, detail: str = "") -> FriendlyError:
+_MORE = {MIC_STUCK: "Sayso can't hear you." + LAST_IS_SAFE}
+
+
+def _allow_sayso() -> str:
+    # From macOS 27.3 on Sayso is not in the list before the person adds it: nothing to turn on.
+    return (("Allow" if access.can_choose_apps() else "Turn on")
+            + f" Sayso in System Settings > Privacy & Security > {access.setting_name()}")
+
+
+def make_error(kind: str, detail: str = "", safe: str = "") -> FriendlyError:
     title, help_text, action, label = _MESSAGES[kind]
-    return FriendlyError(kind, title, help_text, action, label, detail)
+    help_text = help_text.replace(ALLOW_SAYSO, _allow_sayso()).replace(SETTING, access.setting_name())
+    return FriendlyError(kind, title, help_text.replace(LAST_IS_SAFE, safe), action, label, detail,
+                         _MORE.get(kind, "").replace(LAST_IS_SAFE, safe))
+
+
+def mic_stuck(last_is_safe: bool) -> FriendlyError:
+    """macOS did not let go of the microphone. `last_is_safe`: the last dictation was pasted or
+    copied, or is still being transcribed. Of one that failed, heard nothing or was cancelled
+    nobody may say that it is safe."""
+    return make_error(MIC_STUCK, safe=" Your last dictation is safe." if last_is_safe else "")
+
+
+# What goes away as soon as Sayso has full access.
+CANNOT_PASTE = (PASTE_LIMITED, PASTE_NOT_ALLOWED, NO_FULL_ACCESS)
+
+
+def cannot_paste(allowed: str) -> FriendlyError | None:
+    """Why no dictation would be pasted with this much of the permission (`access.status`). None when
+    one would, and before macOS 27.3, where a paste does not ask (`access.before_paste`)."""
+    return make_error(NO_FULL_ACCESS) if allowed != access.FULL and access.can_choose_apps() else None
 
 
 def _kind_of(name: str, text: str) -> str:
@@ -161,10 +217,14 @@ def _kind_of(name: str, text: str) -> str:
         return OUT_OF_MEMORY
     if "microphone sent no sound" in low:
         return MIC_NO_SOUND   # allowed but silent: never sent to the permission settings
+    if name == "MicStuck":
+        return MIC_STUCK
     if name == "MicStalled" or "no audio from the microphone" in low:
         return MIC_PERMISSION
     if name == "HotkeyPermissionError" or "hotkey never armed" in low:
         return HOTKEY_PERMISSION
+    if name == "ChosenAppsOnlyError":
+        return NO_FULL_ACCESS
     if name == "ConfigError":
         return BAD_CONFIG
     if name == "UnsafeSettingsChange":
@@ -212,12 +272,14 @@ def friendly_error(problem: BaseException | str) -> FriendlyError:
 
 
 # Record codes (see sayso.status) that name their own kind, so the record's text is not guessed at.
-_CODE_KINDS = {status.MIC_NO_SOUND: MIC_NO_SOUND, status.MIC_PERMISSION: MIC_PERMISSION}
+_CODE_KINDS = {status.MIC_NO_SOUND: MIC_NO_SOUND, status.MIC_PERMISSION: MIC_PERMISSION,
+               status.MIC_STUCK: MIC_STUCK,
+               status.COPIED_LIMITED: PASTE_LIMITED, status.COPIED_NOT_ALLOWED: PASTE_NOT_ALLOWED}
 
 
 def record_error(rec: dict) -> FriendlyError:
-    """The FriendlyError for a history record with status "error": by its code when it has one,
-    else from its error text."""
+    """The FriendlyError for a history record with status "error", or with one of `status.REFUSED`:
+    by its code when it has one, else from its error text."""
     kind = _CODE_KINDS.get(rec.get("code"))
     if kind is not None:
         return make_error(kind)
@@ -226,11 +288,11 @@ def record_error(rec: dict) -> FriendlyError:
 
 def record_notice(rec: dict) -> str | None:
     """A line for the status bar that is not an error: a press dropped because the last
-    dictation is still being transcribed, or a dictation left on the clipboard because no text
-    field had the focus."""
+    dictation is still being transcribed, or a dictation left on the clipboard. While an error says
+    why that happened, the menu shows the error."""
     code = rec.get("code")
     if rec.get("status") == "busy" or code == status.BUSY:
         return status.TEXT[status.BUSY]
-    if rec.get("status") == "ok" and code == status.COPIED_NO_FIELD:
+    if rec.get("status") == "ok" and code in status.ON_CLIPBOARD:
         return status.TEXT[status.COPIED_NO_FIELD]
     return None

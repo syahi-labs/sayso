@@ -1,4 +1,5 @@
-"""The Smart clean-up model file: where it lives and how it is fetched.
+"""The Smart clean-up model file (the Polished clean-up model in the app): where it lives and how
+it is fetched.
 
 Smart is our own LoRA fine-tune of Qwen3-0.6B (Apache-2.0), merged and quantised to one GGUF
 (q4_k_m, about 397 MB) that llama.cpp runs on the Mac. This file is the single place that says
@@ -11,9 +12,9 @@ The file is served from our own host, `https://models.syahi.sh/<FILENAME>`. That
 to a commit the way a Hugging Face link is, so the SHA256 and size below are what pin it: a file
 that does not match them is deleted and never used. The file name carries the model version, so a
 new model is a new name, a new hash and a new size, never a new file under an old name.
-`DOWNLOAD_ENABLED = False` turns the download off (`is_published()` is False and the app says
-Smart cannot be downloaded yet; a file already in the models folder, or inside the app, still
-works).
+`DOWNLOAD_ENABLED = False` turns the download off (`is_published()` is False and the app says that
+Polished clean-up cannot be downloaded yet; a file already in the models folder, or inside the
+app, still works).
 
 Only the model file is fetched. No audio and no text is ever sent. The one network call is a plain
 GET of that file, which is why this file is on the list of changes a maintainer merges.
@@ -32,7 +33,7 @@ from ..stt.models import ModelDownloadError, Progress, ProgressCallback
 # model uses too. Layout: each model file sits at the root of HOST under its own FILENAME; there
 # are no folders and no commits in the URL.
 HOST = _m.HOST
-# False turns the download off; the app then says Smart cannot be downloaded yet.
+# False turns the download off; the app then says that Polished clean-up cannot be downloaded yet.
 DOWNLOAD_ENABLED = True
 FILENAME = "sayso-smart-v3-q4_k_m.gguf"
 URL_TEMPLATE = HOST + "/{filename}"
@@ -44,7 +45,7 @@ URL_TEMPLATE = HOST + "/{filename}"
 SIZE = 396_704_608
 SHA256 = "892fa1cd309d6cb5f9a7def0a42eb35f57fb9f91d674e50be4703db44462f4af"
 NAME = "smart-v3-q4_k_m"
-LABEL = "Smart clean-up model"
+LABEL = "Polished clean-up model"   # what a person reads
 
 
 def is_published() -> bool:
@@ -189,8 +190,8 @@ def _ensure_locked(folder: Path, target: Path, progress, opener, free) -> Path:
         target.unlink()  # a final file of the wrong size is never right
     if not is_published():
         raise ModelDownloadError(
-            "the Smart clean-up model is not published yet, so there is nothing to download; put "
-            f"{FILENAME} in {folder} yourself, or use Basic")
+            f"the {LABEL} is not published yet, so there is nothing to download; put {FILENAME} in "
+            f"{folder} yourself, or use Light")
     opener = opener or _m._https_urlopen
     free = free or (lambda p: shutil.disk_usage(p).free)
     part = target.with_name(target.name + ".part")
@@ -201,23 +202,23 @@ def _ensure_locked(folder: Path, target: Path, progress, opener, free) -> Path:
     need = int((SIZE - have) * (1 + _m.DISK_MARGIN))
     if free(folder) < need:
         raise ModelDownloadError(
-            f"not enough disk space for the Smart model: needs about {need // 1_000_000} MB free "
-            f"in {folder}")
+            f"not enough disk space for the {LABEL}: needs about {need // 1_000_000} MB free in "
+            f"{folder}")
     if have < SIZE:
-        _m.fetch_part(url(), part, SIZE, have, opener, report, "the Smart model",
+        _m.fetch_part(url(), part, SIZE, have, opener, report, f"the {LABEL}",
                       f"run again to resume, or put {FILENAME} in {folder} yourself")
     size = part.stat().st_size
     if size > SIZE:
         part.unlink()
         raise ModelDownloadError(
-            f"the download of the Smart model came out larger than expected ({size} bytes, "
+            f"the download of the {LABEL} came out larger than expected ({size} bytes, "
             f"expected {SIZE}) and was deleted; run again")
     if size != SIZE:
         raise ModelDownloadError(
-            f"download of the Smart model stopped at {size} of {SIZE} bytes; run again to resume")
+            f"download of the {LABEL} stopped at {size} of {SIZE} bytes; run again to resume")
     if _m._sha256(part, (lambda n: report("verify", n)) if report else None) != SHA256:
         part.unlink()
-        raise ModelDownloadError("the Smart model failed its SHA256 check and was deleted; run again")
+        raise ModelDownloadError(f"the {LABEL} failed its SHA256 check and was deleted; run again")
     _m._fsync(part)  # the bytes are on the disk before the file gets its real name
     os.replace(part, target)
     _remember_verified(folder)

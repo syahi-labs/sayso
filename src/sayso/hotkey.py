@@ -1,4 +1,5 @@
-"""Global hotkey via pynput. Needs Accessibility and Input Monitoring for the terminal app.
+"""Global hotkey via pynput. Needs Accessibility (its newer names are in access.py) and Input
+Monitoring for the terminal app.
 
 Two things silently kill a pynput hotkey on macOS and neither raises: Secure Keyboard Entry
 (Terminal menu, or any focused password field, or 1Password's prompt) and a missing Input
@@ -21,7 +22,7 @@ from typing import Callable
 from pynput import keyboard
 from pynput.keyboard import Key, KeyCode
 
-from . import pynput_layout
+from . import access, pynput_layout
 from .activation import HELD, HOLDING, IDLE, RELEASE_PENDING, ActivationMachine, Effect
 from .config import Config
 from .dispatch import SessionDispatcher
@@ -80,14 +81,25 @@ class CancelWatch:
         generation = self.generation()
         return lambda: self.since(generation)
 
-PERMISSION_HINT = (
-    "hotkey never armed: grant this terminal app Accessibility and Input Monitoring in System "
-    "Settings > Privacy & Security, turn off Secure Keyboard Entry, then restart the terminal."
-)
+
+def permission_hint() -> str:
+    """What to do when the listener never armed, with the setting as this macOS names it."""
+    setting = access.setting_name() + (f" ({access.CHOOSE})" if access.can_choose_apps() else "")
+    return (f"hotkey never armed: grant this terminal app {setting} and Input Monitoring in System "
+            "Settings > Privacy & Security, turn off Secure Keyboard Entry, then restart the terminal.")
 
 
 class HotkeyPermissionError(RuntimeError):
     """The listener started but never armed, so no keystroke would ever reach us."""
+
+
+class ChosenAppsOnlyError(HotkeyPermissionError):
+    """From macOS 27.3 on: the app is allowed for chosen apps only, so no dictation would be pasted.
+    There is no start then. Nothing is said about the shortcut: whether it works is not known."""
+
+    def __init__(self) -> None:
+        super().__init__("not started: your terminal app is allowed for chosen apps only, and with "
+                         f"that Sayso cannot paste. {access.terminal_fix(limited=True)}")
 
 
 _UNSET = object()
@@ -103,15 +115,17 @@ def arming_error(listener) -> str | None:
     listener is ready) means the event tap was refused: Input Monitoring or Secure Keyboard Entry.
     `_loop` is private, so a pynput that no longer has it degrades to the IS_TRUSTED check alone."""
     if not getattr(listener, "IS_TRUSTED", True):
-        return PERMISSION_HINT
+        return permission_hint()
     loop = getattr(listener, "_loop", _UNSET)  # darwin sets it before _mark_ready when the tap armed
     if loop is None:
-        return PERMISSION_HINT
+        return permission_hint()
     return None
 
 
 def _listen(listener) -> None:
     """Enter the listener, refuse to pretend it works, then block until it ends."""
+    if access.limited():
+        raise ChosenAppsOnlyError()
     with listener as live:
         error = arming_error(live)
         if error:
@@ -119,7 +133,7 @@ def _listen(listener) -> None:
         live.join()
     # A listener can also lose trust mid-session; do not report a clean exit in that case.
     if not getattr(listener, "IS_TRUSTED", True):
-        raise HotkeyPermissionError(PERMISSION_HINT)
+        raise HotkeyPermissionError(permission_hint())
 
 
 # macOS sends these two straight to the tap callback, whatever event mask the tap asked for.
@@ -1037,7 +1051,7 @@ def run_hotkey_loop(chord: str, mode: str, session) -> None:
     post-release buffer, and closes the binding's ticker on the way out.
 
     Raises HotkeyPermissionError when the listener never armed, so a missing grant is never
-    reported as a clean run."""
+    reported as a clean run, and ChosenAppsOnlyError when Sayso could not paste."""
     if mode not in HOTKEY_MODES:  # checked first: no listener is opened for a bad mode
         raise ValueError(f"unknown hotkey mode: {mode}")
     dispatcher = SessionDispatcher(session)

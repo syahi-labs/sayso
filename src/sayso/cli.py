@@ -16,10 +16,11 @@ from typing import Callable
 
 import numpy as np
 
-from . import __version__, config as config_module, fixcounts
+from . import __version__, access, config as config_module, fixcounts
 from .config import Config, load_config, parse_overrides, seed_config
 from .connect import REDIRECTS, UNVERIFIED
 from .factories import make_local_transcriber, make_refiner, make_transcriber  # noqa: F401  (re-exported: tests and doctor patch them here)
+from .factories import refine_backend_problem
 from .history import History, WipeLockError, start_prune_loop, retention_warning
 from .hotkey import (HOTKEY_MODES, HotkeyPermissionError, chord_problem, describe_chord,
                      run_hotkey_loop)
@@ -32,10 +33,13 @@ from .inject import (
     make_clipboard,
 )
 from .names import NameCorrector, load_name_corrector
-from .recorder import Recorder, mic_authorization
+from .recorder import (MIC_STUCK_HINT, START_AGAIN, Recorder, mic_authorization,
+                       stuck as microphone_stuck)
 from .refine.base import MODES as REFINE_MODES
 from .session import PROCESSING, RECORDING, Session
 from .sounds import NullSounds, Sounds
+from .status import (BUSY, COPIED_LIMITED, COPIED_NO_FIELD, COPIED_NOT_ALLOWED, MIC_STUCK, REFUSED,
+                     TEXT as STATUS_TEXT, interrupted)
 from .stt.base import to_16k
 from .stt.chunking import warm_voice_detection
 from .stt.remote import BUSY_RETRY_MAX_S
@@ -52,6 +56,7 @@ SECOND_CTRL_C_S = 1.0
 # real, per-run value cmd_run actually uses).
 FORCE_EXIT_MAX_GRACE_S = 30.0
 FORCE_EXIT_POLL_S = 0.05
+STUCK_LOOK_S = 1.0   # how often `run` looks whether macOS keeps the microphone (MicrophoneWatch)
 # Added to a request's own worst-case budget (see max_grace_s) as slack for the local pipeline
 # steps around it: decode, inject, and the thread scheduling overhead of it all.
 GRACE_MARGIN_S = 5.0
@@ -109,12 +114,20 @@ class PrintInjector:
         print(text)
 
 
+# The text is on the clipboard, waiting for Cmd+V. Why, by the record's code: no text field had focus,
+# or macOS would have dropped the paste (`refused_hint` then says what to do).
+COPIED_TAGS = {COPIED_NO_FIELD: "copied:no-field", COPIED_LIMITED: "copied:limited",
+               COPIED_NOT_ALLOWED: "copied:not-allowed"}
+
+
 def format_record(rec: dict) -> str:
     """One terminal line per dictation."""
     status = rec.get("status", "?")
+    # The recording ended by itself, and some of the text may be missing or wrong (recorder.py).
+    mic = ["mic:interrupted"] if interrupted(rec) else []
     if status == "ok":
         total = rec.get("latency_ms", {}).get("total", 0) / 1000.0
-        tags = []
+        tags = list(mic)
         # Two independent things can degrade, so both get a tag and they can appear
         # together: the speech server being down and the clean-up model rewriting badly are
         # unrelated failures, and a line that showed only one of them would send the reader to
@@ -127,7 +140,7 @@ def format_record(rec: dict) -> str:
         if rec.get("refine_skipped"):
             tags.append(f"skip:{rec['refine_skipped']}")
         elif rec.get("used_fallback"):
-            kind = "basic" if rec.get("fallback_basic") else "raw"
+            kind = config_module.CLEANUP_LIGHT if rec.get("fallback_basic") else "raw"
             tags.append(f"{kind}:{rec.get('fallback_reason') or 'fallback'}")
         # A trimmed repetition loop is a fact about the text on its own, independent of
         # whether the refiner ran, was skipped, or fell back: a whisper-side loop can be
@@ -161,16 +174,15 @@ def format_record(rec: dict) -> str:
         # sent to the injector.
         if rec.get("inject_skipped"):
             tags.append("paste:skipped")
-        # No text field had focus: the text is on the clipboard, waiting for Cmd+V.
-        if rec.get("code") == "copied_no_field":
-            tags.append("copied:no-field")
+        if rec.get("code") in COPIED_TAGS:
+            tags.append(COPIED_TAGS[rec["code"]])
         tag = (" " + " ".join(tags)) if tags else ""
         return f"[ok {total:.1f}s{tag}] {rec.get('refined', '')}"
     if status == "error":
         return f"[error] {rec.get('error', '')}"
     if status == "empty":
         why = rec.get("fallback_reason") or "nothing heard"
-        return f"[empty] {why} ({rec.get('audio_s', 0)}s of audio)"
+        return f"[{' '.join(['empty', *mic])}] {why} ({rec.get('audio_s', 0)}s of audio)"
     if status == "cancelled":
         return f"[cancelled] {rec.get('audio_s', 0)}s discarded"
     if status == "low_confidence":
@@ -179,8 +191,8 @@ def format_record(rec: dict) -> str:
         kept = ("saved to history" if rec.get("history_saved", True)
                 else "discarded, the history file could not be written" if rec.get("history_failed")
                 else "discarded, history is off")
-        return ("[low_confidence] server unavailable and the local guess looked unreliable; "
-                f"not pasted, {kept}")
+        return (f"[{' '.join(['low_confidence', *mic])}] server unavailable and the local guess "
+                f"looked unreliable; not pasted, {kept}")
     return f"[{status}]"
 
 
@@ -217,6 +229,9 @@ def config_problem(cfg: Config) -> str | None:
                                   ("stt.chunk_language", cfg.stt.chunk_language, CHUNK_LANGUAGES)):
         if value not in allowed:
             return f"{where} is {value!r}, expected one of {', '.join(allowed)}."
+    problem = refine_backend_problem(cfg)
+    if problem:
+        return f"{problem}."
     for where, low, high in RANGED_HOTKEY_FIELDS:
         value = cfg_value(cfg, where)
         if not low <= value <= high:
@@ -240,9 +255,13 @@ def format_ready_line(cfg: Config, version: str = __version__) -> str:
     from .factories import refine_backend
 
     history_note = "" if cfg.history.enabled else " history=off"
-    # Clean-up turned off in the Sayso window (refine.strength) runs nothing, whatever the tier.
-    refine = ("off" if refine_backend(cfg) == "none" and cfg.refine.backend != "none"
-              else f"{cfg.refine.backend}/{cfg.refine.mode}")
+    # The levels by the names the app has for them. The person's own server, "openai", is no level.
+    levels = {"none": config_module.CLEANUP_OFF, "basic": config_module.CLEANUP_LIGHT,
+              "smart": config_module.CLEANUP_POLISHED}
+    backend = refine_backend(cfg)
+    refine = levels.get(backend, backend)
+    if refine != config_module.CLEANUP_OFF:
+        refine += f"/{cfg.refine.mode}"
     backends = f"stt={cfg.stt.backend} refine={refine}{history_note}"
     tail = "Esc cancels a recording. Ctrl+C to quit."
     if cfg.hotkey.mode == "auto":
@@ -263,8 +282,59 @@ def print_wait_line(seconds: float) -> None:
     print(format_wait_line(seconds), file=sys.stderr, flush=True)
 
 
+def refused_hint(rec: dict) -> str:
+    """What to do when macOS did not let a dictation be pasted, "" for any other record."""
+    if rec.get("code") not in REFUSED:
+        return ""
+    return ("not pasted, the text is on the clipboard. "
+            + access.terminal_fix(limited=rec["code"] == COPIED_LIMITED))
+
+
 def print_record(rec: dict) -> None:
     print(format_record(rec), flush=True)
+    if hint := refused_hint(rec):
+        print(hint, file=sys.stderr, flush=True)
+
+
+class MicrophoneWatch:
+    """For `run`: says that macOS did not let go of the microphone (recorder.stuck) as soon as it is
+    known, not at the next press only, and says so when it did after all. The app shows a button for
+    it, Restart Sayso. Here the person starts Sayso again."""
+
+    def __init__(self) -> None:
+        self._last_worked = False   # the last dictation of this run is no loss
+        self._over = threading.Event()
+
+    def on_record(self, rec: dict) -> None:
+        """The result of each dictation: printed, and kept in mind."""
+        print_record(rec)
+        if rec.get("code") not in (BUSY, MIC_STUCK):   # presses that recorded nothing
+            self._last_worked = rec.get("status") == "ok"
+
+    def start(self, session) -> None:
+        threading.Thread(target=self._watch, args=(session,), name="sayso-microphone-watch",
+                         daemon=True).start()
+
+    def stop(self) -> None:
+        self._over.set()
+
+    def _watch(self, session) -> None:
+        said = False
+        while not self._over.wait(STUCK_LOOK_S):
+            stuck = microphone_stuck()
+            if self._over.is_set():
+                return   # the run ended during this look: nothing more is said
+            if stuck == said:
+                continue
+            said = stuck
+            if not stuck:
+                text = "macOS let go of the microphone after all. Sayso can hear you again."
+            elif self._last_worked or getattr(session, "state", None) == PROCESSING:
+                text = f"{STATUS_TEXT[MIC_STUCK]} Your last dictation is safe. {START_AGAIN}"
+            else:
+                text = MIC_STUCK_HINT
+            with contextlib.suppress(OSError, ValueError):   # nobody reads it any more
+                print(text, file=sys.stderr, flush=True)
 
 
 def shutdown(session) -> None:
@@ -361,7 +431,7 @@ def build_session(cfg: Config, injector=None, sounds=None, on_record=None) -> Se
                                     cfg.inject.paste_delay_ms,
                                     focus=focused_text_field if cfg.inject.detect_text_field
                                     else None,
-                                    front_app=front_app_bundle_id)
+                                    front_app=front_app_bundle_id, allowed=access.before_paste)
     history = make_history(cfg)
     transcriber = make_transcriber(cfg)
     if hasattr(transcriber, "on_wait"):   # a remote transcriber: say so while it waits
@@ -427,8 +497,9 @@ def say_ollama_removed(cfg: Config) -> None:
     from .factories import basic_replaces_ollama
 
     if basic_replaces_ollama(cfg):
-        print("clean-up: Ollama was removed, so Basic runs. Set refine.backend to \"basic\" or "
-              "\"smart\", or to \"openai\" to use Ollama as a server of your own (see docs/clean-up.md)",
+        print("clean-up: Ollama was removed, so Light runs. Set refine.backend to \"basic\" (Light) or "
+              "\"smart\" (Polished), or to \"openai\" to use Ollama as a server of your own (see "
+              "docs/clean-up.md)",
               file=sys.stderr, flush=True)
 
 
@@ -480,9 +551,10 @@ def cmd_run(args) -> int:
         problem_word = "problem" if vocab_problems == 1 else "problems"
         print(f"vocabulary: {vocab_problems} {problem_word} in {cfg.stt.vocabulary_path}; "
               f"run `sayso vocab --check`", file=sys.stderr, flush=True)
+    watch = MicrophoneWatch()
     try:
         session = build_session(cfg, on_record=fixcounts.for_config(cfg).chain(
-            print_record, enabled=cfg.history.enabled))
+            watch.on_record, enabled=cfg.history.enabled))
         stt_s = session.transcriber.warmup()
         stt_s += warm_voice_detection(session.transcriber)
         refine_s = session.refiner.warmup()
@@ -504,6 +576,7 @@ def cmd_run(args) -> int:
     except Exception as e:
         retention_warning(e)
     stop_pruning = start_prune_loop(session.history.prune)
+    watch.start(session)
     code = 0
     began = None   # when this run began to end
 
@@ -554,12 +627,12 @@ def cmd_run(args) -> int:
         warmup_error = getattr(session.refiner, "last_warmup_error", "")
         if warmup_error:
             if cfg.refine.backend == "smart":
-                print(f"smart clean-up unavailable ({warmup_error}); using the fallback until it "
-                      f"is", file=sys.stderr, flush=True)
+                print(f"Polished clean-up unavailable ({warmup_error}); using the fallback until "
+                      f"it is", file=sys.stderr, flush=True)
             else:
                 until = {REDIRECTS: "refine.base_url has that address",
                          UNVERIFIED: "it can be"}.get(warmup_error, "the refiner server is up")
-                pasted = "the Basic clean-up" if cfg.refine.fallback == "basic" else "raw text"
+                pasted = "the Light clean-up" if cfg.refine.fallback == "basic" else "raw text"
                 print(f"refiner unreachable ({warmup_error}); pasting {pasted} until {until}",
                       file=sys.stderr, flush=True)
         print(format_ready_line(cfg), flush=True)
@@ -584,6 +657,7 @@ def cmd_run(args) -> int:
             # long a dictation that is still within a normal request's own budget (the remote
             # path's worst-case timeout, plus the refiner's) might legitimately still be running.
             stop_pruning.set()
+            watch.stop()
             grace_s = max_grace_s(cfg)
             # Armed BEFORE shutdown, not after it. shutdown -> Session.close -> Recorder.close ->
             # Pa_StopStream is the call that can block, and it runs here on the main thread where
@@ -627,6 +701,9 @@ def cmd_once(args) -> int:
         return 1
     if rec["status"] != "ok":
         print(f"status={rec['status']} {rec.get('error', '')}", file=sys.stderr)
+        return 1
+    if hint := refused_hint(rec):
+        print(hint, file=sys.stderr)
         return 1
     return 0
 

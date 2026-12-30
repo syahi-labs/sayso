@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import globe
+from . import access, globe
 from .config import Config
 from .connect import REDIRECTS, UNVERIFIED, hostname_of, is_this_mac, why_failed
 from .history import describe_retention
@@ -22,8 +22,6 @@ from .stt.models import bundled_model_path, get_model, model_present, models_dir
 from .stt.whisper_local import whisper_cache_present as _whisper_cached, weights_dir, weights_label
 from .stt.whisper_local import hub_cache_dir, hub_cache_writable, whisper_repo, whisper_size
 
-ACCESSIBILITY_FIX = ("System Settings > Privacy & Security > Accessibility: add your terminal app "
-                     "(Terminal or iTerm), then restart it.")
 INPUT_MONITORING_FIX = ("System Settings > Privacy & Security > Input Monitoring: add your terminal app, "
                         "then restart it.")
 MIC_FIX = "System Settings > Privacy & Security > Microphone: allow your terminal app."
@@ -34,6 +32,7 @@ DICTATION_FIX = ('System Settings > Keyboard > Dictation: choose a shortcut othe
 # com.apple.HIToolbox AppleFnUsageType: what macOS does on its own when Fn (Globe) is pressed.
 # One table for doctor, Check Setup and the setup guide (see globe.py).
 GLOBE_KEY_ACTIONS = globe.ACTIONS
+CHOSEN_APPS_ONLY = "trusted for chosen apps only"   # not enough: see access.py
 WHISPERCPP_INSTALL_FIX = "uv sync --extra whispercpp --extra smart (Python 3.11 or 3.12)"
 # The packaged app carries pywhispercpp, so a failure to import it is a damaged install, and there
 # is nothing to `uv sync` in it.
@@ -172,8 +171,8 @@ def _mic_rms(sample_rate: int = 16000):
     `close()` in the finally covers a capture that raised in between, and waits until the stream is
     closed, because `sayso doctor` is over soon after this.
     """
-    from .recorder import (LAST_SOUND_WAIT_S, MIC_STALL_HINT, MicOpenTimeout, MicStalled, Recorder,
-                           drop_exit_handler)
+    from .recorder import (LAST_SOUND_WAIT_S, MIC_STALL_HINT, MicOpenTimeout, MicStalled, MicStuck,
+                           Recorder, drop_exit_handler)
 
     result: dict = {}
     # Not `Thread.is_alive()`: after a Ctrl+C in `join()`, Python 3.11 and 3.12 take a thread that
@@ -188,6 +187,8 @@ def _mic_rms(sample_rate: int = 16000):
             stall_deadline = time.monotonic() + MIC_PROBE_STALL_S
             try:
                 rec.start()
+            except MicStuck:
+                raise
             except MicOpenTimeout:
                 raise MicStalled(MIC_STALL_HINT.format(seconds=MIC_PROBE_STALL_S)) from None
             # As for a press, a first sound that came in time may still be on its way.
@@ -224,12 +225,6 @@ def _mic_rms(sample_rate: int = 16000):
     if "error" in result:
         raise result["error"]
     return result["rms"]
-
-
-def _accessibility_trusted() -> bool:
-    lib = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
-    lib.AXIsProcessTrusted.restype = ctypes.c_bool
-    return bool(lib.AXIsProcessTrusted())
 
 
 def _input_monitoring() -> bool:
@@ -285,7 +280,8 @@ DEFAULT_PROBES = {
     "remote_health": _remote_health,
     "input_devices": _input_devices,
     "mic_rms": _mic_rms,
-    "accessibility_trusted": _accessibility_trusted,
+    "accessibility_trusted": lambda: access.status() != access.MISSING,
+    "accessibility_limited": access.limited,
     "paste_keycode": resolve_paste_keycode,
     "input_monitoring": _input_monitoring,
     "secure_input_pid": _secure_input_pid,
@@ -395,7 +391,7 @@ def _whispercpp_checks(cfg: Config, p: dict) -> list[Check]:
 
 
 def _smart_checks(cfg: Config, p: dict) -> list[Check]:
-    """The Smart clean-up tier: the model file and the llama.cpp library."""
+    """Polished (refine.backend = "smart"): the model file and the llama.cpp library."""
     from .refine import smart_model
 
     out: list[Check] = []
@@ -403,14 +399,14 @@ def _smart_checks(cfg: Config, p: dict) -> list[Check]:
     mb = smart_model.SIZE // 1_000_000
     where = ("bundled in the app" if smart_model.bundled_model_path() is not None
              else f"in {models_dir(cfg.stt.whispercpp_models_dir)}")
-    out.append(Check("smart_model", path is not None,
+    out.append(Check("polished_model", path is not None,
                      f"{smart_model.FILENAME} ({mb} MB) {where}" if path is not None
-                     else "the Smart model is not downloaded yet",
-                     "" if path is not None else "choose Smart in the Sayso menu to download it "
-                                                 "(Basic is used until then)"))
+                     else "the Polished clean-up model is not downloaded yet",
+                     "" if path is not None else "choose Polished in the Sayso menu to download it "
+                                                 "(Light is used until then)"))
     runtime = p["smart_runtime"]()
     ok = bool(runtime.get("installed"))
-    out.append(Check("smart_runtime", ok,
+    out.append(Check("polished_runtime", ok,
                      f"llama-cpp-python {runtime.get('version') or ''}, Metal "
                      f"{'present' if runtime.get('metal') else 'MISSING (CPU only)'}".strip() if ok
                      else f"llama-cpp-python not importable ({runtime.get('error', 'missing')})",
@@ -583,10 +579,15 @@ def _finish_checks(cfg: Config, p: dict, out: list[Check]) -> list[Check]:
 
     try:
         trusted = p["accessibility_trusted"]()
-        out.append(Check("accessibility", trusted, "trusted" if trusted else "not trusted",
-                         "" if trusted else ACCESSIBILITY_FIX))
+        if trusted and p["accessibility_limited"]():
+            out.append(Check("accessibility", False, CHOSEN_APPS_ONLY,
+                             access.terminal_fix(limited=True)))
+        else:
+            out.append(Check("accessibility", trusted, "trusted" if trusted else "not trusted",
+                             "" if trusted else access.terminal_fix()))
     except Exception as e:  # noqa: BLE001 - a failed probe is a finding, not a crash
-        out.append(Check("accessibility", False, f"check failed: {type(e).__name__}: {e}", ACCESSIBILITY_FIX))
+        out.append(Check("accessibility", False, f"check failed: {type(e).__name__}: {e}",
+                         access.terminal_fix()))
 
     # A warning, never fatal: the fallback keycode 9 is right on every ANSI-descended
     # layout, so "could not resolve" means "check this if pasting misbehaves", not "broken".

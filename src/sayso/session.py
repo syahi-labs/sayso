@@ -21,7 +21,8 @@ from .pipeline import (SKIP_SHORT_CLEAN, finalize, name_step, roman_original, sc
                        wants_roman)
 from . import status
 from .recorder import (LAST_SOUND_WAIT_S, MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT,
-                       MicOpenAborted, MicOpenTimeout)
+                       MIC_STUCK_HINT, MicOpenAborted, MicOpenTimeout)
+from .status import REFUSED
 from .stt.remote import FALLBACK_NAME
 from .styles import StyleResolver
 from .textnorm import normalize
@@ -29,8 +30,12 @@ from .textstats import implausible_rate
 
 IDLE, RECORDING, PROCESSING = "IDLE", "RECORDING", "PROCESSING"
 # What Session.paste_text did.
-PASTED, PASTE_BLANK, PASTE_CLOSING, PASTE_BUSY, PASTE_NOT_PASTED, PASTE_COPIED = (
-    "pasted", "blank", "closing", "busy", "not_pasted", "copied")
+(PASTED, PASTE_BLANK, PASTE_CLOSING, PASTE_BUSY, PASTE_NOT_PASTED, PASTE_COPIED, PASTE_LIMITED,
+ PASTE_NOT_ALLOWED) = ("pasted", "blank", "closing", "busy", "not_pasted", "copied", "limited",
+                       "not_allowed")
+# The three that left the text on the clipboard, by what the injector said.
+_COPIED = {status.COPIED_NO_FIELD: PASTE_COPIED, status.COPIED_LIMITED: PASTE_LIMITED,
+           status.COPIED_NOT_ALLOWED: PASTE_NOT_ALLOWED}
 
 __all__ = ["IDLE", "MIC_NO_SOUND_HINT", "MIC_STALL_HINT", "PROCESSING", "RECORDING", "Session"]
 
@@ -218,9 +223,11 @@ class Session:
     def paste_text(self, text: str, original: str | None = None) -> str:
         """Paste `text` again (the menu's Paste Last Transcript), by the same rules as a
         dictation's own paste: under `_inject_lock`, never after close(), and only while no
-        dictation is under way. Returns PASTED, PASTE_COPIED when no text field had the focus
-        (the text is on the clipboard, for Command-V), or why not: PASTE_BLANK, PASTE_CLOSING,
-        PASTE_BUSY, or PASTE_NOT_PASTED when the injector says it did not paste.
+        dictation is under way. Returns PASTED, PASTE_COPIED when no text field had the focus,
+        PASTE_LIMITED when macOS allows Sayso for chosen apps only and PASTE_NOT_ALLOWED when it
+        does not allow it at all (in these three the text is on the clipboard, for Command-V), or
+        why not: PASTE_BLANK, PASTE_CLOSING, PASTE_BUSY, or PASTE_NOT_PASTED when the injector
+        says it did not paste.
 
         `original` is the text before clean-up as Use Original puts it back (`roman_original`),
         when the caller has it (a History row), so Use Original can replace this paste too;
@@ -236,9 +243,7 @@ class Session:
             if outcome is False:
                 return PASTE_NOT_PASTED
             self._remember(text, original, outcome)
-            if outcome == status.COPIED_NO_FIELD:
-                return PASTE_COPIED   # no text field had the focus: on the clipboard, not pasted
-            return PASTED
+            return _COPIED.get(outcome, PASTED)
 
     def use_original(self, text: str | None = None, original: str | None = None, *,
                      in_place: bool = True) -> Used:
@@ -289,7 +294,7 @@ class Session:
                 return
             if original is None:
                 original = originals.original_of(text)
-            originals.remember(text, original, in_field=outcome != status.COPIED_NO_FIELD,
+            originals.remember(text, original, in_field=outcome not in status.ON_CLIPBOARD,
                                start=start)
         except Exception:  # noqa: BLE001
             pass
@@ -312,17 +317,18 @@ class Session:
 
     def process_audio(self, audio: np.ndarray, save_audio: bool = True,
                       mode: str | None = None, mic_ms: dict | None = None,
-                      live=None, keyup: float | None = None) -> dict:
+                      live=None, keyup: float | None = None, interrupted: str = "") -> dict:
         """`mode` is the clean-up mode captured when recording started; None means refine.mode.
         `mic_ms` holds the microphone's start-up timings for this recording (`mic_open`, from the
         press to the stream running, and `mic_first_frame`, to its first block); they go in
         `latency_ms` beside the others, numbers only. `live` is the recording's
         transcribe-while-talking take, if any: finished here or, on any other way out,
         cancelled. `keyup` (this session's clock) is when the stop was asked for; the time from
-        it to the paste goes in `latency_ms.keyup_to_paste`."""
+        it to the paste goes in `latency_ms.keyup_to_paste`. `interrupted` is what interrupted the
+        microphone in this recording (`Recorder.interrupted`), "" for nothing."""
         box = [live]
         try:
-            return self._process_audio(audio, save_audio, mode, mic_ms, box, keyup)
+            return self._process_audio(audio, save_audio, mode, mic_ms, box, keyup, interrupted)
         finally:
             if box[0] is not None:
                 try:
@@ -331,7 +337,8 @@ class Session:
                     pass
 
     def _process_audio(self, audio: np.ndarray, save_audio: bool, mode: str | None,
-                       mic_ms: dict | None, live_box: list, keyup: float | None) -> dict:
+                       mic_ms: dict | None, live_box: list, keyup: float | None,
+                       interrupted: str) -> dict:
         t0 = self.clock()
         sr = self.cfg.audio.sample_rate
         audio_s = round(len(audio) / sr, 3)
@@ -342,6 +349,8 @@ class Session:
                      "stt_backend": getattr(self.transcriber, "name", "?"),
                      "refine_backend": getattr(self.refiner, "name", "?"),
                      "latency_ms": {k: v for k, v in (mic_ms or {}).items() if v is not None}}
+        if interrupted:
+            rec[status.INTERRUPTED] = interrupted
         if save_audio:
             self._keep_audio(rec, audio, sr)
         try:
@@ -509,19 +518,22 @@ class Session:
                     t = self.clock()
                     outcome = self.injector.inject(final)
                     done = self.clock()
+                    refused = outcome in REFUSED   # macOS would have dropped Cmd+V: none went out
                     rec["latency_ms"]["inject"] = int((done - t) * 1000)
-                    if keyup is not None:
+                    if keyup is not None and not refused:
                         rec["latency_ms"]["keyup_to_paste"] = int((done - keyup) * 1000)
                     # The clipboard snapshot is part of that time; kept on its own so a slow
                     # app that owns the clipboard shows up.
                     snap_ms = getattr(self.injector, "last_snapshot_ms", None)
                     if isinstance(snap_ms, (int, float)):
                         rec["latency_ms"]["clipboard_snapshot"] = snap_ms
-                    rec["injected"] = True
-                    if outcome == status.COPIED_NO_FIELD:
-                        # Cmd+V went out, but no text field had focus: the text is on the
-                        # clipboard for the user to paste.
-                        rec["code"] = status.COPIED_NO_FIELD
+                    rec["injected"] = not refused
+                    if outcome in status.ON_CLIPBOARD:
+                        # Refused, or Cmd+V went out but no text field had focus: the text is on
+                        # the clipboard for the user to paste. The dictation itself went well, so
+                        # its record is an "ok" one: that is what History and the last transcript
+                        # go by.
+                        rec["code"] = outcome
                     if outcome is not False:
                         # Use Original puts back the words before clean-up written as this
                         # dictation writes Hindi words, so the recording bar's check that their
@@ -747,7 +759,10 @@ class Session:
     def _mic_failure(self, seconds: float) -> dict:
         """The record for a press that heard nothing. Only a microphone macOS says is allowed
         gets the "no sound" text; a refused, undecided or unreadable grant keeps the permission
-        hint, which is what a dead press has almost always meant."""
+        hint, which is what a dead press has almost always meant. Before both: a microphone that
+        macOS keeps since an earlier recording, which is a known cause (recorder.stuck)."""
+        if getattr(self.recorder, "stuck", False):
+            return {"status": "error", "code": status.MIC_STUCK, "error": MIC_STUCK_HINT}
         try:
             grant = self.mic_status() if self.mic_status is not None else None
         except Exception:  # noqa: BLE001 - unknown
@@ -826,6 +841,7 @@ class Session:
             silent_for = self._silent_for()
             mic_ms = {"mic_open": getattr(self.recorder, "last_open_ms", None),
                       "mic_first_frame": getattr(self.recorder, "last_first_frame_ms", None)}
+            interrupted = getattr(self.recorder, "interrupted", "")
             audio = self.recorder.stop()
             if len(audio):
                 silent_for = None  # frames arrived after all
@@ -852,7 +868,8 @@ class Session:
                     self.sounds.stop()
                 except Exception:  # noqa: BLE001 - a dead cue must not cost the dictation
                     pass
-                self.process_audio(audio, mode=mode, mic_ms=mic_ms, live=live, keyup=keyup)
+                self.process_audio(audio, mode=mode, mic_ms=mic_ms, live=live, keyup=keyup,
+                                   interrupted=interrupted)
             except Exception:  # noqa: BLE001 - best effort: never reach threading.excepthook
                 pass
             finally:
@@ -1004,8 +1021,8 @@ class Session:
     def _finish(self, rec: dict, status: str, t0: float) -> dict:
         rec["status"] = status
         rec["latency_ms"]["total"] = int((self.clock() - t0) * 1000)
-        if status == "ok":
+        if status == "ok" and rec.get("code") not in REFUSED:
             self.sounds.done()
         elif status != "empty":   # no speech heard is not a failure: the status line says so
-            self.sounds.error()
+            self.sounds.error()   # a refused paste is one: the words are nowhere to be seen
         return self._record(rec)

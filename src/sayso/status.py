@@ -16,6 +16,10 @@ MIC_PERMISSION = "mic_permission"
 # a muted or unplugged input, or a device another app holds. Not a permission problem.
 MIC_NO_SOUND = "mic_no_sound"
 
+# macOS did not let go of the microphone after an earlier recording: no press hears anything before
+# Sayso starts again (recorder.stuck).
+MIC_STUCK = "mic_stuck"
+
 # The text was pasted and the clipboard is (or will shortly be) back to what it held before.
 PASTED = "pasted"
 
@@ -23,7 +27,18 @@ PASTED = "pasted"
 # "Copied. Press Command-V to paste".
 COPIED_NO_FIELD = "copied_no_field"
 
-CODES = (BUSY, MIC_PERMISSION, MIC_NO_SOUND, PASTED, COPIED_NO_FIELD)
+# macOS 27.3 would have dropped Command-V, so none went out and the dictation was left on the
+# clipboard: Sayso is allowed for chosen apps only, or not at all (access.before_paste). The app says
+# which, and how to change it (app/errors.py).
+COPIED_LIMITED = "copied_limited"
+COPIED_NOT_ALLOWED = "copied_not_allowed"
+
+REFUSED = (COPIED_LIMITED, COPIED_NOT_ALLOWED)
+# On the clipboard, for the person to paste. Not lost: such a dictation is in History, and it is the
+# last transcript, like one that was pasted.
+ON_CLIPBOARD = (COPIED_NO_FIELD, *REFUSED)
+
+CODES = (BUSY, MIC_PERMISSION, MIC_NO_SOUND, MIC_STUCK, PASTED, *ON_CLIPBOARD)
 
 # Plain words for each code that has something to tell the user, for whichever surface shows it
 # (the menu, the recording bar, the terminal). Honest about the cause: a silent microphone that is
@@ -34,5 +49,17 @@ TEXT = {
                      "Privacy & Security > Microphone."),
     MIC_NO_SOUND: ("The microphone sent no sound. A Bluetooth headset can take a moment to wake "
                    "up, so try again."),
+    MIC_STUCK: "macOS did not let go of the microphone, so Sayso can't hear you.",
     COPIED_NO_FIELD: "Copied. Press Command-V to paste.",
 }
+
+# Not a code but a field of its own, because the text can be pasted, on the clipboard or missing as
+# after any dictation: a short word for what interrupted the microphone while it recorded
+# (recorder.py), in the record of such a dictation only.
+INTERRUPTED = "interrupted"
+INTERRUPTED_TEXT = "The microphone was interrupted. Some of the text may be missing or wrong."
+
+
+def interrupted(rec: dict) -> bool:
+    """Whether to say that of this dictation. One that failed says why instead."""
+    return bool(rec.get(INTERRUPTED)) and rec.get("status") != "error"

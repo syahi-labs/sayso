@@ -9,7 +9,9 @@ from dataclasses import dataclass
 
 from .. import __version__
 from ..config import CLEANUP_OFF, Config
-from .settings import TIERS, tier_of, tier_title
+from ..status import INTERRUPTED_TEXT
+from .home.text import OLLAMA_REMOVED
+from .settings import TIER_POWER, TIERS, tier_of, tier_title
 from .state import Snapshot
 
 # Login item states, as the shell reports them.
@@ -88,11 +90,11 @@ def speech_line(cfg: Config) -> str:
 
 def cleanup_line(cfg: Config) -> str:
     """Said when neither tier in the menu runs, because the settings file names a server, and when
-    Basic runs because Ollama was removed."""
+    Light runs because Ollama was removed."""
     from ..factories import basic_replaces_ollama, refine_backend
 
     if basic_replaces_ollama(cfg):
-        return "Ollama was removed. Sayso uses Basic now."
+        return OLLAMA_REMOVED
     return "Clean-up goes through your server" if refine_backend(cfg) == "openai" else ""
 
 
@@ -106,8 +108,8 @@ def login_title(status: str) -> str:
 
 def _smart_progress(view) -> str:
     if view.state == "verifying":
-        return "Verifying Smart Download…"
-    return f"Downloading Smart… {round(view.fraction * 100)}%"
+        return "Verifying Polished Download…"
+    return f"Downloading Polished… {round(view.fraction * 100)}%"
 
 
 def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status: str,
@@ -117,11 +119,17 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
     says whether the last dictation can be copied or pasted (both off when None)."""
     last = last or LastTranscript()
     items: list[MenuItem] = [MenuItem(KIND_HEADER, snap.status_line)]
-    if snap.error is not None:
-        items.append(MenuItem(title=snap.error.action_label,
-                              action=ACT_FIX_PREFIX + snap.error.action))
-        # Not twice, and not when Sayso runs and nothing failed: it would only hide the message.
-        if snap.error.action not in ("retry", "dictionary"):
+    problem = snap.stuck or snap.error
+    if snap.phase == "restarting":
+        pass   # it ends in a moment, and nothing here can be done meanwhile
+    elif problem is not None:
+        if problem.more:
+            items.append(MenuItem(KIND_HEADER, problem.more))
+        items.append(MenuItem(title=problem.action_label,
+                              action=ACT_FIX_PREFIX + problem.action))
+        # Not twice, not when Sayso runs and nothing failed: it would only hide the message. And
+        # not when only a restart helps.
+        if problem.action not in ("retry", "dictionary", "restart"):
             items.append(MenuItem(title="Try Again", action=ACT_RETRY))
     elif snap.phase == "needs_setup" or not setup_complete:
         items.append(MenuItem(title="Finish Setup…", action=ACT_GUIDE))
@@ -129,6 +137,8 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
         # Not running with nothing wrong (it stopped, or a start was refused while the last run
         # was still stopping): the way to start it again.
         items.append(MenuItem(title="Try Again", action=ACT_RETRY))
+    if snap.interrupted and snap.status_line != INTERRUPTED_TEXT:
+        items.append(MenuItem(KIND_HEADER, INTERRUPTED_TEXT))
     items.append(separator())
 
     items.append(MenuItem(title="Paste Last Transcript", action=ACT_PASTE_LAST,
@@ -138,19 +148,19 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
     items.append(separator())
 
     items.append(MenuItem(KIND_HEADER, "Clean-up"))
+    named = tier_of(cfg.refine.backend)   # by the settings, whether clean-up is on or off
     # Clean-up turned off in the Sayso window: no tier runs, so none is ticked.
-    off = cfg.refine.strength == CLEANUP_OFF
-    current = None if off else tier_of(cfg.refine.backend)
+    current = None if cfg.refine.strength == CLEANUP_OFF else named
     for tier in TIERS:
         if tier == "smart" and smart_view is not None:
             # Downloading: the row shows the progress and cannot be clicked until it ends.
             items.append(MenuItem(title=_smart_progress(smart_view), action=ACT_TIER + tier,
                                   enabled=False, indent=1))
-            items.append(MenuItem(title="Cancel Smart Download", action=ACT_SMART_CANCEL,
+            items.append(MenuItem(title="Cancel Polished Download", action=ACT_SMART_CANCEL,
                                   indent=1))
             continue
-        items.append(MenuItem(title=tier_title(tier, smart_present), action=ACT_TIER + tier,
-                              checked=current == tier, indent=1))
+        items.append(MenuItem(title=tier_title(tier, smart_present, own_server=named == TIER_POWER),
+                              action=ACT_TIER + tier, checked=current == tier, indent=1))
     if cleanup_line(cfg):
         items.append(MenuItem(KIND_HEADER, cleanup_line(cfg)))
     items.append(MenuItem(KIND_HEADER, speech_line(cfg)))

@@ -14,22 +14,23 @@ from typing import Callable, Protocol
 
 from .. import config as config_module
 from ..config import Config, SttCfg
-from . import bar_model, errors, menu_model as mm, report, settings
+from . import bar_model, errors, menu_model as mm, report, restart, settings
 from .download import ModelDownload, source_for
 from .engine import Engine, prepare_config
-from .guide import SCRIPT, TODO, FileStore, Guide, GuideStore
+from .guide import ACCESSIBILITY, SCRIPT, TODO, FileStore, Guide, GuideStore
 from .home.text import TAB_DICTIONARY
 from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissions, Permissions
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
-from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_NOT_PASTED,
-                       PASTED)
-from .. import keylayout, original as original_module, status
+from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_LIMITED,
+                       PASTE_NOT_ALLOWED, PASTE_NOT_PASTED, PASTED)
+from .. import keylayout, original as original_module, recorder, status
 from .state import NEEDS_SETUP, READY, STARTING, STOPPED, AppState
 
 LOGIN_APPROVAL = ("To finish, turn on Sayso in System Settings > General > Login Items & "
                   "Extensions.")
 OPEN_SYSTEM_SETTINGS = "Open System Settings"
 STILL_STOPPING = "Sayso is still stopping. Wait a moment, then choose Try Again."
+CANNOT_RESTART = "Sayso could not restart by itself. Choose Quit Sayso, then open it again."
 MIC_IN_USE = "Sayso is using the microphone. To test it, hold your shortcut and say something."
 NOTHING_TO_PASTE = "There is no dictation to paste yet."
 NOTHING_TO_COPY = "There is no dictation to copy yet."
@@ -41,6 +42,9 @@ PASTE_BUSY_TEXT = ("A dictation is in progress, so Sayso did not paste. Try agai
 PASTE_STOPPING = "Sayso is stopping, so it did not paste."
 # No text field had the focus: the transcript is on the clipboard, as after a dictation.
 PASTE_COPIED_TEXT = status.TEXT[status.COPIED_NO_FIELD]
+# macOS would have dropped the paste: the transcript is on the clipboard too, and the message says
+# why, as after a dictation.
+PASTE_REFUSED = {PASTE_LIMITED: errors.PASTE_LIMITED, PASTE_NOT_ALLOWED: errors.PASTE_NOT_ALLOWED}
 # Use Original (original.py). Copied says the same as a dictation that found no text field.
 NOTHING_TO_USE = "There is no original to use yet."
 ORIGINAL_IN_PLACE = "The original is already in place."
@@ -91,9 +95,10 @@ class Shell(Protocol):
 
 def paste_message(outcome: str) -> str | None:
     """What to tell the person after `Session.paste_text`; None when the text was pasted."""
+    if outcome in PASTE_REFUSED:
+        return errors.make_error(PASTE_REFUSED[outcome]).help
     return {PASTED: None, PASTE_BLANK: NOTHING_TO_PASTE, PASTE_BUSY: PASTE_BUSY_TEXT,
-            PASTE_CLOSING: PASTE_STOPPING,
-            PASTE_COPIED: PASTE_COPIED_TEXT}.get(outcome, PASTE_FAILED)
+            PASTE_CLOSING: PASTE_STOPPING, PASTE_COPIED: PASTE_COPIED_TEXT}.get(outcome, PASTE_FAILED)
 
 
 def use_original_message(outcome: str) -> str | None:
@@ -117,6 +122,7 @@ class AppController:
                  model_source: Callable[[Config], object] = source_for,
                  guide_store: GuideStore | None = None,
                  held_keys: Callable[[], int] | None = None,
+                 reopen: Callable[[], restart.Helper] = restart.reopen,
                  sleep: Callable[[float], None] = time.sleep,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.shell = shell
@@ -142,6 +148,8 @@ class AppController:
         self._using_original = False
         self._held_keys = held_keys
         self._sleep, self._clock = sleep, clock
+        self._reopen = reopen
+        self._restart: restart.Restart | None = None   # since a click on Restart Sayso
         self.use_original_status = ""
         self._next_look = 0.0   # when to look for missing words (_look_for_words)
         self._next_ask = 0.0    # when to ask for permissions and the model again (_time_to_ask)
@@ -168,12 +176,13 @@ class AppController:
             cfg = self._load_cfg()
         except errors.ConfigError as exc:
             self.state.fail(errors.friendly_error(exc), engine_stopped=True)
+            self._file_refused = True   # these are the defaults, not what the file says
             # Smart can be chosen now too. Its file belongs in the folder the settings name.
             return Config(stt=SttCfg(whispercpp_models_dir=settings.models_folder(
                 config_module.DEFAULT_CONFIG_PATH)))
         from ..hotkey import describe_chord
 
-        self._settings_known = True
+        self._settings_known, self._file_refused = True, False
         self.state.set_hotkey_words(describe_chord(cfg.hotkey.chord))
         return cfg
 
@@ -209,6 +218,7 @@ class AppController:
                      run_problem=self._run_problem,
                      settings_known=lambda: self._settings_known,
                      fix=lambda action: self.handle(mm.ACT_FIX_PREFIX + action, in_guide=True),
+                     on_access=self.state.observe_access,
                      **self._guide_settings())
 
     def _guide_settings(self) -> dict:
@@ -321,10 +331,12 @@ class AppController:
 
     def tick(self) -> None:
         """About every 200 ms: keep the keyboard layout for the engine's threads, copy the session
-        state to the icon, start the engine when the guide has just finished or brought what a
-        start was missing, and look for the words of a Dictionary that Sayso could not read."""
+        state to the icon, notice a microphone that macOS does not let go of, start the engine when
+        the guide has just finished or brought what a start was missing, and look for the words of a
+        Dictionary that Sayso could not read."""
         keylayout.keep()
         self.state.observe_session(self.engine.session_state())
+        self.state.observe_microphone(recorder.stuck())
         snap = self.state.snapshot()
         try:
             if self._brought(snap):
@@ -346,7 +358,13 @@ class AppController:
         if waits and self._time_to_ask():   # nobody else looks while the guide's window is closed
             self.guide.look_again(self._model_download())
         before, self._missing = self._missing, waits and not self.guide.setup_complete()
-        return waits and before and not self._missing
+        if waits and before and not self._missing:
+            return True
+        if (waits and not snap.error_stopped and snap.error.kind in errors.CANNOT_PASTE
+                and self.guide.status(ACCESSIBILITY) != TODO):
+            # Sayso may paste again, and it ended for another reason: the menu must not name this one.
+            self.state.clear_error(snap.error.kind)
+        return False
 
     def _time_to_ask(self) -> bool:
         """The permissions and the model are asked for every ASK_S and not at every tick. Each
@@ -720,6 +738,8 @@ class AppController:
             self._handle(mm.ACT_OPEN_SETTINGS)
         elif action == mm.ACT_FIX_PREFIX + errors.ACTION_OPEN_DICTIONARY:
             self.shell.show_home(TAB_DICTIONARY)
+        elif action == mm.ACT_FIX_PREFIX + errors.ACTION_RESTART:
+            self.restart()
         elif action == mm.ACT_QUIT:
             self.quit()
 
@@ -751,13 +771,42 @@ class AppController:
     def quit(self) -> None:
         """Stop on a worker: closing the microphone and waiting for a dictation in flight can take
         seconds, and the main thread has to keep the menu bar alive meanwhile."""
+        if self._restart is not None:
+            self._restart.call_off()
+        self._run_async(self._end)
+
+    def _end(self) -> None:
+        try:
+            self.engine.stop()
+        finally:
+            self.shell.on_main(self.shell.quit)
+
+    def restart(self) -> None:
+        """Restart Sayso was clicked. Nothing else may call this: Sayso never restarts by itself. A
+        dictation that is still being transcribed is finished first (`Restart.get_ready`)."""
+        if self._restart is not None:
+            return   # clicked twice
+        self._restart = begun = restart.Restart(self.engine.session, self.cfg, self._reopen)
+        self.state.restarting(True)
+
         def work() -> None:
             try:
-                self.engine.stop()
-            finally:
-                self.shell.on_main(self.shell.quit)
+                ready = begun.get_ready()
+            except Exception:  # noqa: BLE001 - nothing has ended yet: all goes on as before
+                self.shell.on_main(self._cannot_restart)
+                return
+            if ready:
+                self._end()
 
-        self._run_async(work)
+        try:
+            self._run_async(work)
+        except Exception:  # noqa: BLE001 - no thread for it
+            self._cannot_restart()
+
+    def _cannot_restart(self) -> None:
+        self._restart = None
+        self.state.restarting(False)
+        self.shell.alert("Sayso", CANNOT_RESTART)
 
     # ---- clean-up tier -----------------------------------------------------------------------
 
@@ -768,7 +817,7 @@ class AppController:
             # back (from any thread) when Smart may be switched on.
             self.smart.select(lambda: self.shell.on_main(self._smart_ready),
                               lambda text: self.shell.on_main(
-                                  lambda: self.shell.alert("Smart Clean-up", text)))
+                                  lambda: self.shell.alert("Polished Clean-up", text)))
             return
         self._apply_tier(tier)
 
@@ -776,12 +825,18 @@ class AppController:
         """What `_smart_ready` writes at the end, checked before the download starts: a settings
         file that cannot take it says so now, not after 400 MB."""
         path = config_module.DEFAULT_CONFIG_PATH
-        if settings.tier_of(self.cfg.refine.backend) != TIER_SMART:
+        if self._file_may_differ(TIER_SMART):
             settings.set_config_value(path, "refine", "backend", TIER_BACKENDS[TIER_SMART],
                                       only_check=True)
-        if self.cfg.refine.strength == config_module.CLEANUP_OFF:
+        if self._cleanup_may_be_off():
             settings.set_config_value(path, "refine", "strength", config_module.CLEANUP_POLISHED,
                                       only_check=True)
+
+    def _file_may_differ(self, tier: str) -> bool:
+        """Another tier runs, or the file may say something else although this one does: it still
+        says Ollama, or it is refused and the defaults stand in for it."""
+        return (self._file_refused or self.cfg.ollama_removed
+                or settings.tier_of(self.cfg.refine.backend) != tier)
 
     def _apply_tier(self, tier: str) -> None:
         if tier not in settings.TIERS:
@@ -789,8 +844,7 @@ class AppController:
         backend = TIER_BACKENDS[tier]
         if tier != TIER_SMART:
             self.smart.unwant()   # a Smart download still running must not flip back at its end
-        # The file may still say Ollama while Basic runs: then choosing Basic is written too.
-        if self.cfg.ollama_removed or settings.tier_of(self.cfg.refine.backend) != tier:
+        if self._file_may_differ(tier):
             settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "backend",
                                       backend)
             # Not re-read from disk: a misspelled setting elsewhere in the file must not turn a
@@ -802,12 +856,18 @@ class AppController:
         else:
             self.cleanup_on(tier)
 
+    def _cleanup_may_be_off(self) -> bool:
+        """Clean-up is off, or the settings file is refused, so that nobody here knows what it says
+        about that. The half of a choice that is left out then shows up once the file is mended."""
+        return self._file_refused or self.cfg.refine.strength == config_module.CLEANUP_OFF
+
     def cleanup_on(self, tier: str, *, apply: bool = True) -> None:
         """Choosing a tier turns clean-up back on when the Sayso window turned it off
-        (refine.strength = "off"), writing the strength that tier gives: Basic is light, Smart
+        (refine.strength = "off"), writing the strength that tier gives: "basic" is light, "smart"
         and a server of the person's own are polished. Clean-up that is on is left as it is, and
-        the file is not touched. With `apply`, a change reaches the running session."""
-        if self.cfg.refine.strength != config_module.CLEANUP_OFF:
+        the file is not touched, unless the file is refused. With `apply`, a change reaches the
+        running session."""
+        if not self._cleanup_may_be_off():
             return
         wanted = (config_module.CLEANUP_LIGHT if tier == settings.TIER_BASIC
                   else config_module.CLEANUP_POLISHED)
@@ -823,7 +883,7 @@ class AppController:
         if not self.smart.claim():
             return
         try:
-            if settings.tier_of(self.cfg.refine.backend) == TIER_SMART:
+            if not self._file_may_differ(TIER_SMART):
                 # The config already says smart (set by hand, or the model was removed and
                 # fetched again): nothing to write, and nothing the refiner is built from
                 # changed, so the rebuild is asked for. The new refiner is warmed up, and a
@@ -833,7 +893,7 @@ class AppController:
             else:
                 self._apply_tier(TIER_SMART)
         except Exception as exc:  # noqa: BLE001 - called from a callback, not from handle()
-            self.shell.alert("Smart Clean-up", errors.friendly_error(exc).help)
+            self.shell.alert("Polished Clean-up", errors.friendly_error(exc).help)
 
     # ---- open at login -----------------------------------------------------------------------
 
@@ -851,7 +911,7 @@ class AppController:
     def check_setup(self) -> None:
         self.shell.show_report(None)
         cfg, last = self.cfg, self.state.snapshot().last_problem
-        address = self._server_address_error()
+        address, stuck = self._server_address_error(), self._stuck_help()
 
         def work() -> None:
             try:
@@ -862,15 +922,28 @@ class AppController:
             if address is not None:
                 label = "Speech server" if "speech" in address.title else "Clean-up server"
                 lines = [report.ReportLine(label, report.ATTENTION, address.help), *lines]
+            if stuck:
+                lines = report.with_stuck_microphone(lines, stuck)
             self.shell.on_main(lambda: self.shell.show_report(lines))
 
         self._run_async(work)
 
+    def _stuck_help(self) -> str:
+        """What to do about a microphone that macOS does not let go of, or "" when it does."""
+        stuck = self.state.snapshot().stuck
+        # While Sayso isn't ready the menu says something else, and has no Restart Sayso.
+        return stuck.help if stuck is not None else report.MIC_STUCK if recorder.stuck() else ""
+
+    def no_mic_test(self) -> str:
+        """Why Test Microphone can't be used now, or ""."""
+        # Ready: the session may open the microphone at any moment; a second stream would compete.
+        return self._stuck_help() or (MIC_IN_USE if self.state.snapshot().phase == READY else "")
+
     def test_microphone(self) -> None:
         """Only reached from the Test Microphone button."""
-        if self.state.snapshot().phase == "ready":
-            # The session already holds the microphone open; a second stream would compete.
-            self.shell.show_mic_result(MIC_IN_USE)
+        why_not = self.no_mic_test()
+        if why_not:
+            self.shell.show_mic_result(why_not)
             return
         self.shell.show_mic_result(None)
 

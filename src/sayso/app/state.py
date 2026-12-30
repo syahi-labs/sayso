@@ -16,8 +16,10 @@ from ..original import (COPIED as ORIGINAL_COPIED, FAILED as ORIGINAL_FAILED, NO
                         SAME as ORIGINAL_SAME, SWAPPED as ORIGINAL_SWAPPED, has_original,
                         same_text, same_words)
 from ..session import IDLE, PASTE_BUSY, PROCESSING, RECORDING
-from ..status import COPIED_NO_FIELD
-from .errors import FriendlyError, friendly_error, record_error, record_notice
+from ..status import (COPIED_NO_FIELD, INTERRUPTED_TEXT, MIC_STUCK as MIC_STUCK_CODE, ON_CLIPBOARD,
+                      REFUSED, interrupted)
+from .errors import (CANNOT_PASTE, MIC_STUCK, FriendlyError, cannot_paste, friendly_error,
+                     mic_stuck, record_error, record_notice)
 
 ICON_IDLE, ICON_LISTENING, ICON_WORKING, ICON_SETUP, ICON_ERROR = (
     "idle", "listening", "working", "setup", "error")
@@ -31,6 +33,7 @@ LINE_LISTENING = "Listening…"
 LINE_TRANSCRIBING = "Transcribing…"
 LINE_NO_SPEECH = "No speech detected. Nothing was pasted."
 LINE_STOPPED = "Not running"
+LINE_RESTARTING = "Restarting…"
 
 # How long a short-lived line shows before the status line goes back to its usual words: a
 # dictation press dropped while transcribing ("Still working on the last dictation"), or what
@@ -39,6 +42,7 @@ BUSY_NOTICE_SECONDS = 2.0
 
 # Engine phases.
 STOPPED, NEEDS_SETUP, STARTING, READY = "stopped", "needs_setup", "starting", "ready"
+RESTARTING = "restarting"   # Restart Sayso was clicked: this run ends as soon as it may
 
 
 @dataclass(frozen=True)
@@ -62,10 +66,16 @@ class Snapshot:
     last_text_mark: int | None = None   # `History.mark` when it was dictated
     # `error` is why Sayso does not run. Else it is about one dictation, or the Dictionary.
     error_stopped: bool = False
+    # macOS did not let go of the microphone. While Sayso is ready this stands before `error`: no
+    # dictation works until it is over.
+    stuck: FriendlyError | None = None
+    # The microphone was interrupted in the last dictation; cleared by the next. The menu says so
+    # also when the status line has something else to say.
+    interrupted: bool = False
 
     @property
     def icon(self) -> str:
-        if self.error is not None:
+        if self.stuck is not None or self.error is not None:
             return ICON_ERROR
         if self.phase == READY:
             if self.session_state == RECORDING:
@@ -73,7 +83,7 @@ class Snapshot:
             if self.session_state == PROCESSING:
                 return ICON_WORKING
             return ICON_IDLE
-        if self.phase == STARTING:
+        if self.phase in (STARTING, RESTARTING):
             return ICON_WORKING
         if self.phase == NEEDS_SETUP:
             return ICON_SETUP
@@ -81,6 +91,10 @@ class Snapshot:
 
     @property
     def status_line(self) -> str:
+        if self.phase == RESTARTING:
+            return LINE_RESTARTING
+        if self.stuck is not None:
+            return self.stuck.title
         if self.error is not None:
             return self.error.title
         if self.phase == NEEDS_SETUP:
@@ -94,6 +108,8 @@ class Snapshot:
                 return self.transient or LINE_TRANSCRIBING
             if self.transient:
                 return self.transient
+            if self.interrupted and not self.notice:
+                return INTERRUPTED_TEXT
             if self.no_speech:
                 return LINE_NO_SPEECH
             if self.notice:
@@ -109,11 +125,12 @@ class Outcome:
     seq: int = 0
     status: str = ""        # ok, empty, low_confidence, cancelled, error
     injected: bool = False  # Cmd+V went out
-    code: str = ""          # a status code (copied_no_field), or ""
+    code: str = ""          # a status code (one of ON_CLIPBOARD, say), or ""
     words: int = 0          # how many words were pasted; the text itself is not kept here
     original: bool = False  # it was pasted, and what was said differs: Use Original
     app: int = 0            # it was pasted: the number of the app it went to, 0 when not known
     asking: bool = False    # which app that was is being asked right now
+    interrupted: bool = False   # the microphone was interrupted: some of the text may be missing
 
 
 NO_OUTCOME = Outcome()
@@ -123,13 +140,15 @@ class AppState:
     def __init__(self, hotkey_words: str = "",
                  clock: Callable[[], float] = time.monotonic) -> None:
         self._lock = threading.Lock()
-        self._phase = STOPPED
+        self._phase = self._phase_before = STOPPED   # before: when a restart was clicked
         self._session_state = IDLE
         self._error: FriendlyError | None = None
         self._error_stopped = False
+        self._stuck: FriendlyError | None = None
+        self._last_worked = False   # the last dictation of this run is no loss (observe_microphone)
         self._hotkey_words = hotkey_words
         self._last_problem = ""
-        self._no_speech = False
+        self._no_speech = self._interrupted = False
         self._last_text = ""
         self._last_text_unsaved = False
         self._last_text_mark: int | None = None
@@ -152,8 +171,9 @@ class AppState:
 
     def dictation_count(self) -> int:
         """How many dictations with text were pasted since the app started. One left on the
-        clipboard because no text field had the focus does not count: it did not land. No text
-        is kept for it; the setup guide's Try it step only compares two counts."""
+        clipboard, because no text field had the focus or because macOS did not let Sayso paste, does
+        not count: it did not land. No text is kept for it; the setup guide's Try it step only
+        compares two counts."""
         with self._lock:
             return self._dictations
 
@@ -161,10 +181,12 @@ class AppState:
         with self._lock:
             if self._transient and self._clock() >= self._transient_until:
                 self._transient = ""
-            return Snapshot(self._phase, self._session_state, self._error, self._hotkey_words,
+            return Snapshot(self._phase, self._session_state,
+                            self._error if self._phase != RESTARTING else None, self._hotkey_words,
                             self._last_problem, self._no_speech, self._last_text, self._notice,
                             self._transient, self._last_text_unsaved, self._last_text_mark,
-                            self._error_stopped)
+                            self._error_stopped, self._stuck if self._phase == READY else None,
+                            self._interrupted and self._phase == READY)
 
     def forget_text(self, text: str | None = None) -> None:
         """The history was deleted, or the dictation with this `text`: what memory still has of it
@@ -193,6 +215,15 @@ class AppState:
         with self._lock:
             self._phase, self._session_state = STOPPED, IDLE
 
+    def restarting(self, on: bool) -> None:
+        """Restart Sayso was clicked, or could not be done: then all is as before, but for a Sayso
+        that ended by itself meanwhile."""
+        with self._lock:
+            if on:
+                self._phase_before, self._phase = self._phase, RESTARTING
+            elif self._phase == RESTARTING:
+                self._phase = self._phase_before
+
     def fail(self, problem: BaseException | str | FriendlyError, *,
              engine_stopped: bool = False, dictation: bool = False) -> FriendlyError:
         """Show an error. `engine_stopped` is for a failure that ended the engine (a startup
@@ -200,6 +231,9 @@ class AppState:
         READY (see `observe_record`), and one that fails after the end is not why Sayso ended."""
         err = problem if isinstance(problem, FriendlyError) else friendly_error(problem)
         with self._lock:
+            if err.kind == MIC_STUCK:   # a press was refused: said again, in the place it has
+                self._stuck = self._new_stuck()
+                return self._stuck
             self._last_problem = err.title + (f" ({err.detail})" if err.detail else "")
             if dictation:   # nor does it hold up a setup or a start that is under way
                 if not self._has_reason() and self._phase not in (NEEDS_SETUP, STARTING):
@@ -222,6 +256,34 @@ class AppState:
             if not kind or (self._error is not None and self._error.kind == kind):
                 self._error = None
 
+    def observe_access(self, allowed: str) -> None:
+        """How much of the permission to paste Sayso has (`access.status`), each time the guide has
+        read it: when the menu opens, and while the guide's window is open. While Sayso is ready, what
+        the menu says follows it both ways. Not before that: the error then says why Sayso does not
+        run, and a start waits for it. During a dictation nothing new shows."""
+        error = cannot_paste(allowed)
+        with self._lock:
+            if self._phase != READY:
+                return
+            if error is None:
+                if self._error is not None and self._error.kind in CANNOT_PASTE:
+                    self._error = None
+            elif self._error is None and self._session_state == IDLE:
+                self._error, self._error_stopped = error, False
+
+    def observe_microphone(self, stuck: bool) -> None:
+        """Whether macOS keeps the microphone since an earlier recording (`recorder.stuck`), polled
+        from the main thread. The message is one object for as long as it says the same: the
+        recording bar shows each new one."""
+        with self._lock:
+            said = self._new_stuck() if stuck else None
+            if said != self._stuck:
+                self._stuck = said
+
+    def _new_stuck(self) -> FriendlyError:
+        """Holds the lock."""
+        return mic_stuck(self._session_state == PROCESSING or self._last_worked)
+
     def observe_session(self, state: str) -> None:
         """The session's own state (IDLE, RECORDING, PROCESSING), polled from the main thread.
         A recording clears what was said before it; a short-lived line said during it keeps its
@@ -231,7 +293,7 @@ class AppState:
             self._session_state = state
             if state == RECORDING and self._phase == READY:
                 self._error = None   # the user is trying again; the old complaint is stale
-                self._no_speech = False
+                self._no_speech = self._interrupted = False
                 self._notice = ""
                 if started and not self._transient_busy:
                     self._transient = ""   # said before this recording
@@ -239,7 +301,9 @@ class AppState:
     def observe_record(self, rec: dict) -> None:
         """One history record, from the pipeline thread. An error shows; the next good dictation
         clears it. A cancelled recording (Esc) is not an error. A dictation that heard no
-        speech is not an error either: the status line says so until the next one.
+        speech is not an error either: the status line says so until the next one. One that macOS did
+        not let Sayso paste is both: a good dictation, kept like any other, and an error that says
+        why its words are only on the clipboard.
 
         The text of the last good dictation is kept here, in memory, for Copy Last Transcript
         and Paste Last Transcript. With history off, or when its history line could not be
@@ -257,15 +321,16 @@ class AppState:
             return
         with self._lock:
             self._transient = ""   # the dictation the busy press waited on has its result
+            self._interrupted = interrupted(rec)
         if status == "error":
             self.fail(record_error(rec), dictation=True)
             with self._lock:
                 self._no_speech = False
                 self._notice = ""
         elif status == "ok":
-            text = rec.get("refined")
+            text, refused = rec.get("refined"), rec.get("code") in REFUSED
             with self._lock:
-                if not self._has_reason():
+                if not refused and not self._has_reason():
                     self._error = None
                 self._no_speech = False
                 self._notice = notice or ""   # "Copied. Press Command-V to paste", or nothing
@@ -273,8 +338,10 @@ class AppState:
                     self._last_text = text
                     self._last_text_unsaved = rec.get("history_saved") is False
                     self._last_text_mark = rec.get("history_mark")
-                    if rec.get("code") != COPIED_NO_FIELD:
+                    if rec.get("code") not in ON_CLIPBOARD:
                         self._dictations += 1
+            if refused:
+                self.fail(record_error(rec), dictation=True)
         elif status == "empty":
             with self._lock:
                 self._no_speech = True
@@ -317,7 +384,7 @@ class AppState:
         # capitals or other marks (original.same_words); the shortcut and History still use it.
         # With Hindi words in Roman script the session has compared them in that script, as Use
         # Original puts them back, and says when they are the same (session.py, original_same).
-        pasted = status == "ok" and injected and code != COPIED_NO_FIELD
+        pasted = status == "ok" and injected and code not in ON_CLIPBOARD
         original = (pasted and has_original(text, raw) and not same_words(text, raw)
                     and not rec.get("original_same"))
         with self._lock:
@@ -325,8 +392,10 @@ class AppState:
             self._outcome = Outcome(seq, str(status or ""), injected,
                                     code if isinstance(code, str) else "", words, original,
                                     self._paste_app if pasted else 0,
-                                    self._paste_asking if pasted else False)
+                                    self._paste_asking if pasted else False, interrupted(rec))
             self._outcome_paste = self._pastes if pasted else 0
+            if code != MIC_STUCK_CODE:   # a press that was refused is no dictation
+                self._last_worked = status == "ok"
 
     def observe_use_original(self, outcome: str, words: int = 0, notice: str = "") -> None:
         """What came of a Use Original (original.py), from a worker. `notice` is the status

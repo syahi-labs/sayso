@@ -33,7 +33,7 @@ from Foundation import NSAttributedString, NSObject, NSRunLoop, NSRunLoopCommonM
 from PyObjCTools import AppHelper
 
 from . import guide as guide_mod, icons, menu_model as mm, report
-from .controller import MIC_IN_USE, AppController
+from .controller import AppController
 from .state import ICON_STATES
 
 ICON_SIZE = 18
@@ -197,9 +197,10 @@ class _GuideDelegate(NSObject):
 
 
 def _says_why(view) -> bool:
-    """The page says why Sayso does not run, or what it waits for."""
+    """The page says why Sayso does not run, what it waits for, or why a grant is not enough."""
     return (view.heading == guide_mod.NOT_RUNNING
-            or view.message in (guide_mod.STARTING, guide_mod.STEP_OPEN))
+            or view.message in (guide_mod.STARTING, guide_mod.STEP_OPEN,
+                                guide_mod.CHOSEN_APPS_ONLY))
 
 
 def _spoken(view) -> str:
@@ -241,7 +242,7 @@ class GuideWindow:
             mark.widthAnchor().constraintEqualToConstant_(16).setActive_(True)
             mark.heightAnchor().constraintEqualToConstant_(16).setActive_(True)
             mark.setAccessibilityElement_(False)   # the label says the status
-            name = _label(guide_mod.TITLES[step], wrap=False)
+            name = _label(guide_mod.title(step), wrap=False)
             row = _stack([mark, name], vertical=False, spacing=8)
             side.append(row)
             self._step_rows[step] = (row, mark, name)
@@ -544,11 +545,11 @@ class ReportWindow:
         self.mic.setStringValue_("Listening…" if text is None else text)
 
     def show(self) -> None:
-        # While Sayso is listening it holds the microphone, so the test is off and says why.
-        listening = self.controller.state.snapshot().phase == "ready"
-        self.mic_button.setEnabled_(not listening)
-        if listening:
-            self.set_mic(MIC_IN_USE)
+        # While Sayso is ready the microphone is its own, so the test is off and says why.
+        why_not = self.controller.no_mic_test()
+        self.mic_button.setEnabled_(not why_not)
+        if why_not:
+            self.set_mic(why_not)
         _bring_front(self.window)
 
 

@@ -19,12 +19,16 @@ from typing import Callable, Iterator, Protocol
 
 from .. import config as config_module
 from .errors import SettingsDiskFull, SettingsNotRead, SettingsNotWritten, UnsafeSettingsChange
+from .home.text import STRENGTH_TITLES
 
 TIER_BASIC, TIER_SMART, TIER_POWER = "basic", "smart", "power"
 # The tiers a person chooses from. "power" is a server of their own (refine.backend = "openai"),
 # which only the settings file can turn on.
 TIERS = (TIER_BASIC, TIER_SMART)
-TIER_LABELS = {TIER_BASIC: "Basic", TIER_SMART: "Smart"}
+# What a person reads: the names of the Sayso window. "basic" and "smart" are for the settings file
+# and the code.
+TIER_LABELS = {TIER_BASIC: STRENGTH_TITLES[config_module.CLEANUP_LIGHT],
+               TIER_SMART: STRENGTH_TITLES[config_module.CLEANUP_POLISHED]}
 # tier -> the value of refine.backend.
 TIER_BACKENDS = {TIER_BASIC: "basic", TIER_SMART: "smart", TIER_POWER: "openai"}
 
@@ -37,12 +41,16 @@ def smart_size() -> str:
     return format_bytes(smart_model.SIZE)
 
 
-def tier_title(tier: str, smart_present: bool) -> str:
+def tier_title(tier: str, smart_present: bool, *, own_server: bool = False) -> str:
     """A tier's menu title. An ellipsis where choosing it asks something first: the Smart
-    download."""
+    download. `own_server`: the settings name a server of the person's own. Polished in the window
+    then keeps the server, and the row in the menu replaces it, so the row says where it runs."""
+    title = TIER_LABELS[tier]
+    if tier == TIER_SMART and own_server:
+        title += " on This Mac"
     if tier == TIER_SMART and not smart_present:
-        return f"Smart ({smart_size()} Download)…"
-    return TIER_LABELS[tier]
+        title += f" ({smart_size()} Download)…"
+    return title
 
 
 def settings_dir() -> Path:
@@ -319,7 +327,7 @@ class StubSmartHook:
         return None
 
     def select(self, on_ready: Callable[[], None], on_message: Callable[[str], None]) -> None:
-        on_message("Smart clean-up is not available in this version yet.")
+        on_message("Polished clean-up is not available in this version yet.")
 
     def cancel(self) -> None:
         pass
@@ -341,5 +349,6 @@ class TierChoice:
 
 def tier_choices(backend: str, smart_present: bool) -> list[TierChoice]:
     current = tier_of(backend)
-    return [TierChoice(tier, tier_title(tier, smart_present), current == tier, True)
+    return [TierChoice(tier, tier_title(tier, smart_present, own_server=current == TIER_POWER),
+                       current == tier, True)
             for tier in TIERS]
