@@ -16,8 +16,9 @@ from ..original import (COPIED as ORIGINAL_COPIED, FAILED as ORIGINAL_FAILED, NO
                         SAME as ORIGINAL_SAME, SWAPPED as ORIGINAL_SWAPPED, has_original,
                         same_text, same_words)
 from ..session import IDLE, PASTE_BUSY, PROCESSING, RECORDING
-from ..status import COPIED_NO_FIELD
-from .errors import FriendlyError, friendly_error, record_error, record_notice
+from ..status import COPIED_NO_FIELD, ON_CLIPBOARD, REFUSED
+from .errors import (CANNOT_PASTE, FriendlyError, cannot_paste, friendly_error, record_error,
+                     record_notice)
 
 ICON_IDLE, ICON_LISTENING, ICON_WORKING, ICON_SETUP, ICON_ERROR = (
     "idle", "listening", "working", "setup", "error")
@@ -109,7 +110,7 @@ class Outcome:
     seq: int = 0
     status: str = ""        # ok, empty, low_confidence, cancelled, error
     injected: bool = False  # Cmd+V went out
-    code: str = ""          # a status code (copied_no_field), or ""
+    code: str = ""          # a status code (one of ON_CLIPBOARD, say), or ""
     words: int = 0          # how many words were pasted; the text itself is not kept here
     original: bool = False  # it was pasted, and what was said differs: Use Original
     app: int = 0            # it was pasted: the number of the app it went to, 0 when not known
@@ -152,8 +153,9 @@ class AppState:
 
     def dictation_count(self) -> int:
         """How many dictations with text were pasted since the app started. One left on the
-        clipboard because no text field had the focus does not count: it did not land. No text
-        is kept for it; the setup guide's Try it step only compares two counts."""
+        clipboard, because no text field had the focus or because macOS did not let Sayso paste, does
+        not count: it did not land. No text is kept for it; the setup guide's Try it step only
+        compares two counts."""
         with self._lock:
             return self._dictations
 
@@ -222,6 +224,21 @@ class AppState:
             if not kind or (self._error is not None and self._error.kind == kind):
                 self._error = None
 
+    def observe_access(self, allowed: str) -> None:
+        """How much of the permission to paste Sayso has (`access.status`), each time the guide has
+        read it: when the menu opens, and while the guide's window is open. While Sayso is ready, what
+        the menu says follows it both ways. Not before that: the error then says why Sayso does not
+        run, and a start waits for it. During a dictation nothing new shows."""
+        error = cannot_paste(allowed)
+        with self._lock:
+            if self._phase != READY:
+                return
+            if error is None:
+                if self._error is not None and self._error.kind in CANNOT_PASTE:
+                    self._error = None
+            elif self._error is None and self._session_state == IDLE:
+                self._error, self._error_stopped = error, False
+
     def observe_session(self, state: str) -> None:
         """The session's own state (IDLE, RECORDING, PROCESSING), polled from the main thread.
         A recording clears what was said before it; a short-lived line said during it keeps its
@@ -239,7 +256,9 @@ class AppState:
     def observe_record(self, rec: dict) -> None:
         """One history record, from the pipeline thread. An error shows; the next good dictation
         clears it. A cancelled recording (Esc) is not an error. A dictation that heard no
-        speech is not an error either: the status line says so until the next one.
+        speech is not an error either: the status line says so until the next one. One that macOS did
+        not let Sayso paste is both: a good dictation, kept like any other, and an error that says
+        why its words are only on the clipboard.
 
         The text of the last good dictation is kept here, in memory, for Copy Last Transcript
         and Paste Last Transcript. With history off, or when its history line could not be
@@ -263,9 +282,9 @@ class AppState:
                 self._no_speech = False
                 self._notice = ""
         elif status == "ok":
-            text = rec.get("refined")
+            text, refused = rec.get("refined"), rec.get("code") in REFUSED
             with self._lock:
-                if not self._has_reason():
+                if not refused and not self._has_reason():
                     self._error = None
                 self._no_speech = False
                 self._notice = notice or ""   # "Copied. Press Command-V to paste", or nothing
@@ -273,8 +292,10 @@ class AppState:
                     self._last_text = text
                     self._last_text_unsaved = rec.get("history_saved") is False
                     self._last_text_mark = rec.get("history_mark")
-                    if rec.get("code") != COPIED_NO_FIELD:
+                    if rec.get("code") not in ON_CLIPBOARD:
                         self._dictations += 1
+            if refused:
+                self.fail(record_error(rec), dictation=True)
         elif status == "empty":
             with self._lock:
                 self._no_speech = True
@@ -317,7 +338,7 @@ class AppState:
         # capitals or other marks (original.same_words); the shortcut and History still use it.
         # With Hindi words in Roman script the session has compared them in that script, as Use
         # Original puts them back, and says when they are the same (session.py, original_same).
-        pasted = status == "ok" and injected and code != COPIED_NO_FIELD
+        pasted = status == "ok" and injected and code not in ON_CLIPBOARD
         original = (pasted and has_original(text, raw) and not same_words(text, raw)
                     and not rec.get("original_same"))
         with self._lock:

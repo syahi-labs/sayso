@@ -23,7 +23,18 @@ PASTED = "pasted"
 # "Copied. Press Command-V to paste".
 COPIED_NO_FIELD = "copied_no_field"
 
-CODES = (BUSY, MIC_PERMISSION, MIC_NO_SOUND, PASTED, COPIED_NO_FIELD)
+# macOS 27.3 would have dropped Command-V, so none went out and the dictation was left on the
+# clipboard: Sayso is allowed for chosen apps only, or not at all (access.before_paste). The app says
+# which, and how to change it (app/errors.py).
+COPIED_LIMITED = "copied_limited"
+COPIED_NOT_ALLOWED = "copied_not_allowed"
+
+REFUSED = (COPIED_LIMITED, COPIED_NOT_ALLOWED)
+# On the clipboard, for the person to paste. Not lost: such a dictation is in History, and it is the
+# last transcript, like one that was pasted.
+ON_CLIPBOARD = (COPIED_NO_FIELD, *REFUSED)
+
+CODES = (BUSY, MIC_PERMISSION, MIC_NO_SOUND, PASTED, *ON_CLIPBOARD)
 
 # Plain words for each code that has something to tell the user, for whichever surface shows it
 # (the menu, the recording bar, the terminal). Honest about the cause: a silent microphone that is

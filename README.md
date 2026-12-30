@@ -33,7 +33,7 @@ For Macs with an M1 chip or newer, macOS 14 or later.
 
 1. **Download and install.** Click the button above. On the page that opens, under Assets, click `Sayso.dmg` (about 68 MB). Open the file and drag Sayso to Applications.
 2. **Open it, and allow it once.** Apple has not checked Sayso yet, so your Mac stops it the first time. Close the message with Done or Cancel, never with Move to Trash. Then open System Settings > Privacy & Security, scroll down, click **Open Anyway** and confirm.
-3. **Follow the guide.** Sayso asks for the Microphone, Accessibility and Input Monitoring, and says why it needs each. It downloads its speech model once (574 MB) and lets you try it.
+3. **Follow the guide.** Sayso asks for the Microphone, Accessibility and Input Monitoring, and says why it needs each. (In macOS 27.0 to 27.2, Accessibility is called "Device Control and Data Access". From macOS 27.3 on, it is called "System & App Protection Override".) It downloads its speech model once (574 MB) and lets you try it.
 
 Now hold the **Fn** key (the Globe key), speak, and let go. No Fn key? Use the right Option key. To speak without holding, tap the key, and tap again when you are done. Esc cancels.
 

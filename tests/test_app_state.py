@@ -1,9 +1,10 @@
 """The icon and the status line: what the user sees, from the engine's and the session's state."""
 import pytest
 
+from sayso import access, status
 from sayso.app.state import (ICON_ERROR, ICON_IDLE, ICON_LISTENING, ICON_SETUP, ICON_WORKING,
                              AppState)
-from sayso.hotkey import HotkeyPermissionError
+from sayso.hotkey import ChosenAppsOnlyError, HotkeyPermissionError
 from sayso.session import IDLE, PROCESSING, RECORDING
 
 
@@ -181,6 +182,90 @@ def test_a_dictation_left_on_the_clipboard_says_copied_until_the_next_press():
     st.observe_session(RECORDING)
     st.observe_session(IDLE)
     assert st.snapshot().status_line == "Ready. Hold Fn to talk."
+
+
+# ---- the permission to paste, from macOS 27.3 on ----------------------------------------------------
+
+NO_ACCESS = "Sayso cannot paste: it needs full access"
+
+
+@pytest.mark.parametrize("allowed", [access.LIMITED, access.MISSING])
+def test_the_menu_follows_the_permission_both_ways(macos, allowed):
+    macos(27, 3)
+    st = AppState("Fn")
+    st.ready()
+    st.observe_access(access.FULL)
+    assert st.snapshot().status_line == "Ready. Hold Fn to talk."
+    st.observe_access(allowed)
+    shown = st.snapshot()
+    assert shown.icon == ICON_ERROR and shown.status_line == NO_ACCESS
+    assert shown.error_stopped is False   # if Sayso ends by itself later, this is not why
+    for again in (access.LIMITED, access.MISSING):   # the open guide reads it once a second
+        st.observe_access(again)
+        assert st.snapshot().error is shown.error    # another one would be news for the bar
+    st.observe_access(access.FULL)
+    assert st.snapshot().icon == ICON_IDLE
+    assert st.snapshot().status_line == "Ready. Hold Fn to talk."
+
+
+@pytest.mark.parametrize("code, line", [
+    (status.COPIED_LIMITED, "Copied, not pasted: Sayso has limited access"),
+    (status.COPIED_NOT_ALLOWED, "Copied, not pasted: Sayso has no access")])
+def test_what_a_refused_dictation_said_goes_as_soon_as_access_is_full(macos, code, line):
+    macos(27, 3)
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "ok", "refined": "Kal tak bhej dena.", "code": code})
+    st.observe_access(access.LIMITED)
+    snap = st.snapshot()
+    assert (snap.icon, snap.status_line, snap.last_text) == (ICON_ERROR, line, "Kal tak bhej dena.")
+    assert st.dictation_count() == 0
+    st.observe_access(access.FULL)
+    assert st.snapshot().icon == ICON_IDLE
+    assert st.snapshot().status_line == "Copied. Press Command-V to paste."   # the text is still there
+
+
+def test_the_permission_takes_no_other_message_away_and_the_place_of_none(macos):
+    macos(27, 3)
+    st = AppState("Fn")
+    st.ready()
+    other = st.fail("no input device", dictation=True)
+    for allowed in (access.FULL, access.LIMITED, access.MISSING):
+        st.observe_access(allowed)
+        assert st.snapshot().error is other
+
+
+def test_before_sayso_is_ready_the_permission_changes_nothing(macos):
+    """The guide asks for it then. And the reason why Sayso did not start is what a new start waits
+    for (AppController._brought): it stays until that start."""
+    macos(27, 3)
+    st = AppState("Fn")
+    for there in (lambda: None, st.needs_setup, st.starting, st.stopped):
+        there()
+        st.observe_access(access.LIMITED)
+        assert st.snapshot().error is None
+    st.fail(ChosenAppsOnlyError(), engine_stopped=True)
+    assert st.snapshot().status_line == NO_ACCESS
+    st.observe_access(access.FULL)
+    assert st.snapshot().status_line == NO_ACCESS
+
+
+@pytest.mark.parametrize("state, line", [(RECORDING, "Listening…"), (PROCESSING, "Transcribing…")])
+def test_during_a_dictation_the_permission_says_nothing_new(macos, state, line):
+    macos(27, 3)
+    st = AppState("Fn")
+    st.ready()
+    st.observe_session(state)
+    st.observe_access(access.LIMITED)
+    assert st.snapshot().status_line == line
+
+
+def test_before_27_3_a_missing_permission_leaves_the_menu_as_it_was(macos):
+    macos(27, 2)
+    st = AppState("Fn")
+    st.ready()
+    st.observe_access(access.MISSING)
+    assert st.snapshot().error is None and st.snapshot().status_line == "Ready. Hold Fn to talk."
 
 
 def test_a_plain_paste_clears_the_copied_line():

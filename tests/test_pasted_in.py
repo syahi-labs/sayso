@@ -42,12 +42,14 @@ class Mac:
 
     def __init__(self, focus=None, trusted=True):
         self.focus, self.trusted, self.silent, self.reads = focus, trusted, set(), []
+        self.limited = False          # trusted, but for chosen apps only (macOS 27.3)
 
     def install(self, monkeypatch):
         ax = types.ModuleType("ApplicationServices")
         ax.kAXErrorSuccess, ax.kAXErrorNoValue, ax.kAXErrorAttributeUnsupported = 0, -25212, -25205
         ax.kAXValueCFRangeType = 4
         ax.AXIsProcessTrusted = lambda: self.trusted
+        ax.AXIsProcessTrustedWithOptions = lambda _options: self.trusted and not self.limited
         ax.AXUIElementCreateSystemWide = lambda: "system"
         ax.AXUIElementSetMessagingTimeout = lambda element, s: self.reads.append(("timeout", s))
         ax.AXUIElementCopyAttributeValue = self.copy
@@ -122,6 +124,14 @@ def test_no_answer_after_the_paste_means_no_name(mac):
     assert pasted_in.app_of(MAIL) == 0                      # no answer in time
     mac.silent, mac.trusted, mac.reads = set(), False, []
     assert pasted_in.app_of(MAIL) == 0 and mac.reads == []  # not allowed: not even asked
+
+
+def test_allowed_for_chosen_apps_only_the_app_is_not_asked(mac, macos):
+    macos(27, 3)
+    mac.focus, mac.limited = field(MAIL), True
+    assert pasted_in.app_of(MAIL) == 0 and mac.reads == []
+    mac.limited = False
+    assert pasted_in.app_of(MAIL) == MAIL
 
 
 def test_a_web_page_is_named_after_the_app_whose_window_it_is_in(mac):

@@ -9,6 +9,7 @@ from sayso.original import FieldView
 
 # kAXErrorSuccess, kAXErrorNoValue, kAXErrorAttributeUnsupported, kAXErrorCannotComplete
 OK, NO_VALUE, UNSUPPORTED, CANNOT = 0, -25212, -25205, -25204
+LOAD_AX = axfield.load_ax   # the real one, before conftest puts its stand-in there
 FIELD, OTHER = "field", "other-field"
 FIELD_TEXT = "Hi Kavya. Meera ko kal call karna."
 PASTE = "Meera ko kal call karna."
@@ -29,9 +30,11 @@ class FakeAX:
 
     def __init__(self, *, trusted=True, focused=FIELD, pid=42, role="AXTextArea", subrole=None,
                  subrole_err=NO_VALUE, selection=None, text=FIELD_TEXT, settle_after=0,
-                 raise_on=None):
-        """`subrole_err`: what reading the subrole answers when there is none to give."""
+                 raise_on=None, limited=False):
+        """`subrole_err`: what reading the subrole answers when there is none to give. `limited`:
+        trusted, but for chosen apps only (macOS 27.3)."""
         self.trusted, self.focused, self.pid = trusted, focused, pid
+        self.limited = limited
         self.role, self.subrole, self.text = role, subrole, text
         self.subrole_err = subrole_err
         caret = len(units(text)) // 2
@@ -48,6 +51,10 @@ class FakeAX:
     def AXIsProcessTrusted(self):
         self._note("trusted")
         return self.trusted
+
+    def AXIsProcessTrustedWithOptions(self, _options):
+        self._note("trusted")
+        return self.trusted and not self.limited
 
     def AXUIElementCreateSystemWide(self):
         return "system"
@@ -147,14 +154,22 @@ def test_capture_without_an_answer_is_none(ax):
     assert field(ax).capture() is None
 
 
-def test_without_a_grant_nothing_else_is_asked():
-    ax = FakeAX(trusted=False)
+@pytest.mark.parametrize("ax", [FakeAX(trusted=False), FakeAX(limited=True)])
+def test_without_a_grant_for_all_apps_nothing_else_is_asked(ax, macos):
+    macos(27, 3)
     f = field(ax)
     assert f.capture() is None and f.look(Target(42, FIELD), 5, END) is None
     assert f.caret(Target(42, FIELD)) is None
     assert f.select(Target(42, FIELD), 0, 5) is False
     f.place_caret(Target(42, FIELD), 3)
     assert {c[0] for c in ax.calls} == {"trusted"}
+
+
+def test_the_real_functions_have_every_name_the_field_uses():
+    pytest.importorskip("ApplicationServices")
+    ax = LOAD_AX()
+    assert all(hasattr(ax, name) for name in (*axfield._NAMES, "CFEqual"))
+    assert {"AXIsProcessTrusted", "AXIsProcessTrustedWithOptions"} <= set(axfield._NAMES)
 
 
 def test_with_no_pyobjc_every_answer_is_no():

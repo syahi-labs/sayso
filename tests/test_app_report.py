@@ -62,6 +62,25 @@ def test_the_report_says_microphone_and_permissions_in_app_words():
     assert report.needs_attention(list(lines.values()))
 
 
+@pytest.mark.parametrize("version, name", [((26, 0), "Accessibility"),
+                                           ((27, 0), "Device Control and Data Access"),
+                                           ((27, 3), "System & App Protection Override")])
+def test_the_report_names_the_setting_as_this_macos_does(macos, version, name):
+    macos(*version)
+    for trusted, limited, text in (
+            (True, False, "Allowed."),
+            (False, False, "Not allowed yet. Choose Setup Guide and allow Sayso."),
+            (True, True, "Allowed for chosen apps only, so Sayso cannot paste. Choose Setup Guide to "
+                         "change that.")):
+        cfg, probes = checks_for(accessibility_trusted=lambda t=trusted: t,
+                                 accessibility_limited=lambda t=limited: t)
+        lines = report.format_report(doctor.run_checks(cfg, {**probes, "mic_rms": report._skip_mic}),
+                                     cfg)
+        line, = [found for found in lines if found.label == name]
+        assert line.text == text
+        assert line.status == (report.OK if text == "Allowed." else report.ATTENTION)
+
+
 def test_a_healthy_setup_reads_ok_and_does_not_need_attention():
     cfg, probes = checks_for()
     checks = doctor.run_checks(cfg, {**probes, "mic_rms": report._skip_mic})

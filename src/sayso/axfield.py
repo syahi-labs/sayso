@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Callable
 
+from . import access
 from .original import FieldView
 
 # As inject.FOCUS_TIMEOUT_S: a hung app must not hold anything up.
@@ -37,11 +38,11 @@ SELECT_WAIT_S = 0.3
 SELECT_POLL_S = 0.01
 SECURE = "AXSecureTextField"
 
-_NAMES = ("AXIsProcessTrusted", "AXUIElementCreateSystemWide", "AXUIElementSetMessagingTimeout",
-          "AXUIElementCopyAttributeValue", "AXUIElementCopyParameterizedAttributeValue",
-          "AXUIElementSetAttributeValue", "AXUIElementGetPid", "AXValueCreate", "AXValueGetValue",
-          "kAXErrorSuccess", "kAXErrorNoValue", "kAXErrorAttributeUnsupported",
-          "kAXValueCFRangeType")
+_NAMES = ("AXIsProcessTrusted", "AXIsProcessTrustedWithOptions", "AXUIElementCreateSystemWide",
+          "AXUIElementSetMessagingTimeout", "AXUIElementCopyAttributeValue",
+          "AXUIElementCopyParameterizedAttributeValue", "AXUIElementSetAttributeValue",
+          "AXUIElementGetPid", "AXValueCreate", "AXValueGetValue", "kAXErrorSuccess",
+          "kAXErrorNoValue", "kAXErrorAttributeUnsupported", "kAXValueCFRangeType")
 
 
 @dataclass(frozen=True)
@@ -182,7 +183,7 @@ class AXField:
         if self._ax is None:
             self._ax = load_ax() or False
         ax = self._ax or None
-        if ax is None or not ax.AXIsProcessTrusted():
+        if ax is None or access.status(ax) != access.FULL:
             return None
         return ax
 

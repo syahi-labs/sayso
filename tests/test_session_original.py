@@ -4,11 +4,13 @@ after close). Accessibility and the injector are stand-ins: no field is read, no
 import logging
 import threading
 
+import pytest
+
 from fakes import FakeInjector, FakeLater, build
-from sayso import original as o
+from sayso import original as o, status
 from sayso.original import FieldView, UseOriginal, Used
-from sayso.session import (PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_NOT_PASTED, PASTED,
-                           PROCESSING, RECORDING)
+from sayso.session import (PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_LIMITED,
+                           PASTE_NOT_ALLOWED, PASTE_NOT_PASTED, PASTED, PROCESSING, RECORDING)
 
 RAW, REFINED = "um hello there", "Hello there."   # what fakes.build's dictation hears and pastes
 
@@ -120,18 +122,22 @@ def test_a_session_with_no_use_original_keeps_no_start_either():
     assert p["injector"].texts == [REFINED] and p["injector"].paste_start is None
 
 
-def test_a_dictation_that_found_no_text_field_is_remembered_with_no_field():
+@pytest.mark.parametrize("code", status.ON_CLIPBOARD)
+def test_a_dictation_that_was_only_copied_is_remembered_with_no_field(code):
+    """It found no text field, or macOS did not let Sayso paste it. There is nothing of it in the app
+    to replace, whatever stands before the caret there."""
     class NoField(FakeInjector):
         def inject(self, text, **kw):
             super().inject(text, **kw)
-            return "copied_no_field"
+            return code
 
     field, later = InPlaceField(), FakeLater()
-    s, p = app_session(field, later, injector=NoField())
+    s, p = app_session(field, later, injector=NoField(ends_at=40))
     dictate(s)
     later.run()
     assert field.captures == 0
     assert s.use_original().outcome == o.COPIED and p["injector"].copied == [RAW]
+    assert field.selected == []
 
 
 def test_never_during_a_dictation_and_never_after_close():
@@ -181,14 +187,18 @@ def test_paste_text_keeps_the_original_it_is_given_or_the_one_it_had():
     assert s.use_original() == Used(o.NO_ORIGINAL)
 
 
-def test_a_paste_text_with_no_field_is_still_remembered_for_a_copy():
+@pytest.mark.parametrize("code, outcome", [
+    (status.COPIED_NO_FIELD, PASTE_COPIED), (status.COPIED_LIMITED, PASTE_LIMITED),
+    (status.COPIED_NOT_ALLOWED, PASTE_NOT_ALLOWED)])
+def test_a_paste_text_that_was_only_copied_is_still_remembered_for_a_copy(code, outcome):
     class NoField(FakeInjector):
         def inject(self, text, **kw):
             super().inject(text, **kw)
-            return "copied_no_field"
+            return code
 
     s, p = app_session(injector=NoField())
-    assert s.paste_text("Meera ko call karo.", "umm meera ko call karo") == PASTE_COPIED
+    dictate(s)   # what Use Original would bring back otherwise: the words of an older dictation
+    assert s.paste_text("Meera ko call karo.", "umm meera ko call karo") == outcome
     assert s.use_original().outcome == o.COPIED
     assert p["injector"].copied == ["umm meera ko call karo"]
 

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from app_fakes import FakePermissions, FakeSource, run_now
-from sayso import config, globe
+from sayso import access, config, globe
 from sayso.app import download as dl, errors, guide as g, menu_model as mm, permissions as pm
 from sayso.app.permissions import (MIC_DENIED, MIC_GRANTED, MIC_RESTRICTED, MIC_UNDETERMINED,
                                    PANE_ACCESSIBILITY, PANE_DICTATION, PANE_INPUT_MONITORING,
@@ -305,6 +305,134 @@ def test_accessibility_says_it_is_to_paste_and_prompts_first_then_opens_the_pane
     assert perms.calls == ["prompt_ax", f"open:{PANE_ACCESSIBILITY}"]
 
 
+OLD_WAY = "So Sayso can paste your words where your cursor is. Turn on Sayso in the list."
+NEW_WAY = ("So Sayso can paste your words where your cursor is. In System Settings, click the plus "
+           "button, choose Sayso, then choose Override System Protections, not Choose Apps. macOS then "
+           "shows several warnings, because this permission covers your whole Mac. Confirm each one.")
+CHOSEN_APPS_ONLY = ("Sayso is allowed for chosen apps only. That is not enough: Sayso cannot paste. In "
+                    "System Settings, remove Sayso with the minus button, add it again with the plus "
+                    "button, and this time choose Override System Protections, not Choose Apps.")
+FIRST_OUT = "If Sayso is in the list already, remove it with the minus button first."
+REOPEN = "If you already chose Override System Protections, quit and reopen Sayso."
+REQUEST, PANE = "prompt_ax", f"open:{PANE_ACCESSIBILITY}"
+
+
+@pytest.mark.parametrize("version, name, short, words, detail", [
+    ((26, 0), "Accessibility", "Accessibility", OLD_WAY, g.UNSIGNED_NOTE),
+    ((27, 0), "Device Control and Data Access", "Device Control", OLD_WAY, g.UNSIGNED_NOTE),
+    ((27, 3), "System & App Protection Override", "Protection Override", NEW_WAY,
+     f"{FIRST_OUT} {g.UNSIGNED_NOTE}"),
+])
+def test_the_step_names_the_setting_as_this_macos_does_and_says_what_to_do(macos, version, name,
+                                                                           short, words, detail):
+    macos(*version)
+    guide, perms, _ = make()
+    guide.go_to(g.ACCESSIBILITY)
+    view = guide.view()
+    assert (view.heading, view.primary, view.message) == (name, f"Allow {name}", words)
+    assert view.detail == detail and view.status == g.TODO
+    assert view.link == (g.LEARN_MORE, g.UNSIGNED_LINK)
+    assert {r.step: r.title for r in guide.rows()}[g.ACCESSIBILITY] == short
+    perms.ax = True
+    guide.poll()
+    view = guide.view()
+    assert (view.heading, view.primary, view.message) == (name, "Continue", "Allowed.")
+    assert view.status == g.DONE and perms.calls == []
+
+
+@pytest.mark.parametrize("step, ask, pane", [
+    (g.ACCESSIBILITY, REQUEST, PANE),
+    (g.INPUT_MONITORING, "request_im", f"open:{PANE_INPUT_MONITORING}")])
+@pytest.mark.parametrize("version", [(26, 0), (27, 0), (27, 2), (27, 3)])
+def test_what_the_button_of_these_two_steps_does(macos, version, step, ask, pane):
+    """From 27.3 on asking shows no question. It puts Sayso behind the plus button of the pane, also
+    when the person has just taken it out of the list."""
+    macos(*version)
+    first, second = ([ask, pane], [ask, pane]) if version >= (27, 3) else ([ask], [pane])
+    guide, perms, _ = make()
+    guide.go_to(step)
+    assert guide.view().primary.startswith("Allow ")
+    guide.primary()
+    assert perms.calls == first and guide.view().primary == "Open System Settings"
+    guide.primary()
+    assert perms.calls == first + second and guide.view().primary == "Open System Settings"
+
+
+@pytest.mark.parametrize("version, way", [
+    ((26, 0), "Turn on Sayso in the list."), ((27, 2), "Turn on Sayso in the list."),
+    ((27, 3), "Turn on Sayso in the list, or add it with the plus button if it is not there."),
+])
+def test_input_monitoring_says_what_to_do_when_sayso_is_not_in_the_list(macos, version, way):
+    macos(*version)
+    guide, _, _ = make()
+    guide.go_to(g.INPUT_MONITORING)
+    assert guide.view().message == ("So Sayso can tell when you press your shortcut. Sayso never "
+                                    f"records or keeps what you type. {way}")
+
+
+def test_after_the_click_the_first_setup_says_to_quit_and_reopen_too(macos):
+    """A running app can keep the answer from before. Up to 27.2 that never needed saying."""
+    macos(27, 3)
+    guide, _, _ = make()
+    guide.go_to(g.ACCESSIBILITY)
+    assert "reopen" not in guide.view().detail          # nothing was chosen yet
+    guide.primary()
+    view = guide.view()
+    assert view.message == NEW_WAY and view.link == (g.LEARN_MORE, g.SETUP_LINK)
+    assert view.detail == (f"{REOPEN} If that does not help, remove Sayso from the list with the minus "
+                           "button, then add it again.")
+    macos(27, 2)
+    assert guide.view().detail == g.UNSIGNED_NOTE
+
+
+@pytest.mark.parametrize("trusted", [True, False])
+def test_a_permission_from_before_the_update_that_macos_does_not_know_has_a_way_out(macos, trusted):
+    """Apple says that they stay, and there are reports of apps that had to be allowed again. Whichever
+    wrong "no" macOS gives, each page says: out of the list, in again, and Override System
+    Protections."""
+    macos(27, 3)
+    perms = FakePermissions(mic=MIC_GRANTED, ax=trusted, im=True, limited=trusted)
+    guide, _, _ = make(perms, source="present", store=g.MemoryStore({"welcomed": True}))
+    assert guide.step == g.ACCESSIBILITY                # it opens there
+    for _click in range(2):
+        view = guide.view()
+        said = f"{view.message} {view.detail}"
+        for words in ("with the minus button", "plus button",
+                      "choose Override System Protections, not Choose Apps"):
+            assert words in said, words
+        guide.primary()
+        assert perms.calls[-1] == PANE
+    assert REOPEN in said
+    assert ("Do the same if you allowed Sayso before the update to macOS 27.3." in said) == trusted
+    perms.limited, perms.ax = False, True
+    guide.poll()
+    assert guide.view().status == g.DONE and guide.setup_complete()
+
+
+def test_access_for_chosen_apps_only_leaves_the_step_open_and_says_why(macos):
+    macos(27, 3)
+    perms = FakePermissions(mic=MIC_GRANTED, ax=True, im=True, limited=True)
+    guide, _, _ = make(perms, source="present", store=g.MemoryStore({"welcomed": True}))
+    view = guide.view()
+    assert guide.step == g.ACCESSIBILITY and not guide.setup_complete()
+    assert view.status == statuses(guide)[g.ACCESSIBILITY] == g.TODO
+    assert (view.message, view.primary) == (CHOSEN_APPS_ONLY, "Open System Settings")
+    assert view.detail == ("Do the same if you allowed Sayso before the update to macOS 27.3. If you "
+                           "already chose Override System Protections, quit and reopen Sayso.")
+    # Learn More opens the page's part on this step, not the one on updates and unsigned builds.
+    assert view.link == ("Learn More", "https://github.com/syahi-labs/sayso/blob/main/docs/install.md"
+                                       "#5-the-setup-guide")
+    assert perms.calls == []
+    guide.primary()
+    assert perms.calls == [REQUEST, PANE] and guide.step == g.ACCESSIBILITY
+    perms.ax = False                 # taken out of the list: the way to add it again
+    guide.poll()
+    assert (guide.view().message, guide.view().primary) == (NEW_WAY, "Open System Settings")
+    perms.ax, perms.limited = True, False
+    guide.poll()
+    assert guide.view().status == g.DONE and guide.setup_complete()
+
+
 def test_input_monitoring_requests_first_then_opens_the_pane():
     guide, perms, _ = make()
     guide.go_to(g.INPUT_MONITORING)
@@ -313,6 +441,17 @@ def test_input_monitoring_requests_first_then_opens_the_pane():
     guide.primary()
     guide.primary()
     assert perms.calls == ["request_im", f"open:{PANE_INPUT_MONITORING}"]
+
+
+def test_each_reading_of_the_permission_is_handed_on():
+    """To the menu, which shows whether Sayso can paste (AppState.observe_access)."""
+    told, perms = [], FakePermissions()
+    guide = g.Guide(perms, None, hotkey_words="Fn", on_access=told.append)
+    perms.ax = perms.limited = True
+    guide.poll()
+    perms.limited = False
+    guide.refresh()
+    assert told == [access.MISSING, access.LIMITED, access.FULL]
 
 
 def test_polling_notices_a_grant_and_the_step_shows_a_check_and_continue():
@@ -1133,7 +1272,7 @@ def test_the_file_store_round_trips_and_survives_a_damaged_file(tmp_path):
 
 # ---- the words ---------------------------------------------------------------------------------
 
-def all_copy():
+def all_copy(macos):
     perms = FakePermissions(mic=MIC_DENIED, globe=2)
     guide, _, _ = make(perms)
     texts = [view_text(v) for v in every_view(guide)]
@@ -1142,6 +1281,19 @@ def all_copy():
         guide.refresh()
         guide.go_to(g.MICROPHONE)
         texts.append(view_text(guide.view()))
+    guide.go_to(g.ACCESSIBILITY)
+    for version, *names in access.NAMES:
+        macos(*version)
+        texts += [view_text(guide.view()), *names]
+    macos(27, 3)
+    guide.primary()                      # the page after the click
+    texts.append(view_text(guide.view()))
+    guide.go_to(g.INPUT_MONITORING)
+    texts.append(view_text(guide.view()))
+    guide.go_to(g.ACCESSIBILITY)
+    perms.ax = perms.limited = True
+    guide.refresh()
+    texts.append(view_text(guide.view()))
     texts += list(g.TITLES.values()) + list(g.HEADINGS.values()) + list(g.SCRIPT_LABELS.values())
     texts += [g.UNSIGNED_NOTE, g.GLOBE_UNREADABLE, g.SCRIPT_NOT_SAVED, g.INTRO, g.DICTATION_ON,
               g.DICTATION_UNREADABLE, g.WHILE_DOWNLOADING, g.OPEN_DICTATION_SETTINGS]
@@ -1170,11 +1322,36 @@ def download_captions():
     return out
 
 
-def test_the_copy_has_no_em_dash_no_three_dots_and_no_engine_names():
-    text = all_copy()
+def test_the_copy_has_no_em_dash_no_three_dots_and_no_engine_names(macos):
+    text = all_copy(macos)
+    for words in (CHOSEN_APPS_ONLY, NEW_WAY, OLD_WAY, FIRST_OUT, REOPEN, "if it is not there"):
+        assert words in text, words
     assert EM_DASH not in text and "..." not in text
     for word in ("whisper", "Hugging Face", "hotkey", "dictation key", "mic ", "Ctrl", "Cmd"):
         assert word not in text, word
+
+
+def test_nothing_about_the_permission_to_paste_says_that_the_shortcut_would_not_work(macos):
+    """With chosen apps only macOS drops the keys that Sayso sends. Whether it still tells Sayso about
+    the shortcut, nobody has tried yet."""
+    from sayso import doctor, hotkey
+    from sayso.app import report
+
+    macos(27, 3)
+    perms = FakePermissions(ax=True, limited=True)
+    guide, _, _ = make(perms)
+    guide.go_to(g.ACCESSIBILITY)
+    said = [view_text(guide.view())]
+    perms.ax = False
+    guide.refresh()
+    said.append(view_text(guide.view()))
+    guide.primary()
+    said.append(view_text(guide.view()))
+    said += [report.NOT_FOR_ALL_APPS, doctor.CHOSEN_APPS_ONLY, access.terminal_fix(limited=True),
+             str(hotkey.ChosenAppsOnlyError())]
+    assert all("paste" in text for text in (*said[:4], said[-1]))
+    for text in said:
+        assert "shortcut" not in text and "hear" not in text, text
 
 
 def test_the_unsigned_note_has_its_link_to_the_install_page():

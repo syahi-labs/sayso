@@ -18,7 +18,8 @@ States, in the order a dictation goes through them:
     NO_SPEECH     "No speech detected", nothing pasted
     NOTHING_PASTED  speech, but nothing to paste (only fillers, or too unsure to paste); also a
                   Use Original with nothing to use, in its own words
-    COPIED        no text field had the focus: "Copied. Press Command-V to paste"
+    COPIED        the words are only on the clipboard, because no text field had the focus:
+                  "Copied. Press Command-V to paste"
     ATTENTION     a problem, with one Fix… button that opens the fix for that kind of problem
 """
 from __future__ import annotations
@@ -34,7 +35,7 @@ from ..original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, SAME as ORIGINAL_
 from ..session import IDLE as SESSION_IDLE
 from ..session import PROCESSING as SESSION_PROCESSING
 from ..session import RECORDING as SESSION_RECORDING
-from ..status import COPIED_NO_FIELD
+from ..status import COPIED_NO_FIELD, ON_CLIPBOARD
 from .state import LINE_LISTENING, LINE_TRANSCRIBING, NO_OUTCOME, READY, Outcome
 
 # ---- states, settings and words -------------------------------------------------------------
@@ -283,7 +284,9 @@ class BarModel:
             self._enter(self._rest_state(inp, now), now)
         elif out.status == "empty":
             self._result(NO_SPEECH, now)
-        elif out.status == "ok" and out.code == CODE_COPIED_NO_FIELD:
+        elif out.status == "ok" and out.code in ON_CLIPBOARD:
+            # Also one that macOS did not let Sayso paste, when no error says so: Sayso is starting
+            # again meanwhile, say (AppState.fail).
             self._result(COPIED, now)
         elif out.status == "ok" and out.injected:
             self._words, self._original = out.words, out.original

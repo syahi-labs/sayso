@@ -1,5 +1,6 @@
 """The public docs say what the code does, and stay inside house style."""
 import dataclasses
+import importlib.util
 import json
 import platform
 import re
@@ -10,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from sayso import access, status
 from sayso.app import settings
 from sayso.config import SEED_CONFIG, Config, load_config
 from sayso.original import describe_shortcut
@@ -214,10 +216,13 @@ def test_the_pages_name_the_steps_and_the_setting_as_the_app_does():
     from sayso.app.home import text
 
     described = read("docs/install.md").split("\n## 5. The setup guide\n")[1].split("\n## ")[0]
-    assert re.findall(r"^\d\. \*\*(.+?)\.\*\* ", described, re.M) == [guide.TITLES[s] for s in guide.STEPS]
+    assert re.findall(r"^\d\. \*\*(.+?)\.\*\* ", described, re.M) == [guide.title(s) for s in guide.STEPS]
     name = guide.TITLES[guide.SCRIPT]
     assert name == guide.HEADINGS[guide.SCRIPT] == text.LANGUAGE_DISPLAY == "Language display"
     assert f"step 7 of 9, {name}." in described
+    # Where macOS asks for an administrator again.
+    third, fourth = (guide.STEPS.index(step) + 1 for step in (guide.ACCESSIBILITY, guide.INPUT_MONITORING))
+    assert f"again for steps {third} and {fourth} of the setup guide.\n" in read("docs/install.md")
     assert f"\n{name}: " in read("docs/guide.md") and f"({name}: " in read("docs/clean-up.md")
     # The descriptions of the pictures, and the form for wrong words.
     assert f"The Styles page: {name}, " in read("docs/guide.md")
@@ -226,6 +231,158 @@ def test_the_pages_name_the_steps_and_the_setting_as_the_app_does():
         ".github/ISSUE_TEMPLATE/2-wrong-words.yml")
     # The name does not say what it is about. The sentence below it does.
     assert "Hindi words" in guide.SCRIPT_MESSAGE and "Hindi words" in text.SCRIPT_APPLIES
+
+
+def names_and_versions():
+    """The three names of the permission to paste, newest first, and the versions of macOS 27 where
+    the second one begins, where it ends and where the newest one begins, as the app has them."""
+    (newest, override, _), (first, device_control, _), (_, accessibility, _) = access.NAMES
+    major, minor = newest
+    return ((override, device_control, accessibility),
+            (".".join(map(str, first)), f"{major}.{minor - 1}", f"{major}.{minor}"))
+
+
+def test_the_pages_give_each_name_of_the_permission_its_versions():
+    """System Settings has another name for Accessibility in macOS 27, and one more from 27.3 on. Word
+    for word: with a wrong number, name or button a person stands before a list without Sayso in it."""
+    (override, device_control, accessibility), (first, last, newest) = names_and_versions()
+    called = (f"called {device_control} in macOS {first} to {last}, and {override} from macOS "
+              f"{newest} on")
+    asks = ("Before pasting, Sayso asks macOS about the element that has the keyboard focus, with the "
+            "permission it has for pasting.")
+    terminal = (f"Under {accessibility} and Input Monitoring, add the terminal app with the plus button, then "
+                "restart it.")
+    new_build = (f"For {accessibility} and Input Monitoring, remove Sayso with the minus button and add it "
+                 "again with the plus button.")
+    for page, passage in (
+            ("README.md", f'(In macOS {first} to {last}, {accessibility} is called "{device_control}". '
+                          f'From macOS {newest} on, it is called "{override}".)'),
+            ("README.hi.md", f'(macOS {first} से {last} में {accessibility} का नाम "{device_control}" है। '
+                             f'macOS {newest} से उसका नाम "{override}" है।)'),
+            ("PRIVACY.md", f"{asks} (That is {accessibility}, {called}.)"),
+            ("docs/developers.md", f"{terminal} {accessibility} is {called}. There, {access.CHOOSE}."),
+            ("packaging/README.md", f"{new_build} {accessibility} is {called}. There, {access.CHOOSE}.")):
+        assert passage in read(page), page
+    install = read("docs/install.md")
+    in_brackets = (f"{accessibility} (macOS {first} to {last}: {device_control}, from {newest} on: "
+                   f"{override})")
+    again = install.split("\n## After an update\n")[1].split("\n## ")[0]
+    assert (f"\n2. {in_brackets}: remove Sayso with the minus button and add it again with the plus "
+            f"button. From macOS {newest} on, {access.CHOOSE}.\n") in again
+    away = install.split("\n## Uninstall\n")[1].split("\n## ")[0]
+    assert (f"\n6. Open System Settings > Privacy & Security. In {in_brackets} and in Input Monitoring, "
+            "select Sayso if it is listed and click the minus button.") in away
+    for page in ("README.md", "README.hi.md", "PRIVACY.md", "docs/developers.md", "docs/guide.md",
+                 "docs/install.md", "packaging/README.md"):
+        assert set(re.findall(r"\b27\.\d+", read(page))) <= {first, last, newest}, page
+
+
+def test_the_install_page_says_for_each_macos_what_the_guide_says_there():
+    """The whole step, word for word: a wrong version, name or button leaves a person stuck there."""
+    from sayso.app import guide
+
+    (override, device_control, accessibility), (first, last, newest) = names_and_versions()
+    page = read("docs/install.md")
+    said = page.split("\n3. **Accessibility.** ")[1].split("\n4. ")[0]
+    intro, old, middle, new = said.split("\n   - ")
+    assert intro == (f"So Sayso can paste your words where your cursor is. macOS {newest.split('.')[0]} "
+                     f"calls this permission something else, and from {newest} on you give it in another "
+                     "way. The guide uses the name that your Mac has for it.")
+    turn_on = "In the list, turn on Sayso."
+    assert old == f"**macOS 26 and earlier:** {accessibility}. Click Allow {accessibility}. {turn_on}"
+    assert middle == (f"**macOS {first} to {last}:** {device_control}. Click Allow {device_control}. "
+                      f"{turn_on}")
+    assert guide.ACCESS_WAY.endswith("Turn on Sayso in the list.")
+    way, chosen_apps, updated = new.split("\n\n     ")
+    assert way == (
+        f"**macOS {newest} and later:** {override}. Click Allow {override}, and System Settings opens. "
+        "Click the plus button, choose Sayso (macOS may list it under Recently Requested), then "
+        f"{access.CHOOSE}. macOS shows several warnings, because this permission covers your whole Mac. "
+        "Confirm each one, then confirm that it is you. "
+        # The list with the old name is another one now.
+        f"macOS {newest} also has a list called {accessibility}. That one is for assistive apps, and "
+        "Sayso is not in it.")
+    for words in (access.CHOOSE, "several warnings, because this permission covers your whole Mac",
+                  "the plus button, choose Sayso"):
+        assert words in way and words in guide.OVERRIDE_WAY, words
+    # The way out of each, as in the guide. Both rest on the paste, which is certain, and say nothing
+    # about the shortcut.
+    assert chosen_apps == (
+        "With Choose Apps, Sayso cannot paste, not even in the apps you chose. If you chose that, remove "
+        "Sayso with the minus button and add it again. If you chose Override System Protections and the "
+        "guide does not go on, quit and reopen Sayso.")
+    assert updated == (
+        f"If you allowed Sayso before your Mac was updated to {newest}, there is usually nothing to do. "
+        "If the setup guide opens again, remove Sayso with the minus button, add it again with the plus "
+        "button and choose Override System Protections.")
+    assert "quit and reopen Sayso" in guide.ALREADY_CHOSEN
+    listening = page.split("\n4. **Input Monitoring.** ")[1].split("\n5. ")[0]
+    assert (f"Turn on Sayso in the list. From macOS {newest} on, add it with the plus button if it is "
+            "not there.") in listening
+
+
+def test_the_pages_say_what_becomes_of_a_dictation_that_macos_does_not_let_sayso_paste():
+    """Word for word too. Each code stands with its own tag, as the app and `sayso run` write them."""
+    from sayso.app import errors
+    from sayso.cli import COPIED_TAGS
+
+    _, (_, _, newest) = names_and_versions()
+    page, privacy = read("docs/guide.md"), read("PRIVACY.md")
+    title, = {errors.record_error({"status": "ok", "code": code}).title.split(":")[0]
+              for code in status.REFUSED}
+    assert (f" From macOS {newest} on, macOS can also refuse the paste, when Sayso is allowed for chosen "
+            "apps only or not at all. The text is on the clipboard then too, the dictation is kept like "
+            f'any other, and the menu says "{title}" and leads to the '
+            "[setup guide](install.md#5-the-setup-guide).\n") in page
+    assert (f' "{title}" is one too: macOS did not let Sayso paste, and the dictation is on the '
+            "clipboard.\n") in page
+    assert f"\n- macOS does not let Sayso paste (from macOS {newest} on, below).\n" in privacy
+    limited, not_allowed = status.COPIED_LIMITED, status.COPIED_NOT_ALLOWED
+    assert (f"\nFrom macOS {newest} on, a permission can be for chosen apps only, and macOS then drops "
+            "Command-V without a word. So Sayso first asks macOS whether it may paste in every app. That "
+            "is a question about Sayso's own permission, and nothing shows on the screen. When the answer "
+            "is no, Sayso asks nothing about the app in front and sends no Command-V. The dictation stays "
+            "on the clipboard and is kept like any other, the menu bar app says why and leads to the "
+            f"setup guide, and the history line records it (`code: {limited}`, or `{not_allowed}` when "
+            f"Sayso is not allowed at all; `sayso run` prints `{COPIED_TAGS[limited]}` or "
+            f"`{COPIED_TAGS[not_allowed]}`).\n") in privacy
+    no_field = status.COPIED_NO_FIELD
+    assert f"(`code: {no_field}`; `sayso run` prints `{COPIED_TAGS[no_field]}`)" in privacy
+
+
+def test_the_pictures_have_the_names_that_the_words_for_them_have(macos, monkeypatch):
+    """Drawn on a Mac with macOS 27, the guide and Check Setup had another name for Accessibility than
+    the text beside them. Here no window is made and nothing is drawn."""
+    pytest.importorskip("AppKit")
+    from sayso.app import guide
+
+    macos(27, 3)
+    monkeypatch.setattr(sys, "path", list(sys.path))   # the script adds to it
+    spec = importlib.util.spec_from_file_location("draw_pictures", ROOT / "scripts" / "draw_pictures.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    shown = []
+
+    class Window:
+        window = None
+
+        def __init__(self, app):
+            self.app = app
+
+        def set_lines(self, lines):
+            shown.append([line.label for line in lines])
+
+        def reload(self):
+            shown.append([row.title for row in self.app.guide.rows()])
+
+    monkeypatch.setattr(script, "ReportWindow", Window)
+    monkeypatch.setattr(script, "GuideWindow", Window)
+    monkeypatch.setattr(script, "framed", lambda window, look: None)
+    script.check_setup("light")
+    script.guide_step("light", guide.SCRIPT)
+    assert len(shown) == 2 and all("Accessibility" in names for names in shown), shown
+    for page in ("docs/install.md", "docs/guide.md"):
+        assert "Accessibility, Input Monitoring and Speech are fine." in read(page), page
 
 
 def test_the_front_page_numbers_are_the_defaults():

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import globe
+from . import access, globe
 from .config import Config
 from .connect import REDIRECTS, UNVERIFIED, hostname_of, is_this_mac, why_failed
 from .history import describe_retention
@@ -22,8 +22,6 @@ from .stt.models import bundled_model_path, get_model, model_present, models_dir
 from .stt.whisper_local import whisper_cache_present as _whisper_cached, weights_dir, weights_label
 from .stt.whisper_local import hub_cache_dir, hub_cache_writable, whisper_repo, whisper_size
 
-ACCESSIBILITY_FIX = ("System Settings > Privacy & Security > Accessibility: add your terminal app "
-                     "(Terminal or iTerm), then restart it.")
 INPUT_MONITORING_FIX = ("System Settings > Privacy & Security > Input Monitoring: add your terminal app, "
                         "then restart it.")
 MIC_FIX = "System Settings > Privacy & Security > Microphone: allow your terminal app."
@@ -34,6 +32,7 @@ DICTATION_FIX = ('System Settings > Keyboard > Dictation: choose a shortcut othe
 # com.apple.HIToolbox AppleFnUsageType: what macOS does on its own when Fn (Globe) is pressed.
 # One table for doctor, Check Setup and the setup guide (see globe.py).
 GLOBE_KEY_ACTIONS = globe.ACTIONS
+CHOSEN_APPS_ONLY = "trusted for chosen apps only"   # not enough: see access.py
 WHISPERCPP_INSTALL_FIX = "uv sync --extra whispercpp --extra smart (Python 3.11 or 3.12)"
 # The packaged app carries pywhispercpp, so a failure to import it is a damaged install, and there
 # is nothing to `uv sync` in it.
@@ -226,12 +225,6 @@ def _mic_rms(sample_rate: int = 16000):
     return result["rms"]
 
 
-def _accessibility_trusted() -> bool:
-    lib = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
-    lib.AXIsProcessTrusted.restype = ctypes.c_bool
-    return bool(lib.AXIsProcessTrusted())
-
-
 def _input_monitoring() -> bool:
     lib = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/IOKit.framework/IOKit")
     lib.IOHIDCheckAccess.argtypes = [ctypes.c_uint]
@@ -285,7 +278,8 @@ DEFAULT_PROBES = {
     "remote_health": _remote_health,
     "input_devices": _input_devices,
     "mic_rms": _mic_rms,
-    "accessibility_trusted": _accessibility_trusted,
+    "accessibility_trusted": lambda: access.status() != access.MISSING,
+    "accessibility_limited": access.limited,
     "paste_keycode": resolve_paste_keycode,
     "input_monitoring": _input_monitoring,
     "secure_input_pid": _secure_input_pid,
@@ -583,10 +577,15 @@ def _finish_checks(cfg: Config, p: dict, out: list[Check]) -> list[Check]:
 
     try:
         trusted = p["accessibility_trusted"]()
-        out.append(Check("accessibility", trusted, "trusted" if trusted else "not trusted",
-                         "" if trusted else ACCESSIBILITY_FIX))
+        if trusted and p["accessibility_limited"]():
+            out.append(Check("accessibility", False, CHOSEN_APPS_ONLY,
+                             access.terminal_fix(limited=True)))
+        else:
+            out.append(Check("accessibility", trusted, "trusted" if trusted else "not trusted",
+                             "" if trusted else access.terminal_fix()))
     except Exception as e:  # noqa: BLE001 - a failed probe is a finding, not a crash
-        out.append(Check("accessibility", False, f"check failed: {type(e).__name__}: {e}", ACCESSIBILITY_FIX))
+        out.append(Check("accessibility", False, f"check failed: {type(e).__name__}: {e}",
+                         access.terminal_fix()))
 
     # A warning, never fatal: the fallback keycode 9 is right on every ANSI-descended
     # layout, so "could not resolve" means "check this if pasting misbehaves", not "broken".

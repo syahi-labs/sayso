@@ -65,7 +65,7 @@ Notes:
 - On macOS 15 (Sequoia) and later, Control-click then Open no longer works for this. Use `Open Anyway`.
 - After you do this once, you can open Sayso by double-clicking it as normal.
 - **If no Sayso window has opened a minute after this step, or macOS says that Sayso is "not responding",** macOS's own check of the app is probably stuck. On macOS 27 a click on Use Password in the Touch ID window can do that: macOS takes your password, but loses the answer. Choose Lock Screen from the Apple menu (or press Control-Command-Q) and unlock your Mac with your finger. On our test Mac, Sayso opened by itself right after such an unlock. If that does not help, or your Mac has no Touch ID, restart it and open Sayso again. If macOS asks for Touch ID then, use your finger.
-- If your account is not an administrator of this Mac, macOS asks for the name and password of one: when you drag Sayso to Applications, here, and again for Accessibility and Input Monitoring.
+- If your account is not an administrator of this Mac, macOS asks for the name and password of one: when you drag Sayso to Applications, here, and again for steps 3 and 4 of the setup guide.
 
 ## 5. The setup guide
 
@@ -75,8 +75,15 @@ The guide shows one step at a time. The list on the left gets a green check for 
 
 1. **Welcome.** What Sayso does, with an example. Click Continue.
 2. **Microphone.** So Sayso can hear you. Click Allow Microphone, then Allow in the macOS prompt. The microphone is open only while you dictate or test it, so between dictations nothing is captured and the macOS microphone indicator is off.
-3. **Accessibility.** So Sayso can paste your words where your cursor is. Click Allow Accessibility. In the list, turn on Sayso.
-4. **Input Monitoring.** So Sayso can tell when you press your shortcut. Sayso never records or keeps what you type. Turn on Sayso in the list. Your Mac may ask to quit and reopen Sayso. That is fine: the guide opens again when Sayso still needs something. If Sayso still shows as off, quit and reopen it yourself.
+3. **Accessibility.** So Sayso can paste your words where your cursor is. macOS 27 calls this permission something else, and from 27.3 on you give it in another way. The guide uses the name that your Mac has for it.
+   - **macOS 26 and earlier:** Accessibility. Click Allow Accessibility. In the list, turn on Sayso.
+   - **macOS 27.0 to 27.2:** Device Control and Data Access. Click Allow Device Control and Data Access. In the list, turn on Sayso.
+   - **macOS 27.3 and later:** System & App Protection Override. Click Allow System & App Protection Override, and System Settings opens. Click the plus button, choose Sayso (macOS may list it under Recently Requested), then choose Override System Protections, not Choose Apps. macOS shows several warnings, because this permission covers your whole Mac. Confirm each one, then confirm that it is you. macOS 27.3 also has a list called Accessibility. That one is for assistive apps, and Sayso is not in it.
+
+     With Choose Apps, Sayso cannot paste, not even in the apps you chose. If you chose that, remove Sayso with the minus button and add it again. If you chose Override System Protections and the guide does not go on, quit and reopen Sayso.
+
+     If you allowed Sayso before your Mac was updated to 27.3, there is usually nothing to do. If the setup guide opens again, remove Sayso with the minus button, add it again with the plus button and choose Override System Protections.
+4. **Input Monitoring.** So Sayso can tell when you press your shortcut. Sayso never records or keeps what you type. Turn on Sayso in the list. From macOS 27.3 on, add it with the plus button if it is not there. Your Mac may ask to quit and reopen Sayso. That is fine: the guide opens again when Sayso still needs something. If Sayso still shows as off, quit and reopen it yourself.
 5. **Speech model.** With `Sayso.dmg`, click Download. The window shows the progress and has a Cancel button, and Try Again if it fails. While it downloads you can click Continue and answer the next steps; Try it waits for the download. With `Sayso-offline.dmg` this step is already done: the model is inside. That also helps where an office network does not let the download through.
 6. **Globe key.** macOS can use the Fn (Globe) key for its own emoji picker, input source or Dictation. If yours does, click Open Keyboard Settings and set "Press Globe key to" (on some keyboards "Press fn key to") to "Do Nothing". If macOS Dictation is on, the step also says so and has an Open Dictation Settings button: give Dictation a shortcut other than "Press Globe key twice", or two taps of Fn start macOS Dictation as well. Sayso only reads these settings and never changes them for you. The step ticks itself when "Press Globe key to" is right. You can skip it, but then the Fn (Globe) key may open emoji when you start a dictation. This step is left out if your shortcut does not use Fn.
 7. **Language display.** How Sayso writes Hindi words: Devanagari, or Roman script, like you text. Choose one and click Continue. You can change it later on the Styles page of the Sayso window.
@@ -104,7 +111,7 @@ Sayso is not signed with a paid Apple developer certificate yet. macOS ties each
 To allow Sayso again, open System Settings > Privacy & Security:
 
 1. Microphone: turn Sayso off and on again in the list, or run `tccutil reset Microphone sh.syahi.sayso` in Terminal.
-2. Accessibility: remove Sayso with the minus button and add it again with the plus button.
+2. Accessibility (macOS 27.0 to 27.2: Device Control and Data Access, from 27.3 on: System & App Protection Override): remove Sayso with the minus button and add it again with the plus button. From macOS 27.3 on, choose Override System Protections, not Choose Apps.
 3. Input Monitoring: the same, with the minus and the plus button.
 4. Look at the setup guide: every step with a green check is done. It is in the Sayso menu too.
 
@@ -135,7 +142,7 @@ Sayso keeps recordings for 3 days and history for 90 days on a new settings file
    - `~/Library/Application Support/Sayso` (the models and the guide's files)
    - `~/.config/sayso` (your settings and vocabulary)
    - `~/.local/share/sayso` (history and recordings)
-6. Open System Settings > Privacy & Security. In Accessibility and Input Monitoring, select Sayso if it is listed and click the minus button. In Microphone, turn Sayso off, or run `tccutil reset Microphone sh.syahi.sayso` in Terminal to remove the entry.
+6. Open System Settings > Privacy & Security. In Accessibility (macOS 27.0 to 27.2: Device Control and Data Access, from 27.3 on: System & App Protection Override) and in Input Monitoring, select Sayso if it is listed and click the minus button. In Microphone, turn Sayso off, or run `tccutil reset Microphone sh.syahi.sayso` in Terminal to remove the entry.
 
 ## Intel Macs
 

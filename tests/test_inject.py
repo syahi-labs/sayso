@@ -1,8 +1,10 @@
+import sys
 from contextlib import contextmanager
 
 import pytest
 
-from sayso import keylayout, status
+from fakes import FakeTrust
+from sayso import access, keylayout, status
 from sayso.inject import (
     TRANSIENT_TYPES,
     Focus,
@@ -83,10 +85,10 @@ class FakeScheduler:
                 fn()
 
 
-def injector(cb, focus=None, restore=True, delay_ms=750, paster=None):
+def injector(cb, focus=None, restore=True, delay_ms=750, paster=None, allowed=None):
     sched = FakeScheduler()
     inj = Injector(cb, paster or FakePaster(cb), restore_clipboard=restore,
-                   paste_delay_ms=delay_ms, focus=focus, schedule=sched)
+                   paste_delay_ms=delay_ms, focus=focus, schedule=sched, allowed=allowed)
     return inj, sched
 
 
@@ -406,6 +408,101 @@ def test_a_resolver_that_raises_still_pastes_with_9_and_warns_once(keys, capsys)
     assert capsys.readouterr().err.count("paste keycode:") == 1
 
 
+# ---- a paste that macOS would drop (27.3 and later) -------------------------------------------
+
+
+REFUSED = pytest.mark.parametrize("state, code", [
+    (access.LIMITED, status.COPIED_LIMITED), (access.MISSING, status.COPIED_NOT_ALLOWED)])
+
+
+def real_keys(monkeypatch, state):
+    """A Mac that answers `state`, and the real paster on the `keys` that go nowhere."""
+    mac = FakeTrust(state)
+    monkeypatch.setitem(sys.modules, "ApplicationServices", mac)
+    return mac, PynputPaster(resolve_keycode=lambda: KeycodeResolution("U.S.", 9, False))
+
+
+@REFUSED
+def test_the_text_is_copied_and_no_key_goes_out(keys, macos, monkeypatch, state, code):
+    """macOS 27.3 would drop Command-V without a word, and put_back would then take the text away."""
+    macos(27, 3)
+    mac, paster = real_keys(monkeypatch, state)
+    cb = FakeClipboard()
+
+    def nobody(*_args):
+        pytest.fail("a paste that is refused asks the app in front nothing")
+
+    inj, sched = injector(cb, focus=nobody, paster=paster, allowed=access.before_paste)
+    inj._front_app = nobody
+    inj.on_paste = nobody
+    assert inj.inject("Meera ko kal call karna.") == code
+    assert keys == [] and cb.writes == [("Meera ko kal call karna.", True)]
+    assert sched.pending == [] and cb.snapshots == 0 and inj.paste_start is None
+    # Use Original's swap: its last look at the field is not asked either.
+    assert inj.inject("Meera ko kal phone karna.", send_if=nobody) == code
+    assert keys == [] and cb.text == "Meera ko kal phone karna."
+    # Nothing of the answer is kept: the next paste asks again.
+    mac.state, inj._focus, inj._front_app, inj.on_paste = access.FULL, None, None, None
+    assert inj.inject("Kal milte hain.") == status.PASTED and len(keys) == 4
+
+
+@REFUSED
+def test_a_restore_that_waits_does_not_take_the_copied_text_away(state, code):
+    cb, answers = FakeClipboard(), [access.FULL, state]
+    inj, sched = injector(cb, allowed=lambda: answers.pop(0))
+    assert inj.inject("first") == status.PASTED and inj.last_snapshot_ms is not None
+    assert inj.inject("second") == code
+    sched.run()
+    assert cb.text == "second" and cb.restores == 0 and inj.paster.pasted == ["first"]
+    # The history line of the second does not get the time that the first took to read the clipboard.
+    assert inj.last_snapshot_ms is None
+
+
+def test_the_permission_is_asked_once_and_the_focus_question_gets_the_answer():
+    asked = []
+
+    def allowed():
+        asked.append("allowed")
+        return access.FULL
+
+    inj, _ = injector(FakeClipboard(), allowed=allowed,
+                      focus=lambda *told: asked.append(("focus", *told)) or Focus(True, 4))
+    assert inj.inject("Kal milte hain.") == status.PASTED and inj.paste_start == 4
+    assert asked == ["allowed", ("focus", access.FULL)]
+
+
+def test_a_paste_asks_macos_once_and_nothing_between_the_last_look_at_the_field_and_the_key(
+        keys, macos, monkeypatch):
+    macos(27, 3)
+    mac, paster = real_keys(monkeypatch, access.FULL)
+    inj, _ = injector(FakeClipboard(), paster=paster, allowed=access.before_paste)
+    assert inj.inject("Kal milte hain.") == status.PASTED
+    assert mac.asked == [access._for_every_app()] and len(keys) == 4
+    # Use Original's swap: `send_if` is its last look.
+    assert inj.inject("Kal milte hain.", send_if=lambda: mac.asked.clear() or True) == status.PASTED
+    assert mac.asked == [] and len(keys) == 8
+
+
+def test_a_question_about_the_permission_that_fails_does_not_stop_a_paste():
+    def fails():
+        raise RuntimeError("no answer")
+
+    asked = []
+    inj, _ = injector(FakeClipboard(), allowed=fails, focus=lambda *told: asked.append(told))
+    assert inj.inject("Kal milte hain.") == status.PASTED
+    assert asked == [()]   # it finds out by itself, as without the question
+
+
+@pytest.mark.parametrize("version", [(0, 0), (26, 0), (27, 2)])
+def test_before_27_3_a_paste_goes_out_and_macos_is_asked_nothing(keys, macos, monkeypatch, version):
+    """A permission that is missing never stopped a paste there, and still does not."""
+    macos(*version)
+    mac, paster = real_keys(monkeypatch, access.MISSING)
+    inj, _ = injector(FakeClipboard(), paster=paster, allowed=access.before_paste)
+    assert inj.inject("Kal milte hain.") == status.PASTED
+    assert len(keys) == 4 and mac.asked == []
+
+
 def test_the_keycode_is_resolved_on_every_paste_not_once(keys):
     """So switching input source mid-session is picked up without a restart."""
     import pynput.keyboard as kbmod
@@ -427,11 +524,10 @@ def test_the_default_paster_resolves_through_carbon():
 # ---- round 1 review -------------------------------------------------------------------------------
 
 def fake_ax(monkeypatch, *, trusted=True, focused=(0, "el"), role=(0, "AXTextArea"),
-            selection=(0, "range"), settable=(0, True), unpack=None, pid=None):
+            selection=(0, "range"), settable=(0, True), unpack=None, pid=None, limited=False):
     """A fake ApplicationServices. Each answer is (error, value); 0 is success. `unpack`: what
     AXValueGetValue makes of the selection, as (ok, range); None leaves it out, as a framework
     that cannot unpack one. `pid`: what AXUIElementGetPid answers, None to leave it out too."""
-    import sys
     import types
 
     ax = types.ModuleType("ApplicationServices")
@@ -449,6 +545,7 @@ def fake_ax(monkeypatch, *, trusted=True, focused=(0, "el"), role=(0, "AXTextAre
         return settable
 
     ax.AXIsProcessTrusted = lambda: trusted
+    ax.AXIsProcessTrustedWithOptions = lambda _options: trusted and not limited
     ax.AXUIElementCreateSystemWide = lambda: "system"
     ax.AXUIElementSetMessagingTimeout = lambda element, seconds: None
     ax.AXUIElementCopyAttributeValue = copy
@@ -512,6 +609,27 @@ def test_a_read_that_times_out_is_unknown_and_stops_there(monkeypatch, where):
 def test_an_untrusted_process_is_unknown(monkeypatch):
     reads = fake_ax(monkeypatch, trusted=False)
     assert focused_text_field() is None and reads == []
+
+
+def test_allowed_for_chosen_apps_only_no_app_is_asked(monkeypatch, macos):
+    """macOS 27.3 could show the person a question for the app then. This one never may."""
+    macos(27, 3)
+    reads = fake_ax(monkeypatch, limited=True)
+    assert focused_text_field() is None and reads == []
+    assert focused_text_field(access.LIMITED) is None and reads == []
+    fake_ax(monkeypatch)
+    assert focused_text_field() == Focus(True)
+
+
+def test_a_caller_that_has_just_asked_for_the_permission_gives_the_answer(monkeypatch, macos):
+    macos(27, 3)
+    fake_ax(monkeypatch)
+
+    def again(*_args):
+        pytest.fail("asked macOS the same again")
+
+    monkeypatch.setattr(access, "status", again)
+    assert focused_text_field(access.FULL) == Focus(True)
 
 
 class Range:

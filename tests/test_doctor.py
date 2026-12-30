@@ -7,9 +7,10 @@ import types
 import numpy as np
 import pytest
 
-from sayso import cli, doctor
+from fakes import FakeTrust
+from sayso import access, cli, doctor
 from sayso.config import Config, load_config
-from sayso.doctor import run_checks
+from sayso.doctor import DEFAULT_PROBES, run_checks
 from sayso.keylayout import KeycodeResolution
 
 ALL_CHECKS = {"ram", "stt_backend", "whisper_cache", "microphone", "mic_rms",
@@ -53,6 +54,42 @@ def test_without_a_server_in_the_settings_no_clean_up_server_is_asked(backend):
 def test_no_accessibility_has_settings_path():
     c = by_name(run_checks(Config(), probes(accessibility_trusted=lambda: False)))
     assert "Privacy & Security" in c["accessibility"].fix
+
+
+ADD = "add your terminal app (Terminal or iTerm)"
+
+
+@pytest.mark.parametrize("version, fix", [
+    ((26, 0), f"Accessibility: {ADD}, then restart it."),
+    ((27, 0), f"Device Control and Data Access: {ADD}, then restart it."),
+    ((27, 3), f"System & App Protection Override: {ADD}, choose Override System Protections, not Choose "
+              "Apps, then restart it."),
+])
+def test_the_fix_names_the_setting_as_this_macos_does(macos, version, fix):
+    macos(*version)
+    c = by_name(run_checks(Config(), probes(accessibility_trusted=lambda: False)))["accessibility"]
+    assert (c.ok, c.detail) == (False, "not trusted")
+    assert c.fix == "System Settings > Privacy & Security > " + fix
+
+
+def test_a_terminal_app_allowed_for_chosen_apps_only_is_a_finding(macos):
+    macos(27, 3)
+    c = by_name(run_checks(Config(), probes(accessibility_limited=lambda: True)))["accessibility"]
+    assert (c.ok, c.detail) == (False, "trusted for chosen apps only")
+    assert c.fix == ("System Settings > Privacy & Security > System & App Protection Override: remove "
+                     "your terminal app, add it again, choose Override System Protections, not Choose "
+                     "Apps, then restart it.")
+
+
+@pytest.mark.parametrize("state", [access.FULL, access.LIMITED, access.MISSING])
+def test_doctor_reads_the_permission_where_the_app_does(macos, monkeypatch, state):
+    macos(27, 3)
+    monkeypatch.setitem(sys.modules, "ApplicationServices", FakeTrust(state))
+    real = {name: DEFAULT_PROBES[name] for name in ("accessibility_trusted", "accessibility_limited")}
+    c = by_name(run_checks(Config(), probes(**real)))["accessibility"]
+    assert (c.ok, c.detail) == {access.FULL: (True, "trusted"),
+                                access.LIMITED: (False, "trusted for chosen apps only"),
+                                access.MISSING: (False, "not trusted")}[state]
 
 
 def test_paste_keycode_shows_the_input_source_and_the_keycode():

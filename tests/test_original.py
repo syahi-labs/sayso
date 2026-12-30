@@ -8,7 +8,7 @@ import unicodedata
 import pytest
 
 from fakes import FakeLater as Later
-from sayso import original as o
+from sayso import original as o, status
 from sayso.original import FieldView, UseOriginal
 
 TEXT = "Meera ko kal call karna."
@@ -743,6 +743,21 @@ def test_delete_all_during_a_swap_stays_in_effect_and_nothing_is_pasted_or_copie
     assert inj.pasted == inj.copied == inj.kept == []
     assert field.calls[-1] == ("caret", "field-1", o.utf16_len(BEFORE + TEXT))
     assert uo.original_of(TEXT) is None
+
+
+@pytest.mark.parametrize("code", status.REFUSED)
+def test_a_permission_taken_away_since_the_look_at_the_field_changes_nothing_in_the_app(code):
+    """From macOS 27.3 on the injector asks for it first, and then not for `send_if`."""
+    class Refused(FakeInjector):
+        def inject(self, text, *, send_if=None):
+            self.kept.append(text)
+            return code
+
+    uo, field, _ = make()
+    inj = Refused()
+    assert uo.use(inj) == o.Used(o.COPIED, 6) and uo.last_reason == o.LOST
+    assert inj.copied == [ORIGINAL] and inj.pasted == []
+    assert field.calls[-1] == ("caret", "field-1", o.utf16_len(BEFORE + TEXT))
 
 
 def test_a_delete_while_the_clipboard_is_written_sends_no_command_v():

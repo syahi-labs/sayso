@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import unicodedata
 
+from . import access
 from .inject import FOCUS_TIMEOUT_S, process_of
 
 # A page in Safari, or the text of a message in Mail, runs in a process of its own, and macOS names
@@ -34,12 +35,11 @@ def focused_element():
     """The element that has the keyboard focus now, or None when there is no answer. Asks for
     nothing else, never asks for a permission and never shows a prompt."""
     from ApplicationServices import (
-        AXIsProcessTrusted,
         AXUIElementCreateSystemWide,
         AXUIElementSetMessagingTimeout,
     )
 
-    if not AXIsProcessTrusted():
+    if access.status() != access.FULL:
         return None
     system = AXUIElementCreateSystemWide()
     AXUIElementSetMessagingTimeout(system, FOCUS_TIMEOUT_S)
