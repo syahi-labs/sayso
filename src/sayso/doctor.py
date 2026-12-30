@@ -145,6 +145,17 @@ def _input_devices() -> list[str]:
     return [d["name"] for d in sd.query_devices() if d["max_input_channels"] > 0]
 
 
+def sound_library() -> Check:
+    """Which PortAudio this is. The app has its own, with a cure (packaging/portaudio), and that one
+    says so. Not in `run_checks`, because Check Setup in the app would show the line too."""
+    try:
+        import sounddevice as sd
+
+        return Check("sound_library", True, sd.get_portaudio_version()[1])
+    except Exception as e:  # noqa: BLE001
+        return Check("sound_library", False, f"could not be loaded: {type(e).__name__}: {e}")
+
+
 def _mic_rms(sample_rate: int = 16000):
     """Capture 0.5 s through the real Recorder and return its RMS.
 
@@ -378,7 +389,7 @@ def _whispercpp_checks(cfg: Config, p: dict) -> list[Check]:
 
 
 def _smart_checks(cfg: Config, p: dict) -> list[Check]:
-    """The Smart clean-up tier: the model file and the llama.cpp library."""
+    """Polished (refine.backend = "smart"): the model file and the llama.cpp library."""
     from .refine import smart_model
 
     out: list[Check] = []
@@ -386,14 +397,14 @@ def _smart_checks(cfg: Config, p: dict) -> list[Check]:
     mb = smart_model.SIZE // 1_000_000
     where = ("bundled in the app" if smart_model.bundled_model_path() is not None
              else f"in {models_dir(cfg.stt.whispercpp_models_dir)}")
-    out.append(Check("smart_model", path is not None,
+    out.append(Check("polished_model", path is not None,
                      f"{smart_model.FILENAME} ({mb} MB) {where}" if path is not None
-                     else "the Smart model is not downloaded yet",
-                     "" if path is not None else "choose Smart in the Sayso menu to download it "
-                                                 "(Basic is used until then)"))
+                     else "the Polished clean-up model is not downloaded yet",
+                     "" if path is not None else "choose Polished in the Sayso menu to download it "
+                                                 "(Light is used until then)"))
     runtime = p["smart_runtime"]()
     ok = bool(runtime.get("installed"))
-    out.append(Check("smart_runtime", ok,
+    out.append(Check("polished_runtime", ok,
                      f"llama-cpp-python {runtime.get('version') or ''}, Metal "
                      f"{'present' if runtime.get('metal') else 'MISSING (CPU only)'}".strip() if ok
                      else f"llama-cpp-python not importable ({runtime.get('error', 'missing')})",

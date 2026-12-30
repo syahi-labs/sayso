@@ -405,6 +405,7 @@ def test_the_script_prints_counts_and_shows_lines_only_when_asked(tmp_path, monk
     out = capsys.readouterr().out
     assert [line.split(":")[1].split()[0] for line in out.splitlines()] == ["4", "1", "1", "1", "1"]
     assert "(empty 1)" in out
+    assert out.startswith("lines (refine.backend=smart, refine.mode=clean): 4\n")
     assert not any(word in out for word in ("mg", "Meera", "room", "env"))
     assert script.main([*argv, "--show"]) == 0
     assert capsys.readouterr().out == out + "    take .5 mg -> Take 5 mg.\n"

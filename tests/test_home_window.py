@@ -599,9 +599,8 @@ def test_the_styles_page_shows_the_name_of_the_guides_step_and_what_it_is_about(
     assert guide.TITLES[guide.SCRIPT] in shown and t.SCRIPT_APPLIES in shown
 
 
-@pytest.mark.parametrize("tab, line", [(t.TAB_STYLES, t.STRENGTH_OLLAMA_REMOVED),
-                                       (t.TAB_SETTINGS, t.SMART_OLLAMA_REMOVED)])
-def test_both_pages_say_that_ollama_was_removed_until_a_choice(paths, tab, line):
+@pytest.mark.parametrize("tab", [t.TAB_STYLES, t.TAB_SETTINGS])
+def test_both_pages_say_that_ollama_was_removed_until_a_choice(paths, tab):
     home, app, _, _ = make(paths, cfg=dataclasses.replace(config.Config(), ollama_removed=True))
     window = build(home, app)
     window.show_tab(tab)
@@ -610,7 +609,7 @@ def test_both_pages_say_that_ollama_was_removed_until_a_choice(paths, tab, line)
     def shown():
         return " ".join(str(x.stringValue()) for x in labels(window.window.contentView()))
 
-    assert shown().count(line) == 1
+    assert shown().count(t.OLLAMA_REMOVED) == 1
     app.handle("tier:basic")
     window.reload()
     settle(window)

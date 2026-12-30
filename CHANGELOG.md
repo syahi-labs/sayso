@@ -11,7 +11,7 @@ The first version for everyone.
 - Hold Fn (or the right Option key), speak, let go, and your words are pasted where you are typing. Tap for hands-free. Esc cancels.
 - English, Hindi and Hinglish. Hindi words come out in Devanagari or in Roman script, as you choose.
 - Speech becomes text on your Mac. After the speech model is there, no internet is needed.
-- Clean-up in two tiers: Basic, built in, and Smart, an optional download.
+- Three levels of clean-up: Off, Light, which is built in, and Polished, an optional download.
 - Ranges and minus signs stay in numbers: 5-6, -5.
 - A name in your Dictionary keeps its spelling in a Hindi sentence too: सागर becomes Sagar. [Which words stay](docs/settings.md#your-dictionary-file).
 - Use Original brings back the words before the clean-up.

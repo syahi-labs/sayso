@@ -80,7 +80,7 @@ def test_the_model_already_there_switches_after_the_runtime_check(published, tmp
 
 def test_a_runtime_that_cannot_start_says_so_and_does_not_switch(published, tmp_path):
     (tmp_path / sm.FILENAME).write_bytes(PAYLOAD)
-    h, c = hook(tmp_path, runtime="Smart clean-up needs a Mac with an Apple silicon chip."), Calls()
+    h, c = hook(tmp_path, runtime="Polished clean-up needs a Mac with an Apple silicon chip."), Calls()
     h.select(c.on_ready, c.on_message)
     assert c.ready == 0 and "Apple silicon" in c.messages[0]
 
@@ -119,7 +119,7 @@ def test_a_full_disk_is_reported_once(published, tmp_path):
     h, c = hook(tmp_path, opener=net(), free=lambda p: 100), Calls()
     h.select(c.on_ready, c.on_message)
     assert c.ready == 0 and len(c.messages) == 1 and "not enough free space" in c.messages[0]
-    assert "Smart clean-up model" in c.messages[0]
+    assert "Polished clean-up model" in c.messages[0]
 
 
 def test_view_is_only_there_while_downloading(published, tmp_path):
@@ -152,9 +152,9 @@ def test_while_downloading_the_smart_row_shows_progress_and_a_cancel_row_appears
     view = dl.DownloadView(dl.DOWNLOADING, 0.4, "Downloading… 160 MB of 397 MB (40%).", True, False)
     items = menu(view)
     smart = next(i for i in items if i.action == "tier:smart")
-    assert smart.title == "Downloading Smart… 40%" and smart.enabled is False
+    assert smart.title == "Downloading Polished… 40%" and smart.enabled is False
     cancel = next(i for i in items if i.action == mm.ACT_SMART_CANCEL)
-    assert cancel.title == "Cancel Smart Download"
+    assert cancel.title == "Cancel Polished Download"
 
 
 def test_with_no_download_there_is_no_cancel_row():
@@ -201,7 +201,7 @@ def test_a_download_then_the_switch_through_the_menu(published, tmp_path):
     c.handle("tier:smart")
     assert c.engine.applied == ["smart"]
     assert shell.events[0][0] == "alert" and "one-time download" in shell.events[0][2]
-    assert any(i.title == "Smart" for i in c.menu())
+    assert any(i.title == "Polished" for i in c.menu())
 
 
 def test_an_unpublished_model_changes_nothing(tmp_path, monkeypatch):
@@ -446,13 +446,13 @@ def test_a_404_says_the_smart_model_is_not_available_not_that_the_connection_dro
     from sayso.app.smart import UNAVAILABLE
     from sayso.stt.models import ModelDownloadError
 
-    exc = ModelDownloadError("could not download the Smart model (HTTPError 404); the server "
+    exc = ModelDownloadError("could not download the Polished clean-up model (HTTPError 404); the server "
                              "does not have the file right now", status=404)
     text = dl.friendly_download_error(exc, SmartSource(lambda: tmp_path))
-    assert text == UNAVAILABLE == ("The Smart model is not available from the server right now. "
-                                   "Sayso keeps using your current clean-up.")
+    assert text == UNAVAILABLE == ("The Polished clean-up model is not available from the server "
+                                   "right now. Sayso keeps using your current clean-up.")
     assert "connection dropped" not in text
-    five = ModelDownloadError("could not download the Smart model (HTTPError 503); run again",
+    five = ModelDownloadError("could not download the Polished clean-up model (HTTPError 503); run again",
                               status=503)
     text = dl.friendly_download_error(five, SmartSource(lambda: tmp_path))
     assert "could not send the file" in text and "connection dropped" not in text

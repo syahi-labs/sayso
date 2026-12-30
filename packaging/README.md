@@ -9,7 +9,7 @@ uv sync --python /Library/Frameworks/Python.framework/Versions/3.11/bin/python3.
 ./packaging/build_dmg.sh
 ```
 
-It needs `uv`, the Xcode command line tools and Python 3.11 for macOS from https://www.python.org, which the releases use too. Another Python 3.11 works as well, but not the one that uv installs by itself: it keeps your home folder in its settings, and the bundle check stops there. The script builds with PyInstaller (the `build` dependency group plus the `whispercpp` extra), runs the bundle check, signs ad hoc, makes `dist/Sayso.dmg` with an Applications shortcut and the app icon as its volume icon, and prints the sizes. Build outputs go to `dist/` and `build/`, both gitignored.
+It needs `uv`, [CMake](https://cmake.org), the Xcode command line tools and Python 3.11 for macOS from https://www.python.org, which the releases use too. Another Python 3.11 works as well, but not the one that uv installs by itself: it keeps your home folder in its settings, and the bundle check stops there. The script builds PortAudio ([why](#portaudio-is-built-here)), then the app with PyInstaller (the `build` dependency group plus the `whispercpp` extra), runs the bundle check, signs ad hoc, makes `dist/Sayso.dmg` with an Applications shortcut and the app icon as its volume icon, and prints the sizes. Build outputs go to `dist/` and `build/`, both gitignored.
 
 Smoke test the result without touching your real config:
 
@@ -96,9 +96,11 @@ The pywhispercpp wheel puts its compiled module and `libwhisper`, `libggml`, `li
 
 `check_bundle.py` also checks that every `@rpath`, `@loader_path` and `@executable_path` link of every Mach-O resolves to a file inside the bundle (through that file's `LC_RPATH`s and the executable's), and that any other link is in `/usr/lib` or `/System/Library`. It allows those names (and only those: a lookalike such as `libggml-cuda` fails) and `--require-whispercpp` fails the build if any of them is missing. `Sayso selftest --expect-whispercpp` imports pywhispercpp inside the frozen app and reports whether the Metal library is there. It loads no model and starts no GPU work.
 
-## llama.cpp is in the app (Smart clean-up)
+<a name="llamacpp-is-in-the-app-smart-clean-up"></a>
 
-The Smart clean-up tier runs a 0.6B model with llama-cpp-python. PyPI carries only its source archive (it needs cmake and a compiler), so the build installs the prebuilt Apple Silicon Metal wheel from the project's own wheel index (`[[tool.uv.index]]` in `pyproject.toml`, extra `smart`); `uv.lock` pins the wheel's SHA256, so the build is the same every time and nothing is fetched when the app runs. To build it yourself instead: `CMAKE_ARGS="-DGGML_METAL=on" uv pip install llama-cpp-python==0.3.38 --no-binary llama-cpp-python`.
+## llama.cpp is in the app (Polished clean-up)
+
+The Polished clean-up runs a 0.6B model with llama-cpp-python. PyPI carries only its source archive (it needs cmake and a compiler), so the build installs the prebuilt Apple Silicon Metal wheel from the project's own wheel index (`[[tool.uv.index]]` in `pyproject.toml`, extra `smart`); `uv.lock` pins the wheel's SHA256, so the build is the same every time and nothing is fetched when the app runs. To build it yourself instead: `CMAKE_ARGS="-DGGML_METAL=on" uv pip install llama-cpp-python==0.3.38 --no-binary llama-cpp-python`.
 
 The wheel carries its own ggml in `llama_cpp/lib`, a different version from the one inside pywhispercpp (file names `libggml*.1.dylib` against `libggml*.0.13.1.dylib`), so the two do not share a file. Both load in one process: the probe for this change loaded whisper.cpp and llama.cpp in either order, ran a transcription of a short tone and a generation, and neither disturbed the other. `sayso.spec` ships the libraries into `llama_cpp/lib` (the plain and `.1` names; the wheel's third copy, `.1.0.0`, is left out), which is where the Python wrapper looks.
 
@@ -111,9 +113,49 @@ The Metal wheel is a prebuilt binary from an individual's GitHub release, not fr
 - Source: `https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.38-metal/llama_cpp_python-0.3.38-py3-none-macosx_11_0_arm64.whl` (listed on the index `https://abetlen.github.io/llama-cpp-python/whl/metal`).
 - SHA256: `268bc30ee8eac4f8256b2702654436d968807529225d8c64f55e63a96208e62b` (the value in `uv.lock`).
 
-Release checklist item (also: both model files must be on the host before a tag is built: the speech model at `https://models.syahi.sh/ggml-large-v3-turbo-q5_0.bin`, matching the size and SHA256 pinned in `src/sayso/stt/models.py`, and the Smart model at `https://models.syahi.sh/sayso-smart-v3-q4_k_m.gguf`, matching those pinned in `src/sayso/refine/smart_model.py`): rebuild the wheel from the pinned source archive on PyPI (`CMAKE_ARGS="-DGGML_METAL=on" uv pip install llama-cpp-python==0.3.38 --no-binary llama-cpp-python`) and compare it with the prebuilt one: same file list, same `libllama` and `libggml*` names and versions, and a `selftest --expect-llama` pass. The two will not be byte-identical, so a difference in content is the thing to look for, not in hashes. If they disagree, build from source and ship that.
+Release checklist item (also: both model files must be on the host before a tag is built: the speech model at `https://models.syahi.sh/ggml-large-v3-turbo-q5_0.bin`, matching the size and SHA256 pinned in `src/sayso/stt/models.py`, and the Polished clean-up model at `https://models.syahi.sh/sayso-smart-v3-q4_k_m.gguf`, matching those pinned in `src/sayso/refine/smart_model.py`): rebuild the wheel from the pinned source archive on PyPI (`CMAKE_ARGS="-DGGML_METAL=on" uv pip install llama-cpp-python==0.3.38 --no-binary llama-cpp-python`) and compare it with the prebuilt one: same file list, same `libllama` and `libggml*` names and versions, and a `selftest --expect-llama` pass. The two will not be byte-identical, so a difference in content is the thing to look for, not in hashes. If they disagree, build from source and ship that.
 
 The libraries inside it (llama.cpp and ggml) are not updated by a normal dependency bump of anything else. A security fix in ggml or llama.cpp reaches Sayso only when someone raises the pin in `pyproject.toml`, re-locks and repeats the check above. Watch the llama.cpp and ggml advisories; this is a manual step.
+
+## PortAudio is built here
+
+Sayso records through PortAudio, a library that comes with the sounddevice package. In its newest release, 19.7.0 from 2021, the end of a recording can hang for good: the thread that stops the microphone and macOS's sound thread wait for each other. After that no microphone opens until Sayso is started again ([#170](https://github.com/syahi-labs/sayso/issues/170)). PortAudio's makers cured it in October 2026 ([their pull request 1175](https://github.com/PortAudio/portaudio/pull/1175)), but neither PortAudio nor sounddevice has a release with the cure.
+
+So the app gets its own copy. `build_dmg.sh` calls `portaudio/build.sh`, which
+
+- downloads the source of 19.7.0 from PortAudio's server and checks its SHA256,
+- applies `portaudio/stop-hang.patch`, the lines of that pull request and nothing else, and checks the SHA256 of the two files it changes,
+- builds `libportaudio.dylib` like [the makers of sounddevice](https://github.com/spatialaudio/portaudio-binaries), for Apple Silicon and macOS 14.
+
+A failure stops the build, and nothing is cached. `sayso.spec` puts ours where the library of the sounddevice package would be, and `entry.py` has sounddevice take this one, also when another PortAudio is on the Mac.
+
+`Sayso doctor` shows in the line `sound_library` which one is in use. Ours says `revision 147dd72+sayso.1175`: the commit of 19.7.0, and the number of the pull request. The one in the sounddevice package says `revision unknown`. `check_bundle.py` refuses an app with any other than ours, and CI asks both apps which one they load.
+
+Sayso run from source uses the one in the package, or another that lies in `~/lib` or `/usr/local/lib`: sounddevice looks there first. The app takes no other than its own, with one exception. When `DYLD_LIBRARY_PATH` is set, macOS takes a library from there first, as for any program that is signed the way Sayso is.
+
+The cure leaves one place: when macOS refuses the sound for a moment, PortAudio's sound thread stops the microphone itself, and that can still hang.
+
+**When a new sounddevice comes out**, a test stops the update of `uv.lock`, because the app must not go on with an old PortAudio unnoticed. See whether the new package has the cure:
+
+```
+grep -c PortAudio.CoreAudio.startStop .venv/lib/python3.1*/site-packages/_sounddevice_data/portaudio-binaries/libportaudio.dylib
+```
+
+If this prints 0, it has not. Then ask the file which PortAudio it is:
+
+```
+grep -a -o "PortAudio V[0-9.]*" .venv/lib/python3.1*/site-packages/_sounddevice_data/portaudio-binaries/libportaudio.dylib
+```
+
+If it is still 19.7.0, write the new version of sounddevice into `tests/test_portaudio.py` and `THIRD_PARTY_NOTICES.md`. If it is a newer one, look in its source, because the cure may be in there under another name. If it isn't, `portaudio/build.sh` needs that version: its address, the three check sums, `REVISION`, and a patch that fits.
+
+Once the package has the cure, all of this can go. Delete `packaging/portaudio` and `tests/test_portaudio.py`. The build then needs no CMake, which the top of this page and `docs/maintainers.md` ask for. What else belongs to it is in the files that this names:
+
+```
+git grep -l -e packaging/portaudio -e portaudio-is-built-here -e sayso.1175
+```
+
+Two things stay. The lines about PortAudio in `entry.py` keep the app from taking an older one that is on the Mac, and `sayso doctor` needs `sound_library` in `doctor.py`.
 
 ## Two installers
 
