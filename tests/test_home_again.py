@@ -760,21 +760,24 @@ def test_no_new_text_comes_after_a_click_on_delete(paths):
     assert rows(home) == [] and said(home) == "Deleted."
 
 
-@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("closed", ["", "and read again", "and not read yet"])
 @pytest.mark.parametrize("outcome", [again.DONE, again.DICTATION, again.NO_WORDS, again.NO_ANSWER])
 @pytest.mark.parametrize("action, value, words", [
     (m.A_DELETE_ALL, None, "Your history is deleted."), (m.A_HISTORY, "off", "")])
 def test_what_came_of_a_reading_is_not_said_once_history_is_empty(paths, action, value, words,
                                                                   outcome, closed):
     """It ended while Settings was shown, or while the window was closed, and in Settings the person
-    then deleted everything or turned History off. There is no text to look at and no button."""
+    then deleted everything or turned History off. There is no text to look at and no button. A
+    window that opens at Settings can take that click before the page has read the history."""
     [did] = save(paths, SAID)
     home, _, shell, engine = start(paths)
     shell.alert = lambda *a, **k: True
     engine.outcome, engine.meanwhile = outcome, home.forget if closed else None
     home.act(m.A_AGAIN, did)
-    home.refresh()
+    if closed != "and not read yet":
+        home.refresh()
     home.act(action, value)
+    home.refresh()
     assert rows(home) == [] and said(home) == words
 
 
