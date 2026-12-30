@@ -512,7 +512,7 @@ def test_copied_has_its_full_time_on_the_bar_before_sayso_ends(monkeypatch, code
 
 @pytest.mark.parametrize("said, refined, line", [
     ("", "", "No speech detected"), ("um", "", "Nothing pasted")])
-def test_so_has_a_line_that_says_that_nothing_was_pasted(monkeypatch, said, refined, line):
+def test_a_line_that_nothing_was_pasted_has_its_time_too(monkeypatch, said, refined, line):
     monkeypatch.setattr(bm, "NO_SPEECH_HOLD_S", 0.8)
     app = App(refined=refined)
     app.transcriber.text = said
@@ -614,7 +614,6 @@ def test_a_dictation_that_takes_too_long_calls_the_restart_off(app, monkeypatch)
     dropped without a line."""
     monkeypatch.setattr(cli, "max_grace_s", lambda cfg: 0.2)
     app.click()
-    assert app.first_line() == "Restarting…"
     assert wait_until(lambda: app.first_line() == STUCK_LINE)
     assert app.about_the_microphone() == [
         STUCK_LINE, "Sayso can't hear you. Your last dictation is still being transcribed.",

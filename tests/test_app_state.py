@@ -828,7 +828,7 @@ def test_only_what_the_last_dictation_failed_with_is_told_apart():
     assert not st.snapshot().error_of_last
     st.observe_record({"status": "error", "error": "boom"})
     assert st.snapshot().error_of_last
-    st.fail("Error querying device -1")                     # of the same kind of trouble, but older
+    st.fail("Error querying device -1")                     # not from a dictation
     assert st.snapshot().error is not None and not st.snapshot().error_of_last
     st.observe_record({"status": "ok", "refined": "Kal.", "injected": False,
                        "code": "copied_limited"})
