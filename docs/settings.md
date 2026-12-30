@@ -113,7 +113,7 @@ Sayso runs whisper.cpp on the Mac GPU through Metal, which is fast. The app incl
 `stt.backend` picks the way.
 
 - **Automatic (the default).** `stt.backend = "auto"`. whisper.cpp on the Mac GPU, and faster-whisper on the CPU when pywhispercpp does not import. The fallback is logged once and `sayso doctor` explains it. Your audio stays on this Mac either way.
-- **Local on the CPU.** `stt.backend = "whisper"`. faster-whisper always. Your audio stays on this Mac.
+- **Local on the CPU.** `stt.backend = "whisper"`. faster-whisper always. Your audio stays on this Mac. History has no Transcribe Again with it, and does not list [dictations that went wrong](guide.md#history): faster-whisper cannot stop part way when you start a new dictation.
 - **Local on the Mac GPU.** `stt.backend = "whispercpp"`. whisper.cpp always, through Metal, and its default model is 574 MB. Your audio stays on this Mac. The Sayso app already includes it; from source, install it first:
 
       uv sync --extra whispercpp --extra smart
@@ -167,5 +167,5 @@ In local mode, which is the default, your audio and text stay on this Mac. The m
 - No analytics, no crash reports, no update check.
 - `~/.local/share/sayso/history.jsonl` holds your dictated text, with file mode 0600. Turn it off with `history.enabled = false`. Wipe it with `sayso wipe`.
 - `~/.local/share/sayso/fix-counts.json` holds counts only: how many dictations were pasted and how many you said again within 30 seconds. No text. Zero it with `sayso stats --reset`.
-- Recordings are kept for 3 days and history for 90 days on a new config. Change `recordings_days` and `history_days`, or set `keep_audio_days = 0` to save no audio.
+- Recordings are kept for 3 days and history for 90 days on a new config. Change `recordings_days` and `history_days`, or set `keep_audio_days = 0` to save no audio. [Transcribe Again](guide.md#history) in History needs the recording.
 - `sayso doctor` prints a `privacy` line that names every server on another machine that your dictation can be sent to.

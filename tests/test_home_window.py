@@ -15,10 +15,11 @@ if AppKit.NSScreen.mainScreen() is None:
 
 from test_home_actions import (NOW, FakeSmart, make, paths,  # noqa: E402,F401  (fixture)
                                write_history)
+from test_home_again import FAILED, SAID, save, start  # noqa: E402
 
 from sayso import config  # noqa: E402
 from sayso.app import guide  # noqa: E402
-from sayso.app.home import model as m, text as t  # noqa: E402
+from sayso.app.home import history_list, model as m, text as t  # noqa: E402
 from sayso.app.home import window as w  # noqa: E402
 
 LIMIT_S = 0.4
@@ -792,3 +793,139 @@ def test_the_line_about_clean_up_is_under_the_text_and_above_the_rest(paths, wid
         assert (frame.origin.x, frame.origin.y, frame.size.width, frame.size.height
                 ) == places[str(label.stringValue())]
         assert label.cell().wraps()      # a long one goes on in the next line, it is not cut
+
+
+# ---- Transcribe Again ----------------------------------------------------------------------------
+
+def every_kind_of_row(paths):
+    """A long text, no original, one that failed, one that was not pasted, one without a
+    recording."""
+    return save(paths, {**SAID, "refined": LONG}, {"refined": "Theek hai."}, FAILED,
+                {**FAILED, **SAID}, {**SAID, "audio_path": None})
+
+
+def cells(window):
+    """The view of each dictation on the History page."""
+    rows = window.history_list
+    return [rows.table.viewAtColumn_row_makeIfNecessary_(0, i, True)
+            for i, (kind, _) in enumerate(rows.items) if kind == "row"]
+
+
+def buttons_of(cell):
+    return [str(b.title()) for b in controls(cell, AppKit.NSButton)]
+
+
+def place_of(view):
+    frame = view.frame()
+    return frame.origin.x, frame.origin.y, frame.size.width, frame.size.height
+
+
+def apart(a, b):
+    return (a[0] + a[2] <= b[0] or b[0] + b[2] <= a[0] or a[1] + a[3] <= b[1]
+            or b[1] + b[3] <= a[1])
+
+
+def test_each_button_of_a_row_has_a_place_of_its_own_at_every_width(paths):
+    first, *_ = every_kind_of_row(paths)
+    home, app, _, _ = start(paths)
+    home.act(m.A_ORIGINAL, first)
+    window = build(home, app)
+    window.show_tab(t.TAB_HISTORY)
+    rows = [value for kind, value in window.history_list.items if kind == "row"]
+    assert [bool(row.again) for row in rows] == [True, True, True, True, False]
+    seen = set()
+    for width in range(500, WIDEST, STEP):
+        where = set()
+        for row in rows:
+            g = history_list.Geometry(row, width, window.history_list.measure)
+            texts = [place for place in (g.meta, g.body, g.note, g.box) if place is not None]
+            places = [place for _, place in g.buttons]
+            for i, place in enumerate(places):
+                assert place[0] >= 0 and place[0] + place[2] <= width, (width, row.text)
+                assert place[1] >= 0 and place[1] + place[3] <= g.height, (width, row.text)
+                assert all(apart(place, other) for other in texts + places[:i]), (width, row.text)
+            again = dict(g.buttons).get(t.AGAIN)
+            assert (again is not None) == bool(row.again)
+            if again is not None and not row.failed:
+                copy = dict(g.buttons)[t.COPY]
+                where.add((again[1] > copy[1], again[0] == copy[0]))
+        assert len(where) == 1, width   # at one width it is in the same place in every row
+        seen |= where
+    assert seen == {(True, True), (False, False)}   # right under Copy, or behind Delete
+
+
+@pytest.mark.parametrize("width", [w.MIN_WIDTH, w.WIDTH, WIDEST])
+def test_a_row_shows_the_buttons_that_it_has(paths, width):
+    every_kind_of_row(paths)
+    home, app, _, _ = start(paths)
+    window = build(home, app, width=width)
+    window.show_tab(t.TAB_HISTORY)
+    window.window.setContentSize_((width, 1400))
+    settle(window)
+    assert [sorted(buttons_of(cell)) for cell in cells(window)] == [
+        ["Copy", "Delete", "Paste", "Show Original", "Transcribe Again"],
+        ["Copy", "Delete", "Paste", "Transcribe Again"],
+        ["Delete", "Transcribe Again"],
+        ["Copy", "Delete", "Paste", "Show Original", "Transcribe Again"],
+        ["Copy", "Delete", "Paste", "Show Original"]]
+    has, needs = row_heights(window)
+    assert has == needs and cut_labels(window) == []
+    for cell in cells(window):
+        places = dict(window.history_list.geometry(cell.row).buttons)
+        for button in controls(cell, AppKit.NSButton):
+            assert place_of(button) == places[button.title()] and button.isEnabled()
+            assert str(button.accessibilityLabel()) == f"{button.title()}, {cell.row.time}"
+
+
+def test_a_dictation_that_failed_looks_unlike_one_with_text(paths):
+    """And the next dictation drawn in the same place looks like a dictation again."""
+    save(paths, FAILED)
+    home, app, _, _ = start(paths)
+    window = build(home, app)
+    window.show_tab(t.TAB_HISTORY)
+    settle(window)
+    [cell] = cells(window)
+    assert str(cell.body.stringValue()) == t.HISTORY_FAILED
+    assert cell.body.textColor() == AppKit.NSColor.secondaryLabelColor()
+    assert str(cell.meta.stringValue()) == cell.row.time   # no words, so no number of them
+    save(paths, {**SAID, "status": "again", "refined": "Ek do teen."})
+    home.refresh()
+    window.reload()
+    settle(window)
+    [cell] = cells(window)
+    assert str(cell.body.stringValue()) == "Ek do teen."
+    assert cell.body.textColor() == AppKit.NSColor.labelColor()
+    assert str(cell.meta.stringValue()) == f"{cell.row.time} · 3 words · Transcribed again"
+
+
+def test_the_button_shows_that_it_is_at_work(paths):
+    save(paths, SAID, {"refined": "Theek hai."})
+    home, app, _, _ = start(paths)
+    window = build(home, app)
+    window.show_tab(t.TAB_HISTORY)
+    settle(window)
+    waiting = []
+    app._run_async = waiting.append
+
+    def again(title):
+        return [b for b in controls(window.window.contentView(), AppKit.NSButton)
+                if b.title() == title]
+
+    first, _ = again("Transcribe Again")
+    place, copy = place_of(first), place_of(cells(window)[0].buttons[t.COPY])
+    first.performClick_(None)   # an action in this process: no key, no other app
+    settle(window)
+    [working] = again("Transcribing…")
+    assert not working.isEnabled()
+    assert (place_of(working), place_of(cells(window)[0].buttons[t.COPY])) == (place, copy)
+    assert str(working.accessibilityLabel()).startswith("Transcribing…, ")
+    [other] = again("Transcribe Again")
+    assert other.isEnabled()
+    while waiting:   # the reading, and then the page reads the file
+        waiting.pop(0)()
+    settle(window)
+    assert again("Transcribing…") == [] and len(again("Transcribe Again")) == 2
+    assert all(b.isEnabled() for b in again("Transcribe Again"))
+    shown = [str(label.stringValue()) for label in labels(window.window.contentView())]
+    assert t.AGAIN_DONE in shown and "Parso milte hain." in shown
+    assert cut_labels(window) == []

@@ -73,10 +73,12 @@ PLACES = {
     "connect.py _NoRedirect": SPEECH_SERVER,
     "connect.py _HttpsRedirectOnly": SPEECH_SERVER,
     "connect.py _straight": SPEECH_SERVER,
+    "connect.py _TellsHttp": SPEECH_SERVER,
+    "connect.py _TellsHttps": SPEECH_SERVER,
+    "connect.py hang_up": SPEECH_SERVER,   # and the clean-up server
     "connect.py open_url": SPEECH_SERVER,
     "stt/remote.py _default_get": SPEECH_SERVER,
     "stt/remote.py _default_post": SPEECH_SERVER,
-    "refine/openai_refiner.py _Call.kill": CLEAN_UP_SERVER,
     "refine/openai_refiner.py _work": CLEAN_UP_SERVER,
     "app/ui.py AppKitShell.open_link": LEARN_MORE,   # and Open Download Page
     "app/ui.py GuideWindow._open_link": LEARN_MORE,

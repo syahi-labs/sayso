@@ -1,4 +1,5 @@
 """The History page's data: reading history.jsonl, the week's numbers, search and the day groups."""
+import dataclasses
 import json
 from datetime import datetime, timedelta
 
@@ -65,6 +66,19 @@ def test_stats_count_only_this_week_from_monday():
              d("five six", monday - timedelta(minutes=1))]
     s = hv.stats(items, NOW)
     assert (s.words, s.dictations) == (4, 1)
+
+
+def test_a_recording_counts_once_however_often_it_is_read():
+    monday = datetime(2026, 12, 21, 0, 0)
+
+    def said(text, hours, audio, **kw):
+        return dataclasses.replace(d(text, monday + timedelta(hours=hours)), audio=audio, **kw)
+
+    last_week = said("one two three", -1, "a")
+    assert hv.stats([said("one two", 9, "a", again=True), last_week], NOW).dictations == 0
+    s = hv.stats([said("one two", 9, "b", again=True), said("one", 8, "b", again=True),
+                  said("x", 7, "", again=True), said("", 6, "b"), last_week], NOW)
+    assert (s.words, s.dictations) == (2, 1)
 
 
 def test_time_saved_is_typing_time_less_speaking_time_never_negative():

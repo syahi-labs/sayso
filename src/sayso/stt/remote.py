@@ -10,10 +10,14 @@ response_format=verbose_json.
 """
 from __future__ import annotations
 
+import contextlib
+import copy
+import functools
 import io
 import json
 import math
 import secrets
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -22,9 +26,9 @@ from typing import Callable
 
 import numpy as np
 
-from ..connect import is_unverified, open_url, why_failed
+from ..connect import is_unverified, open_url, whole_text, why_failed
 from ..refine.endpoint import validate_remote_url
-from .base import WHISPER_SR, Transcript, is_prompt_echo, to_16k
+from .base import WHISPER_SR, DecodeAborted, Transcript, is_prompt_echo, to_16k
 from .guards import latin_only_prompt
 
 REMOTE_NAME = "remote"
@@ -63,6 +67,8 @@ GPU_RESTART_WAIT_S = 45.0
 # /health check and, if the server is still not ready, falls back at once. Repaying the wait
 # on every dictation of a long outage would be worse than the local model.
 RECENT_TIMEOUT_S = 60.0
+# How often Transcribe Again looks whether a dictation has begun while it waits for the server.
+STOP_POLL_S = 0.05
 
 
 def error_type(err: urllib.error.HTTPError) -> str | None:
@@ -142,9 +148,70 @@ def encode_multipart(fields: dict[str, str], file_field: str, filename: str, con
     return out.getvalue(), f"multipart/form-data; boundary={boundary}"
 
 
-def _default_post(url: str, body: bytes, content_type: str, timeout_s: float) -> dict:
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": content_type})
-    with open_url(req, timeout_s) as resp:
+class _Upload:
+    """The body of a request that ends when `stop` says so: a dictation needs the server for its
+    own. http.client reads it in small blocks."""
+
+    def __init__(self, body: bytes, stop: Callable[[], bool]) -> None:
+        self._body, self._size, self._stop = io.BytesIO(body), len(body), stop
+        self._hang_up: Callable[[], None] | None = None
+
+    def __len__(self) -> int:
+        return self._size
+
+    def read(self, size: int = -1) -> bytes:
+        if self._stop():
+            # http.client only closes the connection now. Over https something that the server sent
+            # lies unread in it, macOS then resets the line instead of ending it, and a server on
+            # this Mac that waits for the rest is often not told.
+            self.end()
+            raise DecodeAborted()
+        return self._body.read(size)
+
+    def connected(self, hang_up: Callable[[], None]) -> None:
+        """The request has its connection, and `hang_up` ends it (`connect.open_url`)."""
+        self._hang_up = hang_up
+
+    def end(self) -> None:
+        """Hang up, also while the server works on the answer or sends it. One that notices is then
+        free for the dictation."""
+        if self._hang_up is not None:
+            self._hang_up()
+
+
+def _until(stop: Callable[[], bool], call: Callable, *args,
+           leave: Callable[[], None] = lambda: None):
+    """`call(*args)`, left behind with `DecodeAborted` as soon as `stop` says so; `leave` hangs up
+    then. It runs on a thread of its own, because a server can take a minute to answer."""
+    done: list[tuple[bool, object]] = []
+
+    def run() -> None:
+        try:
+            done.append((True, call(*args)))
+        except BaseException as exc:  # noqa: BLE001 - raised below, for the one who waits
+            done.append((False, exc))
+
+    if stop():
+        leave()
+        raise DecodeAborted()
+    worker = threading.Thread(target=run, name="sayso-again-request", daemon=True)
+    worker.start()
+    while worker.is_alive():
+        worker.join(STOP_POLL_S)
+        if stop():
+            leave()
+            raise DecodeAborted()
+    [(ok, value)] = done
+    if ok:
+        return value
+    raise value
+
+
+def _default_post(url: str, body: bytes | _Upload, content_type: str, timeout_s: float) -> dict:
+    # The length is said here because urllib knows it only of plain bytes.
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": content_type,
+                                                          "Content-Length": str(len(body))})
+    with open_url(req, timeout_s, body.connected if isinstance(body, _Upload) else None) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -157,12 +224,13 @@ def _default_get(url: str, timeout_s: float) -> dict:
         # GPU memory), with the same JSON body a 200 would carry (ok true, ready false).
         # Treating that as an ordinary error would make a box that is merely warming up look
         # identical to a dead one (M6).
-        if e.code == 503:
-            try:
-                return json.loads(e.read().decode("utf-8"))
-            except (ValueError, UnicodeDecodeError):
-                pass
-        raise
+        with contextlib.closing(e):   # at once, as after any other answer
+            if e.code == 503:
+                try:
+                    return json.loads(e.read().decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    pass
+            raise
 
 
 class RemoteTranscriber:
@@ -229,6 +297,30 @@ class RemoteTranscriber:
         self.ready_poll_interval_s = ready_poll_interval_s
         self._post = post or _default_post
         self._get = get or _default_get
+        self._refusal_kind = refusal_kind   # a second reading can leave it (`stoppable`)
+
+    def stoppable(self, stop: Callable[[], bool]) -> RemoteTranscriber:
+        """This transcriber for a reading that gives way to a dictation (Transcribe Again,
+        `sayso.again`): the same requests to the same server, ended with `DecodeAborted` once `stop`
+        says so. No local model stands in when the server does not answer: it cannot be stopped,
+        and the dictation it would keep waiting is the one that needs it."""
+        reader = copy.copy(self)
+        reader.fallback = reader.on_wait = None
+        upload = None
+
+        def post(url: str, body: bytes, content_type: str, timeout_s: float) -> dict:
+            nonlocal upload
+            upload = _Upload(body, stop)
+            return _until(stop, self._post, url, upload, content_type, timeout_s, leave=upload.end)
+
+        def kind(refusal: urllib.error.HTTPError) -> str | None:
+            # It reads the reason that the server gives, and a server can stall in that as well.
+            return _until(stop, refusal_kind, refusal, leave=upload.end)
+
+        reader._post, reader._refusal_kind = post, kind
+        reader._get, reader._sleep = (functools.partial(_until, stop, call)
+                                      for call in (self._get, self._sleep))
+        return reader
 
     # The session passes `mode=` to a transcriber that sets this, so a per-app style reaches the
     # server; every other transcriber is called without it.
@@ -270,7 +362,9 @@ class RemoteTranscriber:
                 # ready_wait_s / gpu_restart_wait_s in total (`_wait_ready`). Each attempt keeps
                 # the same per-request timeout, so the worst case before the fallback is two
                 # attempts plus that wait.
-                kind = refusal_kind(e) if attempt == 0 else None
+                kind = self._refusal_kind(e) if attempt == 0 else None
+                with contextlib.suppress(Exception):
+                    e.close()   # nobody reads on: one that takes one request at a time is free then
                 if kind == BUSY_ERROR_TYPE and e.code == 503:
                     self.last_busy_retry = True
                     self._sleep(_busy_wait_from_header(e))
@@ -289,31 +383,32 @@ class RemoteTranscriber:
                 return self._fall_back(audio, sample_rate, language, f"{UNREACHABLE}:{name}", e)
 
         extra = data.get("syahi") or {}
-        raw = str(extra.get("raw") if extra.get("raw") is not None else data.get("text") or "")
+        raw = whole_text(extra.get("raw") if extra.get("raw") is not None else data.get("text"))
         # Only a reply that actually ran the refiner (the refined model, and refine was asked
         # for) is treated as finished text; otherwise `final_text` stays None so `Session.
         # process_audio` runs its own local finalize, exactly as it would offline (I3).
         reply_model = str(data.get("model") or "")
-        final = str(data.get("text") or "") if reply_model == DEFAULT_MODEL and self.refine else None
+        refined = reply_model == DEFAULT_MODEL and self.refine
+        final = whole_text(data.get("text")) if refined else None
         if is_prompt_echo(prompt, raw):
             self.last_reason = "prompt_echo"
             raw = ""
             if final is not None:
                 final = ""
         elif not raw.strip() and extra.get("reason"):
-            self.last_reason = str(extra["reason"])
+            self.last_reason = whole_text(extra["reason"])
         duration = data.get("duration")
         return Transcript(
             text=raw,
-            language=str(data.get("language") or language),
+            language=whole_text(data.get("language")) or language,
             duration_s=float(duration) if duration is not None else len(audio) / max(sample_rate, 1),
             backend=self.name,
             final_text=final,
             used_fallback=bool(extra.get("used_fallback", False)),
-            refine_reason=str(extra.get("reason") or ""),
-            refine_skipped=str(extra.get("skipped") or ""),
+            refine_reason=whole_text(extra.get("reason")),
+            refine_skipped=whole_text(extra.get("skipped")),
             refine_ms=int(extra.get("refine_ms") or 0),
-            refine_backend=str(extra.get("refine_backend") or ""),
+            refine_backend=whole_text(extra.get("refine_backend")),
             loop_trimmed=bool(extra.get("loop_trimmed", False)),
             collapsed_implausible_rate=bool(extra.get("collapsed_implausible_rate", False)),
             names_corrected=int(extra.get("names_corrected") or 0),

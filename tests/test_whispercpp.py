@@ -1741,3 +1741,194 @@ def test_steady_noise_under_the_voice_level_is_blanked_at_any_logprob(sigma):
     audio = np.random.default_rng(5).normal(0, sigma, 24000).astype(np.float32)
     for p in (math.exp(-0.2), math.exp(-0.63)):
         assert make(Engine([raw(" Thank you.", 0, 150, p=p)])).transcribe(audio, SR, "en").text == ""
+
+
+# ---- a reading that gives way to a dictation (Transcribe Again, sayso/again.py) ------------------
+
+class Asking(Engine):
+    """As whisper.cpp does, it asks whether to stop after each step, and gives what it has so far."""
+
+    def transcribe(self, audio, **params):
+        segments = super().transcribe(audio, **params)
+        for done in range(3):
+            if (params.get("abort_callback") or (lambda: False))():
+                return segments[:done]
+        return segments
+
+    def top_language(self, audio, abort=None):
+        top = super().top_language(audio, abort)
+        return None if abort is not None and abort() else top
+
+
+def second(engine, stop=lambda: False, **kw):
+    """A transcriber as again.py takes it: over a model that is loaded, ended by `stop`."""
+    tr = make(engine, **kw)
+    tr._get_model()
+    return tr.stoppable(stop)
+
+
+def no_for(times):
+    """A question whether to stop that says no this many times, and a list as long as it was asked."""
+    asked = []
+    return asked, lambda: asked.append(1) or len(asked) > times
+
+
+def test_there_is_no_second_reading_before_the_model_is_loaded():
+    loads = []
+    tr = WhisperCppTranscriber("medium-q5_0", PROMPT, 5, model_factory=lambda *a: loads.append(a))
+    assert tr.stoppable(lambda: False) is None and loads == []
+
+
+# What a second reading can do: one decode, a language to find first, a decode that loops and is
+# read again, English that came out in Devanagari and is read again, and a long clip in pieces whose
+# language the quick look does not settle. (what it hears, the engine, seconds, language, decodes)
+HELLO = [raw(" hello there")]
+READINGS = {
+    "short": ([HELLO], dict(top="hi"), 2, "hi", 1),
+    "auto": ([HELLO], dict(top="en", probs={"en": 0.9, "hi": 0.05}), 2, "auto", 1),
+    "loop": ([[raw(LOOP)], [raw(" a clean sentence")]], dict(top="hi"), 2, "hi", 2),
+    "gibberish": ([[raw("शेले मोज़ दो पियार।")], [raw(" Shall I merge the PR?")]],
+                  dict(top="hi", probs={"en": 0.99, "hi": 0.0}), 2, "hi", 2),
+    "long": ([HELLO], dict(top="ta", probs={"hi": 0.2, "en": 0.1}), 70, "hi", 3),
+}
+
+
+@pytest.fixture
+def three_pieces(monkeypatch):
+    """Where the long clip is cut: after 22 and after 45 seconds."""
+    monkeypatch.setattr("sayso.stt.chunking.speech_spans", lambda audio, rate=SR: [
+        {"start": a * SR, "end": b * SR} for a, b in ((0, 22), (23, 45), (46, 70)) if b * SR <= len(audio)])
+
+
+def reading(kind, stop=None):
+    """(the engine, a reading of that kind) with `stop`, or as a dictation reads it."""
+    results, engine, seconds, language, _ = READINGS[kind]
+    e = Asking(*results, **engine)
+    tr = make(e) if stop is None else second(e, stop)
+    return e, lambda: tr.transcribe(tone(seconds), SR, language)
+
+
+@pytest.mark.parametrize("kind", READINGS)
+def test_a_second_reading_hears_what_a_dictation_hears(kind, three_pieces):
+    """The same sound with the same settings. Only the question whether to stop goes along."""
+    (dictation, first), (e, again) = reading(kind), reading(kind, lambda: False)
+    a, b = first(), again()
+    assert (a.text, a.language) == (b.text, b.language) and a.text
+    assert len(e.calls) == READINGS[kind][-1]
+    plain = [(n, {k: v for k, v in params.items() if k != "abort_callback"}) for n, params in e.calls]
+    assert plain == dictation.calls and all("abort_callback" in params for _, params in e.calls)
+
+
+@pytest.mark.parametrize("kind", READINGS)
+def test_told_to_stop_a_second_reading_gives_no_text(kind, three_pieces, capsys):
+    """At its first question, at its second, and so on, until a reading ends before it is told."""
+    for allowed in range(200):
+        asked, stop = no_for(allowed)
+        _, read = reading(kind, stop)
+        try:
+            text = read().text
+            break
+        except DecodeAborted:
+            continue
+    assert text and allowed >= 4 and len(asked) == allowed
+    assert capsys.readouterr().err == ""   # a dictation went first: nothing failed
+
+
+@pytest.mark.parametrize("vote", ["works", "fails too"])
+def test_a_language_step_that_fails_costs_a_second_reading_no_words_either(three_pieces, vote):
+    """At the second of three pieces. A dictation reads that piece as Hindi and goes on."""
+    class Fails(Asking):
+        def top_language(self, audio, abort=None):
+            top = super().top_language(audio, abort)
+            if len(self.top_calls) == 2:
+                raise RuntimeError("the mel step failed")
+            return top
+
+        def language_probs(self, audio):
+            probs = super().language_probs(audio)
+            if vote == "fails too":
+                raise RuntimeError("the mel step failed")
+            return probs
+
+    e = Fails([raw(" one")], [raw(" two")], [raw(" three")], top="en", probs={"en": 0.9})
+    assert second(e).transcribe(tone(70), SR, "hi").text == "one two three"
+    assert [params["language"] for _, params in e.calls] == [
+        "en", "en" if vote == "works" else "hi", "en"]
+    assert (len(e.top_calls), len(e.lang_calls)) == (3, 1)
+
+
+@pytest.mark.parametrize("step", ["_decode", "_language_probs", "_top_language"])
+def test_a_second_reading_that_waited_for_the_model_looks_before_it_takes_it(step):
+    """A dictation has the model and the next one is on its way: the reading behind them must not
+    begin another encoder pass."""
+    e, stopped = Engine(), threading.Event()
+    tr, ended = second(e, stopped.is_set), []
+
+    def read():
+        kw = dict(language="hi", prompt=None, vad_filter=False) if step == "_decode" else {}
+        try:
+            getattr(tr, step)(tone(), **kw)
+        except DecodeAborted:
+            ended.append(step)
+
+    with tr._run_lock:
+        worker = threading.Thread(target=read, daemon=True)
+        worker.start()
+        worker.join(0.1)
+        assert worker.is_alive()
+        stopped.set()
+    worker.join(5)
+    assert ended == [step] and (e.calls, e.lang_calls, e.top_calls) == ([], [], [])
+
+
+@pytest.mark.parametrize("top, votes", [("hi", 0), ("en", 0), ("ur", 0), ("ta", 1), (None, 1)])
+def test_a_second_reading_finds_the_language_without_holding_up_the_key(top, votes):
+    """`language_probs` keeps Python's GIL for an encoder pass, and a press would wait that long.
+    So it is asked only when neither Hindi nor English nor Urdu is on top."""
+    e = Engine(top=top, probs={"hi": 0.1, "en": 0.3})
+    assert second(e)._detect_hi_or_en(tone()) == ("hi" if top in ("hi", "ur") else "en")
+    assert (len(e.top_calls), len(e.lang_calls)) == (1, votes)
+
+
+def test_a_short_clip_in_any_language_does_not_hold_up_the_key_either():
+    """With `stt.language = "auto"` the language on top is all that a short clip needs."""
+    e, read = reading("auto", lambda: False)
+    assert read().text and (len(e.top_calls), e.lang_calls) == (1, [])
+
+
+def test_the_language_of_a_dictation_is_found_as_before():
+    e = Engine(top="hi", probs={"hi": 0.1, "en": 0.3})
+    assert make(e)._detect_hi_or_en(tone()) == "en" and e.top_calls == []
+
+
+def test_a_failed_repetition_retry_keeps_the_first_decode_in_a_second_reading_too(
+        monkeypatch, tmp_path, capsys):
+    c = CppStandIn(monkeypatch, tmp_path, script=[(None, 0), (2, -7)])
+    monkeypatch.setattr(whispercpp, "_looped", lambda texts: 99)   # every decode has a loop
+    segs, _ = second(c.engine)._decode(tone(), language="hi", prompt=None, vad_filter=False)
+    assert [s.text for s in segs] == [phrase_for(tone())] and c.decodes == [0, -7]
+    assert "the first decode is kept" in capsys.readouterr().err
+
+
+def test_a_second_reading_leaves_nothing_behind_for_the_next_dictation(monkeypatch, tmp_path):
+    """Neither its reasons nor its question whether to stop. pywhispercpp keeps every parameter of
+    a call for the next one, so this goes through its real `Model`."""
+    import _pywhispercpp as pw
+
+    asks = []
+    real = pw.assign_abort_callback
+    monkeypatch.setattr(pw, "assign_abort_callback",
+                        lambda params, fn: (asks.append(fn), real(params, fn))[1])
+    c = CppStandIn(monkeypatch, tmp_path)
+    tr = make(c.engine)
+    tr._get_model()
+    stopped = []
+    again = tr.stoppable(lambda: bool(stopped))
+    again.transcribe(tone(), SR, "hi")
+    assert callable(asks[-1])
+    stopped.append(1)
+    with pytest.raises(DecodeAborted):
+        again.transcribe(tone(), SR, "hi")
+    again.last_reason = "prompt_echo"
+    assert tr.transcribe(tone(), SR, "hi").text == phrase_for(tone())
+    assert asks[-1] is None and tr.last_reason == "" and tr._stop is None
