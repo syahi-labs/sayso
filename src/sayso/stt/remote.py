@@ -204,7 +204,8 @@ def _until(stop: Callable[[], bool], call: Callable, *args,
     [(ok, value)] = done
     if ok:
         return value
-    raise value
+    # Without the trace of its thread, which can hold the connection of an answer that never ended.
+    raise value.with_traceback(None)
 
 
 def _default_post(url: str, body: bytes | _Upload, content_type: str, timeout_s: float) -> dict:
