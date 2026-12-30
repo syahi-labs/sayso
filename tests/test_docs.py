@@ -335,7 +335,8 @@ def test_the_pages_say_what_becomes_of_a_dictation_that_macos_does_not_let_sayso
             f'any other, and the menu says "{title}" and leads to the '
             "[setup guide](install.md#5-the-setup-guide).\n") in page
     assert (f' "{title}" is one too: macOS did not let Sayso paste, and the dictation is on the '
-            "clipboard.\n") in page
+            "clipboard. When macOS did not let go of the microphone, the button is "
+            "[Restart Sayso](#restart-sayso).\n") in page
     assert f"\n- macOS does not let Sayso paste (from macOS {newest} on, below).\n" in privacy
     limited, not_allowed = status.COPIED_LIMITED, status.COPIED_NOT_ALLOWED
     assert (f"\nFrom macOS {newest} on, a permission can be for chosen apps only, and macOS then drops "
