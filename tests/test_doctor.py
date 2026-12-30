@@ -654,12 +654,41 @@ def test_the_mic_probe_names_a_microphone_that_macos_keeps(monkeypatch):
     """Not as a permission that is missing, and at once."""
     from sayso import doctor, recorder
 
-    monkeypatch.setattr(recorder, "stuck", lambda: True)
+    recorder._ending["an end that hangs"] = recorder._now() - 60
     began = time.monotonic()
     with pytest.raises(recorder.MicStuck) as info:
         doctor._mic_rms()
     assert str(info.value) == recorder.MIC_STUCK_HINT
     assert time.monotonic() - began < 2
+
+
+@pytest.mark.parametrize("comes_through", [True, False])
+def test_the_mic_probe_waits_beside_an_end_that_may_only_be_slow(monkeypatch, comes_through):
+    """As a press does: a headset can take five seconds to end, and the microphone works then."""
+    from test_recorder import FakeStream
+
+    from sayso import doctor, recorder
+
+    let_go = threading.Event()
+
+    def opens_after_the_end(sample_rate, callback):
+        assert let_go.wait(5)
+        return FakeStream(callback, autofeed=sample_rate)
+
+    def end():
+        recorder._ending.clear()
+        let_go.set()
+
+    recorder._ending["a slow end"] = recorder._now() - 4
+    monkeypatch.setattr(recorder, "_default_stream_factory", opens_after_the_end)
+    monkeypatch.setattr(doctor, "MIC_PROBE_STALL_S", 2.0 if comes_through else 0.3)
+    if comes_through:
+        threading.Timer(0.2, end).start()
+        assert doctor._mic_rms() == 0.0     # it heard silence
+    else:
+        with pytest.raises(recorder.MicStuck):
+            doctor._mic_rms()
+        end()
 
 
 @pytest.mark.parametrize("rate", [16000, 44100])

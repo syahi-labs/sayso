@@ -1888,7 +1888,7 @@ def test_a_press_that_waits_already_keeps_its_own_time(later, abort_if, comes_th
     t0 = time.monotonic()
     if comes_through:
         r.start(abort_if=abort_if)
-        assert r.is_recording and not recorder.stuck()
+        assert r.is_recording and wait_until(lambda: not recorder.stuck())
         r.stop()
     else:
         with pytest.raises(recorder.MicStuck):
