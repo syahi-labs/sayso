@@ -225,7 +225,7 @@ class AppState:
 
     def needs_setup(self) -> None:
         with self._lock:
-            self._phase, self._error, self._heard_nothing = NEEDS_SETUP, None, None
+            self._phase, self._error = NEEDS_SETUP, None
 
     def starting(self) -> None:
         with self._lock:

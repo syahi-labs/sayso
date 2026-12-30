@@ -1110,15 +1110,31 @@ def test_when_macos_lets_go_long_after_a_refused_press_the_bar_stays_at_rest():
     assert m.update(other, 41).label == "No microphone found"
 
 
-def test_while_the_microphone_is_stuck_no_other_problem_takes_its_place():
+@pytest.mark.parametrize("lets_go", [False, True])
+def test_another_problem_waits_until_the_message_about_the_microphone_had_its_time(lets_go):
     m = bm.BarModel()
     stuck, other = mic_stuck(True), Problem("Sayso cannot read your Dictionary", "dictionary")
     m.update(inp(stuck=stuck), 0)
-    assert m.update(inp(stuck=stuck, error=other), 1).label == STUCK_LABEL
-    assert m.fix_action == "restart"
-    assert m.update(inp(stuck=stuck, error=other), 60).state == bm.RESTING
-    v = m.update(inp(error=other), 61)
-    assert v.label == "Sayso cannot read your Dictionary" and v.action == "Fix…"
+    for t in (1, 7.8):
+        assert m.update(inp(stuck=stuck, error=other), t).label == STUCK_LABEL
+        assert m.fix_action == "restart"
+    then = inp(error=other) if lets_go else inp(stuck=stuck, error=other)
+    m.update(then, 8)
+    for t in (8.2, 15.8):
+        v = m.update(then, t)
+        assert v.label == "Sayso cannot read your Dictionary" and v.action == "Fix…"
+        assert m.fix_action == "dictionary"
+    assert m.update(then, 16.3).state == bm.RESTING
+
+
+def test_a_problem_that_waited_has_all_of_its_time_when_macos_lets_go():
+    m = bm.BarModel()
+    stuck, other = mic_stuck(True), Problem("Sayso cannot read your Dictionary", "dictionary")
+    m.update(inp(stuck=stuck), 0)
+    assert m.update(inp(stuck=stuck, error=other), 5).label == STUCK_LABEL
+    for t in (6, 13.8):
+        assert m.update(inp(error=other), t).label == "Sayso cannot read your Dictionary"
+    assert m.update(inp(error=other), 14.2).state == bm.RESTING
 
 
 @pytest.mark.parametrize("show, after", [(bm.SHOW_WHILE_DICTATING, bm.HIDDEN), (bm.SHOW_OFF, None)])

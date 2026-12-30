@@ -54,6 +54,7 @@ BESIDE = {
     "a press is dropped": (6, None, ((4, "press"),)),
     "Esc on a waiting press": (0.6, None, ((1, "press"), (2, "esc"))),
     "Esc on a waiting press, later": (0.6, None, ((5, "press"), (6, "esc"))),
+    "Esc on a waiting press, macOS lets go soon": (0.6, 9, ((5, "press"), (6, "esc"))),
 }
 NO_NEWS = ("Ready. Hold", "Listening…", "Try Again", "Finish Setup…")
 CANNOT_PASTE = "Sayso cannot paste: it needs full access"

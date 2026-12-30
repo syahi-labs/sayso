@@ -2,6 +2,7 @@
 import pytest
 
 from sayso import access, status
+from sayso.app.errors import make_error
 from sayso.app.state import (ICON_ERROR, ICON_IDLE, ICON_LISTENING, ICON_SETUP, ICON_WORKING,
                              AppState)
 from sayso.hotkey import ChosenAppsOnlyError, HotkeyPermissionError
@@ -759,6 +760,16 @@ def test_what_comes_after_a_refused_press_is_newer_than_that(newer):
     st.observe_microphone(True)
     st.observe_microphone(False)
     assert st.snapshot().error is None and st.snapshot().icon == ICON_IDLE
+
+
+def test_a_refused_press_is_said_once_when_macos_lets_go():
+    st = ready_state()
+    st.observe_record(REFUSED_PRESS)
+    st.observe_microphone(False)
+    assert st.snapshot().error.kind == "mic_no_sound"
+    st.fail(make_error("dictionary_unreadable"))            # a newer problem stays
+    st.observe_microphone(False)
+    assert st.snapshot().error.kind == "dictionary_unreadable"
 
 
 def test_a_refused_press_never_takes_the_place_of_why_sayso_does_not_run():

@@ -267,10 +267,7 @@ class BarModel:
             # A problem outside a dictation (the engine could not start), or one recorded just
             # after the session went idle (a microphone that never delivered). It waits while the
             # message about the microphone is on show.
-            self._seen_error = inp.error
-            if not self._had_its_time(inp):
-                self._error = inp.error
-                self._enter(ATTENTION, now)
+            self._new_problem(inp, now)
         elif inp.reading and self.state not in (COPIED, NO_SPEECH, NOTHING_PASTED):
             self._show(inp.outcome, now)    # a press since, or the click, took it off the bar
 
@@ -281,12 +278,21 @@ class BarModel:
         self._expire(inp, now)
         return self._on_show(now)
 
-    def _had_its_time(self, inp: BarInput) -> bool:
-        """macOS let go of the microphone, and the app says of a press that was refused before that
-        it heard nothing (AppState.observe_microphone). The bar says so in the place of the reason
-        that it shows for that press, and no longer than that one would have stayed."""
-        return (inp.outcome.code == MIC_STUCK and getattr(inp.error, "kind", "") == MIC_NO_SOUND
-                and self.state != ATTENTION)
+    def _new_problem(self, inp: BarInput, now: float) -> None:
+        self._seen_error = inp.error
+        in_its_place = self.state == ATTENTION and self._error is self._seen_stuck
+        if inp.outcome.code == MIC_STUCK and getattr(inp.error, "kind", "") == MIC_NO_SOUND:
+            # macOS let go of the microphone, and the app says of a press that was refused before
+            # that it heard nothing (AppState.observe_microphone). The bar says so in the place of
+            # the reason that it shows for that press, and no longer than that one would have stayed.
+            if in_its_place:
+                self._error = inp.error
+            return
+        self._error = inp.error
+        if in_its_place:
+            self._result(ATTENTION, now)    # macOS let go: this one has a time of its own
+        else:
+            self._enter(ATTENTION, now)
 
     def _is_new(self, outcome: Outcome) -> bool:
         return self._seen_seq is not None and outcome.seq > self._seen_seq
