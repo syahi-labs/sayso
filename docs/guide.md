@@ -112,7 +112,7 @@ In rare cases macOS does not let go of the microphone after a recording. The mic
 
 Click Restart Sayso, and Sayso closes and opens again. A dictation that is still being transcribed is finished and pasted first. If nothing comes of it, Sayso says why and stays open, and you can click Restart Sayso again. Your settings and your history stay as they are. A download that was running stops: start it again, and it goes on from where it was. Only your click does this: Sayso never restarts by itself.
 
-When a dictation is still not finished after several minutes, Sayso says so, and your next click restarts it without that dictation. It is not pasted then, and History does not list it. Its recording stays on your Mac [as long as any other](settings.md#privacy-settings).
+When a dictation is still not finished after several minutes, Sayso says so, and your next click restarts it without that dictation. It is not pasted then, and History lists it only if it finished while Sayso was closing. Its recording stays on your Mac [as long as any other](settings.md#privacy-settings).
 
 If macOS lets go of the microphone after all, the message goes away and you can dictate again. If you pressed your key in between, the menu says that it heard nothing, "No sound from the microphone", until your next dictation.
 
