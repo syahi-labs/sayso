@@ -145,7 +145,7 @@ def test_calling_off_a_helper_that_is_gone_holds_up_no_quit(opener, sayso, tmp_p
 
 def test_it_waits_for_this_process_when_no_other_is_named(opener, tmp_path):
     helper = restart.Helper(bundle(tmp_path))
-    time.sleep(0.5)
+    time.sleep(1)       # longer than its first pause
     assert opener.asked() == [] and os.waitpid(helper.pid, os.WNOHANG) == (0, 0)
     helper.stop()
     assert ended_with(helper) == -signal.SIGTERM
@@ -302,9 +302,11 @@ class Waits(FakeTranscriber):
 
 class App:
     """The app around a real session, with a real recorder on made-up streams and a real injector on
-    a made-up clipboard. `happened` is everything that matters, in its order."""
+    a made-up clipboard. `happened` is everything that matters, in its order. With `real_helper` the
+    app starts the helper that it starts for a person."""
 
-    def __init__(self, *, delay_ms=300, with_session=True, refined="Hello there.", **paste):
+    def __init__(self, *, delay_ms=300, with_session=True, refined="Hello there.",
+                 real_helper=False, **paste):
         self.happened, self.streams, self.lock = [], [], threading.Lock()
         app = self
 
@@ -358,7 +360,8 @@ class App:
             self.shell, state=self.state, engine=self.engine, permissions=FakePermissions(),
             login=FakeLogin(), load_cfg=lambda: self.cfg, run_async=in_a_thread,
             guide_seen=lambda: True, mark_guide_seen=lambda: None, smart=StubSmartHook(),
-            model_source=lambda cfg: FakeSource(present=True), reopen=lambda: self.reopen())
+            model_source=lambda cfg: FakeSource(present=True),
+            **({} if real_helper else {"reopen": lambda: self.reopen()}))
         self.engine.running = True
         self.state.ready()
 
@@ -679,6 +682,21 @@ def test_a_press_that_still_waits_for_the_microphone_holds_up_no_restart(monkeyp
     app.through.set()
     assert wait_until(lambda: len(app.streams) == 2 and app.streams[1].closed)
     assert not app.recorder.is_recording
+
+
+def test_a_click_opens_the_app_that_runs_once_it_has_ended(opener, sayso, packaged, tmp_path,
+                                                           monkeypatch):
+    """The click, the helper that Sayso really starts, and the end of the process, all together."""
+    here = packaged(bundle(tmp_path))
+    monkeypatch.setattr(os, "getpid", lambda: sayso.pid)
+    app = App(real_helper=True)
+    app.click()
+    assert wait_until(lambda: "quit" in app.happened)
+    time.sleep(1)       # longer than the helper's first pause
+    assert opener.asked() == []
+    end(sayso)
+    assert ended_with(app.controller._restart._helper) == 0
+    assert opener.asked() == [["-g", str(here)]]
 
 
 def test_without_a_dictation_it_does_not_wait():

@@ -4,13 +4,14 @@ import pytest
 from sayso import access, status
 from sayso.app import errors
 from sayso.hotkey import ChosenAppsOnlyError, HotkeyPermissionError
-from sayso.recorder import MicStalled
+from sayso.recorder import MicStalled, MicStuck
 from sayso.stt.models import ModelDownloadError
 
 
 @pytest.mark.parametrize("problem, kind", [
     (MicStalled("no audio from the microphone in 5s: allow your terminal app"), errors.MIC_PERMISSION),
     ("no audio from the microphone in 5.0s: System Settings", errors.MIC_PERMISSION),
+    (MicStuck("the end of an earlier recording hangs"), errors.MIC_STUCK),
     (HotkeyPermissionError("hotkey never armed: grant this terminal app Accessibility"),
      errors.HOTKEY_PERMISSION),
     (ChosenAppsOnlyError(), errors.NO_FULL_ACCESS),

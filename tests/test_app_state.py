@@ -793,6 +793,16 @@ def test_a_restart_goes_on_only_when_no_words_are_lost(record, goes_on):
         assert snap.error.title == "Your Mac is low on memory" and snap.error_of_last
 
 
+def test_a_restart_that_is_called_off_brings_back_what_was_there_before_the_click():
+    """The shortcut's listener ended by itself while the menu was open. Sayso is not ready then."""
+    st = ready_state()
+    st.stopped()
+    st.restarting(True)
+    st.observe_record({"status": "error", "error": "MemoryError: out of memory"})
+    assert st.snapshot().phase == "stopped"
+    assert st.snapshot().error.title == "Your Mac is low on memory"
+
+
 def test_the_state_knows_how_long_ago_the_last_result_came():
     from sayso import original
 

@@ -1011,6 +1011,17 @@ def test_a_press_that_was_refused_shows_it_again_for_its_full_time(at_rest):
     assert m.update(refused, t + bm.ATTENTION_HOLD_S).state == bm.RESTING
 
 
+def test_a_refused_press_says_why_also_while_another_problem_waits():
+    """An older one, whose button does not help now. Its turn comes when macOS lets go."""
+    m, older, stuck = bm.BarModel(), Problem("No microphone found"), mic_stuck(True)
+    refused = out("error", False, code="mic_stuck")
+    m.update(inp(stuck=stuck), 0)
+    assert m.update(inp(stuck=stuck, error=older), 20).state == bm.RESTING
+    v = m.update(inp(stuck=mic_stuck(True), error=older, outcome=refused), 21)
+    assert (v.label, v.action) == (STUCK_LABEL, "Restart Sayso")
+    assert m.update(inp(error=older, outcome=refused), 22).label == "No microphone found"
+
+
 @pytest.mark.parametrize("seen", [True, False])
 def test_a_refused_press_goes_from_listening_to_the_reason(seen):
     """The session says RECORDING for a moment. The bar may see that, and then the end of it before

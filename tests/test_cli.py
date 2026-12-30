@@ -698,7 +698,7 @@ def test_run_says_once_and_without_a_press_that_macos_keeps_the_microphone(termi
     """A terminal has no button: the line says what helps. And it is over when macOS lets go of the
     microphone after all."""
     def steps():
-        terminal.says()   # what a start prints
+        assert "microphone" not in terminal.says()   # what a start prints
         terminal.record(OK_RECORD)
         assert terminal.says() == ""
         terminal.stuck = True
