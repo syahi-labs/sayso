@@ -726,7 +726,7 @@ NO_SOUND_LINE = "No sound from the microphone"
 
 @pytest.mark.parametrize("known", [True, False])
 @pytest.mark.parametrize("before", [None, OK, {"status": "error", "error": "boom"}])
-def test_once_macos_lets_go_a_refused_press_is_said_like_any_other_that_heard_nothing(known, before):
+def test_once_macos_lets_go_a_refused_press_is_said_like_one_that_heard_nothing(known, before):
     """The person heard the error sound and talked in vain. That macOS had the microphone is over,
     and "Ready" alone would leave open why nothing came of it."""
     st = ready_state()
@@ -739,7 +739,8 @@ def test_once_macos_lets_go_a_refused_press_is_said_like_any_other_that_heard_no
     st.observe_microphone(False)
     snap = st.snapshot()
     assert (snap.stuck, snap.status_line, snap.icon) == (None, NO_SOUND_LINE, ICON_ERROR)
-    assert snap.error.kind == "mic_no_sound" and not snap.error_stopped and not snap.error_of_last
+    assert snap.error.kind == "mic_no_sound" and not snap.error_stopped
+    assert (snap.last_error is None) is (before is None or before is OK)    # that is another matter
     st.observe_microphone(False)
     assert st.snapshot().error is snap.error                # the ticks keep it
     st.observe_session(RECORDING)
@@ -866,12 +867,13 @@ def test_a_restart_goes_on_only_when_no_words_are_lost(record, goes_on):
     assert st.failure_count() == before + (not goes_on)
     assert (snap.stuck is None) is goes_on
     if record["status"] == "error" and not goes_on:
-        assert snap.error.title == "Your Mac is low on memory" and snap.error_of_last
+        assert snap.error.title == "Your Mac is low on memory" and snap.last_error is snap.error
 
 
 COPIED = {"status": "ok", "refined": "Kal.", "injected": True, "code": "copied_no_field"}
 UNSURE = {"status": "low_confidence", "injected": False, "raw": "kal"}
 UNSURE_LINE = "Sayso was not sure what you said. Nothing was pasted."
+NO_SPEECH_LINE = "No speech detected. Nothing was pasted."
 
 
 @pytest.mark.parametrize("press", [REFUSED_PRESS, {"status": "busy", "code": "busy"},
@@ -898,8 +900,7 @@ def test_a_press_while_sayso_restarts_changes_nothing(press):
 @pytest.mark.parametrize("record, line", [
     (COPIED, "Copied. Press Command-V to paste."),
     ({**COPIED, "injected": False, "code": "copied_limited"}, "Copied. Press Command-V to paste."),
-    ({"status": "empty"}, "No speech detected. Nothing was pasted."),
-    (FILLERS_ONLY, "Restarting…"), (OK, "Restarting…")])
+    ({"status": "empty"}, NO_SPEECH_LINE), (FILLERS_ONLY, "Restarting…"), (OK, "Restarting…")])
 def test_while_a_restart_lets_a_line_be_read_the_menu_says_it_too(record, line):
     """Without the recording bar the menu is the only place for it."""
     st = ready_state()
@@ -910,20 +911,53 @@ def test_while_a_restart_lets_a_line_be_read_the_menu_says_it_too(record, line):
     assert (st.snapshot().status_line, st.snapshot().icon) == (line, ICON_WORKING)
     st.lets_read(False)
     assert st.snapshot().status_line == "Restarting…"
+    st.lets_read(True)
+    st.restarting(False)
+    st.restarting(True)
+    assert st.snapshot().status_line == "Restarting…"       # the next one begins anew
 
 
-def test_what_was_too_unsure_to_paste_is_said_beside_a_stuck_microphone_only():
-    """Everywhere else the menu says what it always said."""
+def test_what_was_too_unsure_to_paste_changes_nothing_in_the_menu_without_a_stuck_microphone():
     st = ready_state()
     st.observe_record(UNSURE)
+    for stuck in (True, False):
+        st.observe_microphone(stuck)
     assert st.snapshot().status_line == "Ready. Hold Fn to talk." and not st.snapshot().notice
-    st.observe_microphone(True)
-    assert st.snapshot().status_line == STUCK_LINE and st.snapshot().notice == UNSURE_LINE
-    st.observe_microphone(False)
-    assert st.snapshot().status_line == "Ready. Hold Fn to talk."
-    st.observe_microphone(True)
-    st.observe_record({"status": "empty"})
-    assert not st.snapshot().notice and st.snapshot().no_speech
+
+
+PRESSES = [lambda st: st.observe_record(REFUSED_PRESS), lambda st: st.observe_record(
+    {"status": "cancelled", "audio_s": 0.0}), lambda st: st.observe_session(RECORDING)]
+
+
+@pytest.mark.parametrize("record, line", [
+    (COPIED, "Copied. Press Command-V to paste."), ({"status": "empty"}, NO_SPEECH_LINE),
+    (UNSURE, UNSURE_LINE), (OK, ""), (FILLERS_ONLY, ""),
+    ({"status": "error", "error": "boom"}, ""), ({"status": "cancelled", "audio_s": 1.2}, "")])
+def test_what_came_of_the_last_dictation_is_known_until_there_is_a_newer_one(record, line):
+    """For the menu, beside a stuck microphone: no press gets any further then."""
+    st = ready_state()
+    st.observe_record(record)
+    known = st.snapshot().last_error, st.snapshot().last_line
+    assert known == (st.snapshot().error, line) and (known[0] is None) is (
+        record["status"] != "error")
+    for press in PRESSES:
+        press(st)
+        assert (st.snapshot().last_error, st.snapshot().last_line) == known
+    st.observe_record({**COPIED, "injected": False, "code": "copied_limited"})
+    assert st.snapshot().last_error.kind == "paste_limited" and st.snapshot().last_line
+    st.observe_access("full")               # which is over: the words are still on the clipboard
+    assert st.snapshot().last_error is None and st.snapshot().last_line
+    st.observe_record(OK)
+    assert (st.snapshot().last_error, st.snapshot().last_line) == (None, "")
+
+
+@pytest.mark.parametrize("over", [lambda st: (st.stopped(), st.starting(), st.ready()),
+                                  lambda st: st.clear_error()])
+def test_a_new_start_forgets_what_failed_before_it(over):
+    st = ready_state()
+    st.observe_record({"status": "error", "error": "boom"})
+    over(st)
+    assert st.snapshot().last_error is None
 
 
 @pytest.mark.parametrize("stuck", [True, False])
@@ -935,7 +969,7 @@ def test_a_restart_that_is_called_off_for_that_has_its_line(stuck):
     st.observe_microphone(stuck)
     st.observe_record(UNSURE)
     assert st.snapshot().status_line == (STUCK_LINE if stuck else UNSURE_LINE)
-    assert st.snapshot().notice == UNSURE_LINE
+    assert st.snapshot().last_line == UNSURE_LINE
     st.observe_session(RECORDING)
     st.observe_session(IDLE)
     st.observe_microphone(False)
@@ -959,6 +993,15 @@ def test_a_failure_is_new_for_two_seconds():
     assert not st.failed_just_now()
 
 
+def test_why_a_click_does_nothing_is_said_also_when_macos_lets_go_at_that_moment():
+    st = ready_state()
+    st.observe_microphone(True)
+    st.observe_record(UNSURE)
+    assert st.failed_just_now()
+    st.observe_microphone(False)
+    assert st.snapshot().status_line == UNSURE_LINE
+
+
 @pytest.mark.parametrize("over", [
     lambda st: st.observe_session(IDLE), lambda st: st.observe_record(OK),
     lambda st: st.observe_record({"status": "error", "error": "boom"})])
@@ -974,9 +1017,10 @@ def test_after_a_wait_in_vain_the_message_says_what_the_next_click_does(over):
     st.observe_microphone(True)
     again = st.snapshot().stuck
     assert again.more == plain.more + "\nClick Restart Sayso again to restart without it."
-    assert again.help == ("macOS did not let go of the microphone, so Sayso can't hear you. Your last "
-                          "dictation is still being transcribed. Choose Restart Sayso in the Sayso "
-                          "menu again to restart without it.")
+    assert again.help == (
+        "macOS did not let go of the microphone, so Sayso can't hear you. Your last dictation is "
+        "still being transcribed. Choose Restart Sayso in the Sayso menu again to restart without "
+        "it.")
     assert st.gave_up()
     over(st)                                                # it is about that dictation alone
     assert not st.gave_up()
@@ -1029,16 +1073,12 @@ def test_the_state_knows_how_long_ago_the_last_result_came():
 
 def test_only_what_the_last_dictation_failed_with_is_told_apart():
     st = ready_state()
-    assert not st.snapshot().error_of_last
-    st.observe_record({"status": "error", "error": "boom"})
-    assert st.snapshot().error_of_last
     st.fail("Error querying device -1")                     # not from a dictation
-    assert st.snapshot().error is not None and not st.snapshot().error_of_last
-    st.observe_record({"status": "ok", "refined": "Kal.", "injected": False,
-                       "code": "copied_limited"})
-    assert st.snapshot().error_of_last                      # why it was not pasted
-    st.observe_record(OK)
-    assert st.snapshot().error is None and not st.snapshot().error_of_last
+    assert st.snapshot().error is not None and st.snapshot().last_error is None
+    st.observe_record({"status": "error", "error": "boom"})
+    failed = st.snapshot().error
+    st.fail("Error querying device -1")
+    assert st.snapshot().error is not failed and st.snapshot().last_error is failed
 
 
 def test_a_restart_that_cannot_be_done_leaves_everything_as_it_was():

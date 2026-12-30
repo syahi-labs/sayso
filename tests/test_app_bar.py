@@ -3,6 +3,7 @@ No AppKit, no window, no microphone: the AppKit side is built offscreen by `self
 import itertools
 import math
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -152,8 +153,6 @@ def test_a_name_stays_long_enough_to_read_and_a_new_dictation_still_takes_its_pl
 
 
 def test_a_name_that_comes_a_moment_after_the_result_joins_the_line_that_shows():
-    from dataclasses import replace
-
     m, asked = naming({11: "Mail"})
     done = out(words=9)
     assert dictate(m, start=1.0, outcome=done).label == "Pasted" and asked == []
@@ -1063,6 +1062,39 @@ def test_when_macos_lets_go_after_a_refused_press_the_bar_says_that_it_heard_not
     assert m.update(now, 1 + bm.ATTENTION_HOLD_S - 0.01).label == v.label
     assert m.update(now, 1 + bm.ATTENTION_HOLD_S + 0.01).state == bm.RESTING
     assert m.update(now, 60).state == bm.RESTING
+
+
+@pytest.mark.parametrize("result, label", [
+    ({"code": "copied_no_field"}, "Copied. Press Command-V to paste"),
+    ({"code": "copied_limited", "injected": False}, "Copied. Press Command-V to paste"),
+    ({"status": "empty", "injected": False}, "No speech detected"),
+    ({"injected": False}, "Nothing pasted"),
+    ({"status": "low_confidence", "injected": False}, "Nothing pasted")])
+@pytest.mark.parametrize("before", ["a press", "a problem", "nothing"])
+def test_while_a_restart_waits_for_a_line_to_be_read_the_bar_shows_it(result, label, before):
+    """A press that was refused before the click had taken it off the bar, or the click took away
+    why the words were not pasted."""
+    m, done = bm.BarModel(), out(**result)
+    m.update(inp(), 0)
+    if before == "a press":
+        m.update(inp(stuck=mic_stuck(True), outcome=replace(done, code="mic_stuck", seq=2)), 1)
+        done = replace(done, seq=1)
+    elif before == "a problem":
+        m.update(inp(error=Problem("Copied, not pasted: limited access"), outcome=done), 1)
+    else:
+        m.update(inp(outcome=done), 1)
+    waits = inp(ready=False, reading=True, outcome=done)
+    for t in (1.2, 3, 5.4):
+        assert m.update(waits, t).label == label
+    assert m.update(inp(ready=False, outcome=done), 5.5).state == bm.HIDDEN
+
+
+def test_while_a_restart_waits_after_a_paste_the_bar_shows_nothing_new():
+    m, done = bm.BarModel(), out()
+    m.update(inp(), 0)
+    assert m.update(inp(outcome=out("cancelled", False), ready=False, reading=True), 1).state == \
+        bm.HIDDEN
+    assert m.update(inp(outcome=done, ready=False, reading=True), 2).label == "Pasted"
 
 
 def test_when_macos_lets_go_long_after_a_refused_press_the_bar_stays_at_rest():

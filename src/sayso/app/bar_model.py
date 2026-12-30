@@ -124,6 +124,7 @@ class BarInput:
     error: object | None = None    # the current FriendlyError (title, action), or None
     stuck: object | None = None    # the one for a microphone that macOS did not let go of, or None
     outcome: Outcome = NO_OUTCOME  # what came of the last dictation (state.Outcome)
+    reading: bool = False          # a restart waits until the person has read that
     hotkey_words: str = ""         # "Fn or right Option"
     can_start: bool = False        # a click can start hands-free mode right now
 
@@ -261,14 +262,17 @@ class BarModel:
         elif prev in (SESSION_RECORDING, SESSION_PROCESSING) or self._is_new(inp.outcome):
             # A dictation just ended (or ended between two reads, unseen): show what came of it.
             self._finish(inp, now)
-        elif inp.error is not None and inp.error is not self._seen_error and inp.stuck is None:
+        elif inp.error is not None and inp.error is not self._seen_error and not (
+                inp.stuck and self.state == ATTENTION and self._error is self._seen_stuck):
             # A problem outside a dictation (the engine could not start), or one recorded just
-            # after the session went idle (a microphone that never delivered). It waits while no
-            # dictation can work at all.
+            # after the session went idle (a microphone that never delivered). It waits while the
+            # message about the microphone is on show.
             self._seen_error = inp.error
             if not self._had_its_time(inp):
                 self._error = inp.error
                 self._enter(ATTENTION, now)
+        elif inp.reading and self.state not in (COPIED, NO_SPEECH, NOTHING_PASTED):
+            self._show(inp.outcome, now)    # a press since, or the click, took it off the bar
 
         if (self.state == PASTED and inp.outcome.seq == self._seen_seq
                 and inp.outcome.app != self._asked):
@@ -312,7 +316,13 @@ class BarModel:
             # Cancelled before anything was recorded, or discarded: straight back to rest. A
             # problem recorded a moment later still shows, as a fresh error on the next tick.
             self._enter(self._rest_state(inp, now), now)
-        elif out.status == "empty":
+        elif not self._show(out, now) and self.state != ATTENTION:
+            self._enter(self._rest_state(inp, now), now)   # cancelled (Esc, the cancel button)
+        # Else Sayso ended while this one was being written. The reason stays on show for its time.
+
+    def _show(self, out: Outcome, now: float) -> bool:
+        """The line about a dictation, or a Use Original. False when there is none."""
+        if out.status == "empty":
             self._result(NO_SPEECH, now)
         elif out.status == "ok" and out.code in ON_CLIPBOARD:
             # Also one that macOS did not let Sayso paste, when no error says so: Sayso is starting
@@ -330,9 +340,9 @@ class BarModel:
             # Fillers only, or too unsure to paste: something was heard, nothing was pasted.
             self._nothing = LABEL_NOTHING_PASTED
             self._result(NOTHING_PASTED, now)
-        elif self.state != ATTENTION:
-            self._enter(self._rest_state(inp, now), now)   # cancelled (Esc, the cancel button)
-        # Else Sayso ended while this one was being written. The reason stays on show for its time.
+        else:
+            return False
+        return True
 
     def _name_that_fits(self, app: int) -> str:
         """The name of the app for Pasted, asked for once per result. "" when there is none, and
@@ -372,7 +382,8 @@ class BarModel:
             problem = inp.stuck if self._error is self._seen_stuck else inp.error
             if self.state == ATTENTION and problem is None:
                 self._next(inp, now)   # fixed (Try Again worked, or macOS let go after all)
-            elif now - self._since >= holds[self.state] and not self._kept(inp, now):
+            elif (now - self._since >= holds[self.state] and not self._kept(inp, now)
+                  and not inp.reading):
                 self._next(inp, now)
         elif self.state in (HIDDEN, RESTING):
             self._next(inp, now)
@@ -494,7 +505,7 @@ def read_input(controller) -> BarInput:
     session = engine.session_state()
     controller.state.observe_session(session)
     snap = controller.state.snapshot()
-    outcome = controller.state.outcome()
+    outcome = controller.state.result()[0] if snap.reading else controller.state.outcome()
     remote = hotkey_remote(controller)
     hands_free = False
     if remote is not None:
@@ -505,7 +516,7 @@ def read_input(controller) -> BarInput:
         except Exception:  # noqa: BLE001 - a bar must never break on a read
             hands_free = False
     return BarInput(ready=snap.phase == READY, session=session, hands_free=hands_free,
-                    error=snap.error, stuck=snap.stuck, outcome=outcome,
+                    error=snap.error, stuck=snap.stuck, outcome=outcome, reading=snap.reading,
                     hotkey_words=snap.hotkey_words,
                     can_start=remote is not None and snap.phase == READY)
 

@@ -108,11 +108,13 @@ The bar reads the microphone level only to draw it: the level is worked out on t
 
 ## Restart Sayso
 
-In rare cases macOS does not let go of the microphone after a recording. The microphone light stays on, and Sayso can't hear you any more. A few seconds after that recording Sayso says so, in the menu and on the recording bar, and offers one button: Restart Sayso. It also says when your last dictation is safe, because it was pasted or is on the clipboard for you to paste, and when it is still being transcribed.
+In rare cases macOS does not let go of the microphone after a recording. The microphone light stays on, and Sayso can't hear you any more. A few seconds after that recording Sayso says so, in the menu and on the recording bar, and offers one button: Restart Sayso. It also says when your last dictation is safe, because it was pasted or is on the clipboard for you to paste, and when it is still being transcribed. If nothing was pasted, the menu says why.
 
-Click Restart Sayso, and Sayso closes and opens again. A dictation that is still being transcribed is finished and pasted first. If it fails, Sayso says why and stays open, and you can click Restart Sayso again. Your settings and your history stay as they are. A download that was running stops: start it again, and it goes on from where it was. Only your click does this: Sayso never restarts by itself.
+Click Restart Sayso, and Sayso closes and opens again. A dictation that is still being transcribed is finished and pasted first. If nothing comes of it, Sayso says why and stays open, and you can click Restart Sayso again. Your settings and your history stay as they are. A download that was running stops: start it again, and it goes on from where it was. Only your click does this: Sayso never restarts by itself.
 
-If macOS lets go of the microphone after all, the message goes away and you can dictate again.
+When a dictation is still not finished after several minutes, Sayso says so, and your next click restarts it without that dictation. It is not pasted then, and History does not list it. Its recording stays on your Mac [as long as any other](settings.md#privacy-settings).
+
+If macOS lets go of the microphone after all, the message goes away and you can dictate again. If you pressed your key in between, the menu says that it heard nothing, "No sound from the microphone", until your next dictation.
 
 ## Use Original
 

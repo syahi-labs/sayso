@@ -9,7 +9,6 @@ from dataclasses import dataclass
 
 from .. import __version__
 from ..config import CLEANUP_OFF, Config
-from ..session import IDLE
 from .home.text import OLLAMA_REMOVED
 from .settings import TIER_POWER, TIERS, tier_of, tier_title
 from .state import Snapshot
@@ -130,17 +129,12 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
         # not when only a restart helps.
         if problem.action not in ("retry", "dictionary", "restart"):
             items.append(MenuItem(title="Try Again", action=ACT_RETRY))
-        if snap.stuck is not None and snap.error_of_last:
-            # What the last dictation failed with. Restart Sayso does what Try Again would do.
-            items.extend(MenuItem(KIND_HEADER, line)
-                         for line in (snap.error.title, snap.error.more) if line)
-            if snap.error.action != "retry":
-                items.append(MenuItem(title=snap.error.action_label,
-                                      action=ACT_FIX_PREFIX + snap.error.action))
-        elif snap.stuck is not None and snap.about_last and snap.session_state == IDLE:
-            # Not while it is still being transcribed: the message says that, and "Try again in a
-            # moment", after a press that was dropped, would not be true.
-            items.append(MenuItem(KIND_HEADER, snap.about_last))
+        if snap.stuck is not None:
+            why, line = snap.beside_stuck       # Restart Sayso does what Try Again would do
+            items.extend(MenuItem(KIND_HEADER, text)
+                         for text in ((why.title, why.more) if why else (line,)) if text)
+            if why is not None and why.action != "retry":
+                items.append(MenuItem(title=why.action_label, action=ACT_FIX_PREFIX + why.action))
     elif snap.phase == "needs_setup" or not setup_complete:
         items.append(MenuItem(title="Finish Setup…", action=ACT_GUIDE))
     elif snap.phase == "stopped":

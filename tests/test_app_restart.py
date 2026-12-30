@@ -560,7 +560,7 @@ def test_a_press_while_sayso_restarts_takes_no_line_and_no_time_away(monkeypatch
 
 @pytest.mark.parametrize("code", ON_CLIPBOARD)
 def test_what_to_press_stands_in_the_menu_too_while_the_restart_waits_for_it(monkeypatch, code):
-    """The recording bar can be turned off. The new Sayso says "Ready", so this is the only place."""
+    """The recording bar can be turned off. The new Sayso says "Ready": this is the only place."""
     monkeypatch.setattr(bm, "COPIED_HOLD_S", 0.8)
     app = App(**HOW[code])
     app.dictate()
@@ -591,8 +591,12 @@ def test_the_time_to_read_is_that_of_the_dictation_also_when_a_press_came_before
                               wait_idle=lambda timeout: True, injector=None)
     monkeypatch.setattr(restart, "time", SimpleNamespace(monotonic=lambda: now[0],
                                                          sleep=slept.append))
+    lines = []
+    monkeypatch.setattr(restart.time, "sleep",
+                        lambda s: (slept.append(s), lines.append(state.snapshot().status_line)))
+    state.restarting(True)
     assert restart.Restart(session, Config(), state, reopen=lambda: None).get_ready()
-    assert sum(slept) == pytest.approx(3.2)
+    assert sum(slept) == pytest.approx(3.2) and lines == ["Copied. Press Command-V to paste."]
 
 
 @pytest.mark.parametrize("said, refined, line", [
@@ -745,8 +749,9 @@ def test_a_click_right_after_a_dictation_failed_waits_for_a_person_who_knows_it(
     held = (bm.ATTENTION_HOLD_S if how == "error" else bm.NO_SPEECH_HOLD_S) / 0.2
     assert held - 2 <= shown.count(line) <= held + 1 and shown[0] == line
     time.sleep(0.2)
-    assert app.happened == [] and app.about_the_microphone()[-1] == (
-        LOW_ON_MEMORY if how == "error" else "Sayso was not sure what you said. Nothing was pasted.")
+    why = {"error": LOW_ON_MEMORY,
+           "unsure": "Sayso was not sure what you said. Nothing was pasted."}[how]
+    assert app.happened == [] and app.about_the_microphone()[-1] == why
     now[0] += 0.2
     app.click()
     assert wait_until(lambda: "quit" in app.happened)
@@ -754,7 +759,7 @@ def test_a_click_right_after_a_dictation_failed_waits_for_a_person_who_knows_it(
 
 
 def test_a_second_click_restarts_without_a_dictation_that_never_ends(app, monkeypatch):
-    """The person has waited as long as one can take, reads what the next click does, and decides."""
+    """The person has waited as long as one can take, reads what the next click does and decides."""
     waits, wait_idle = [], app.session.wait_idle
     monkeypatch.setattr(app.session, "wait_idle", lambda s=None: waits.append(s) or wait_idle(s))
     monkeypatch.setattr(cli, "max_grace_s", lambda cfg: 0.2)

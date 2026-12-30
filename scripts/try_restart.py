@@ -40,7 +40,7 @@ import ApplicationServices as ax
 import Quartz
 
 from sayso.app import bar_model as bm
-from sayso.app.errors import mic_stuck
+from sayso.app.errors import MIC_NO_SOUND, make_error, mic_stuck
 from sayso.recorder import REFUSE_AFTER_S
 from sayso.refine.smart_model import FILENAME
 
@@ -49,6 +49,7 @@ import first_run as fr
 
 FOLDER = "My Apps मेरे ऐप"
 STUCK = mic_stuck(False)   # such a machine has nothing to say, so no dictation of it is "safe"
+NO_SOUND = make_error(MIC_NO_SOUND)
 KEPT = (".config/sayso/config.toml", ".local/share/sayso/history.jsonl",
         f"Library/Application Support/Sayso/models/{FILENAME}.part")
 # From the right end of the recording bar to a point on its button (bar_model.layout).
@@ -339,7 +340,7 @@ def main() -> None:
     point_at_the_bar()
     press_after_ten_seconds()
     hold.unlink()
-    fr.wait_for("the end of the message", lambda: fr.status() != STUCK.title, 20)
+    fr.wait_for("what came of that press", lambda: fr.status() == NO_SOUND.title, 20)
     fr.press(fr.RIGHT_OPTION, 0.12)
     time.sleep(0.5)
     if "Listening" not in fr.status():
