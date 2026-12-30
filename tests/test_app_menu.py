@@ -225,6 +225,45 @@ def test_what_the_last_dictation_failed_with_is_said_beside_a_stuck_microphone(r
     assert len(first_part(menu(st))) == 3
 
 
+@pytest.mark.parametrize("record, line", [
+    ({"status": "ok", "refined": "Kal.", "injected": True, "code": "copied_no_field"},
+     "Copied. Press Command-V to paste."),
+    ({"status": "empty"}, "No speech detected. Nothing was pasted."),
+    ({"status": "low_confidence", "raw": "kal"},
+     "Sayso was not sure what you said. Nothing was pasted."),
+    ({"status": "ok", "refined": "Kal.", "injected": True}, None),
+    ({"status": "ok", "refined": "", "injected": False}, None), ({"status": "cancelled"}, None)])
+def test_the_line_about_the_last_dictation_is_said_beside_a_stuck_microphone(record, line):
+    """Without that message it would be the first line of the menu."""
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record(record)
+    st.observe_microphone(True)
+    parts = first_part(menu(st))
+    assert parts[0][1] == "macOS did not let go of the microphone"
+    assert parts[2] == (mm.KIND_ITEM, "Restart Sayso", "fix:restart")
+    assert parts[3:] == ([(mm.KIND_HEADER, line, "")] if line else [])
+    st.observe_session("PROCESSING")
+    st.observe_record({"status": "busy", "code": "busy"})   # "Try again in a moment" helps nobody
+    assert len(first_part(menu(st))) == 3
+    st.observe_session("RECORDING")                         # the person tries again
+    assert len(first_part(menu(st))) == 3
+
+
+def test_after_a_restart_waited_in_vain_the_menu_says_what_the_next_click_does():
+    st = AppState("Fn")
+    st.ready()
+    st.observe_session("PROCESSING")
+    st.waited_in_vain()
+    st.observe_microphone(True)
+    assert first_part(menu(st)) == [
+        (mm.KIND_HEADER, "macOS did not let go of the microphone", ""),
+        (mm.KIND_HEADER, "Sayso can't hear you. Your last dictation is still being transcribed.",
+         ""),
+        (mm.KIND_HEADER, "Click Restart Sayso again to restart without it.", ""),
+        (mm.KIND_ITEM, "Restart Sayso", "fix:restart")]
+
+
 def test_while_sayso_restarts_the_menu_offers_nothing_about_it():
     st = AppState("Fn")
     st.ready()

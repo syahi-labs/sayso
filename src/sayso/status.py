@@ -54,6 +54,14 @@ TEXT = {
 }
 
 
+def is_dictation(rec: dict) -> bool:
+    """Not so for a press that recorded nothing: dropped, refused, or taken back with Esc before the
+    microphone gave any sound. What is said of the last dictation is still true after one."""
+    if rec.get("status") == "cancelled":
+        return bool(rec.get("audio_s"))
+    return rec.get("code") not in (BUSY, MIC_STUCK)
+
+
 def got_there(rec: dict) -> bool:
     """The words of this dictation got to the person: they were pasted, or are on the clipboard for
     the person to paste. Not so when only filler words were said and nothing was left to paste."""

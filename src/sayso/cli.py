@@ -38,7 +38,7 @@ from .refine.base import MODES as REFINE_MODES
 from .session import PROCESSING, RECORDING, Session
 from .sounds import NullSounds, Sounds
 from .status import (BUSY, COPIED_LIMITED, COPIED_NO_FIELD, COPIED_NOT_ALLOWED, MIC_STUCK, REFUSED,
-                     TEXT as STATUS_TEXT, about_last_dictation, got_there)
+                     TEXT as STATUS_TEXT, about_last_dictation, got_there, is_dictation)
 from .stt.base import to_16k
 from .stt.chunking import warm_voice_detection
 from .stt.remote import BUSY_RETRY_MAX_S
@@ -305,7 +305,7 @@ class MicrophoneWatch:
     def on_record(self, rec: dict) -> None:
         """The result of each dictation: printed, and kept in mind."""
         print_record(rec)
-        if rec.get("code") not in (BUSY, MIC_STUCK):   # presses that recorded nothing
+        if is_dictation(rec):
             self._last_safe = got_there(rec)
 
     def start(self, session) -> None:

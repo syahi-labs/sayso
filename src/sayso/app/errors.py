@@ -6,7 +6,7 @@ menu."""
 from __future__ import annotations
 
 import dataclasses
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .. import access, status
 
@@ -193,11 +193,17 @@ def make_error(kind: str, detail: str = "", last: str = "") -> FriendlyError:
                          detail, _MORE.get(kind, "").replace(LAST_DICTATION, last))
 
 
-def mic_stuck(last_is_safe: bool, transcribing: bool = False) -> FriendlyError:
+def mic_stuck(last_is_safe: bool, transcribing: bool = False,
+              waited: bool = False) -> FriendlyError:
     """macOS did not let go of the microphone, with what is true about the last dictation
-    (`status.about_last_dictation`)."""
+    (`status.about_last_dictation`). `waited`: a restart has waited for it in vain, and the next one
+    goes ahead without it."""
     last = status.about_last_dictation(last_is_safe, transcribing)
-    return make_error(MIC_STUCK, last=f" {last}" if last else "")
+    err = make_error(MIC_STUCK, last=f" {last}" if last else "")
+    if not (transcribing and waited):
+        return err
+    return replace(err, help=err.help.removesuffix(".") + " again to restart without it.",
+                   more=f"{err.more}\nClick Restart Sayso again to restart without it.")
 
 
 # What goes away as soon as Sayso has full access.

@@ -37,7 +37,7 @@ from ..session import IDLE as SESSION_IDLE
 from ..session import PROCESSING as SESSION_PROCESSING
 from ..session import RECORDING as SESSION_RECORDING
 from ..status import COPIED_NO_FIELD, MIC_STUCK, ON_CLIPBOARD
-from .errors import ACTION_RESTART, mic_stuck
+from .errors import ACTION_RESTART, MIC_NO_SOUND, mic_stuck
 from .state import LINE_LISTENING, LINE_TRANSCRIBING, NO_OUTCOME, READY, Outcome
 
 # ---- states, settings and words -------------------------------------------------------------
@@ -265,8 +265,10 @@ class BarModel:
             # A problem outside a dictation (the engine could not start), or one recorded just
             # after the session went idle (a microphone that never delivered). It waits while no
             # dictation can work at all.
-            self._seen_error = self._error = inp.error
-            self._enter(ATTENTION, now)
+            self._seen_error = inp.error
+            if not self._had_its_time(inp):
+                self._error = inp.error
+                self._enter(ATTENTION, now)
 
         if (self.state == PASTED and inp.outcome.seq == self._seen_seq
                 and inp.outcome.app != self._asked):
@@ -274,6 +276,13 @@ class BarModel:
             self._app, self._asked = self._name_that_fits(inp.outcome.app), inp.outcome.app
         self._expire(inp, now)
         return self._on_show(now)
+
+    def _had_its_time(self, inp: BarInput) -> bool:
+        """macOS let go of the microphone, and the app says of a press that was refused before that
+        it heard nothing (AppState.observe_microphone). The bar says so in the place of the reason
+        that it shows for that press, and no longer than that one would have stayed."""
+        return (inp.outcome.code == MIC_STUCK and getattr(inp.error, "kind", "") == MIC_NO_SOUND
+                and self.state != ATTENTION)
 
     def _is_new(self, outcome: Outcome) -> bool:
         return self._seen_seq is not None and outcome.seq > self._seen_seq
@@ -429,7 +438,7 @@ class BarModel:
         if s == COPIED:
             return BarView(s, "capsule", label=LABEL_COPIED, lamp=LAMP_DONE, spoken=LABEL_COPIED)
         title = getattr(self._error, "title", "") or "Something went wrong"
-        more = getattr(self._error, "more", "")
+        more = getattr(self._error, "more", "").replace("\n", " ")
         # A click on Fix… opens something. After this one Sayso is gone for a moment, so it says so.
         restarts = self.fix_action == ACTION_RESTART
         return BarView(ATTENTION, "capsule", label=title,

@@ -11,7 +11,7 @@ import pytest
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from sayso import config, hotkey
 from sayso.app import bar_model as bm, controller as ctl, menu_model as mm
-from sayso.app.errors import ACTION_RETRY, MIC_MISSING, make_error, mic_stuck
+from sayso.app.errors import ACTION_RETRY, MIC_MISSING, MIC_NO_SOUND, make_error, mic_stuck
 from sayso.app.state import AppState, Outcome
 from sayso.config import Config
 from sayso.recorder import Recorder
@@ -871,7 +871,9 @@ def test_the_time_that_a_line_needs_is_the_time_that_the_bar_shows_it(result):
 
 @pytest.mark.parametrize("stuck, last", [
     (mic_stuck(True), " Your last dictation is safe."), (mic_stuck(False), ""),
-    (mic_stuck(True, transcribing=True), " Your last dictation is still being transcribed.")])
+    (mic_stuck(True, transcribing=True), " Your last dictation is still being transcribed."),
+    (mic_stuck(True, transcribing=True, waited=True), " Your last dictation is still being "
+     "transcribed. Click Restart Sayso again to restart without it.")])
 def test_voiceover_says_of_the_last_dictation_what_is_true(stuck, last):
     m = bm.BarModel()
     rest = m.update(inp(), 0)
@@ -1045,6 +1047,35 @@ def test_a_stuck_microphone_goes_away_when_macos_lets_go():
     assert m.view(1).label == "Hold Fn to talk"
     m.hover = False
     assert m.update(inp(stuck=mic_stuck(True)), 2).label == STUCK_LABEL    # and it can come back
+
+
+@pytest.mark.parametrize("after", [0.3, 5.0, 7.8])
+def test_when_macos_lets_go_after_a_refused_press_the_bar_says_that_it_heard_nothing(after):
+    """For the rest of the eight seconds that such a press has on the bar."""
+    m, refused = bm.BarModel(), out("error", False, code="mic_stuck")
+    m.update(inp(), 0)
+    first = m.update(inp(stuck=mic_stuck(True), outcome=refused), 1)
+    assert first.label == STUCK_LABEL
+    now = inp(error=make_error(MIC_NO_SOUND), outcome=refused)
+    v = m.update(now, 1 + after)
+    assert (v.label, v.action) == ("No sound from the microphone", "Fix…")
+    assert bm.announcement(first, v) == "No sound from the microphone"
+    assert m.update(now, 1 + bm.ATTENTION_HOLD_S - 0.01).label == v.label
+    assert m.update(now, 1 + bm.ATTENTION_HOLD_S + 0.01).state == bm.RESTING
+    assert m.update(now, 60).state == bm.RESTING
+
+
+def test_when_macos_lets_go_long_after_a_refused_press_the_bar_stays_at_rest():
+    """The press had its time. The menu says it until the next recording."""
+    m, refused, stuck = bm.BarModel(), out("error", False, code="mic_stuck"), mic_stuck(True)
+    m.update(inp(), 0)
+    m.update(inp(stuck=stuck, outcome=refused), 1)
+    assert m.update(inp(stuck=stuck, outcome=refused), 20).state == bm.RESTING
+    late = inp(error=make_error(MIC_NO_SOUND), outcome=refused)
+    for t in (21, 21.2, 40):
+        assert m.update(late, t).state == bm.RESTING
+    other = inp(error=make_error(MIC_MISSING), outcome=refused)     # a new problem still shows
+    assert m.update(other, 41).label == "No microphone found"
 
 
 def test_while_the_microphone_is_stuck_no_other_problem_takes_its_place():

@@ -154,6 +154,8 @@ class Restart:
                  reopen: Callable[[], Helper] = reopen) -> None:
         self._session, self._cfg, self._state, self._reopen = session, cfg, state, reopen
         self._failures = state.failure_count()      # at the click: what failed before is known
+        # The person has waited once, and the message says that this click leaves the dictation out.
+        self._without = state.gave_up()
         self._lock = threading.Lock()
         self._called_off = False
         self._helper: Helper | None = None
@@ -197,7 +199,8 @@ class Restart:
         if self._session is None:
             return
         self._session.stop_recording()
-        if not self._session.wait_idle(max_grace_s(self._cfg)):
+        if not self._without and not self._session.wait_idle(max_grace_s(self._cfg)):
+            self._state.waited_in_vain()
             raise NotNow("still being transcribed")
         if self._state.failure_count() != self._failures:
             raise NotNow("the dictation failed")
@@ -205,6 +208,9 @@ class Restart:
         until = time.monotonic() + self._cfg.inject.paste_delay_ms / 1000 + SETTLE_MARGIN_S
         while not settled() and time.monotonic() < until:
             time.sleep(SETTLE_POLL_S)
-        needs = reading_time(self._state.outcome())
-        if needs:   # the bar shows a line from its next look on
-            time.sleep(max(0.0, needs + APP_TICK_S - self._state.outcome_age()))
+        came, age = self._state.result()
+        needs = reading_time(came)
+        if needs and age < needs + APP_TICK_S:      # the bar shows a line from its next look on
+            self._state.lets_read(True)
+            time.sleep(needs + APP_TICK_S - age)
+            self._state.lets_read(False)

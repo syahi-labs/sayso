@@ -2042,21 +2042,37 @@ def test_check_setup_says_of_the_last_dictation_what_is_true(monkeypatch, record
                                f"{last} Choose Restart Sayso in the Sayso menu.")
 
 
-@pytest.mark.parametrize("ready", [True, False])
-def test_test_microphone_opens_nothing_while_macos_keeps_the_microphone(monkeypatch, ready):
+def test_test_microphone_opens_nothing_while_macos_keeps_the_microphone(monkeypatch):
     """"Hold your shortcut and say something" would not help, and a test would hear nothing."""
     mic = []
     c, shell, _, state, _ = make(granted(), mic_tester=lambda **asked: mic.append(1) or "x")
-    if ready:
-        state.ready()
-        state.observe_record({"status": "ok", "refined": "Kal milte hain.", "injected": True})
-    assert c.no_mic_test() == (ctl.MIC_IN_USE if ready else "")
+    state.ready()
+    state.observe_record({"status": "ok", "refined": "Kal milte hain.", "injected": True})
+    assert c.no_mic_test() == ctl.MIC_IN_USE
     monkeypatch.setattr(recorder, "stuck", lambda: True)
     c.tick()
     c.test_microphone()
     text = ("macOS did not let go of the microphone, so Sayso can't hear you. Your last dictation "
-            "is safe. Choose Restart Sayso in the Sayso menu.") if ready else STUCK_NOT_READY
+            "is safe. Choose Restart Sayso in the Sayso menu.")
     assert mic == [] and shell.events[-1] == ("mic", text) and c.no_mic_test() == text
+    state.restarting(True)                  # Sayso ends in a moment: nothing opens beside that
+    c.test_microphone()
+    assert mic == [] and shell.events[-1] == ("mic", STUCK_NOT_READY)
+    monkeypatch.setattr(recorder, "stuck", lambda: False)
+    assert c.no_mic_test() == ctl.MIC_IN_USE
+
+
+@pytest.mark.parametrize("phase", ["needs_setup", "starting", "stopped"])
+def test_while_sayso_is_not_ready_the_test_asks_the_microphone_itself(monkeypatch, phase):
+    """The end of an earlier test may only be slow, and then the microphone works a moment later.
+    The test waits for that, as a press does (`probe_microphone`)."""
+    mic = []
+    c, shell, _, state, _ = make(granted(), mic_tester=lambda **asked: mic.append(1) or "x")
+    getattr(state, phase)()
+    monkeypatch.setattr(recorder, "stuck", lambda: True)
+    assert c.no_mic_test() == ""
+    c.test_microphone()
+    assert mic == [1] and shell.events[-1] == ("mic", "x")
 
 
 def openai_cfg():

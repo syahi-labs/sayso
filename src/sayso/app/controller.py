@@ -24,7 +24,7 @@ from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_LIMITED,
                        PASTE_NOT_ALLOWED, PASTE_NOT_PASTED, PASTED)
 from .. import keylayout, original as original_module, recorder, status
-from .state import NEEDS_SETUP, READY, STARTING, STOPPED, AppState
+from .state import NEEDS_SETUP, READY, RESTARTING, STARTING, STOPPED, AppState
 
 LOGIN_APPROVAL = ("To finish, turn on Sayso in System Settings > General > Login Items & "
                   "Extensions.")
@@ -784,9 +784,10 @@ class AppController:
     def restart(self) -> None:
         """Restart Sayso was clicked. Nothing else may call this: Sayso never restarts by itself. A
         dictation that is still being transcribed is finished first (`Restart.get_ready`). When that
-        fails, Sayso stays, and the menu and the recording bar say why."""
-        if self._restart is not None:
-            return   # clicked twice
+        fails, Sayso stays, and the menu and the recording bar say why. So it is when one has failed
+        right before the click. After a wait in vain, the next click leaves the dictation out."""
+        if self._restart is not None or self.state.failed_just_now():
+            return   # clicked twice, or too soon to know
         self._restart = begun = restart.Restart(self.engine.session, self.cfg, self.state,
                                                 self._reopen)
         self.state.restarting(True)
@@ -945,7 +946,11 @@ class AppController:
     def no_mic_test(self) -> str:
         """Why Test Microphone can't be used now, or ""."""
         # Ready: the session may open the microphone at any moment; a second stream would compete.
-        return self._stuck_help() or (MIC_IN_USE if self.state.snapshot().phase == READY else "")
+        # Else the test asks the microphone itself. It waits a little for an end that may only be
+        # slow, as a press does.
+        if self.state.snapshot().phase not in (READY, RESTARTING):
+            return ""
+        return self._stuck_help() or MIC_IN_USE
 
     def test_microphone(self) -> None:
         """Only reached from the Test Microphone button."""

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from .. import __version__
 from ..config import CLEANUP_OFF, Config
+from ..session import IDLE
 from .home.text import OLLAMA_REMOVED
 from .settings import TIER_POWER, TIERS, tier_of, tier_title
 from .state import Snapshot
@@ -122,8 +123,7 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
     if snap.phase == "restarting":
         pass   # it ends in a moment, and nothing here can be done meanwhile
     elif problem is not None:
-        if problem.more:
-            items.append(MenuItem(KIND_HEADER, problem.more))
+        items.extend(MenuItem(KIND_HEADER, line) for line in problem.more.splitlines())
         items.append(MenuItem(title=problem.action_label,
                               action=ACT_FIX_PREFIX + problem.action))
         # Not twice, not when Sayso runs and nothing failed: it would only hide the message. And
@@ -137,6 +137,10 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
             if snap.error.action != "retry":
                 items.append(MenuItem(title=snap.error.action_label,
                                       action=ACT_FIX_PREFIX + snap.error.action))
+        elif snap.stuck is not None and snap.about_last and snap.session_state == IDLE:
+            # Not while it is still being transcribed: the message says that, and "Try again in a
+            # moment", after a press that was dropped, would not be true.
+            items.append(MenuItem(KIND_HEADER, snap.about_last))
     elif snap.phase == "needs_setup" or not setup_complete:
         items.append(MenuItem(title="Finish Setup…", action=ACT_GUIDE))
     elif snap.phase == "stopped":

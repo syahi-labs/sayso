@@ -721,12 +721,13 @@ def test_run_says_once_and_without_a_press_that_macos_keeps_the_microphone(termi
     ([{**OK_RECORD, "code": "copied_not_allowed", "injected": False}], "IDLE", SAFE),
     ([OK_RECORD, {**OK_RECORD, "refined": "", "injected": False}], "IDLE", ""),  # filler words only
     ([OK_RECORD, {"status": "error", "error": "it failed"}], "IDLE", ""),
-    ([OK_RECORD, {"status": "cancelled"}], "IDLE", ""),
+    ([OK_RECORD, {"status": "cancelled", "audio_s": 1.2}], "IDLE", ""),
     ([OK_RECORD, {"status": "empty"}], "IDLE", ""),
     ([{"status": "empty"}, OK_RECORD], "IDLE", SAFE),
     # Presses that recorded nothing are no dictation.
     ([OK_RECORD, {"status": "busy", "code": "busy"}], "IDLE", SAFE),
     ([OK_RECORD, {"status": "error", "code": "mic_stuck", "error": "-"}], "IDLE", SAFE),
+    ([OK_RECORD, {"status": "cancelled", "audio_s": 0.0}], "IDLE", SAFE),   # Esc before any sound
     # The one that is being transcribed can still fail, and Ctrl+C would cost its paste.
     ([OK_RECORD], "PROCESSING", IN_THE_WORKS),
     ([{"status": "error", "error": "it failed"}], "PROCESSING", IN_THE_WORKS),
