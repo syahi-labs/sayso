@@ -149,6 +149,16 @@ class BarView:
         return self.shape != "none"
 
 
+def reading_time(out: Outcome) -> float:
+    """How long the bar shows the line about a dictation that was not pasted, 0 when it shows none.
+    Sayso does not end before that (restart.py): the line would go with it. A pasted one needs no
+    time, it is there to be seen."""
+    if out.code in ON_CLIPBOARD:
+        return COPIED_HOLD_S
+    shown = out.status in ("ok", "empty", "low_confidence") and not out.injected
+    return NO_SPEECH_HOLD_S if shown else 0.0
+
+
 def word_count(text: str) -> int:
     return len(text.split())
 

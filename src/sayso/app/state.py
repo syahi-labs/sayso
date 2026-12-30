@@ -68,6 +68,8 @@ class Snapshot:
     # macOS did not let go of the microphone. While Sayso is ready this stands before `error`: no
     # dictation works until it is over.
     stuck: FriendlyError | None = None
+    # `error` is what came of the last dictation. It is said beside `stuck` too: no later one can.
+    error_of_last: bool = False
 
     @property
     def icon(self) -> str:
@@ -137,6 +139,8 @@ class AppState:
         self._session_state = IDLE
         self._error: FriendlyError | None = None
         self._error_stopped = False
+        self._error_of_last: FriendlyError | None = None    # the last one that was a dictation's
+        self._failures = 0          # dictations of this run whose words are lost (failure_count)
         self._stuck: FriendlyError | None = None
         self._last_safe = False     # the last dictation of this run got there (observe_microphone)
         self._hotkey_words = hotkey_words
@@ -146,6 +150,7 @@ class AppState:
         self._last_text_unsaved = False
         self._last_text_mark: int | None = None
         self._outcome = NO_OUTCOME
+        self._outcome_at = float("-inf")
         # The app the last paste went to, as the number macOS gives a running app. Never its name:
         # the bar asks macOS for that, shows it and forgets it (pasted_in.py).
         self._paste_app = 0
@@ -178,7 +183,8 @@ class AppState:
                             self._error if self._phase != RESTARTING else None, self._hotkey_words,
                             self._last_problem, self._no_speech, self._last_text, self._notice,
                             self._transient, self._last_text_unsaved, self._last_text_mark,
-                            self._error_stopped, self._stuck if self._phase == READY else None)
+                            self._error_stopped, self._stuck if self._phase == READY else None,
+                            self._error is not None and self._error is self._error_of_last)
 
     def forget_text(self, text: str | None = None) -> None:
         """The history was deleted, or the dictation with this `text`: what memory still has of it
@@ -208,13 +214,19 @@ class AppState:
             self._phase, self._session_state = STOPPED, IDLE
 
     def restarting(self, on: bool) -> None:
-        """Restart Sayso was clicked, or could not be done: then all is as before, but for a Sayso
+        """Restart Sayso was clicked, or will not be done: then all is as before, but for a Sayso
         that ended by itself meanwhile."""
         with self._lock:
             if on:
                 self._phase_before, self._phase = self._phase, RESTARTING
             elif self._phase == RESTARTING:
                 self._phase = self._phase_before
+
+    def failure_count(self) -> int:
+        """How many dictations of this run came to nothing, though something was said. A restart
+        that waits for one compares two of these (restart.py)."""
+        with self._lock:
+            return self._failures
 
     def fail(self, problem: BaseException | str | FriendlyError, *,
              engine_stopped: bool = False, dictation: bool = False) -> FriendlyError:
@@ -229,7 +241,8 @@ class AppState:
             self._last_problem = err.title + (f" ({err.detail})" if err.detail else "")
             if dictation:   # nor does it hold up a setup or a start that is under way
                 if not self._has_reason() and self._phase not in (NEEDS_SETUP, STARTING):
-                    self._error, self._error_stopped = err, False
+                    self._error = self._error_of_last = err
+                    self._error_stopped = False
                 return err
             self._error = err
             self._error_stopped = engine_stopped or self._phase != READY
@@ -379,7 +392,7 @@ class AppState:
         original = (pasted and has_original(text, raw) and not same_words(text, raw)
                     and not rec.get("original_same"))
         with self._lock:
-            seq = self._outcome.seq + 1
+            seq, self._outcome_at = self._outcome.seq + 1, self._clock()
             self._outcome = Outcome(seq, str(status or ""), injected,
                                     code if isinstance(code, str) else "", words, original,
                                     self._paste_app if pasted else 0,
@@ -387,6 +400,12 @@ class AppState:
             self._outcome_paste = self._pastes if pasted else 0
             if code != MIC_STUCK_CODE:   # a press that was refused is no dictation
                 self._last_safe = got_there(rec)
+                if status in ("error", "low_confidence"):
+                    self._failures += 1
+                    if self._phase == RESTARTING:
+                        # The restart waited for this one, and is off now (Restart). In one step
+                        # with the record, so that the bar finds the reason beside it.
+                        self._phase = self._phase_before
 
     def observe_use_original(self, outcome: str, words: int = 0, notice: str = "") -> None:
         """What came of a Use Original (original.py), from a worker. `notice` is the status
@@ -409,6 +428,7 @@ class AppState:
                 self._no_speech = False
                 self._notice = notice
                 code = COPIED_NO_FIELD if outcome == ORIGINAL_COPIED else ""
+                self._outcome_at = self._clock()
                 self._outcome = Outcome(self._outcome.seq + 1, "ok", True, code, words,
                                         app=0 if code else self._paste_app,
                                         asking=False if code else self._paste_asking)
@@ -419,6 +439,7 @@ class AppState:
                 self._transient_until = self._clock() + BUSY_NOTICE_SECONDS
                 self._transient_busy = outcome == PASTE_BUSY
             if outcome in (NO_ORIGINAL, ORIGINAL_SAME, ORIGINAL_FAILED):
+                self._outcome_at = self._clock()
                 self._outcome = Outcome(self._outcome.seq + 1, "ok", False, outcome)
                 self._outcome_paste = 0
 
@@ -426,3 +447,8 @@ class AppState:
         """What came of the last dictation, with a number that goes up once per dictation."""
         with self._lock:
             return self._outcome
+
+    def outcome_age(self) -> float:
+        """How many seconds ago that came."""
+        with self._lock:
+            return self._clock() - self._outcome_at

@@ -130,6 +130,13 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
         # not when only a restart helps.
         if problem.action not in ("retry", "dictionary", "restart"):
             items.append(MenuItem(title="Try Again", action=ACT_RETRY))
+        if snap.stuck is not None and snap.error_of_last:
+            # What the last dictation failed with. Restart Sayso does what Try Again would do.
+            items.extend(MenuItem(KIND_HEADER, line)
+                         for line in (snap.error.title, snap.error.more) if line)
+            if snap.error.action != "retry":
+                items.append(MenuItem(title=snap.error.action_label,
+                                      action=ACT_FIX_PREFIX + snap.error.action))
     elif snap.phase == "needs_setup" or not setup_complete:
         items.append(MenuItem(title="Finish Setup…", action=ACT_GUIDE))
     elif snap.phase == "stopped":

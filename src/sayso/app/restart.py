@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Callable
 
 from ..config import Config
+from .bar_model import APP_TICK_S, reading_time
+from .state import AppState
 
 # As from Finder, so macOS sees to it that there is one Sayso (a second one would need `-n`). With
 # -g the app the person is working in stays in front.
@@ -56,6 +58,12 @@ SETTLE_POLL_S = 0.02
 
 class CannotRestart(RuntimeError):
     """There is no app that could be opened again."""
+
+
+class NotNow(RuntimeError):
+    """The dictation that the restart waited for failed, or is still being transcribed after the
+    longest time that one can take. Sayso goes on: its end would take along the only line that says
+    so."""
 
 
 class Helper:
@@ -142,8 +150,10 @@ def _original_place(app: Path) -> Path | None:
 class Restart:
     """What one click on Restart Sayso begins. `session` is None when no engine runs."""
 
-    def __init__(self, session, cfg: Config, reopen: Callable[[], Helper] = reopen) -> None:
-        self._session, self._cfg, self._reopen = session, cfg, reopen
+    def __init__(self, session, cfg: Config, state: AppState,
+                 reopen: Callable[[], Helper] = reopen) -> None:
+        self._session, self._cfg, self._state, self._reopen = session, cfg, state, reopen
+        self._failures = state.failure_count()      # at the click: what failed before is known
         self._lock = threading.Lock()
         self._called_off = False
         self._helper: Helper | None = None
@@ -151,7 +161,8 @@ class Restart:
     def get_ready(self) -> bool:
         """Finish what is under way, then see to it that the app opens again after the end of this
         process. Slow, so not on the main thread. False when Quit Sayso was chosen meanwhile. It
-        raises when the app cannot be opened again; then everything is as before."""
+        raises NotNow when that dictation was not finished well, and something else when the app
+        cannot be opened again. Then everything is as before."""
         try:
             self._finish_dictation()
             with self._lock:
@@ -178,15 +189,22 @@ class Restart:
     def _finish_dictation(self) -> None:
         """The dictation that is being transcribed, or recorded, is pasted first, and nothing new is
         recorded. Then the app in front gets the time to read the text: Sayso puts the old clipboard
-        back at once when it ends, and that would be pasted instead."""
+        back at once when it ends, and that would be pasted instead. When nothing was pasted, the
+        person gets the time to read why, or what to press."""
         from ..cli import max_grace_s
 
         self._hold(True)
         if self._session is None:
             return
         self._session.stop_recording()
-        self._session.wait_idle(max_grace_s(self._cfg))
+        if not self._session.wait_idle(max_grace_s(self._cfg)):
+            raise NotNow("still being transcribed")
+        if self._state.failure_count() != self._failures:
+            raise NotNow("the dictation failed")
         settled = getattr(self._session.injector, "settled", lambda: True)
         until = time.monotonic() + self._cfg.inject.paste_delay_ms / 1000 + SETTLE_MARGIN_S
         while not settled() and time.monotonic() < until:
             time.sleep(SETTLE_POLL_S)
+        needs = reading_time(self._state.outcome())
+        if needs:   # the bar shows a line from its next look on
+            time.sleep(max(0.0, needs + APP_TICK_S - self._state.outcome_age()))

@@ -13,18 +13,19 @@ import textwrap
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource
 from conftest import REAL_OPEN
-from fakes import FakeTranscriber, build
+from fakes import FakeRefiner, FakeTranscriber, build
 from helpers import wait_until
 from test_app_controller import FakeEngine
 from test_inject import FakeClipboard, FakePaster
 from test_recorder import FakeStream
 
-from sayso import recorder
+from sayso import access, cli, recorder
 from sayso.app import (bar_model as bm, controller as ctl, engine as engine_module,
                        menu_model as mm, restart)
 from sayso.app.settings import StubSmartHook
@@ -32,6 +33,7 @@ from sayso.app.state import AppState
 from sayso.config import Config
 from sayso.inject import Injector
 from sayso.recorder import Recorder
+from sayso.status import ON_CLIPBOARD
 
 TRIAL = Path(__file__).resolve().parent.parent / "scripts" / "try_restart.py"
 RESTART = mm.ACT_FIX_PREFIX + "restart"
@@ -284,15 +286,17 @@ def test_macos_says_where_an_app_lies(tmp_path):
 # ---- the click ----------------------------------------------------------------------------------
 
 class Waits(FakeTranscriber):
-    """Transcribes as soon as it may."""
+    """Transcribes as soon as it may, or fails then."""
 
     def __init__(self):
         super().__init__("um kal milte hain")
-        self.began, self.may = threading.Event(), threading.Event()
+        self.began, self.may, self.fails = threading.Event(), threading.Event(), None
 
     def transcribe(self, *args, **kw):
         self.began.set()
         assert self.may.wait(8)
+        if self.fails is not None:
+            raise self.fails
         return super().transcribe(*args, **kw)
 
 
@@ -300,7 +304,7 @@ class App:
     """The app around a real session, with a real recorder on made-up streams and a real injector on
     a made-up clipboard. `happened` is everything that matters, in its order."""
 
-    def __init__(self, *, delay_ms=300, with_session=True):
+    def __init__(self, *, delay_ms=300, with_session=True, refined="Hello there.", **paste):
         self.happened, self.streams, self.lock = [], [], threading.Lock()
         app = self
 
@@ -338,14 +342,15 @@ class App:
         self.engine = TheEngine(self.state)
         self.cfg = dataclasses.replace(Config(), inject=dataclasses.replace(
             Config().inject, paste_delay_ms=delay_ms))
-        clipboard = Clipboard()
+        self.clipboard = clipboard = Clipboard()
         self.recorder = Recorder(16000, 10, stream_factory=self.stream)
         self.transcriber = Waits()
         if with_session:
             self.session, self.parts = build(
                 cfg=self.cfg, recorder=self.recorder, transcriber=self.transcriber,
+                refiner=FakeRefiner(refined), on_record=self.state.observe_record,
                 injector=Injector(clipboard, Paster(clipboard), restore_clipboard=True,
-                                  paste_delay_ms=delay_ms), on_record=self.state.observe_record)
+                                  paste_delay_ms=delay_ms, **paste))
             self.session.run_async = in_a_thread
             self.engine.session = self.session
             self.engine.session_state = lambda: self.session.state
@@ -396,8 +401,31 @@ class App:
         self.session.stop_recording()
         assert self.transcriber.began.wait(5) and self.session.state == "PROCESSING"
 
+    def dictate_before_the_click(self) -> None:
+        self.talk()
+        self.session.stop_recording()
+        assert wait_until(lambda: self.session.state == "IDLE")
+
     def click(self, action=RESTART) -> None:
         self.controller.handle(action)
+
+    def bar(self, step: float = 0.2):
+        """The recording bar. Each call of what it returns is one look of it, `step` seconds after
+        the last one."""
+        model, now = bm.BarModel(), [0.0]
+
+        def look() -> bm.BarView:
+            now[0] += step
+            self.controller.tick()
+            return model.update(bm.read_input(self.controller), now[0])
+
+        look()
+        return look
+
+    def about_the_microphone(self) -> list[str]:
+        """What the menu says and offers above the first line."""
+        items = self.controller.menu()
+        return [i.title for i in items[:[i.kind for i in items].index(mm.KIND_SEPARATOR)]]
 
     def first_line(self) -> str:
         return self.controller.menu()[0].title
@@ -434,6 +462,92 @@ def test_a_dictation_is_finished_first_and_its_text_is_read_before_sayso_ends(ap
     assert app.parts["history"].records[-1]["status"] == "ok"
 
 
+def test_it_waits_as_long_as_the_setting_says_for_the_app_to_read_the_text():
+    """`inject.paste_delay_ms` can be longer than the time that comes on top."""
+    app = App(delay_ms=int(1000 * restart.SETTLE_MARGIN_S) + 600)
+    app.dictate()
+    app.click()
+    app.transcriber.may.set()
+    assert wait_until(lambda: "quit" in app.happened, 5)
+    assert app.happened == ["pasted Hello there.", "old clipboard", "helper", "stop", "quit"]
+
+
+def lines_until_the_end(app) -> list[str]:
+    """What the recording bar shows from a click on Restart Sayso during a dictation until Sayso
+    ends."""
+    bar, seen = bm.BarModel(), []
+
+    def look() -> bool:
+        view = bar.update(bm.read_input(app.controller), time.monotonic())
+        if seen[-1:] != [view.label or view.state]:
+            seen.append(view.label or view.state)
+        return "stop" in app.happened
+
+    app.dictate()
+    app.click()
+    look()
+    app.transcriber.may.set()
+    assert wait_until(look, 5)
+    return seen
+
+
+HOW = {"copied_no_field": {"focus": lambda: False},                 # no text field has the keyboard
+       "copied_limited": {"allowed": lambda: access.LIMITED},       # macOS 27.3 refuses the paste
+       "copied_not_allowed": {"allowed": lambda: access.MISSING}}
+
+
+@pytest.mark.parametrize("code", ON_CLIPBOARD)
+def test_copied_has_its_full_time_on_the_bar_before_sayso_ends(monkeypatch, code):
+    """The person has to read there what to press, and Sayso's end takes the line along. The words
+    stay on the clipboard."""
+    monkeypatch.setattr(bm, "COPIED_HOLD_S", 0.8)           # longer than the wait for the clipboard
+    app = App(**HOW[code])
+    assert lines_until_the_end(app) == ["Transcribing…", "Copied. Press Command-V to paste",
+                                        "hidden"]
+    assert app.state.outcome().code == code
+    assert wait_until(lambda: "quit" in app.happened)
+    assert app.happened[-3:] == ["helper", "stop", "quit"] and "old clipboard" not in app.happened
+    assert app.clipboard.text == "Hello there."
+
+
+@pytest.mark.parametrize("said, refined, line", [
+    ("", "", "No speech detected"), ("um", "", "Nothing pasted")])
+def test_so_has_a_line_that_says_that_nothing_was_pasted(monkeypatch, said, refined, line):
+    monkeypatch.setattr(bm, "NO_SPEECH_HOLD_S", 0.8)
+    app = App(refined=refined)
+    app.transcriber.text = said
+    assert lines_until_the_end(app) == ["Transcribing…", line, "hidden"]
+
+
+def test_a_line_that_had_its_time_holds_nothing_up(monkeypatch):
+    monkeypatch.setattr(bm, "COPIED_HOLD_S", 0.6)
+    app = App(**HOW["copied_no_field"])
+    app.transcriber.may.set()
+    app.dictate_before_the_click()
+    for wait, least, most in [(0.0, 0.5, 2.0), (1.0, 0.0, 0.5)]:
+        app.happened.clear()
+        app.controller._restart = None
+        time.sleep(wait)
+        began = time.monotonic()
+        app.click()
+        assert wait_until(lambda: "quit" in app.happened, 5)
+        assert least <= time.monotonic() - began <= most
+
+
+@pytest.mark.parametrize("age, waits", [(0.0, 4.2), (3.0, 1.2), (4.2, 0.0), (60.0, 0.0)])
+def test_the_time_to_read_a_line_counts_from_the_bars_next_look_on(monkeypatch, age, waits):
+    now, slept = [100.0], []
+    state = AppState("Fn", clock=lambda: now[0])
+    state.observe_record({"status": "ok", "refined": "Kal.", "code": "copied_no_field"})
+    now[0] += age
+    session = SimpleNamespace(recorder=SimpleNamespace(on_hold=False), stop_recording=lambda: None,
+                              wait_idle=lambda timeout: True, injector=None)
+    monkeypatch.setattr(restart, "time", SimpleNamespace(monotonic=lambda: now[0],
+                                                         sleep=slept.append))
+    assert restart.Restart(session, Config(), state, reopen=lambda: None).get_ready()
+    assert sum(slept) == pytest.approx(waits)
+
+
 def test_a_recording_that_runs_when_the_click_comes_is_not_lost(app):
     app.transcriber.may.set()
     assert wait_until(lambda: app.session.state == "IDLE")
@@ -461,6 +575,110 @@ def test_nothing_is_recorded_while_sayso_restarts(app, monkeypatch):
     assert app.first_line() == "Restarting…" and app.offers() == []
     may_end.set()
     assert wait_until(lambda: "quit" in app.happened)
+
+
+LOW_ON_MEMORY = "Your Mac is low on memory"
+
+
+@pytest.mark.parametrize("history", ["on", "off"])
+def test_a_dictation_that_fails_calls_the_restart_off(app, monkeypatch, history):
+    """Its words are nowhere. Sayso says why, as after any other dictation, and stays: it would take
+    the line along. The person can click again."""
+    if history == "off":
+        monkeypatch.setattr(app.parts["history"], "append", lambda rec: False)
+    look = app.bar()
+    app.transcriber.fails = MemoryError("out of memory")
+    app.click()
+    assert app.first_line() == "Restarting…" and look().state == bm.TRANSCRIBING
+    app.transcriber.may.set()
+    assert wait_until(lambda: app.session.state == "IDLE")
+    shown = [look() for _ in range(100)]                    # twenty seconds
+    lines = [v.label or v.state for v in shown]
+    assert list(dict.fromkeys(lines)) == [LOW_ON_MEMORY, STUCK_LINE, bm.RESTING]
+    assert lines.count(LOW_ON_MEMORY) >= bm.ATTENTION_HOLD_S / 0.2 - 1
+    assert {v.action for v in shown if v.label == STUCK_LINE} == {"Restart Sayso"}
+    assert app.about_the_microphone() == [STUCK_LINE, "Sayso can't hear you.", "Restart Sayso",
+                                          LOW_ON_MEMORY]
+    assert app.happened == [] and app.shell.events == []
+
+    app.transcriber.fails, app.let_go = None, True          # and the shortcut works again
+    app.talk()
+    app.session.stop_recording()
+    assert wait_until(lambda: "old clipboard" in app.happened)
+    app.let_go = False
+    app.controller.tick()
+    app.click()
+    assert wait_until(lambda: "quit" in app.happened)
+    assert app.happened == ["pasted Hello there.", "old clipboard", "helper", "stop", "quit"]
+
+
+def test_a_dictation_that_fails_is_said_also_when_the_shortcuts_listener_has_ended(app):
+    app.transcriber.fails = MemoryError("out of memory")
+    app.click()
+    app.state.stopped()                 # by itself, while the restart waited
+    app.transcriber.may.set()
+    assert wait_until(lambda: app.first_line() == LOW_ON_MEMORY)
+    time.sleep(0.2)
+    assert app.happened == [] and app.state.snapshot().phase == "stopped"
+
+
+def test_a_dictation_that_takes_too_long_calls_the_restart_off(app, monkeypatch):
+    """It gets the longest time that a dictation can take. If Sayso ended then, its words would be
+    dropped without a line."""
+    monkeypatch.setattr(cli, "max_grace_s", lambda cfg: 0.2)
+    app.click()
+    assert app.first_line() == "Restarting…"
+    assert wait_until(lambda: app.first_line() == STUCK_LINE)
+    assert app.about_the_microphone() == [
+        STUCK_LINE, "Sayso can't hear you. Your last dictation is still being transcribed.",
+        "Restart Sayso"]
+    assert app.happened == [] and app.shell.events == [] and not app.recorder.on_hold
+    app.transcriber.may.set()
+    assert wait_until(lambda: "old clipboard" in app.happened)
+    app.click()
+    assert wait_until(lambda: "quit" in app.happened)
+    assert app.happened == ["pasted Hello there.", "old clipboard", "helper", "stop", "quit"]
+
+
+def test_a_dictation_that_failed_before_the_click_holds_up_no_restart(app):
+    app.transcriber.fails = MemoryError("out of memory")
+    app.transcriber.may.set()
+    assert wait_until(lambda: app.session.state == "IDLE")
+    app.controller.tick()
+    app.click()
+    assert wait_until(lambda: "quit" in app.happened)
+    assert app.happened == ["helper", "stop", "quit"]
+
+
+def test_who_chose_quit_sayso_meanwhile_gets_it_also_when_the_dictation_fails(app):
+    app.transcriber.fails = MemoryError("out of memory")
+    app.click()
+    app.click(mm.ACT_QUIT)
+    app.transcriber.may.set()
+    assert wait_until(lambda: "quit" in app.happened)
+    time.sleep(0.2)
+    assert app.happened == ["stop", "quit"] and app.shell.events == ["quit"]
+
+
+def test_a_press_that_still_waits_for_the_microphone_holds_up_no_restart(monkeypatch):
+    """Nobody has been heard yet, so nothing is lost. And nothing is recorded any more."""
+    monkeypatch.setattr(recorder, "STUCK_AFTER_S", 0.1)
+    app = App()
+    app.recorder.open_timeout = 5.0
+    app.transcriber.may.set()
+    app.talk()
+    app.through.clear()
+    app.session.stop_recording()
+    assert wait_until(lambda: "old clipboard" in app.happened and not app.let_go)
+    app.controller.tick()
+    in_a_thread(app.session.start_recording)
+    assert wait_until(lambda: app.recorder.is_recording)
+    app.click()
+    assert wait_until(lambda: "quit" in app.happened)
+    assert app.happened == ["pasted Hello there.", "old clipboard", "helper", "stop", "quit"]
+    app.through.set()
+    assert wait_until(lambda: len(app.streams) == 2 and app.streams[1].closed)
+    assert not app.recorder.is_recording
 
 
 def test_without_a_dictation_it_does_not_wait():
@@ -545,17 +763,10 @@ def test_no_thread_for_it_is_a_restart_that_cannot_be_done(app):
 def test_a_press_that_opens_after_all_takes_the_message_back(monkeypatch):
     """A headset can be slow to end: Sayso has said by then that macOS keeps the microphone."""
     monkeypatch.setattr(recorder, "STUCK_AFTER_S", 0.1)
-    app, bar, now = App(), bm.BarModel(), [0.0]
+    app = App()
+    look = app.bar()
     app.recorder.open_timeout = 5.0
     app.transcriber.may.set()
-
-    def look() -> bm.BarView:
-        """One tick of the app, a fifth of a second after the last one."""
-        now[0] += 0.2
-        app.controller.tick()
-        return bar.update(bm.read_input(app.controller), now[0])
-
-    look()
     app.talk()
     app.through.clear()
     app.session.stop_recording()

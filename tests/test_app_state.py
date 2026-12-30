@@ -769,6 +769,64 @@ def test_while_sayso_restarts_it_says_so_and_nothing_else():
         assert (snap.phase, snap.error, snap.stuck) == ("restarting", None, None)
 
 
+@pytest.mark.parametrize("record, goes_on", [
+    (OK, True), (FILLERS_ONLY, True), (REFUSED_PRESS, True), ({"status": "empty"}, True),
+    ({"status": "ok", "refined": "Kal.", "injected": False, "code": "copied_limited"}, True),
+    ({"status": "cancelled"}, True), ({"status": "busy", "code": "busy"}, True),
+    ({"status": "error", "error": "MemoryError: out of memory"}, False),
+    ({"status": "low_confidence", "injected": False, "raw": "kal"}, False),    # it was not pasted
+])
+def test_a_restart_goes_on_only_when_no_words_are_lost(record, goes_on):
+    """`Restart` waits for the dictation and asks then. The state does its part in one step with the
+    record, so that the menu and the bar see why at once."""
+    st = ready_state()
+    st.observe_session(PROCESSING)
+    st.observe_microphone(True)
+    st.restarting(True)
+    before = st.failure_count()
+    st.observe_record(record)
+    snap = st.snapshot()
+    assert snap.phase == ("restarting" if goes_on else "ready")
+    assert st.failure_count() == before + (not goes_on)
+    assert (snap.stuck is None) is goes_on
+    if record["status"] == "error" and not goes_on:
+        assert snap.error.title == "Your Mac is low on memory" and snap.error_of_last
+
+
+def test_the_state_knows_how_long_ago_the_last_result_came():
+    from sayso import original
+
+    clock = Clock()
+    st = AppState("Fn", clock=clock)
+    st.ready()
+    paste = st.observe_paste(asking=True)
+    clock.now += 5
+    st.observe_record(OK)
+    clock.now += 3
+    assert st.outcome_age() == 3
+    st.observe_paste_app(paste, 11)                         # no new result
+    st.observe_record({"status": "busy", "code": "busy"})
+    assert st.outcome_age() == 3
+    for come in (original.SWAPPED, original.COPIED, original.NO_ORIGINAL):
+        st.observe_use_original(come)
+        clock.now += 1
+        assert st.outcome_age() == 1
+
+
+def test_only_what_the_last_dictation_failed_with_is_told_apart():
+    st = ready_state()
+    assert not st.snapshot().error_of_last
+    st.observe_record({"status": "error", "error": "boom"})
+    assert st.snapshot().error_of_last
+    st.fail("Error querying device -1")                     # of the same kind of trouble, but older
+    assert st.snapshot().error is not None and not st.snapshot().error_of_last
+    st.observe_record({"status": "ok", "refined": "Kal.", "injected": False,
+                       "code": "copied_limited"})
+    assert st.snapshot().error_of_last                      # why it was not pasted
+    st.observe_record(OK)
+    assert st.snapshot().error is None and not st.snapshot().error_of_last
+
+
 def test_a_restart_that_cannot_be_done_leaves_everything_as_it_was():
     st = ready_state()
     st.observe_microphone(True)

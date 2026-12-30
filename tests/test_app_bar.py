@@ -847,6 +847,28 @@ def test_a_stuck_microphone_shows_by_itself_with_a_button_that_says_what_it_does
         assert m.update(inp(outcome=done, stuck=stuck), later).state == bm.RESTING
 
 
+@pytest.mark.parametrize("result", [
+    {"code": "copied_no_field"}, {"code": "copied_limited", "injected": False},
+    {"code": "copied_not_allowed", "injected": False}, {"injected": False},
+    {"status": "empty", "injected": False}, {"injected": False, "code": bm.NO_ORIGINAL},
+    {"status": "low_confidence", "injected": False}, {"status": "error", "injected": False},
+    {"status": "cancelled", "injected": False}, {"words": 3}, {"words": 3, "original": True}])
+def test_the_time_that_a_line_needs_is_the_time_that_the_bar_shows_it(result):
+    """Restart Sayso ends Sayso after that (restart.py). Not for a pasted one: it is there to be
+    seen."""
+    m, o = bm.BarModel(), out(**result)
+    m.update(inp(P), 0)
+    needs = bm.reading_time(o)
+    first = m.update(inp(outcome=o), 1).state
+    if first == bm.PASTED:
+        assert needs == 0
+    elif needs:
+        assert m.update(inp(outcome=o), 1 + needs - 0.01).state == first != bm.RESTING
+        assert m.update(inp(outcome=o), 1 + needs + 0.01).state == bm.RESTING
+    else:
+        assert first == bm.RESTING
+
+
 @pytest.mark.parametrize("stuck, last", [
     (mic_stuck(True), " Your last dictation is safe."), (mic_stuck(False), ""),
     (mic_stuck(True, transcribing=True), " Your last dictation is still being transcribed.")])

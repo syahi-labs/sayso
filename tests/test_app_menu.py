@@ -200,6 +200,31 @@ def test_a_stuck_microphone_says_what_is_safe_and_has_one_button():
                                     (mm.KIND_ITEM, "Try Again", "fix:retry")]
 
 
+@pytest.mark.parametrize("record, title, buttons", [
+    ({"status": "error", "error": "boom"}, "Something went wrong", ["Check Setup…"]),
+    # Its button is Try Again, and Restart Sayso does that too.
+    ({"status": "error", "error": "MemoryError: out of memory"}, "Your Mac is low on memory", []),
+    ({"status": "ok", "refined": "Kal.", "code": "copied_limited"},
+     "Copied, not pasted: Sayso has limited access", ["Open Setup Guide"])])
+def test_what_the_last_dictation_failed_with_is_said_beside_a_stuck_microphone(record, title,
+                                                                               buttons):
+    """No later dictation can say it, and Restart Sayso does not bring the words back."""
+    alone = AppState("Fn")
+    alone.ready()
+    alone.observe_record(record)
+    why = [part for part in first_part(menu(alone)) if part[1] != "Try Again"]
+    assert [part[1] for part in why] == [title, *buttons]
+    st = AppState("Fn")
+    st.ready()
+    st.observe_microphone(True)
+    st.observe_record(record)
+    parts = first_part(menu(st))
+    assert parts[0][1] == "macOS did not let go of the microphone"
+    assert parts[2] == (mm.KIND_ITEM, "Restart Sayso", "fix:restart") and parts[3:] == why
+    st.observe_session("RECORDING")                         # the person tries again
+    assert len(first_part(menu(st))) == 3
+
+
 def test_while_sayso_restarts_the_menu_offers_nothing_about_it():
     st = AppState("Fn")
     st.ready()

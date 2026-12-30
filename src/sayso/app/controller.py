@@ -783,15 +783,20 @@ class AppController:
 
     def restart(self) -> None:
         """Restart Sayso was clicked. Nothing else may call this: Sayso never restarts by itself. A
-        dictation that is still being transcribed is finished first (`Restart.get_ready`)."""
+        dictation that is still being transcribed is finished first (`Restart.get_ready`). When that
+        fails, Sayso stays, and the menu and the recording bar say why."""
         if self._restart is not None:
             return   # clicked twice
-        self._restart = begun = restart.Restart(self.engine.session, self.cfg, self._reopen)
+        self._restart = begun = restart.Restart(self.engine.session, self.cfg, self.state,
+                                                self._reopen)
         self.state.restarting(True)
 
         def work() -> None:
             try:
                 ready = begun.get_ready()
+            except restart.NotNow:
+                self.shell.on_main(self._no_restart)
+                return
             except Exception:  # noqa: BLE001 - nothing has ended yet: all goes on as before
                 self.shell.on_main(self._cannot_restart)
                 return
@@ -803,9 +808,12 @@ class AppController:
         except Exception:  # noqa: BLE001 - no thread for it
             self._cannot_restart()
 
-    def _cannot_restart(self) -> None:
+    def _no_restart(self) -> None:
         self._restart = None
         self.state.restarting(False)
+
+    def _cannot_restart(self) -> None:
+        self._no_restart()
         self.shell.alert("Sayso", CANNOT_RESTART)
 
     # ---- clean-up tier -----------------------------------------------------------------------
