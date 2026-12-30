@@ -157,8 +157,9 @@ def test_the_last_dictation_stays_the_last_one(mac):
     assert mac.history.last_ok(with_text=True)["refined"] == "We meat tomorrow."
 
 
-def test_one_that_is_only_on_the_clipboard_is_read_again_and_stays_the_last_one(mac):
-    did = mac.dictated("um call the office", "Call the office.", code=status.COPIED_NO_FIELD)
+@pytest.mark.parametrize("code", status.REFUSED)
+def test_one_that_macos_did_not_let_sayso_paste_is_read_again_and_stays_the_last_one(mac, code):
+    did = mac.dictated("um call the office", "Call the office.", injected=False, code=code)
     assert mac.again(did) == again.DONE
     new = mac.recs()[-1]
     assert new["status"] == "again" and "code" not in new

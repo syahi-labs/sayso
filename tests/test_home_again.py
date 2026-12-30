@@ -133,9 +133,10 @@ def test_a_dictation_that_was_transcribed_and_not_pasted_shows_its_text(paths):
     assert (first.again, second.again) == ("Transcribe Again", "")
 
 
-def test_a_dictation_that_is_only_on_the_clipboard_is_a_row_like_any_other(paths):
-    """No text field had the focus: the dictation went well."""
-    save(paths, {**SAID, "code": status.COPIED_NO_FIELD})
+@pytest.mark.parametrize("code", status.ON_CLIPBOARD)
+def test_a_dictation_that_is_only_on_the_clipboard_is_a_row_like_any_other(paths, code):
+    """No text field had the focus, or macOS did not let Sayso paste: the dictation went well."""
+    save(paths, {**SAID, "injected": code not in status.REFUSED, "code": code})
     home, *_ = start(paths)
     [row] = rows(home)
     assert (row.text, row.note, row.failed) == ("Kal milte hain.", "Clean-up removed: um", False)

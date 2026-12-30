@@ -41,6 +41,7 @@ sys.path.insert(0, str(ROOT / "tests"))   # the stand-ins for the engine and the
 from app_fakes import FakePermissions, FakeShell, FakeSource   # noqa: E402
 from test_home_actions import NOW, make                        # noqa: E402
 
+from sayso import access                                       # noqa: E402
 from sayso.app import bar_model as bm, controller as ctl, guide as guide_mod, report   # noqa: E402
 from sayso.app.bar import RecordingBar                         # noqa: E402
 from sayso.app.home import text as t                           # noqa: E402
@@ -51,6 +52,10 @@ from sayso.config import Config                                # noqa: E402
 from sayso.doctor import Check                                 # noqa: E402
 from sayso.pipeline import finalize                            # noqa: E402
 from sayso.refine.basic import BasicRefiner                    # noqa: E402
+
+# On every Mac the pictures of the guide and Check Setup have the names of macOS 26, as the words for
+# them in docs/ do. The Mac they are drawn on may call Accessibility something else.
+access.macos_version = lambda: (26, 0)
 
 LOOKS = {"light": NSAppearanceNameAqua, "dark": NSAppearanceNameDarkAqua}
 SCALE = 2

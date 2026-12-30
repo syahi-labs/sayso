@@ -18,7 +18,7 @@ You need an Apple Silicon Mac with macOS 14 or later, Python 3.11 or 3.12, and [
     cd sayso
     uv sync --extra whispercpp --extra smart
 
-Sayso needs three permissions, and from the terminal they belong to your terminal app. Open System Settings > Privacy & Security. Under Accessibility and Input Monitoring, add the terminal app with the plus button, then restart it. The Microphone list has no plus button: allow the microphone when macOS asks, the first time you run one of these:
+Sayso needs three permissions, and from the terminal they belong to your terminal app. Open System Settings > Privacy & Security. Under Accessibility and Input Monitoring, add the terminal app with the plus button, then restart it. Accessibility is called Device Control and Data Access in macOS 27.0 to 27.2, and System & App Protection Override from macOS 27.3 on. There, choose Override System Protections, not Choose Apps. The Microphone list has no plus button: allow the microphone when macOS asks, the first time you run one of these:
 
     uv run sayso doctor      # checks permissions and models, and prints a fix for anything missing
     uv run sayso run

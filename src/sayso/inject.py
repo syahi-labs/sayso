@@ -20,7 +20,7 @@ The clipboard belongs to the user, so a paste borrows it and gives it back:
    anything else wrote to the clipboard in the meantime (the user copied something), the restore
    is skipped: the newer copy wins.
 
-Two cases keep the dictation on the clipboard instead of putting the old one back:
+Three cases keep the dictation on the clipboard instead of putting the old one back:
 
 - Remote desktops and virtual machines (`REMOTE_APPS`, matched on the front app's bundle id at
   paste time, as a prefix, so one entry covers a vendor's builds and versions). Their clients
@@ -35,6 +35,9 @@ Two cases keep the dictation on the clipboard instead of putting the old one bac
   builds no Accessibility tree, such as many Electron apps and GPU terminals, an error) is
   "unknown" and pastes and restores as usual, so a wrong guess never costs the user their
   clipboard.
+- macOS would drop Cmd+V, because it allows Sayso for chosen apps only, or not at all (from macOS
+  27.3 on, see `access.before_paste`). None is sent then, the app in front is asked nothing, and
+  `inject` returns one of `status.REFUSED`, so the app can say why and what to do about it.
 
 A failed paste (Cmd+V could not be sent) also leaves the dictation on the clipboard. A paste made
 while an earlier restore is still waiting reuses that restore's snapshot, unless the clipboard
@@ -47,8 +50,10 @@ swap, Use Original passes `send_if` to `inject`: it has checked the field itself
 question is not asked, and `send_if()` is asked instead, after the clipboard is written and right
 before Cmd+V. When it says no, no Cmd+V is sent and the text stays on the clipboard as a no-field
 paste leaves it; `inject` then returns `status.COPIED_NO_FIELD`, which for a swap always means
-that no keystroke went out. To know where a paste ended, Use Original takes `paste_start`: where
-the focused element's selection started, from the range the focus question reads anyway."""
+that no keystroke went out. Whether macOS allows the paste is asked before all that, so nothing
+comes between that last look and Cmd+V. To know where a paste ended, Use Original takes
+`paste_start`: where the focused element's selection started, from the range the focus question
+reads anyway."""
 from __future__ import annotations
 
 import subprocess
@@ -57,7 +62,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-from . import pynput_layout, status
+from . import access, pynput_layout, status
 from .keylayout import KVK_ANSI_V, KeycodeResolution, fallback_resolution, resolve_paste_keycode
 
 __all__ = ["KVK_ANSI_V", "MacClipboard", "MacPasteboard", "PynputPaster", "Injector", "Focus",
@@ -164,12 +169,13 @@ def judge_focus(role: str | None, has_selection: bool, value_settable: bool) -> 
     return None
 
 
-def focused_text_field() -> Focus | None:
+def focused_text_field(allowed: str | None = None) -> Focus | None:
     """Whether the focused element takes text (`Focus.text_field`: True, False when it clearly
     does not, None when that cannot be known), and where its selection starts. None when nothing
     could be read (no Accessibility grant, no focused element reported, no answer within
     FOCUS_TIMEOUT_S, any error). Stops at the first read that does not succeed, so a slow app
-    costs at most one timeout.
+    costs at most one timeout. `allowed` is `access.status()` when the caller has just asked for it:
+    macOS is not asked again.
 
     Reads only the element's role, its text selection range (where it starts is kept, as a
     number, for Use Original), whether its value can be set, and the number of the process it
@@ -177,7 +183,6 @@ def focused_text_field() -> Focus | None:
     permission and never shows a prompt."""
     try:
         from ApplicationServices import (
-            AXIsProcessTrusted,
             AXUIElementCopyAttributeValue,
             AXUIElementCreateSystemWide,
             AXUIElementIsAttributeSettable,
@@ -187,7 +192,7 @@ def focused_text_field() -> Focus | None:
             kAXErrorSuccess,
         )
 
-        if not AXIsProcessTrusted():
+        if (allowed or access.status()) != access.FULL:
             return None
         system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, FOCUS_TIMEOUT_S)
@@ -446,11 +451,19 @@ class _PendingRestore:
                 pass
 
 
-class Injector:
-    """`inject` returns `status.PASTED` or `status.COPIED_NO_FIELD`, or None for empty text.
+# What `inject` returns for a paste that macOS would drop, by what `allowed` answered.
+REFUSALS = {access.LIMITED: status.COPIED_LIMITED, access.MISSING: status.COPIED_NOT_ALLOWED}
 
+
+class Injector:
+    """`inject` returns `status.PASTED` or one of `status.ON_CLIPBOARD`, or None for empty text.
+
+    `allowed` answers whether macOS lets Sayso paste (`access.before_paste`: one of `access.status`,
+    or None for not asked); None means never ask. It is asked once for each paste, before anything
+    else, and its answer is never kept for the next one: the person can change it at any time.
     `focus` answers whether a text field has the keyboard focus (a `Focus`, or just True, False,
-    or None for unknown); None means never ask. `front_app` answers the front app's bundle id
+    or None for unknown); None means never ask. It gets the answer of `allowed` when there is one,
+    so that it need not ask macOS the same again. `front_app` answers the front app's bundle id
     (checked against REMOTE_APPS); None means never ask. `schedule(seconds, fn)` runs the
     restore later; it returns a handle with `cancel()`. All are injected so the tests touch no
     clipboard, read no app and start no timer. `last_snapshot_ms` is how long the last snapshot
@@ -467,10 +480,12 @@ class Injector:
                  focus: Callable[[], Focus | bool | None] | None = None,
                  schedule: Callable[[float, Callable[[], None]], object] | None = None,
                  front_app: Callable[[], str | None] | None = None,
-                 clock: Callable[[], float] = time.perf_counter) -> None:
+                 clock: Callable[[], float] = time.perf_counter,
+                 allowed: Callable[[], str | None] | None = None) -> None:
         self.clipboard, self.paster = clipboard, paster
         self.restore_clipboard = restore_clipboard
         self.paste_delay_ms = paste_delay_ms
+        self._allowed = allowed
         self._focus = focus
         self._front_app = front_app
         self._schedule = schedule or _timer
@@ -481,13 +496,21 @@ class Injector:
         self.paste_start: int | None = None
         self.on_paste: Callable[[int | None], None] | None = None
 
-    def _field(self) -> Focus:
+    def _ask_allowed(self) -> str | None:
+        if self._allowed is None:
+            return None
+        try:
+            return self._allowed()
+        except Exception:  # noqa: BLE001 - a question that failed is not a no: paste as usual
+            return None
+
+    def _field(self, allowed: str | None) -> Focus:
         """The focus question's answer; a plain True, False or None from `focus` is the field
         answer alone."""
         if self._focus is None:
             return Focus(None)
         try:
-            answer = self._focus()
+            answer = self._focus(allowed) if allowed else self._focus()
         except Exception:  # noqa: BLE001 - unknown, so paste as usual
             return Focus(None)
         return answer if isinstance(answer, Focus) else Focus(answer)
@@ -521,7 +544,8 @@ class Injector:
             return None
 
     def inject(self, text: str, *, send_if: Callable[[], bool] | None = None) -> str | None:
-        """Paste `text`. `send_if`, for a caller that has checked the field itself (Use
+        """Paste `text`, or leave it on the clipboard and say why (`status.REFUSED`) when macOS would
+        drop Cmd+V. `send_if`, for a caller that has checked the field itself (Use
         Original's swap), replaces the focus question: it is asked right before Cmd+V, and
         anything but True (or an error) sends nothing, keeps `text` on the clipboard, puts
         nothing back and returns `status.COPIED_NO_FIELD`. Known limit: the focus question, and
@@ -533,7 +557,11 @@ class Injector:
         if not text.strip():
             return None
         self.paste_start = None
-        focus = self._field() if send_if is None else Focus(None)
+        allowed = self._ask_allowed()
+        if allowed in REFUSALS:
+            self._leave_on_clipboard(text)
+            return REFUSALS[allowed]
+        focus = self._field(allowed) if send_if is None else Focus(None)
         keep = focus.text_field is False
         # Whether this paste puts the user's clipboard back afterwards (the setting
         # `restore_clipboard` allows it; a no-field paste or a remote app in front does not).
@@ -584,18 +612,22 @@ class Injector:
 
     def copy(self, text: str) -> str | None:
         """Leave `text` on the clipboard for the user to paste, and send no Cmd+V: exactly what a
-        paste does when no text field has the focus, minus the keystroke. Marked like every
-        dictation, for this Mac only. A restore still waiting is dropped, as a no-field paste
-        drops it: the clipboard now holds what the user asked for. Returns
+        paste does when no text field has the focus, minus the keystroke. Returns
         `status.COPIED_NO_FIELD`, or None for empty text."""
         if not text.strip():
             return None
+        self._leave_on_clipboard(text)
+        return status.COPIED_NO_FIELD
+
+    def _leave_on_clipboard(self, text: str) -> None:
+        """Marked like every dictation, for this Mac only. A restore still waiting is dropped, as a
+        no-field paste drops it: the clipboard now holds what the user asked for."""
         with self._lock:
+            self.last_snapshot_ms = None
             pending, self._pending = self._pending, None
             if pending is not None:
                 pending.cancel()
             self.clipboard.write_text(text, transient=True)
-        return status.COPIED_NO_FIELD
 
     def _restore(self, restore: _PendingRestore) -> None:
         with self._lock:

@@ -390,6 +390,24 @@ def test_paste_says_why_when_it_could_not(paths, outcome, text):
     assert "Paste Last Transcript" not in text and "menu" not in text
 
 
+@pytest.mark.parametrize("outcome, why", [
+    (session_module.PASTE_LIMITED, "Sayso is allowed for chosen apps only,"),
+    (session_module.PASTE_NOT_ALLOWED,
+     "Sayso is not allowed under System & App Protection Override,"),
+])
+def test_paste_says_that_macos_would_not_let_it(paths, macos, outcome, why):
+    macos(27, 3)
+    home, _, shell, engine = make(paths)
+    ids = write_history(paths["history"], "Kal milte hain.")
+    home.refresh()
+    engine.session.outcome = outcome
+    home.act(m.A_PASTE, ids[0])
+    (kind, _title, text), = shell.events
+    assert kind == "alert" and why in text
+    assert text.startswith("The text is on the clipboard: press Command-V to paste it. ")
+    assert "Paste Last Transcript" not in text and "menu" not in text
+
+
 def test_paste_hands_the_rows_original_to_the_session(paths):
     home, _, _, engine = make(paths)
     ids = write_history(paths["history"], "Kal milte hain.", "Same.", raw="umm kal milte hain")

@@ -86,6 +86,7 @@ PLACES = {
 }
 # The places that open no connection, and what they do instead.
 STAYS_ON_THIS_MAC = {
+    "access.py _constant": "loads ApplicationServices, to read a constant about a permission",
     "app/global_shortcut.py _Carbon.__init__": "loads Carbon, for the Use Original shortcut",
     "app/global_shortcut.py self_check": "loads Carbon, to see if it has what that shortcut needs",
     "app/permissions.py MacPermissions.__init__": "runs open, to show a page of System Settings",
@@ -93,7 +94,6 @@ STAYS_ON_THIS_MAC = {
     "app/ui.py framework_problems": "imports the macOS frameworks the app needs",
     "cli.py _selftest_huggingface_hub": "reads two settings of huggingface_hub",
     "connect.py is_unverified": "looks at an error, to see if it is about a certificate",
-    "doctor.py _accessibility_trusted": "loads ApplicationServices, to read a permission",
     "doctor.py _input_monitoring": "loads IOKit, to read a permission",
     "doctor.py _secure_input_pid": "runs ioreg, to read which app has Secure Keyboard Entry on",
     "inject.py MacClipboard.read": "runs pbpaste, to read the clipboard",

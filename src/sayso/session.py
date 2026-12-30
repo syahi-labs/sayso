@@ -22,6 +22,7 @@ from .pipeline import (SKIP_SHORT_CLEAN, finalize, name_step, roman_original, sc
 from . import status
 from .recorder import (LAST_SOUND_WAIT_S, MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT,
                        MicOpenAborted, MicOpenTimeout)
+from .status import REFUSED
 from .stt.remote import FALLBACK_NAME
 from .styles import StyleResolver
 from .textnorm import normalize
@@ -29,8 +30,12 @@ from .textstats import implausible_rate
 
 IDLE, RECORDING, PROCESSING = "IDLE", "RECORDING", "PROCESSING"
 # What Session.paste_text did.
-PASTED, PASTE_BLANK, PASTE_CLOSING, PASTE_BUSY, PASTE_NOT_PASTED, PASTE_COPIED = (
-    "pasted", "blank", "closing", "busy", "not_pasted", "copied")
+(PASTED, PASTE_BLANK, PASTE_CLOSING, PASTE_BUSY, PASTE_NOT_PASTED, PASTE_COPIED, PASTE_LIMITED,
+ PASTE_NOT_ALLOWED) = ("pasted", "blank", "closing", "busy", "not_pasted", "copied", "limited",
+                       "not_allowed")
+# The three that left the text on the clipboard, by what the injector said.
+_COPIED = {status.COPIED_NO_FIELD: PASTE_COPIED, status.COPIED_LIMITED: PASTE_LIMITED,
+           status.COPIED_NOT_ALLOWED: PASTE_NOT_ALLOWED}
 
 __all__ = ["IDLE", "MIC_NO_SOUND_HINT", "MIC_STALL_HINT", "PROCESSING", "RECORDING", "Session"]
 
@@ -218,9 +223,11 @@ class Session:
     def paste_text(self, text: str, original: str | None = None) -> str:
         """Paste `text` again (the menu's Paste Last Transcript), by the same rules as a
         dictation's own paste: under `_inject_lock`, never after close(), and only while no
-        dictation is under way. Returns PASTED, PASTE_COPIED when no text field had the focus
-        (the text is on the clipboard, for Command-V), or why not: PASTE_BLANK, PASTE_CLOSING,
-        PASTE_BUSY, or PASTE_NOT_PASTED when the injector says it did not paste.
+        dictation is under way. Returns PASTED, PASTE_COPIED when no text field had the focus,
+        PASTE_LIMITED when macOS allows Sayso for chosen apps only and PASTE_NOT_ALLOWED when it
+        does not allow it at all (in these three the text is on the clipboard, for Command-V), or
+        why not: PASTE_BLANK, PASTE_CLOSING, PASTE_BUSY, or PASTE_NOT_PASTED when the injector
+        says it did not paste.
 
         `original` is the text before clean-up as Use Original puts it back (`roman_original`),
         when the caller has it (a History row), so Use Original can replace this paste too;
@@ -236,9 +243,7 @@ class Session:
             if outcome is False:
                 return PASTE_NOT_PASTED
             self._remember(text, original, outcome)
-            if outcome == status.COPIED_NO_FIELD:
-                return PASTE_COPIED   # no text field had the focus: on the clipboard, not pasted
-            return PASTED
+            return _COPIED.get(outcome, PASTED)
 
     def use_original(self, text: str | None = None, original: str | None = None, *,
                      in_place: bool = True) -> Used:
@@ -289,7 +294,7 @@ class Session:
                 return
             if original is None:
                 original = originals.original_of(text)
-            originals.remember(text, original, in_field=outcome != status.COPIED_NO_FIELD,
+            originals.remember(text, original, in_field=outcome not in status.ON_CLIPBOARD,
                                start=start)
         except Exception:  # noqa: BLE001
             pass
@@ -509,19 +514,22 @@ class Session:
                     t = self.clock()
                     outcome = self.injector.inject(final)
                     done = self.clock()
+                    refused = outcome in REFUSED   # macOS would have dropped Cmd+V: none went out
                     rec["latency_ms"]["inject"] = int((done - t) * 1000)
-                    if keyup is not None:
+                    if keyup is not None and not refused:
                         rec["latency_ms"]["keyup_to_paste"] = int((done - keyup) * 1000)
                     # The clipboard snapshot is part of that time; kept on its own so a slow
                     # app that owns the clipboard shows up.
                     snap_ms = getattr(self.injector, "last_snapshot_ms", None)
                     if isinstance(snap_ms, (int, float)):
                         rec["latency_ms"]["clipboard_snapshot"] = snap_ms
-                    rec["injected"] = True
-                    if outcome == status.COPIED_NO_FIELD:
-                        # Cmd+V went out, but no text field had focus: the text is on the
-                        # clipboard for the user to paste.
-                        rec["code"] = status.COPIED_NO_FIELD
+                    rec["injected"] = not refused
+                    if outcome in status.ON_CLIPBOARD:
+                        # Refused, or Cmd+V went out but no text field had focus: the text is on
+                        # the clipboard for the user to paste. The dictation itself went well, so
+                        # its record is an "ok" one: that is what History and the last transcript
+                        # go by.
+                        rec["code"] = outcome
                     if outcome is not False:
                         # Use Original puts back the words before clean-up written as this
                         # dictation writes Hindi words, so the recording bar's check that their
@@ -1004,8 +1012,8 @@ class Session:
     def _finish(self, rec: dict, status: str, t0: float) -> dict:
         rec["status"] = status
         rec["latency_ms"]["total"] = int((self.clock() - t0) * 1000)
-        if status == "ok":
+        if status == "ok" and rec.get("code") not in REFUSED:
             self.sounds.done()
         elif status != "empty":   # no speech heard is not a failure: the status line says so
-            self.sounds.error()
+            self.sounds.error()   # a refused paste is one: the words are nowhere to be seen
         return self._record(rec)

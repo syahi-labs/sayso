@@ -1,15 +1,21 @@
+import sys
+
 import pytest
 from pynput import keyboard
 from pynput.keyboard import Key, KeyCode
 
+from fakes import FakeTrust
 from helpers import wait_until
-from sayso import hotkey
+from sayso import access, hotkey
 from sayso.dispatch import SessionDispatcher
 from sayso.hotkey import (
     TAP_DISABLED_BY_TIMEOUT,
     TAP_DISABLED_BY_USER_INPUT,
+    ChosenAppsOnlyError,
     HoldTracker,
+    HotkeyPermissionError,
     TapRecovery,
+    _listen,
     arming_error,
     build_listener,
     canonical,
@@ -154,6 +160,66 @@ def test_arming_error_reports_a_listener_that_never_armed():
     no_tap = arming_error(FakeListener(loop=None))  # trusted, but CGEventTapCreate returned None
     for msg in (untrusted, no_tap):
         assert "Accessibility" in msg and "Input Monitoring" in msg and "Secure Keyboard Entry" in msg
+
+
+@pytest.mark.parametrize("version, setting", [
+    ((26, 0), "Accessibility"), ((27, 0), "Device Control and Data Access"),
+    ((27, 3), "System & App Protection Override (choose Override System Protections, not Choose Apps)"),
+])
+def test_the_hint_names_the_setting_as_this_macos_does(macos, version, setting):
+    macos(*version)
+    assert arming_error(FakeListener(trusted=False)) == (
+        f"hotkey never armed: grant this terminal app {setting} and Input Monitoring in System "
+        "Settings > Privacy & Security, turn off Secure Keyboard Entry, then restart the terminal.")
+
+
+class RunningListener(FakeListener):
+    """One that `_listen` can enter: it is up at once, and `join` returns as when it ends."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.entered = self.joined = 0
+
+    def __enter__(self):
+        self.entered += 1
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def join(self):
+        self.joined += 1
+
+
+@pytest.mark.parametrize("version, state, starts", [
+    ((27, 3), access.FULL, True), ((27, 3), access.LIMITED, False),
+    ((27, 2), access.LIMITED, True),   # no such Mac: only that the new question is not asked there
+])
+def test_with_chosen_apps_only_sayso_does_not_start_and_says_that_it_could_not_paste(
+        macos, monkeypatch, version, state, starts):
+    macos(*version)
+    monkeypatch.setitem(sys.modules, "ApplicationServices", FakeTrust(state))
+    listener = RunningListener()
+    if starts:
+        _listen(listener)
+    else:
+        with pytest.raises(ChosenAppsOnlyError) as refused:
+            _listen(listener)
+        assert str(refused.value) == (
+            "not started: your terminal app is allowed for chosen apps only, and with that Sayso "
+            "cannot paste. System Settings > Privacy & Security > System & App Protection Override: "
+            "remove your terminal app, add it again, choose Override System Protections, not Choose "
+            "Apps, then restart it.")
+        assert isinstance(refused.value, HotkeyPermissionError)   # `sayso run` prints it and ends
+    assert listener.entered == listener.joined == starts
+
+
+def test_a_missing_permission_is_still_a_listener_that_never_armed(macos, monkeypatch):
+    macos(27, 3)
+    monkeypatch.setitem(sys.modules, "ApplicationServices", FakeTrust(access.MISSING))
+    with pytest.raises(HotkeyPermissionError, match="hotkey never armed: grant this terminal app") as e:
+        _listen(RunningListener(trusted=False))
+    assert not isinstance(e.value, ChosenAppsOnlyError)
 
 
 # ---- event tap recovery ----------------------------------------------------------------------

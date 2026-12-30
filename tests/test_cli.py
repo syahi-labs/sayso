@@ -12,9 +12,9 @@ import wave
 import numpy as np
 import pytest
 
-from fakes import with_own_server
+from fakes import FakeTrust, with_own_server
 
-from sayso import cli, config, doctor, hotkey
+from sayso import access, cli, config, doctor, hotkey
 from sayso.cli import force_exit_after as real_force_exit_after  # bound before conftest
 from sayso.recorder import RELEASE_JOIN_SECONDS
 from sayso.refine.base import RefineResult
@@ -67,6 +67,88 @@ def test_once_prints_refined_text_and_writes_history(tmp_path, monkeypatch, caps
     assert capsys.readouterr().out.strip() == "नमस्ते world."
     rec = json.loads(hist.read_text(encoding="utf-8").splitlines()[0])
     assert rec["status"] == "ok" and rec["refined"] == "नमस्ते world."
+
+
+IN_SETTINGS = "System Settings > Privacy & Security > System & App Protection Override: "
+REFUSED = pytest.mark.parametrize("state, code, tag, fix", [
+    (access.LIMITED, "copied_limited", "copied:limited",
+     IN_SETTINGS + "remove your terminal app, add it again, choose Override System Protections, not "
+                   "Choose Apps, then restart it."),
+    (access.MISSING, "copied_not_allowed", "copied:not-allowed",
+     IN_SETTINGS + "add your terminal app (Terminal or iTerm), choose Override System Protections, "
+                   "not Choose Apps, then restart it.")])
+
+
+def once_on_a_mac(monkeypatch, tmp_path, state, *settings):
+    """`sayso once` where macOS answers `state` about the permission to paste. The session is built as
+    for the app and `sayso run` (`build_session`), except the clipboard, the keys and the models."""
+    from test_inject import FakeClipboard, FakePaster
+
+    mac, clipboard = FakeTrust(state), FakeClipboard()
+    paster = FakePaster(clipboard)
+    monkeypatch.setitem(sys.modules, "ApplicationServices", mac)
+    monkeypatch.setattr(cli, "make_clipboard", lambda: clipboard)
+    monkeypatch.setattr(cli, "PynputPaster", lambda: paster)
+    monkeypatch.setattr(cli, "make_transcriber", lambda cfg: FakeT())
+    monkeypatch.setattr(cli, "make_refiner", lambda cfg: FakeR())
+    write_wav(tmp_path / "a.wav")
+    hist = tmp_path / "h.jsonl"
+    command = ["once", "--file", str(tmp_path / "a.wav"), "--config", str(tmp_path / "none.toml")]
+    for setting in (f"history.path={hist}", *(settings or ["inject.restore_clipboard=false"])):
+        command += ["--set", setting]
+
+    def once():
+        """The exit code, and what the history then says about the paste."""
+        exit_code = cli.main(command)
+        rec = json.loads(hist.read_text(encoding="utf-8").splitlines()[-1])
+        return exit_code, rec["status"], rec.get("code"), rec["injected"]
+
+    return mac, paster, once
+
+
+@REFUSED
+def test_once_says_so_when_macos_does_not_let_it_paste(macos, tmp_path, monkeypatch, capsys, state,
+                                                       code, tag, fix):
+    macos(27, 3)
+    mac, paster, once = once_on_a_mac(monkeypatch, tmp_path, state)
+    assert once() == (1, "ok", code, False)
+    assert capsys.readouterr().err.strip() == f"not pasted, the text is on the clipboard. {fix}"
+    assert paster.clipboard.text == "नमस्ते world." and paster.pasted == []
+    mac.state = access.FULL
+    assert once() == (0, "ok", None, True) and capsys.readouterr().err == ""
+    assert paster.pasted == ["नमस्ते world."]
+
+
+@pytest.mark.parametrize("setting", ["inject.restore_clipboard=true", "inject.detect_text_field=false"])
+@REFUSED
+def test_macos_is_asked_whatever_the_settings_of_the_paste_are(macos, tmp_path, monkeypatch, capsys, state,
+                                                               code, tag, fix, setting):
+    macos(27, 3)
+    _, paster, once = once_on_a_mac(monkeypatch, tmp_path, state, setting)
+    assert once() == (1, "ok", code, False)
+    assert paster.clipboard.text == "नमस्ते world." and paster.pasted == []
+
+
+@pytest.mark.parametrize("version", [(26, 0), (27, 2)])
+def test_before_27_3_a_missing_permission_stops_no_paste(macos, tmp_path, monkeypatch, capsys, version):
+    """What `build_session` gives the paste to ask first, for the app and `sayso run` too, asks macOS
+    nothing there: Sayso pastes as it always did."""
+    macos(*version)
+    mac, paster, once = once_on_a_mac(monkeypatch, tmp_path, access.MISSING)
+    assert once() == (0, "ok", None, True) and capsys.readouterr().err == ""
+    assert paster.pasted == ["नमस्ते world."] and mac.asked == []
+
+
+@REFUSED
+def test_run_says_so_too_and_what_to_do(macos, capsys, state, code, tag, fix):
+    macos(27, 3)
+    rec = {"status": "ok", "refined": "hello", "latency_ms": {"total": 900}, "code": code}
+    cli.print_record(rec)
+    said = capsys.readouterr()
+    assert said.out == f"[ok 0.9s {tag}] hello\n"
+    assert said.err == f"not pasted, the text is on the clipboard. {fix}\n"
+    cli.print_record({**rec, "code": "copied_no_field"})   # there is nothing to change then
+    assert capsys.readouterr().err == ""
 
 
 def test_once_never_writes_a_recording(tmp_path, monkeypatch, capsys):
@@ -231,7 +313,7 @@ def test_run_exits_2_when_the_hotkey_never_arms(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cli, "build_session", lambda cfg, **kw: StubSession())
 
     def never_arms(chord, mode, session):
-        raise cli.HotkeyPermissionError(hotkey.PERMISSION_HINT)
+        raise cli.HotkeyPermissionError(hotkey.permission_hint())
 
     monkeypatch.setattr(cli, "run_hotkey_loop", never_arms)
     code = cli.main(["run", "--config", str(tmp_path / "none.toml")])
@@ -546,7 +628,7 @@ def test_run_hands_the_microphone_back_however_the_hotkey_loop_ends(monkeypatch,
         if ending == "ctrl_c":
             raise KeyboardInterrupt
         if ending == "permission":
-            raise cli.HotkeyPermissionError(hotkey.PERMISSION_HINT)
+            raise cli.HotkeyPermissionError(hotkey.permission_hint())
         if ending == "crash":
             raise RuntimeError("the listener fell over")
 
