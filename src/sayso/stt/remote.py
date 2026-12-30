@@ -10,6 +10,7 @@ response_format=verbose_json.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import functools
 import io
@@ -361,6 +362,8 @@ class RemoteTranscriber:
                 # the same per-request timeout, so the worst case before the fallback is two
                 # attempts plus that wait.
                 kind = self._refusal_kind(e) if attempt == 0 else None
+                with contextlib.suppress(Exception):
+                    e.close()   # nobody reads on: one that takes one request at a time is free then
                 if kind == BUSY_ERROR_TYPE and e.code == 503:
                     self.last_busy_retry = True
                     self._sleep(_busy_wait_from_header(e))

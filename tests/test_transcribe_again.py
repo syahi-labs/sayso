@@ -4,6 +4,7 @@ history files, a real Session and a real Engine; speech and clean-up are stand-i
 import contextlib
 import dataclasses
 import errno
+import gc
 import http.server
 import json
 import os
@@ -849,3 +850,25 @@ def test_with_the_light_clean_up_and_no_stand_in_for_it(tmp_path):
     assert mac.again() == again.DONE
     new = mac.recs()[-1]
     assert new["refined"] == "We meet tomorrow." and new["refine_backend"] == "basic"
+
+
+@pytest.mark.parametrize("code", [413, 503])
+def test_a_server_that_refused_is_let_go_at_once(tmp_path, code):
+    """Not only when Python clears the refusal away: a server that takes one request at a time and
+    waits on the open line has no time for the next dictation until then."""
+    let_go = threading.Event()
+
+    def refuse(conn):
+        conn.sendall(f"HTTP/1.1 {code} No\r\nContent-Length: 500\r\n\r\n".encode())
+        conn.settimeout(20)
+        if conn.recv(1) == b"":
+            let_go.set()
+
+    server = RawServer(refuse)
+    mac = Mac(tmp_path, transcriber=RemoteTranscriber(f"http://127.0.0.1:{server.port}", 0.5, "", 5))
+    gc.disable()
+    try:
+        assert mac.again() == again.NO_ANSWER and let_go.wait(5)
+    finally:
+        gc.enable()
+        server.close()
