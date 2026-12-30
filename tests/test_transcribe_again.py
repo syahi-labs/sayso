@@ -852,13 +852,19 @@ def test_with_the_light_clean_up_and_no_stand_in_for_it(tmp_path):
     assert new["refined"] == "We meet tomorrow." and new["refine_backend"] == "basic"
 
 
+@pytest.mark.parametrize("busy_first", [False, True])
 @pytest.mark.parametrize("code", [413, 503])
-def test_a_server_that_refused_is_let_go_at_once(tmp_path, code):
+def test_a_server_that_refused_is_let_go_at_once(tmp_path, code, busy_first):
     """Not only when Python clears the refusal away: a server that takes one request at a time and
     waits on the open line has no time for the next dictation until then."""
     let_go = threading.Event()
 
     def refuse(conn):
+        if busy_first and server.hits == 1:
+            body = b'{"error": {"type": "server_busy"}}'
+            conn.sendall(b"HTTP/1.1 503 No\r\nRetry-After: 0\r\n"
+                         b"Content-Length: %d\r\n\r\n" % len(body) + body)
+            return
         conn.sendall(f"HTTP/1.1 {code} No\r\nContent-Length: 500\r\n\r\n".encode())
         conn.settimeout(20)
         if conn.recv(1) == b"":
@@ -866,6 +872,33 @@ def test_a_server_that_refused_is_let_go_at_once(tmp_path, code):
 
     server = RawServer(refuse)
     mac = Mac(tmp_path, transcriber=RemoteTranscriber(f"http://127.0.0.1:{server.port}", 0.5, "", 5))
+    gc.disable()
+    try:
+        assert mac.again() == again.NO_ANSWER and let_go.wait(5)
+    finally:
+        gc.enable()
+        server.close()
+
+
+@pytest.mark.parametrize("code", [404, 502])
+def test_a_server_is_let_go_after_each_question_whether_it_is_ready(tmp_path, code):
+    """The same for /health, which a second reading asks while the server says that it is loading.
+    One that takes one request at a time would never answer the next question."""
+    let_go = threading.Event()
+
+    def answer(conn):
+        if server.hits == 1:   # the recording
+            body = b'{"error": {"type": "server_loading"}}'
+            conn.sendall(b"HTTP/1.1 503 No\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+            return
+        conn.sendall(f"HTTP/1.1 {code} No\r\nContent-Length: 500\r\n\r\n".encode())
+        conn.settimeout(20)
+        if conn.recv(1) == b"":
+            let_go.set()
+
+    server = RawServer(answer)
+    mac = Mac(tmp_path, transcriber=RemoteTranscriber(
+        f"http://127.0.0.1:{server.port}", 0.5, "", 5, ready_wait_s=0.2, ready_poll_interval_s=0.05))
     gc.disable()
     try:
         assert mac.again() == again.NO_ANSWER and let_go.wait(5)

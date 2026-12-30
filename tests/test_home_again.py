@@ -793,3 +793,23 @@ def test_an_entry_that_is_gone_is_named_also_after_a_delete_that_failed(paths, m
     engine.outcome, engine.meanwhile = again.ENTRY_GONE, History(paths["history"]).wipe
     home.act(m.A_AGAIN, did)
     assert rows(home) == [] and said(home) == "This dictation is no longer in History."
+
+
+@pytest.mark.parametrize("outcome", [again.DICTATION, again.NO_WORDS, again.NO_ANSWER])
+def test_an_entry_that_another_program_took_out_is_named_after_any_end(paths, outcome):
+    [did] = save(paths, SAID)
+    home, _, _, engine = start(paths)
+    engine.outcome, engine.meanwhile = outcome, History(paths["history"]).wipe
+    home.act(m.A_AGAIN, did)
+    assert rows(home) == [] and said(home) == "This dictation is no longer in History."
+
+
+def test_an_entry_that_another_program_took_out_after_the_reading_is_named(paths):
+    """The reading ended while the window was closed, and `sayso wipe` ran before it was opened."""
+    [did] = save(paths, SAID)
+    home, _, _, engine = start(paths)
+    engine.outcome, engine.meanwhile = again.NO_WORDS, home.forget
+    home.act(m.A_AGAIN, did)
+    History(paths["history"]).wipe()
+    home.refresh()
+    assert rows(home) == [] and said(home) == "This dictation is no longer in History."

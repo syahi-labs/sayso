@@ -224,12 +224,13 @@ def _default_get(url: str, timeout_s: float) -> dict:
         # GPU memory), with the same JSON body a 200 would carry (ok true, ready false).
         # Treating that as an ordinary error would make a box that is merely warming up look
         # identical to a dead one (M6).
-        if e.code == 503:
-            try:
-                return json.loads(e.read().decode("utf-8"))
-            except (ValueError, UnicodeDecodeError):
-                pass
-        raise
+        with contextlib.closing(e):   # at once, as after any other answer
+            if e.code == 503:
+                try:
+                    return json.loads(e.read().decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    pass
+            raise
 
 
 class RemoteTranscriber:
