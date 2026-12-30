@@ -779,6 +779,8 @@ def test_a_press_that_opens_after_all_takes_the_message_back(monkeypatch):
     app.through.set()
     assert wait_until(lambda: look() and app.first_line() == "Listening…")
     assert app.offers() == [] and app.state.snapshot().stuck is None
+    # On a busy machine the line can come before the new microphone is open.
+    assert wait_until(lambda: len(app.streams) == 2 and app.streams[1].started)
     app.streams[-1].feed(16000)
     app.session.stop_recording()
     assert wait_until(lambda: app.happened.count("pasted Hello there.") == 2
