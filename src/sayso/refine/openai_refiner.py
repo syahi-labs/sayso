@@ -87,6 +87,9 @@ def _work(call: _Call, method: str, parts, headers: dict, data: bytes | None,
                 return
             call.conn = conn
         conn.connect()
+        # http.client would connect again by itself, and send the rest there, when `kill` has closed
+        # the connection between two blocks of the request.
+        conn.auto_open = 0
         with call.lock:
             call.line = conn.sock
             if call.cancelled:  # the deadline passed while connecting: send nothing

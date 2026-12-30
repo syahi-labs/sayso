@@ -68,7 +68,6 @@ GPU_RESTART_WAIT_S = 45.0
 RECENT_TIMEOUT_S = 60.0
 # How often Transcribe Again looks whether a dictation has begun while it waits for the server.
 STOP_POLL_S = 0.05
-REASON_BYTES = 4096   # of the body of a refusal
 
 
 def error_type(err: urllib.error.HTTPError) -> str | None:
@@ -76,7 +75,7 @@ def error_type(err: urllib.error.HTTPError) -> str | None:
     another shape. The 503s mean different things (busy, loading, GPU gone) and each has its own
     answer, so they are identified by this type, never by the status alone."""
     try:
-        body = json.loads(err.read(REASON_BYTES).decode("utf-8"))
+        body = json.loads(err.read(4096).decode("utf-8"))
         kind = body["error"]["type"]
     except Exception:  # noqa: BLE001 - no body, a non-JSON body, another shape: unknown
         return None
@@ -181,8 +180,8 @@ class _Upload:
 
 def _until(stop: Callable[[], bool], call: Callable, *args,
            leave: Callable[[], None] = lambda: None):
-    """`call(*args)`, left behind with `DecodeAborted` as soon as `stop` says so; `leave` ends what
-    it is doing. It runs on a thread of its own, because a server can take a minute to answer."""
+    """`call(*args)`, left behind with `DecodeAborted` as soon as `stop` says so; `leave` hangs up
+    then. It runs on a thread of its own, because a server can take a minute to answer."""
     done: list[tuple[bool, object]] = []
 
     def run() -> None:
@@ -192,6 +191,7 @@ def _until(stop: Callable[[], bool], call: Callable, *args,
             done.append((False, exc))
 
     if stop():
+        leave()
         raise DecodeAborted()
     worker = threading.Thread(target=run, name="sayso-again-request", daemon=True)
     worker.start()
@@ -204,20 +204,6 @@ def _until(stop: Callable[[], bool], call: Callable, *args,
     if ok:
         return value
     raise value
-
-
-def _answer_or_refusal(post: Callable[..., dict], *args) -> dict:
-    """`post(*args)`. When the server refuses, the reason it gives is read here too, on the thread
-    of the request, and goes on in memory (`refusal_kind`): a server can stall in that as well."""
-    try:
-        return post(*args)
-    except urllib.error.HTTPError as err:
-        try:
-            reason = err.read(REASON_BYTES)
-        except Exception:  # noqa: BLE001 - as for `error_type`: no reason
-            reason = b""
-        raise urllib.error.HTTPError(err.filename, err.code, err.msg, err.headers,
-                                     io.BytesIO(reason)) from None
 
 
 def _default_post(url: str, body: bytes | _Upload, content_type: str, timeout_s: float) -> dict:
@@ -309,6 +295,7 @@ class RemoteTranscriber:
         self.ready_poll_interval_s = ready_poll_interval_s
         self._post = post or _default_post
         self._get = get or _default_get
+        self._refusal_kind = refusal_kind   # a second reading can leave it (`stoppable`)
 
     def stoppable(self, stop: Callable[[], bool]) -> RemoteTranscriber:
         """This transcriber for a reading that gives way to a dictation (Transcribe Again,
@@ -317,13 +304,18 @@ class RemoteTranscriber:
         and the dictation it would keep waiting is the one that needs it."""
         reader = copy.copy(self)
         reader.fallback = reader.on_wait = None
+        upload = None
 
         def post(url: str, body: bytes, content_type: str, timeout_s: float) -> dict:
+            nonlocal upload
             upload = _Upload(body, stop)
-            return _until(stop, _answer_or_refusal, self._post, url, upload, content_type,
-                          timeout_s, leave=upload.end)
+            return _until(stop, self._post, url, upload, content_type, timeout_s, leave=upload.end)
 
-        reader._post = post
+        def kind(refusal: urllib.error.HTTPError) -> str | None:
+            # It reads the reason that the server gives, and a server can stall in that as well.
+            return _until(stop, refusal_kind, refusal, leave=upload.end)
+
+        reader._post, reader._refusal_kind = post, kind
         reader._get, reader._sleep = (functools.partial(_until, stop, call)
                                       for call in (self._get, self._sleep))
         return reader
@@ -368,7 +360,7 @@ class RemoteTranscriber:
                 # ready_wait_s / gpu_restart_wait_s in total (`_wait_ready`). Each attempt keeps
                 # the same per-request timeout, so the worst case before the fallback is two
                 # attempts plus that wait.
-                kind = refusal_kind(e) if attempt == 0 else None
+                kind = self._refusal_kind(e) if attempt == 0 else None
                 if kind == BUSY_ERROR_TYPE and e.code == 503:
                     self.last_busy_retry = True
                     self._sleep(_busy_wait_from_header(e))

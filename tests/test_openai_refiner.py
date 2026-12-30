@@ -1,8 +1,10 @@
 """The OpenAI-compatible refiner, against a fake server on 127.0.0.1. No real LLM is contacted."""
 import contextlib
 import json
+import socket
 import threading
 import time
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -541,7 +543,6 @@ class RawServer:
     """A raw TCP server: reads the request head and body, then runs `script(conn)`."""
 
     def __init__(self, script):
-        import socket
         self.hits = 0
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
@@ -575,7 +576,10 @@ class RawServer:
                 if line.lower().startswith(b"content-length:"):
                     n = int(line.split(b":")[1])
             while len(rest) < n:
-                rest += conn.recv(4096)
+                more = conn.recv(4096)
+                if not more:
+                    return
+                rest += more
             self.script(conn)
         except OSError:
             pass
@@ -747,6 +751,36 @@ def test_it_hangs_up_in_the_middle_of_an_answer_after_which_the_server_closes(he
         r = OpenAIRefiner("m", srv.url, 20.0 if dictation else 0.5).refine(
             RAW, "clean", stop=stop if dictation else None)
         assert r.reason == ("stopped" if dictation else "timeout") and alone.wait(5)
+    finally:
+        srv.close()
+
+
+@pytest.mark.parametrize("ended_by", ["a dictation", "the time limit"])
+def test_once_it_has_hung_up_it_sends_nothing_more(monkeypatch, ended_by):
+    """It can hang up between two blocks of its request. http.client would connect once more for the
+    next one, by itself, and nobody would end that connection."""
+    begun, hung_up, last, workers = threading.Event(), threading.Event(), threading.Event(), []
+    send = HTTPConnection.send
+
+    def send_a_block(conn, block):
+        if begun.is_set():
+            assert hung_up.wait(20)
+        workers.append(threading.current_thread())
+        send(conn, block)
+        begun.set()
+
+    monkeypatch.setattr(HTTPConnection, "send", send_a_block)
+    srv, dictation = RawServer(lambda conn: last.set()), ended_by == "a dictation"
+    try:
+        r = OpenAIRefiner("m", srv.url, 10.0 if dictation else 1.0).refine(
+            RAW, "clean", stop=begun.is_set if dictation else None)
+        hung_up.set()
+        assert r.reason == ("stopped" if dictation else "timeout")
+        for worker in workers:
+            worker.join(20)
+        with socket.create_connection(("127.0.0.1", srv.port)) as ours:   # behind all others
+            ours.sendall(b"GET / HTTP/1.1\r\n\r\n")
+            assert last.wait(20) and srv.hits <= 2   # one before it, on a very busy Mac none
     finally:
         srv.close()
 

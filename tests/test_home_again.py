@@ -12,7 +12,7 @@ from sayso import again, status
 from sayso.app.home import history_view as hv, model as m, text as t
 from sayso.app.state import NEEDS_SETUP
 from sayso.config import Config
-from sayso.history import History, line_id
+from sayso.history import History, WipeLockError, line_id
 from sayso.pipeline import roman_original
 from sayso.session import PROCESSING, RECORDING
 
@@ -451,33 +451,103 @@ def in_memory(app, engine):
     return app.state.snapshot().last_text, engine.session.originals.last
 
 
+def another_has_it(history):
+    """In place of `History.wipe`: another program has the history file, so nothing is deleted."""
+    raise WipeLockError("history.jsonl.lock")
+
+
 def test_deleting_the_dictation_that_is_read_again_ends_that(paths):
+    """At the click, and once more when the line is gone."""
     ids = save(paths, SAID, SAID | {"refined": "Chai peete hain."})
     home, _, shell, engine = start(paths)
     home.act(m.A_DELETE, ids[1])
-    assert engine.stopped == [ids[1]]
+    assert engine.stopped == [ids[1], ids[1]]
     shell.alert = lambda *a, **k: False      # Cancel
     home.act(m.A_DELETE_ALL)
-    assert engine.stopped == [ids[1]]
+    assert engine.stopped == [ids[1], ids[1]]
     shell.alert = lambda *a, **k: True
     home.act(m.A_DELETE_ALL)
-    assert engine.stopped == [ids[1], None]
+    assert engine.stopped == [ids[1], ids[1], None]
 
 
+@pytest.mark.parametrize("begins", ["before the line is gone", "after it"])
 @pytest.mark.parametrize("action, words", [
-    (m.A_DELETE, "Deleted."), (m.A_DELETE, "The text is deleted, but its recording may still be"),
-    (m.A_DELETE_ALL, "Your history is deleted.")])
+    (m.A_DELETE, "Deleted."), (m.A_DELETE_ALL, "Your history is deleted.")])
+def test_a_reading_chosen_while_delete_waits_ends_with_the_line(paths, action, words, begins):
+    """With the real engine. Delete can have to wait for the history file, and the row stays on the
+    page for as long."""
+    from test_transcribe_again import Mac
+
+    mac = Mac(paths["history"].parent.parent)
+    home, app, shell, _ = make(paths, keep_audio_days=3)
+    app.engine, shell.alert = mac.engine, lambda *a, **k: True
+    home.refresh()
+    jobs, run = [], app._run_async
+    app._run_async = jobs.append
+    home.act(action, mac.did if action == m.A_DELETE else None)
+    home.act(m.A_AGAIN, mac.did)
+    app._run_async = run
+    delete, reading = jobs
+    if begins == "after it":
+        delete()
+    else:
+        mac.speech.during = delete           # it has the file while the speech is at work
+    reading()
+    assert mac.speech.heard == [] and mac.clean_up.modes == []   # told to stop
+    assert not mac.path.exists() or mac.lines() == []
+    assert rows(home) == [] and said(home) == words
+
+
+@pytest.mark.parametrize("action, words, closed", [
+    (m.A_DELETE, "Deleted.", False),
+    (m.A_DELETE, "The text is deleted, but its recording may still be", False),
+    (m.A_DELETE_ALL, "Your history is deleted.", False),
+    (m.A_DELETE_ALL, "Your history is deleted.", True)])
 def test_what_the_page_says_about_delete_stays_when_the_reading_ends(paths, monkeypatch, action,
-                                                                    words):
+                                                                    words, closed):
+    """`closed`: the window was closed meanwhile and opens at Settings, where Delete All can be
+    clicked before the page has read the history again."""
     [did] = save(paths, SAID)
     home, _, shell, engine = start(paths)
     shell.alert = lambda *a, **k: True
     if words.startswith("The text"):
         monkeypatch.setattr(History, "remove_recording", lambda self, rel: False)
-    engine.outcome = again.ENTRY_GONE
-    engine.meanwhile = lambda: home.act(action, did if action == m.A_DELETE else None)
+
+    def meanwhile():
+        if closed:
+            home.forget()
+        home.act(action, did if action == m.A_DELETE else None)
+
+    engine.outcome, engine.meanwhile = again.ENTRY_GONE, meanwhile
     home.act(m.A_AGAIN, did)
     assert said(home).startswith(words) and rows(home) == []
+
+
+@pytest.mark.parametrize("delete", ["", "before", "while it waits"])
+def test_a_delete_all_that_could_not_start_has_no_part_in_what_the_page_says(paths, monkeypatch,
+                                                                            delete):
+    """Another program took the line out, and the page says that it is gone. `delete`: the reading
+    ended because of a click on Delete, and then the page says nothing of the kind."""
+    [did] = save(paths, SAID)
+    home, app, shell, engine = start(paths)
+    shell.alert = lambda *a, **k: True
+    monkeypatch.setattr(History, "wipe", another_has_it)
+    monkeypatch.setattr(History, "remove", lambda self, did: False)
+    jobs, run = [], app._run_async
+
+    def meanwhile():
+        if delete == "before":
+            home.act(m.A_DELETE, did)
+        app._run_async = jobs.append
+        home.act(m.A_DELETE_ALL)
+        app._run_async = run
+        if delete == "while it waits":
+            home.act(m.A_DELETE, did)
+        jobs.pop()()
+
+    engine.outcome, engine.meanwhile = again.ENTRY_GONE, meanwhile
+    home.act(m.A_AGAIN, did)
+    assert said(home) == (t.DELETE_ALL_BUSY if delete else t.AGAIN_SAYS[again.ENTRY_GONE])
 
 
 def test_a_delete_that_fails_has_ended_the_reading_too(paths, monkeypatch):
@@ -506,12 +576,17 @@ def test_deleting_the_second_reading_keeps_the_last_dictation_in_memory(paths):
     assert in_memory(app, engine) == ("", None)
 
 
-def test_deleting_a_second_reading_that_was_pasted_forgets_that_paste(paths):
-    """Its text is in no other row, though its words before clean-up are, so nothing keeps it."""
+@pytest.mark.parametrize("closed", [False, True])
+def test_deleting_a_second_reading_that_was_pasted_forgets_that_paste(paths, closed):
+    """Its text is in no other row, though its words before clean-up are, so nothing keeps it.
+    `closed`: the window is, before the line is gone."""
     ids = save(paths, SAID | {"status": "again", "refined": "Parso milte hain."}, SAID)
     home, app, _, engine = start(paths)
     app.state.observe_record({"status": "ok", **SAID})
     engine.session.originals.last = ("Parso milte hain.", SAID["raw"])
+    run = app._run_async
+    if closed:
+        app._run_async = lambda work: (home.forget(), run(work))
     home.act(m.A_DELETE, ids[0])
     assert in_memory(app, engine) == ("Kal milte hain.", None)
 
@@ -542,6 +617,34 @@ def test_two_deletes_right_after_each_other_forget_what_both_rows_had(paths):
     for work in jobs:
         work()
     assert rows(home) == [] and engine.session.originals.last is None
+
+
+@pytest.mark.parametrize("failed", ["Delete", "Delete, after the next click", "Delete All"])
+def test_a_delete_that_failed_takes_nothing_from_use_original(paths, monkeypatch, failed):
+    """The dictation is still in History, and the last paste is still its text and its words."""
+    [second, first] = save(paths, SAID | {"status": "again"}, SAID)
+    home, app, shell, engine = start(paths)
+    kept = engine.session.originals.last = (SAID["refined"], SAID["raw"])
+    remove, jobs, run = History.remove, [], app._run_async
+    monkeypatch.setattr(History, "wipe", another_has_it)
+    monkeypatch.setattr(History, "remove",       # the disk was full
+                        lambda self, did: did != first and remove(self, did))
+    shell.alert = lambda *a, **k: True
+    if failed == "Delete, after the next click":
+        app._run_async = jobs.append
+    if failed == "Delete All":                   # while that dictation is read again
+        engine.outcome, engine.meanwhile = again.NO_WORDS, lambda: home.act(m.A_DELETE_ALL)
+        home.act(m.A_AGAIN, first)
+        assert said(home) == t.AGAIN_SAYS[again.NO_WORDS]
+    else:
+        home.act(m.A_DELETE, first)
+    home.act(m.A_DELETE, second)
+    app._run_async = run
+    for work in jobs:
+        work()
+    assert [row.id for row in rows(home)] == [first] and said(home) == "Deleted."
+    assert engine.session.originals.last == kept
+    assert None not in engine.stopped   # a Delete All that deleted nothing ends no reading
 
 
 def test_words_that_were_pasted_in_roman_script_are_known_again(paths):

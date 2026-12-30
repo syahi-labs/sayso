@@ -1,11 +1,12 @@
 """The History page's data: the saved dictations, the week's numbers, search, and the day groups.
 
 Everything is computed on this Mac from `history.jsonl`, read on a worker thread. Listed are the
-dictations that pasted or kept text (status ok with text), the texts that came from Transcribe Again
-(status again), and, while their recording is there and can be read again, the dictations that
-failed and the longer ones in which Sayso heard no words. The text before clean-up is the record's
-`raw` field; a record without one shows no Show Original button. What clean-up did to the words is
-worked out from those two texts and never saved."""
+dictations that pasted or kept text (status ok with text) and the texts that came from Transcribe
+Again (status again). Where recordings can be read again, so are the dictations that went wrong: one
+that has a text and could not be pasted, and, while its recording is there, one that failed or a
+longer one in which Sayso heard no words. The text before clean-up is the record's `raw` field; a
+record without one shows no Show Original button. What clean-up did to the words is worked out from
+those two texts and never saved."""
 from __future__ import annotations
 
 import functools

@@ -132,7 +132,11 @@ class Home:
         self._again_id: str | None = None
         self._again_outcome = ""
         # The dictations somebody chose to delete in this window: the page says what came of it.
-        self._deleted: set[str | None] = set()
+        self._deleted: set[str] = set()
+        # And those that a Delete All takes with it, unless it could not start.
+        self._wiped: set[str | None] = set()
+        # Those that Delete took out of the history. Their rows can still be on the page.
+        self._gone: set[str] = set()
         # Set when an Add went in, so the window clears the field (and keeps it on a refusal).
         self.word_added = False
         # Set by the window: redraw (main thread), hide Sayso before a paste, and the app name
@@ -493,7 +497,7 @@ class Home:
                 outcome = self.app.engine.read_again(did, path)
             except Exception:  # noqa: BLE001 - a worker must end in a message
                 outcome = again.FAILED
-            if outcome == again.ENTRY_GONE and did in self._deleted:
+            if outcome == again.ENTRY_GONE and (did in self._deleted or did in self._wiped):
                 outcome = ""   # what the page says about Delete stays
 
             def done() -> None:
@@ -538,19 +542,24 @@ class Home:
             return False
         history = History(self.cfg.history.path, True)
         self._deleted.add(did)
-        # At the click, not after `remove`: only a new line that is being written now still comes.
+        # At the click: only a new line that is being written now still comes.
         self.app.engine.stop_reading(did)
-        # A text that Transcribe Again made was never dictated: Copy Last Transcript does not mean
-        # it, and Use Original only when it was pasted from here. Often another row has the same
-        # text, and the paste in memory can be that one's.
-        others = [row for row in self._dictations if d.again and row.id not in self._deleted]
+        rows = self._dictations
 
         def work() -> None:
             try:
                 ok = history.remove(did)
             except Exception:  # noqa: BLE001
                 ok = False
+            if ok:
+                self._gone.add(did)
+                # Once more: while Delete waited for the history file, the row was there to click.
+                self.app.engine.stop_reading(did)
             if ok and d.text:   # nothing of a dictation that failed is in memory
+                # A text that Transcribe Again made was never dictated: Copy Last Transcript does
+                # not mean it, and Use Original only when it was pasted from here. Often another
+                # row has the same text, and the paste in memory can be that one's.
+                others = [row for row in rows if d.again and row.id not in self._gone]
                 # When it was the last paste, the copy held in memory for Use Original goes too,
                 # whatever original that paste was kept with, unless it is that of a row that stays.
                 if not self._last_paste_is_of(others, d.text):
@@ -600,7 +609,9 @@ class Home:
             return
         h = self.cfg.history
         history = History(h.path, h.enabled, h.keep_audio_days, h.recordings_days, h.history_days)
-        self._deleted.add(self._again_id)
+        # The one that is read again now, and each that can still be chosen for that while Delete
+        # waits for the history file.
+        self._wiped.update([self._again_id, *(d.id for d in self._dictations or ())])
 
         def work() -> None:
             busy = False
@@ -608,6 +619,7 @@ class Home:
                 message = _deleted_all(history.wipe()[-1], h.path.parent)
             except WipeLockError:   # nothing was deleted
                 busy, message = True, t.DELETE_ALL_BUSY
+                self._wiped.clear()
             except Exception:  # noqa: BLE001 - some of it may be gone
                 message = t.DELETE_ALL_FAILED.format(folder=_short(h.path.parent))
             if not busy:   # also when the file itself stayed: the person asked for it to go

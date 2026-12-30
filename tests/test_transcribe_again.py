@@ -551,6 +551,29 @@ def test_an_error_adds_nothing_and_shows_on_no_status_line(mac, capsys):
     assert capsys.readouterr().err == "transcribe again: RuntimeError\n"
 
 
+@pytest.mark.parametrize("code, limit_s", [(401, 20.0), (413, 20.0), (500, 20.0), (503, 0.5)])
+def test_a_refusal_that_never_comes_to_its_end_is_one_at_once(tmp_path, code, limit_s):
+    """The button would say "Transcribing…" until the time limit. What a 503 means is in its body,
+    so that one is waited for."""
+    over = threading.Event()
+
+    def refuse(conn):
+        conn.sendall(f"HTTP/1.1 {code} No\r\nContent-Length: 500\r\n\r\n".encode())
+        over.wait(30)
+
+    server = RawServer(refuse)
+    mac = Mac(tmp_path, transcriber=RemoteTranscriber(f"http://127.0.0.1:{server.port}", limit_s,
+                                                      "", 5))
+    try:
+        begun = time.monotonic()
+        assert mac.again() == again.NO_ANSWER and len(mac.lines()) == 1
+        took = time.monotonic() - begun
+        assert took < 10 and (took >= limit_s) == (code == 503)
+    finally:
+        over.set()
+        server.close()
+
+
 def test_a_server_that_does_not_answer_has_a_word_of_its_own(mac, monkeypatch):
     monkeypatch.setattr(Reader, "name", "remote")
     mac.speech.error = urllib.error.URLError("refused")

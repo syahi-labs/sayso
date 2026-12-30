@@ -288,7 +288,8 @@ class Engine:
         return None if session.history.enabled else again.HISTORY_OFF
 
     def stop_reading(self, did: str | None = None) -> None:
-        """The history line `did` was deleted, or every line: its recording is read no further."""
+        """The history line `did` is being deleted or is gone, or, with None, every line is gone.
+        Its recording is read no further."""
         turn = self._turn
         if turn is not None and did in (None, turn.did):
             turn.end(again.ENTRY_GONE)

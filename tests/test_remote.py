@@ -16,6 +16,7 @@ import pytest
 from sayso.stt.base import DecodeAborted, Transcript, is_prompt_echo
 from sayso.stt.remote import (
     RemoteTranscriber,
+    _until,
     _Upload,
     busy_retry_wait,
     encode_multipart,
@@ -1156,17 +1157,31 @@ def broken_off():
     return err
 
 
-@pytest.mark.parametrize("refuse", [
-    LOADING, GPU_GONE, PROXY_502, PROXY_504, broken_off, lambda: busy("1.5"),
-    lambda: api_error(503, "queue_full", "9")],
-    ids=["LOADING", "GPU_GONE", "PROXY_502", "PROXY_504", "BROKEN_OFF", "BUSY", "OTHER"])
-def test_a_second_reading_takes_a_refusal_as_a_dictation_does(tone_audio, refuse, request):
-    """It waits for the server as long, asks as often, and keeps the same marks."""
+def refused(err, reads):
+    """`err`, and `reads` gets one more each time somebody reads the reason in its body."""
+    read = getattr(err, "read", None)
+    err.read = lambda size: reads.append(1) or read(size)
+    return err
+
+
+@pytest.mark.parametrize("times", [1, 2])
+@pytest.mark.parametrize("refuse, asks_again, reads", [
+    (LOADING, True, 1), (GPU_GONE, True, 1), (PROXY_502, True, 1), (PROXY_504, True, 1),
+    (broken_off, True, 1), (lambda: busy("1.5"), True, 1),
+    (lambda: api_error(503, "queue_full", "9"), False, 1), (lambda: api_error(401, "x"), False, 0),
+    (lambda: api_error(413, "x"), False, 0), (lambda: api_error(500, "x"), False, 0)],
+    ids=["LOADING", "GPU_GONE", "PROXY_502", "PROXY_504", "BROKEN_OFF", "BUSY", "OTHER", "401",
+         "413", "500"])
+def test_a_second_reading_takes_a_refusal_as_a_dictation_does(tone_audio, refuse, asks_again, reads,
+                                                              times):
+    """It waits for the server as long, asks as often, keeps the same marks, and reads the reason
+    only where it counts: a server can stall in it."""
     audio, sr = tone_audio
     seen = []
     for second in (False, True):
-        ft = FakeTime()
-        get, post = ScriptedGet(ft, NOT_READY, READY), ScriptedPost(refuse(), CANNED)
+        ft, read = FakeTime(), []
+        get = ScriptedGet(ft, NOT_READY, READY)
+        post = ScriptedPost(*[refused(refuse(), read) for _ in range(times)], CANNED)
         tr = waiter(ft, get, post)
         if second:
             tr = tr.stoppable(lambda: False)
@@ -1175,8 +1190,9 @@ def test_a_second_reading_takes_a_refusal_as_a_dictation_does(tone_audio, refuse
         except urllib.error.HTTPError as exc:
             text = exc.code
         seen.append((text, ft.sleeps, len(get.calls), len(post.calls), tr.last_busy_retry,
-                     tr.last_ready_wait))
-    assert seen[0] == seen[1] and (seen[0][0] == 503) == ("OTHER" in request.node.name)
+                     tr.last_ready_wait, len(read)))
+    assert seen[0] == seen[1] and len(read) == reads
+    assert isinstance(text, str) == (asks_again and times == 1)   # a text, or the number
 
 
 def test_a_second_reading_that_is_stopped_already_asks_nobody(tone_audio):
@@ -1185,3 +1201,11 @@ def test_a_second_reading_that_is_stopped_already_asks_nobody(tone_audio):
     with pytest.raises(DecodeAborted):
         make(post).stoppable(lambda: True).transcribe(audio, sr, "hi")
     assert post.calls == []
+
+
+def test_a_second_reading_that_is_stopped_before_it_reads_the_reason_hangs_up():
+    """The refusal has come and its connection is still open. A server is told at once here too."""
+    read, hung_up = [], []
+    with pytest.raises(DecodeAborted):
+        _until(lambda: True, read.append, "the refusal", leave=lambda: hung_up.append(True))
+    assert read == [] and hung_up == [True]
