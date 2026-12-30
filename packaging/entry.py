@@ -24,6 +24,14 @@ if not os.environ.get("SSL_CERT_FILE") and not os.environ.get("SSL_CERT_DIR"):
     import certifi
 
     os.environ["SSL_CERT_FILE"] = certifi.where()
+# sounddevice takes any PortAudio that ctypes finds on the Mac, for example an old one in ~/lib or
+# /usr/local/lib, before the one in the app. So here ctypes names the app's.
+if hasattr(sys, "_MEIPASS"):
+    import ctypes.util
+
+    PORTAUDIO = os.path.join(sys._MEIPASS, "_sounddevice_data/portaudio-binaries/libportaudio.dylib")
+    find_library = ctypes.util.find_library
+    ctypes.util.find_library = lambda name: PORTAUDIO if name == "portaudio" else find_library(name)
 
 from sayso.cli import main  # noqa: E402
 

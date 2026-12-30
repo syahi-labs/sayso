@@ -468,10 +468,12 @@ def test_the_text_is_copied_and_no_key_goes_out(keys, macos, monkeypatch, state,
 def test_a_restore_that_waits_does_not_take_the_copied_text_away(state, code):
     cb, answers = FakeClipboard(), [access.FULL, state]
     inj, sched = injector(cb, allowed=lambda: answers.pop(0))
-    assert inj.inject("first") == status.PASTED
+    assert inj.inject("first") == status.PASTED and inj.last_snapshot_ms is not None
     assert inj.inject("second") == code
     sched.run()
     assert cb.text == "second" and cb.restores == 0 and inj.paster.pasted == ["first"]
+    # The history line of the second does not get the time that the first took to read the clipboard.
+    assert inj.last_snapshot_ms is None
 
 
 def test_the_permission_is_asked_once_and_the_focus_question_gets_the_answer():

@@ -752,11 +752,12 @@ def test_tiers_map_to_backends():
 
 def test_smart_offers_a_download_when_absent_and_nothing_is_checked_for_off():
     choices = {c.tier: c for c in tier_choices("basic", smart_present=False)}
-    assert choices[TIER_SMART].title == "Smart (397 MB Download)…"
+    assert choices[TIER_SMART].title == "Polished (397 MB Download)…"
     assert choices[TIER_BASIC].checked and list(choices) == [TIER_BASIC, TIER_SMART]
     for backend in ("none", "openai"):
         assert not any(c.checked for c in tier_choices(backend, smart_present=True))
-    assert {c.tier: c.title for c in tier_choices("basic", True)}[TIER_SMART] == "Smart"
+    assert {c.tier: c.title for c in tier_choices("basic", True)}[TIER_SMART] == "Polished"
+    assert [c.title for c in tier_choices("openai", True)] == ["Light", "Polished on This Mac"]
 
 
 def test_the_smart_stub_is_absent_and_says_so():

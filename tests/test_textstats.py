@@ -55,7 +55,7 @@ def test_a_word_that_only_starts_like_a_filler_is_still_content(word):
 
 
 def _basics_fillers() -> list[str]:
-    """The filler sounds that docs/clean-up.md says Basic removes."""
+    """The filler sounds that docs/clean-up.md says Light removes."""
     page = (Path(__file__).resolve().parents[1] / "docs" / "clean-up.md").read_text(encoding="utf-8")
     line = re.search(r"Removes standalone filler sounds: (.+?), and the Hindi (.+?)\.", page)
     return ", ".join(line.groups()).split(", ")

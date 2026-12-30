@@ -29,7 +29,7 @@ COLUMNS = ["What", "Where to", "When", "What is sent", "How to keep it off"]
 # The rows of the table that are a connection, by their first cell.
 SPEECH_MODEL = "Speech model download"
 OTHER_SPEECH_MODELS = "Other speech models"
-SMART_MODEL = "Smart model download"
+SMART_MODEL = "Polished clean-up model download"
 SPEECH_SERVER = "Speech on a server"
 CLEAN_UP_SERVER = "Clean-up on your own server"
 LEARN_MORE = "Learn More in the setup guide"

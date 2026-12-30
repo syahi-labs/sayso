@@ -17,7 +17,7 @@ from ..config import Config, SttCfg
 from . import bar_model, errors, menu_model as mm, report, restart, settings
 from .download import ModelDownload, source_for
 from .engine import Engine, prepare_config
-from .guide import SCRIPT, TODO, FileStore, Guide, GuideStore
+from .guide import ACCESSIBILITY, SCRIPT, TODO, FileStore, Guide, GuideStore
 from .home.text import TAB_DICTIONARY
 from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissions, Permissions
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
@@ -176,12 +176,13 @@ class AppController:
             cfg = self._load_cfg()
         except errors.ConfigError as exc:
             self.state.fail(errors.friendly_error(exc), engine_stopped=True)
+            self._file_refused = True   # these are the defaults, not what the file says
             # Smart can be chosen now too. Its file belongs in the folder the settings name.
             return Config(stt=SttCfg(whispercpp_models_dir=settings.models_folder(
                 config_module.DEFAULT_CONFIG_PATH)))
         from ..hotkey import describe_chord
 
-        self._settings_known = True
+        self._settings_known, self._file_refused = True, False
         self.state.set_hotkey_words(describe_chord(cfg.hotkey.chord))
         return cfg
 
@@ -357,7 +358,13 @@ class AppController:
         if waits and self._time_to_ask():   # nobody else looks while the guide's window is closed
             self.guide.look_again(self._model_download())
         before, self._missing = self._missing, waits and not self.guide.setup_complete()
-        return waits and before and not self._missing
+        if waits and before and not self._missing:
+            return True
+        if (waits and not snap.error_stopped and snap.error.kind in errors.CANNOT_PASTE
+                and self.guide.status(ACCESSIBILITY) != TODO):
+            # Sayso may paste again, and it ended for another reason: the menu must not name this one.
+            self.state.clear_error(snap.error.kind)
+        return False
 
     def _time_to_ask(self) -> bool:
         """The permissions and the model are asked for every ASK_S and not at every tick. Each
@@ -810,7 +817,7 @@ class AppController:
             # back (from any thread) when Smart may be switched on.
             self.smart.select(lambda: self.shell.on_main(self._smart_ready),
                               lambda text: self.shell.on_main(
-                                  lambda: self.shell.alert("Smart Clean-up", text)))
+                                  lambda: self.shell.alert("Polished Clean-up", text)))
             return
         self._apply_tier(tier)
 
@@ -818,12 +825,18 @@ class AppController:
         """What `_smart_ready` writes at the end, checked before the download starts: a settings
         file that cannot take it says so now, not after 400 MB."""
         path = config_module.DEFAULT_CONFIG_PATH
-        if settings.tier_of(self.cfg.refine.backend) != TIER_SMART:
+        if self._file_may_differ(TIER_SMART):
             settings.set_config_value(path, "refine", "backend", TIER_BACKENDS[TIER_SMART],
                                       only_check=True)
-        if self.cfg.refine.strength == config_module.CLEANUP_OFF:
+        if self._cleanup_may_be_off():
             settings.set_config_value(path, "refine", "strength", config_module.CLEANUP_POLISHED,
                                       only_check=True)
+
+    def _file_may_differ(self, tier: str) -> bool:
+        """Another tier runs, or the file may say something else although this one does: it still
+        says Ollama, or it is refused and the defaults stand in for it."""
+        return (self._file_refused or self.cfg.ollama_removed
+                or settings.tier_of(self.cfg.refine.backend) != tier)
 
     def _apply_tier(self, tier: str) -> None:
         if tier not in settings.TIERS:
@@ -831,8 +844,7 @@ class AppController:
         backend = TIER_BACKENDS[tier]
         if tier != TIER_SMART:
             self.smart.unwant()   # a Smart download still running must not flip back at its end
-        # The file may still say Ollama while Basic runs: then choosing Basic is written too.
-        if self.cfg.ollama_removed or settings.tier_of(self.cfg.refine.backend) != tier:
+        if self._file_may_differ(tier):
             settings.set_config_value(config_module.DEFAULT_CONFIG_PATH, "refine", "backend",
                                       backend)
             # Not re-read from disk: a misspelled setting elsewhere in the file must not turn a
@@ -844,12 +856,18 @@ class AppController:
         else:
             self.cleanup_on(tier)
 
+    def _cleanup_may_be_off(self) -> bool:
+        """Clean-up is off, or the settings file is refused, so that nobody here knows what it says
+        about that. The half of a choice that is left out then shows up once the file is mended."""
+        return self._file_refused or self.cfg.refine.strength == config_module.CLEANUP_OFF
+
     def cleanup_on(self, tier: str, *, apply: bool = True) -> None:
         """Choosing a tier turns clean-up back on when the Sayso window turned it off
-        (refine.strength = "off"), writing the strength that tier gives: Basic is light, Smart
+        (refine.strength = "off"), writing the strength that tier gives: "basic" is light, "smart"
         and a server of the person's own are polished. Clean-up that is on is left as it is, and
-        the file is not touched. With `apply`, a change reaches the running session."""
-        if self.cfg.refine.strength != config_module.CLEANUP_OFF:
+        the file is not touched, unless the file is refused. With `apply`, a change reaches the
+        running session."""
+        if not self._cleanup_may_be_off():
             return
         wanted = (config_module.CLEANUP_LIGHT if tier == settings.TIER_BASIC
                   else config_module.CLEANUP_POLISHED)
@@ -865,7 +883,7 @@ class AppController:
         if not self.smart.claim():
             return
         try:
-            if settings.tier_of(self.cfg.refine.backend) == TIER_SMART:
+            if not self._file_may_differ(TIER_SMART):
                 # The config already says smart (set by hand, or the model was removed and
                 # fetched again): nothing to write, and nothing the refiner is built from
                 # changed, so the rebuild is asked for. The new refiner is warmed up, and a
@@ -875,7 +893,7 @@ class AppController:
             else:
                 self._apply_tier(TIER_SMART)
         except Exception as exc:  # noqa: BLE001 - called from a callback, not from handle()
-            self.shell.alert("Smart Clean-up", errors.friendly_error(exc).help)
+            self.shell.alert("Polished Clean-up", errors.friendly_error(exc).help)
 
     # ---- open at login -----------------------------------------------------------------------
 

@@ -84,6 +84,16 @@ def refine_backend(cfg: Config) -> str:
     return "none" if cfg.refine.strength == CLEANUP_OFF else cfg.refine.backend
 
 
+def refine_backend_problem(cfg: Config) -> str | None:
+    """What is wrong with the value of refine.backend, or None. The sentence gives each value with
+    the name that Sayso shows for it, since that name may be what the person typed. With clean-up
+    off nothing reads the value, so any will do then."""
+    if refine_backend(cfg) in ("basic", "smart", "none", "openai"):
+        return None
+    return (f'refine.backend is {cfg.refine.backend!r}, expected one of "basic" (Light), "smart" '
+            '(Polished), "none" (Off) or "openai" (your own server)')
+
+
 def basic_replaces_ollama(cfg: Config) -> bool:
     """Whether Basic runs only because the settings still ask for Ollama, which was removed. False
     while clean-up is off: nothing runs in its place then."""
@@ -115,4 +125,4 @@ def make_refiner(cfg: Config):
         return OpenAIRefiner(cfg.refine.model, cfg.refine.base_url, cfg.refine.timeout_s,
                              api_key=read_key(cfg.refine.api_key_env),
                              strict_word_guard=cfg.refine.strict_word_guard)
-    raise ValueError(f"unknown refine backend: {cfg.refine.backend}")
+    raise ValueError(refine_backend_problem(cfg))

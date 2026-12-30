@@ -362,7 +362,7 @@ def test_sayso_stats_prints_the_counts_and_resets_them(tmp_path, capsys):
     assert cli.main(["stats", *args]) == 0
     out = capsys.readouterr().out
     assert "said again within 30 s" in out
-    assert "0 of 1" in out and "smart" in out and "fix-counts.json" in out
+    assert "0 of 1" in out and "Polished 0 of 1" in out and "fix-counts.json" in out
     assert cli.main(["stats", "--reset", *args]) == 0
     assert counts.load() == fixcounts.empty()
     assert cli.main(["stats", *args]) == 0
