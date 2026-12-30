@@ -56,7 +56,7 @@ class Server:
 def make(server, **extra):
     refiner = OpenAIRefiner("model-a", "http://localhost:1234/v1", 8.0, **extra)
 
-    def chat(messages, max_tokens, timeout_s):
+    def chat(messages, max_tokens, timeout_s, stop=None):
         server.calls.append(messages)
         if server.fail:
             raise _Failure(server.fail)

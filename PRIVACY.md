@@ -17,15 +17,15 @@ This is the whole list. A test in this repository compares it with the code and 
 |---|---|---|---|---|
 | Speech model download | `models.syahi.sh`, our own host | When the default speech model is not on your Mac yet: in the app, after you click Download in the setup guide, and from a terminal, as soon as Sayso needs it | The request for the file | Install `Sayso-offline.dmg`, which has the model inside |
 | Other speech models | Hugging Face (`huggingface.co` and its file servers) | In the same way, but only with faster-whisper (when you choose it, or when whisper.cpp is not installed or does not load), with a speech server, for the times when it does not answer, and if you name another model in `stt.whispercpp_model`. Section 3 names two cases in which faster-whisper asks again later | The requests for the files. A Hugging Face token saved on your Mac is not sent | Keep the default engine and model and, from source, install the `whispercpp` extra. With a speech server, set `stt.remote_fallback = false` |
-| Smart model download | `models.syahi.sh`, our own host | Only after you choose Smart or Polished in the app, or click Download… in Settings, and the model is not on your Mac yet | The request for the file | Keep Basic, the default |
+| Polished clean-up model download | `models.syahi.sh`, our own host | Only after you choose Polished in the app, or click Download… in Settings, and the model is not on your Mac yet | The request for the file | Keep Light, the default |
 | Speech on a server | The address you enter (`stt.remote_url`). None is built in | Only if you choose Your Server in Settings, or set `stt.backend = "remote"` in the settings file or with `--set`: at each start, at each dictation, and in Check Setup | Your audio, the words in your Dictionary, the language, the clean-up mode and the model name. A server that cleans up the text too does it with this one request | Leave Speech at On This Mac, the default. In the settings file, leave `stt.backend` at `"auto"` |
-| Clean-up on your own server | The address you enter (`refine.base_url`). None is built in | Only if you set `refine.backend = "openai"` in the settings file or with `--set`: at each start, at each dictation, and in Check Setup | The words of your dictation, the clean-up prompt, the model name, and your key if you set one. At a start and in Check Setup, none of your words | Keep Basic or Smart |
+| Clean-up on your own server | The address you enter (`refine.base_url`). None is built in | Only if you set `refine.backend = "openai"` in the settings file or with `--set`: at each start, at each dictation, and in Check Setup | The words of your dictation, the clean-up prompt, the model name, and your key if you set one. At a start and in Check Setup, none of your words | Do not set it. If it is set, choose Light or Polished on This Mac in the menu. If Polished has to download its model first, your server goes on until the model is there |
 | Learn More in the setup guide | Our page on `github.com`, in your browser | When you click it | What your browser sends to every website. Nothing from Sayso | Do not click it |
 | Open Download Page in the menu | The page of the latest version on `github.com`, in your browser | When you choose it | What your browser sends to every website. Nothing from Sayso | Do not choose it |
 | Analytics, usage data and crash reports | Nowhere | Never | Nothing | There is nothing to turn off |
 | A check for a new version | Nowhere | Never | Nothing | There is nothing to turn off |
 
-`sayso doctor` asks the same servers as Check Setup.
+`sayso doctor` asks the same servers as Check Setup. Transcribe Again in the Sayso window asks the same servers as a dictation.
 
 If your Mac uses a web proxy, requests to other machines can go through it. A server on your own Mac, at an address such as `http://127.0.0.1:8000`, is always reached directly. There is [more about this below](#if-your-mac-uses-a-web-proxy).
 
@@ -35,17 +35,21 @@ If your Mac uses a web proxy, requests to other machines can go through it. A se
 
 `~/.local/share/sayso/history.jsonl` (or the path in `history.path`) holds one JSON line per dictation. Each line has the time, the raw transcript, the text that was pasted, the language and mode, timings (among them how long the paste came after you let go of the key), a status, and the path to the recording if one was saved. With `stt.transcribe_while_talking` on, a long dictation's line also has a `live` entry of numbers and one short reason word: how many parts the dictation was split into, how many were turned into text while you spoke, how many of those were used and how many parts were done after you let go, the CPU time spent finding finished parts, whether the early work failed, whether the end of the dictation waited for a part it then did not use, and why a part done early was not used (for example `boundary_moved`). It never holds text. The file is plain text and has mode 0600, so only your user can read it. Nothing in the code sends it anywhere.
 
+Transcribe Again in the Sayso window adds a line of its own for the new text, with the status `again` and the path to the same recording. The days of that line are counted from the second reading and not from when you spoke, so its words can stay longer than the line of the dictation.
+
 Turn it off with `history.enabled = false`, or run with `--no-history`. When you choose Off in the Sayso window while a dictation is being turned into text, that dictation gets no line, and the recording Sayso had just made of it is deleted. With history off, the menu bar app still keeps your last dictation in memory, its text and the words before clean-up, only so Copy Last Transcript, Paste Last Transcript and Use Original work (see Use Original below). It is never written to disk and is gone when Sayso quits.
 
 ### Recordings
 
 `~/.local/share/sayso/recordings/` sits beside the history file. It has mode 0700 and holds one 16 kHz mono WAV per dictation, each with mode 0600. Empty and failed takes are saved too, because they often explain a bad transcript later. `sayso once --file` saves nothing.
 
+Transcribe Again in the Sayso window reads a recording in this folder once more. It makes no copy of it and does not keep it any longer: its days are counted from when you spoke.
+
 To save no audio at all, set `keep_audio_days = 0` under `[history]`.
 
 ### Fix counts
 
-`~/.local/share/sayso/fix-counts.json` sits beside the history file, with mode 0600, and a small `fix-counts.json.lock` beside it stops two Sayso processes from writing at once. The file holds numbers only: per week, how many dictations were pasted and how many of them you said again, split by clean-up tier (for example `smart`) and speech engine (for example `whispercpp`). A dictation counts as said again when you start another one within 30 seconds of its paste. Sayso tells this from timings alone and never reads your text to decide. The file holds no transcript, no pasted text, no app name and no audio, and nothing sends it anywhere. `sayso stats` prints them; the menu bar app does not show them. It keeps the last 26 weeks and a running total.
+`~/.local/share/sayso/fix-counts.json` sits beside the history file, with mode 0600, and a small `fix-counts.json.lock` beside it stops two Sayso processes from writing at once. The file holds numbers only: per week, how many dictations were pasted and how many of them you said again, split by clean-up level (for example `smart`, which is Polished) and speech engine (for example `whispercpp`). A dictation counts as said again when you start another one within 30 seconds of its paste. Sayso tells this from timings alone and never reads your text to decide. The file holds no transcript, no pasted text, no app name and no audio, and nothing sends it anywhere. `sayso stats` prints them; the menu bar app does not show them. It keeps the last 26 weeks and a running total.
 
 With `history.enabled = false` or `--no-history`, nothing is counted. Turning history off in the Sayso window stops the counting at once, not at the next start. Zero the counts with `sayso stats --reset`.
 
@@ -160,9 +164,11 @@ A model that is already on your Mac still makes Sayso ask Hugging Face in two ca
 - **The model has no `tokenizer.json`**, the file that turns the model's numbers into words: a folder you named in `stt.whisper_weights`, or a repository you named in `stt.whisper_model`, without that file. faster-whisper then asks for the tokenizer of `openai/whisper-tiny` (`openai/whisper-tiny.en` for an English-only model) each time the model loads, and downloads it once. To avoid this, put the model's `tokenizer.json` in its folder. When you convert a model, `ct2-transformers-converter --copy_files tokenizer.json preprocessor_config.json` copies it, together with a second file that a large-v3 or turbo model needs.
 - **The copy on your Mac does not load**, for example because a file in it is missing or damaged, or because a setting asks for something this Mac cannot do. Sayso then asks Hugging Face for the model again each time it tries to load it: when it starts or, with `stt.backend = "remote"`, each time the server does not answer. It downloads what is missing or newer there, which can be the whole model. It cannot repair a damaged file or change the setting.
 
-### Smart clean-up (optional)
+<a name="smart-clean-up-optional"></a>
 
-If you choose Smart in the app, Sayso downloads one model file, about 400 MB, the first time: a plain request to `https://models.syahi.sh/sayso-smart-v3-q4_k_m.gguf`, our own domain, served by Cloudflare. Like any website, the host sees the request itself: your IP address, the time, and the `sayso-model-fetch` User-Agent. No audio and no text is sent, and Syahi does not turn on request logging for this host. The file is checked against a pinned SHA256 and size before it is used. It is kept in the same folder as the speech models. After that the clean-up runs on your Mac and your text goes nowhere. Choosing Smart again is not a download if the file is there. Writing `refine.backend = "smart"` into `config.toml` yourself downloads nothing: until the file is there, Sayso uses Basic.
+### Polished clean-up (optional)
+
+If you choose Polished in the app, Sayso downloads one model file, about 400 MB, the first time: a plain request to `https://models.syahi.sh/sayso-smart-v3-q4_k_m.gguf`, our own domain, served by Cloudflare. Like any website, the host sees the request itself: your IP address, the time, and the `sayso-model-fetch` User-Agent. No audio and no text is sent, and Syahi does not turn on request logging for this host. The file is checked against a pinned SHA256 and size before it is used. It is kept in the same folder as the speech models. After that the clean-up runs on your Mac and your text goes nowhere. Choosing Polished again is not a download if the file is there. Writing `refine.backend = "smart"` into `config.toml` yourself downloads nothing: until the file is there, Sayso uses Light.
 
 ### Clean-up on your own server (optional)
 
@@ -173,6 +179,8 @@ If the server needs a key, Sayso reads it from the environment variable named in
 ### A remote backend (optional)
 
 If you choose Your Server in Settings, or set `stt.backend = "remote"` in the settings file (the default is `"auto"`) or with `--set`, your audio goes to the server named in `stt.remote_url`. That is the Syahi API if you were given an invite, or any server you choose. The request carries your audio, the language, the clean-up mode, whether clean-up is wanted, the model name, and the transcription prompt. The prompt contains your vocabulary words, apart from Latin-only aliases, which stay on your Mac. A server that cleans up the text too, as the Syahi API does, sends back the finished text, and then no other clean-up runs.
+
+Transcribe Again in the Sayso window sends the recording of that one dictation to the server you use now, in the same request as a dictation. That is so too for a dictation from before you chose the server. When the server gives no text, History says so and nothing else is tried.
 
 At each start, in Check Setup and `sayso doctor`, and while Sayso waits for a server that is starting again, it also asks the server whether it is ready (`GET /health`). That request holds nothing of yours. If the server does not answer, the speech model on your Mac does the work instead, and `sayso run` first downloads it from Hugging Face if it is not there. `stt.remote_fallback = false` turns that off.
 
@@ -202,7 +210,7 @@ Clean-up on your own server never goes through a proxy, on your Mac or elsewhere
 
 ## 4. Deleting it
 
-In the Sayso window, Delete on one dictation removes that one line from `history.jsonl` (the file is rewritten with mode 0600 and every other line kept as it was) and the recording it names, if that recording is in the `recordings/` folder. If that recording cannot be deleted, the window says so. Delete All History… in its Settings page does what `sayso wipe` does, after asking. If a file or folder could not be deleted, or a sound file among the recordings is not one that Sayso made, the window says how many files or folders stayed and where to look.
+In the Sayso window, Delete on one dictation removes that one line from `history.jsonl` (the file is rewritten with mode 0600 and every other line kept as it was) and the recording it names, if that recording is in the `recordings/` folder. A dictation and what Transcribe Again made of it name the same recording: it goes with the last of them. If that recording cannot be deleted, the window says so. Delete All History… in its Settings page does what `sayso wipe` does, after asking. If a file or folder could not be deleted, or a sound file among the recordings is not one that Sayso made, the window says how many files or folders stayed and where to look.
 
 `sayso wipe` deletes the history file and every recording that carries a name the recorder wrote. If the Mac or Sayso stopped while Sayso was rewriting the history, a file with a name such as `history.jsonl.prune-tmpab12cd34` can be left beside it, with dictations in it: `sayso wipe` deletes that too, also when nothing else is there. It asks first. Use `--yes` to skip the question. It prints only counts. It does not touch your config, vocabulary or the said-again counts. Stop `sayso run` first. `sayso stats --reset` zeroes those counts.
 

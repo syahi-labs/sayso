@@ -29,7 +29,7 @@ COLUMNS = ["What", "Where to", "When", "What is sent", "How to keep it off"]
 # The rows of the table that are a connection, by their first cell.
 SPEECH_MODEL = "Speech model download"
 OTHER_SPEECH_MODELS = "Other speech models"
-SMART_MODEL = "Smart model download"
+SMART_MODEL = "Polished clean-up model download"
 SPEECH_SERVER = "Speech on a server"
 CLEAN_UP_SERVER = "Clean-up on your own server"
 LEARN_MORE = "Learn More in the setup guide"
@@ -73,10 +73,12 @@ PLACES = {
     "connect.py _NoRedirect": SPEECH_SERVER,
     "connect.py _HttpsRedirectOnly": SPEECH_SERVER,
     "connect.py _straight": SPEECH_SERVER,
+    "connect.py _TellsHttp": SPEECH_SERVER,
+    "connect.py _TellsHttps": SPEECH_SERVER,
+    "connect.py hang_up": SPEECH_SERVER,   # and the clean-up server
     "connect.py open_url": SPEECH_SERVER,
     "stt/remote.py _default_get": SPEECH_SERVER,
     "stt/remote.py _default_post": SPEECH_SERVER,
-    "refine/openai_refiner.py _Call.kill": CLEAN_UP_SERVER,
     "refine/openai_refiner.py _work": CLEAN_UP_SERVER,
     "app/ui.py AppKitShell.open_link": LEARN_MORE,   # and Open Download Page
     "app/ui.py GuideWindow._open_link": LEARN_MORE,

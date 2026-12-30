@@ -712,6 +712,139 @@ def test_a_broken_config_is_an_error_at_launch_not_a_crash():
     assert c.engine.starts == 0
 
 
+@pytest.mark.parametrize("typed", ["polished", "Light", ""])
+def test_a_level_typed_as_the_value_is_a_mistake_in_the_settings_file(typed):
+    """It used to be "Something went wrong", with a Check Setup that found nothing."""
+    config.DEFAULT_CONFIG_PATH.write_text(f'[refine]\nbackend = "{typed}"\n', encoding="utf-8")
+    c, _, engine, state, _ = make(granted(), seen=True, load_cfg=prepare_config)
+    c.launch()
+    error = state.snapshot().error
+    assert (error.title, error.action) == ("Your settings file has a mistake",
+                                           errors.ACTION_OPEN_SETTINGS_FOLDER)
+    assert engine.starts == 0
+
+
+@pytest.mark.parametrize("typed", ["polished", "Light", ""])
+def test_choosing_light_repairs_a_level_typed_as_the_value(typed):
+    """Light is ticked while Sayso refuses the file, because the defaults stand in for it. A click
+    on it goes into the file all the same, and Try Again starts Sayso."""
+    path = config.DEFAULT_CONFIG_PATH
+    path.write_text(f'# mine\n[refine]\nbackend = "{typed}"\n', encoding="utf-8")
+    c, shell, engine, state, _ = make(granted(), seen=True, load_cfg=prepare_config)
+    c.launch()
+    assert ticked(c) == ["tier:basic"] and engine.starts == 0
+    c.handle("tier:basic")
+    assert path.read_text(encoding="utf-8") == ('# mine\n[refine]\nbackend = "basic"\n'
+                                                'strength = "light"\n')
+    c.handle(mm.ACT_RETRY)
+    assert state.snapshot().error is None and engine.starts == 1
+    assert ticked(c) == ["tier:basic"] and shell.events == []
+
+
+# A mistake that has nothing to do with clean-up, and clean-up turned off, with a server for it.
+REFUSED = ('[hotkey]\nmode = "hodl"\n\n[refine]\nbackend = "openai"\nmodel = "my-model"\n'
+           'base_url = "http://localhost:1234/v1"\nstrength = "off"\n')
+
+
+@pytest.mark.parametrize("chosen, backend, strength", [
+    ("tier:basic", "basic", "light"), ("tier:smart", "smart", "polished")])
+def test_a_level_chosen_while_the_file_is_refused_runs_once_it_is_mended(chosen, backend, strength):
+    """The defaults stand in for the file, so Sayso does not know that clean-up is off in it. The
+    level that was clicked is the one that runs afterwards, not Off, and not half of the choice."""
+    path = config.DEFAULT_CONFIG_PATH
+    path.write_text(REFUSED, encoding="utf-8")
+    c, shell, engine, state, _ = make(granted(), seen=True, load_cfg=prepare_config,
+                                      smart=ReadySmart())
+    c.launch()
+    assert state.snapshot().error.kind == errors.BAD_CONFIG
+    c.handle(chosen)
+    c.handle(chosen)   # a second click changes nothing more
+    mended = path.read_text(encoding="utf-8").replace("hodl", "hold")
+    path.write_text(mended, encoding="utf-8")
+    c.handle(mm.ACT_RETRY)
+    assert state.snapshot().error is None and engine.starts == 1 and shell.events == []
+    assert (c.cfg.refine.backend, c.cfg.refine.strength) == (backend, strength)
+    assert ticked(c) == [chosen]
+    assert mended == (REFUSED.replace("hodl", "hold").replace('"openai"', f'"{backend}"')
+                      .replace('"off"', f'"{strength}"'))   # and nothing else was touched
+
+
+def test_a_level_chosen_again_goes_into_a_refused_file_that_was_changed_in_between():
+    path = config.DEFAULT_CONFIG_PATH
+    path.write_text(REFUSED, encoding="utf-8")
+    c, shell, *_ = make(granted(), seen=True, load_cfg=prepare_config, smart=ReadySmart())
+    c.launch()
+    c.handle("tier:smart")
+    path.write_text(REFUSED, encoding="utf-8")
+    c.handle("tier:smart")
+    text = path.read_text(encoding="utf-8")
+    assert 'backend = "smart"\n' in text and 'strength = "polished"\n' in text
+    assert shell.events == []
+
+
+def test_choosing_light_repairs_a_strength_typed_as_the_window_shows_it():
+    path = config.DEFAULT_CONFIG_PATH
+    path.write_text('[refine]\nstrength = "Light"\n', encoding="utf-8")
+    c, shell, engine, state, _ = make(granted(), seen=True, load_cfg=prepare_config)
+    c.launch()
+    assert state.snapshot().error.kind == errors.BAD_CONFIG
+    c.handle("tier:basic")
+    c.handle(mm.ACT_RETRY)
+    assert state.snapshot().error is None and engine.starts == 1 and shell.events == []
+    assert config.load_config(path).refine.strength == "light"
+
+
+def test_polished_is_not_downloaded_when_a_refused_file_cannot_take_the_strength(monkeypatch):
+    """Both halves of the choice are checked before the download, not only the level."""
+    path = config.DEFAULT_CONFIG_PATH
+    path.write_text(REFUSED, encoding="utf-8")
+    write = ctl.settings.set_config_value
+
+    def no_strength(path, section, key, value, **kw):
+        if key == "strength":
+            raise ctl.settings.UnsafeSettingsChange("refine.strength")
+        write(path, section, key, value, **kw)
+
+    monkeypatch.setattr(ctl.settings, "set_config_value", no_strength)
+    smart = DownloadingSmart()
+    c, shell, *_ = make(granted(), seen=True, load_cfg=prepare_config, smart=smart)
+    c.launch()
+    c.handle("tier:smart")
+    assert smart.downloads == 0 and [e[0] for e in shell.events] == ["alert"]
+    assert path.read_text(encoding="utf-8") == REFUSED
+
+
+@pytest.mark.parametrize("text, mode", [
+    ("[refine\n", 0o600),
+    pytest.param('[refine]\nbackend = "smart"\n', 0o000, marks=pytest.mark.skipif(
+        os.geteuid() == 0, reason="root reads every file"))], ids=["not TOML", "not allowed to open"])
+def test_choosing_light_says_so_when_the_file_cannot_take_it(text, mode):
+    path = config.DEFAULT_CONFIG_PATH
+    path.write_text(text, encoding="utf-8")
+    path.chmod(mode)
+    try:
+        c, shell, engine, *_ = make(granted(), seen=True, load_cfg=prepare_config)
+        c.launch()
+        assert ticked(c) == ["tier:basic"]   # the default: nobody could read what the file says
+        c.handle("tier:basic")
+        assert [e[0] for e in shell.events] == ["alert"] and engine.applied == []
+    finally:
+        path.chmod(0o600)
+    assert path.read_text(encoding="utf-8") == text
+
+
+def test_choosing_light_again_writes_nothing_once_the_file_is_mended():
+    path = config.DEFAULT_CONFIG_PATH
+    path.write_text('[refine]\nbackend = "polished"\n', encoding="utf-8")
+    c, _, _, state, _ = make(granted(), seen=True, load_cfg=prepare_config)
+    c.launch()
+    path.write_text("[audio]\nsound_effects = false\n", encoding="utf-8")
+    c.handle(mm.ACT_RETRY)
+    assert state.snapshot().error is None
+    c.handle("tier:basic")
+    assert path.read_text(encoding="utf-8") == "[audio]\nsound_effects = false\n"
+
+
 def test_choosing_a_tier_writes_the_config_and_switches_live():
     c, shell, engine, *_ = make(granted(), cfg=openai_cfg())
     c.handle("tier:basic")
@@ -723,7 +856,7 @@ def test_choosing_smart_goes_to_the_stub_and_changes_nothing():
     c, shell, engine, *_ = make(granted(), smart=StubSmartHook())
     c.handle("tier:smart")
     assert not config.DEFAULT_CONFIG_PATH.exists() and engine.applied == []
-    assert shell.events == [("alert", "Smart Clean-up", "Smart clean-up is not available in this version yet.")]
+    assert shell.events == [("alert", "Polished Clean-up", "Polished clean-up is not available in this version yet.")]
 
 
 def test_smart_uses_a_supplied_hook():
@@ -747,9 +880,9 @@ def test_smart_uses_a_supplied_hook():
             return False
 
     c, shell, *_ = make(granted(), smart=Hook())
-    assert any(i.title == "Smart" for i in c.menu())
+    assert any(i.title == "Polished" for i in c.menu())
     c.handle("tier:smart")
-    assert shell.events[-1] == ("alert", "Smart Clean-up", "hooked")
+    assert shell.events[-1] == ("alert", "Polished Clean-up", "hooked")
 
 
 def test_open_at_login_toggles_and_explains_a_failure():
@@ -1040,6 +1173,69 @@ def test_the_menu_follows_a_permission_that_changes_while_sayso_runs(macos, take
     assert "guide" in shell.events and c.menu()[0].title == CANNOT_PASTE and engine.starts == 1
     c.permissions.limited, c.permissions.ax = False, True
     assert c.menu()[0].title == ready
+
+
+@pytest.mark.parametrize("nothing_missing", [True, False])
+@pytest.mark.parametrize("said", ["by the menu", "by a dictation"])
+def test_what_the_menu_says_about_the_permission_goes_when_sayso_ended_for_another_reason(
+        macos, said, nothing_missing):
+    """Given back in System Settings while nobody looked, and then the listener ended by itself."""
+    macos(27, 3)
+    c, _, engine, state, _ = make(granted(), seen=True)
+    c.launch()
+    c.permissions.limited = True
+    if said == "by the menu":
+        assert c.menu()[0].title == CANNOT_PASTE
+    else:
+        state.observe_record({"status": "ok", "refined": "Kal milte hain.", "code": "copied_limited"})
+    c.permissions.limited = engine.running = False
+    c.permissions.im = nothing_missing
+    state.stopped()
+    c.tick()
+    assert [item.title for item in c.menu()[:2]] == [
+        "Not running", "Try Again" if nothing_missing else "Finish Setup…"]
+
+
+@pytest.mark.parametrize("missing", ["limited", "ax"])
+def test_what_the_menu_says_about_the_permission_stays_while_it_is_missing(macos, missing):
+    """The listener ended by itself, and Sayso still may not paste: that is what the person can change."""
+    macos(27, 3)
+    c, _, engine, state, _ = make(granted(), seen=True)
+    c.launch()
+    setattr(c.permissions, missing, missing == "limited")
+    assert c.menu()[0].title == CANNOT_PASTE
+    engine.running = False
+    state.stopped()
+    c.tick()
+    assert [item.title for item in c.menu()[:2]] == [CANNOT_PASTE, "Open Setup Guide"]
+
+
+def test_a_start_refused_for_chosen_apps_only_waits_for_input_monitoring_too(macos):
+    """Access is full again, and the reason stays all the same: without it no start would wait."""
+    macos(27, 3)
+    c, _, engine, state, _ = make(granted(), seen=True)
+    c.launch()
+    c.permissions.limited, c.permissions.im, engine.running = True, False, False
+    state.fail(ChosenAppsOnlyError(), engine_stopped=True)
+    c.tick()
+    before = engine.starts
+    c.permissions.limited = False
+    c.tick()
+    assert engine.starts == before
+    c.permissions.im = True
+    c.tick()
+    assert engine.starts == before + 1
+
+
+def test_a_message_that_is_not_about_the_paste_stays_when_sayso_ended():
+    """Only what the menu says about the permission to paste goes with full access."""
+    c, _, engine, state, _ = make(granted(), seen=True)
+    c.launch()
+    state.observe_record({"status": "error", "code": "mic_permission", "error": "no audio"})
+    engine.running = False
+    state.stopped()
+    c.tick()
+    assert c.menu()[0].title == "No audio from the microphone"
 
 
 def test_a_dictation_that_fails_late_does_not_keep_sayso_from_starting_again():
@@ -1869,16 +2065,37 @@ model = "my-model"
 """
 
 
-def test_choosing_a_tier_in_place_of_a_server_keeps_its_address_for_later():
+class ReadySmart(StubSmartHook):
+    """The model is there, and the person still wants it."""
+
+    def present(self):
+        return True
+
+    def select(self, ready, say):
+        ready()
+
+    def claim(self):
+        return True
+
+
+@pytest.mark.parametrize("backend", ["basic", "smart"])
+def test_choosing_a_tier_in_place_of_a_server_keeps_its_address_for_later(backend):
+    """And no text goes to the server any more, as PRIVACY.md says."""
+    from sayso.doctor import uses_a_server
+
     path = config.DEFAULT_CONFIG_PATH
     path.write_text(OWN_SERVER_FILE, encoding="utf-8")
-    c, _, engine, *_ = make(granted(), load_cfg=prepare_config)
+    c, _, engine, *_ = make(granted(), load_cfg=prepare_config, smart=ReadySmart())
     c.launch()
-    assert any(i.title == "Clean-up goes through your server" for i in c.menu())
-    c.handle("tier:basic")
-    assert engine.applied == ["basic"]
-    assert not any(i.title == "Clean-up goes through your server" for i in c.menu())
-    assert path.read_text(encoding="utf-8") == OWN_SERVER_FILE.replace('"openai"', '"basic"')
+    titles = [i.title for i in c.menu()]
+    assert "Clean-up goes through your server" in titles and "Polished on This Mac" in titles
+    assert uses_a_server(c.cfg)
+    c.handle(f"tier:{backend}")
+    assert engine.applied == [backend]
+    titles = [i.title for i in c.menu()]
+    assert "Clean-up goes through your server" not in titles and "Polished" in titles
+    assert path.read_text(encoding="utf-8") == OWN_SERVER_FILE.replace('"openai"', f'"{backend}"')
+    assert not uses_a_server(prepare_config())
 
 
 # ---- clean-up with Ollama, which Sayso no longer has ----------------------------------------
@@ -1898,7 +2115,7 @@ def with_the_old_file(text=OLD_FILE, **kw):
 
 
 def said(c):
-    return "Ollama was removed. Sayso uses Basic now." in [i.title for i in c.menu()]
+    return "Ollama was removed. Sayso uses Light now." in [i.title for i in c.menu()]
 
 
 def test_an_old_file_that_asks_for_ollama_starts_with_basic_and_says_so():
@@ -1917,17 +2134,7 @@ def test_choosing_basic_then_writes_it_and_ends_the_line():
 
 
 def test_choosing_smart_then_switches_to_it_and_ends_the_line():
-    class Smart(StubSmartHook):
-        def present(self):
-            return True
-
-        def select(self, ready, say):
-            ready()
-
-        def claim(self):
-            return True
-
-    c, _, engine, *_ = with_the_old_file(smart=Smart())
+    c, _, engine, *_ = with_the_old_file(smart=ReadySmart())
     c.handle("tier:smart")
     assert engine.applied == ["smart"] and engine.starts == 1
     assert not said(c) and ticked(c) == ["tier:smart"]

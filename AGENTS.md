@@ -22,7 +22,7 @@ Users install the app from a DMG. Developers run it from source. An optional rem
 | --- | --- |
 | `src/sayso/` | The engine and the Mac client. `cli.py` is the entry point, `pipeline.py` and `session.py` the dictation flow, `config.py` every setting and its default. |
 | `src/sayso/stt/` | Speech to text: whisper.cpp, faster-whisper, the remote backend, and the guards against made-up output. |
-| `src/sayso/refine/` | The clean-up tiers (Basic, Smart, OpenAI-compatible) and the word checks every tier passes through. |
+| `src/sayso/refine/` | The clean-up levels (Light, Polished, and a server of the person's own) and the word checks every one passes through. The code and the settings file call Light `basic` and Polished `smart`. |
 | `src/sayso/roman/` | Hindi words in Roman script: the spelling rules, the Hindi and English word lists, and the guard that keeps a dictation in Devanagari when a word cannot be written cleanly. Also the sounds and the everyday words by which `names.py` tells a Dictionary word written in Hindi letters. |
 | `src/sayso/app/` | The menu bar app and the first-run guide (PyObjC). |
 | `tests/` | The pytest suite. Hardware, network and models are faked. |
@@ -36,7 +36,7 @@ You need an Apple Silicon Mac with macOS 14 or later, Python 3.11 or 3.12, and [
 
     uv sync --extra whispercpp --extra smart
 
-The test suite needs no model download. Running the app does: the speech model is 574 MB from `models.syahi.sh`, and the optional Smart model is about 400 MB.
+The test suite needs no model download. Running the app does: the speech model is 574 MB from `models.syahi.sh`, and the optional Polished clean-up model is about 400 MB.
 
 ## Gates
 

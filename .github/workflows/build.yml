@@ -26,17 +26,17 @@ jobs:
         # The Python for macOS from python.org, which this runner has. THIRD_PARTY_NOTICES.md says
         # which libraries come with it, and other Pythons bring others. uv stops if it is missing.
         run: uv sync --locked --python /Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11 --group build --extra whispercpp --extra smart
-      - name: A release must name a published Smart model
-        # smart_model.DOWNLOAD_ENABLED turns the Smart download on. A tag build with it off would
-        # ship an app whose Smart download can never work.
+      - name: A release must name a published clean-up model
+        # smart_model.DOWNLOAD_ENABLED turns the download for Polished on. A tag build with it off
+        # would ship an app where that download can never work.
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           uv run python -c "import sys; from sayso.refine import smart_model; sys.exit(0 if smart_model.is_published() else 'smart_model.DOWNLOAD_ENABLED is off: turn it on before a release')"
       - name: Both model files are on their host at the pinned size
         # Tag builds only, and not part of the test suite: one HEAD request for the default speech
-        # model and one for the Smart model. Each must answer 200 with a Content-Length equal to
-        # the pinned size, so a release never points at a file that is missing or is not the
-        # pinned one.
+        # model and one for the Polished clean-up model. Each must answer 200 with a
+        # Content-Length equal to the pinned size, so a release never points at a file that is
+        # missing or is not the pinned one.
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           uv run python - <<'PY'
@@ -93,6 +93,9 @@ jobs:
           # windows build, and a macOS runner is expected to have one.
           sayso selftest --ui | tee ui.txt
           grep -q "selftest ui ok" ui.txt
+          # Another PortAudio on the Mac, which must not be taken instead of the app's own.
+          mkdir "$HOME/lib"
+          cp .venv/lib/python3.11/site-packages/_sounddevice_data/portaudio-binaries/libportaudio.dylib "$HOME/lib/"
           # doctor may report a missing model or permissions on a runner, and exits 1 then.
           # What must not happen is a crash: a traceback, a signal, or an exit code above 1.
           set +e
@@ -104,6 +107,8 @@ jobs:
             echo "doctor crashed (exit $code)"
             exit 1
           fi
+          # The PortAudio that the app loads is the one with the cure (packaging/portaudio).
+          grep -qF "revision 147dd72+sayso.1175" doctor.txt
       - name: The app can fetch its speech model
         # It stops after the first megabyte.
         run: ./packaging/smoke_download.sh dist/Sayso.app
@@ -123,6 +128,7 @@ jobs:
             exit 1
           fi
           grep -q "bundled in the app" doctor-offline.txt
+          grep -qF "revision 147dd72+sayso.1175" doctor-offline.txt
           ls -l dist/Sayso.dmg dist/Sayso-offline.dmg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

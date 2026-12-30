@@ -22,7 +22,7 @@ def latin_ratio(text: str) -> float:
 # every other entry is a filler sound in either language. "अच्छा" was added after a known word_drift false positive where a sentence-opening
 # "अच्छा," (the Hindi equivalent of a sentence-opening "okay,") was dropped by an otherwise
 # faithful cleanup and reported as a missing word. Every filler sound that
-# docs/clean-up.md names for Basic belongs here too, or a model's answer that drops it is turned down.
+# docs/clean-up.md names for Light belongs here too, or a model's answer that drops it is turned down.
 DROPPABLE_FILLERS = {
     "um", "umm", "uh", "uhh", "uhm", "hmm", "erm", "ah", "like", "so", "okay", "well",
     "अं", "अम्म", "उम्म", "हम्म", "अरे", "मतलब", "अच्छा",

@@ -1,7 +1,10 @@
 """The OpenAI-compatible refiner, against a fake server on 127.0.0.1. No real LLM is contacted."""
+import contextlib
 import json
+import socket
 import threading
 import time
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -137,6 +140,18 @@ def test_the_per_app_mode_reaches_the_server_through_finalize(fake):
     out = finalize("okay so uh we ship on Monday", cfg.refine, make(fake))
     assert fake.requests[0]["json"]["messages"][0]["content"] == system_prompt("formal")
     assert out.refine_backend == "openai" and not out.used_fallback
+
+
+@pytest.mark.parametrize("half, shown", [("\\ud83d", "\ufffd"), ("\\ude00", "\ufffd"),
+                                         ("\\ud83d\\ude00", "\U0001f600")])
+def test_half_an_emoji_from_the_server_costs_no_dictation(fake, half, shown):
+    """JSON can hold half an emoji. No clipboard and no history file takes one, and formal, which
+    may change words, let it through. A whole emoji stays what it is."""
+    fake.body = ('{"choices": [{"message": {"content": "We meet tomorrow. ' + half
+                 + '"}, "finish_reason": "stop"}]}').encode()
+    r = make(fake).refine("um we meet tomorrow", "formal")
+    assert (r.text, r.used_fallback) == (f"We meet tomorrow. {shown}", False)
+    r.text.encode()
 
 
 # --- the key ---------------------------------------------------------------------------------
@@ -528,7 +543,6 @@ class RawServer:
     """A raw TCP server: reads the request head and body, then runs `script(conn)`."""
 
     def __init__(self, script):
-        import socket
         self.hits = 0
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
@@ -562,7 +576,10 @@ class RawServer:
                 if line.lower().startswith(b"content-length:"):
                     n = int(line.split(b":")[1])
             while len(rest) < n:
-                rest += conn.recv(4096)
+                more = conn.recv(4096)
+                if not more:
+                    return
+                rest += more
             self.script(conn)
         except OSError:
             pass
@@ -675,3 +692,107 @@ def test_privacy_line_uses_the_validator_loopback_test():
     assert hosts("https://localhost./v1") == []
     assert hosts("https://0.0.0.0:1234/v1") == ["0.0.0.0"]
     assert hosts("https://evil.localhost/v1") == ["evil.localhost"]
+
+
+# --- clean-up that gives way to a dictation (Transcribe Again, sayso/again.py) -------------------
+
+def test_told_to_stop_the_request_ends_at_once(fake):
+    fake.delay = 3.0   # a server at work on a long text
+    began = time.monotonic()
+    r = make(fake).refine(RAW, "clean", stop=lambda: bool(fake.requests))
+    assert time.monotonic() - began < 2.0
+    assert (r.text, r.used_fallback, r.reason) == (RAW, True, "stopped")
+
+
+def test_told_to_stop_it_hangs_up_so_that_the_server_can_stop_too():
+    at_work, alone = threading.Event(), threading.Event()
+
+    def work(conn):
+        at_work.set()
+        conn.settimeout(20)
+        if conn.recv(1) == b"":   # nobody listens any more
+            alone.set()
+
+    srv = RawServer(work)
+    try:
+        r = OpenAIRefiner("m", srv.url, 20.0).refine(RAW, "clean", stop=at_work.is_set)
+        assert r.reason == "stopped" and alone.wait(5)
+    finally:
+        srv.close()
+
+
+@pytest.mark.parametrize("ended_by", ["a dictation", "the time limit"])
+@pytest.mark.parametrize("head", [
+    b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", b"HTTP/1.0 200 OK\r\n\r\n",
+    b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 500\r\n\r\n"])
+def test_it_hangs_up_in_the_middle_of_an_answer_after_which_the_server_closes(head, ended_by):
+    """http.client lets go of such a connection as soon as it has read the head."""
+    begun, alone, looks = threading.Event(), threading.Event(), []
+
+    def work(conn):
+        conn.sendall(head)
+        begun.set()
+        conn.settimeout(0.1)
+        with contextlib.suppress(ConnectionError):   # a byte on its way can reset the line
+            for _ in range(200):   # a byte at a time, until nobody listens any more
+                conn.sendall(b" ")
+                with contextlib.suppress(TimeoutError):
+                    if conn.recv(1) == b"":
+                        break
+        alone.set()
+
+    def stop():
+        if begun.is_set():
+            looks.append(1)
+        return len(looks) > 5   # a quarter of a second later: the head is read
+
+    srv, dictation = RawServer(work), ended_by == "a dictation"
+    try:
+        r = OpenAIRefiner("m", srv.url, 20.0 if dictation else 0.5).refine(
+            RAW, "clean", stop=stop if dictation else None)
+        assert r.reason == ("stopped" if dictation else "timeout") and alone.wait(5)
+    finally:
+        srv.close()
+
+
+@pytest.mark.parametrize("ended_by", ["a dictation", "the time limit"])
+def test_once_it_has_hung_up_it_sends_nothing_more(monkeypatch, ended_by):
+    """It can hang up between two blocks of its request. http.client would connect once more for the
+    next one, by itself, and nobody would end that connection."""
+    begun, hung_up, last, workers = threading.Event(), threading.Event(), threading.Event(), []
+    send = HTTPConnection.send
+
+    def send_a_block(conn, block):
+        if begun.is_set():
+            assert hung_up.wait(20)
+        workers.append(threading.current_thread())
+        send(conn, block)
+        begun.set()
+
+    monkeypatch.setattr(HTTPConnection, "send", send_a_block)
+    srv, dictation = RawServer(lambda conn: last.set()), ended_by == "a dictation"
+    try:
+        r = OpenAIRefiner("m", srv.url, 10.0 if dictation else 1.0).refine(
+            RAW, "clean", stop=begun.is_set if dictation else None)
+        hung_up.set()
+        assert r.reason == ("stopped" if dictation else "timeout")
+        for worker in workers:
+            worker.join(20)
+        with socket.create_connection(("127.0.0.1", srv.port)) as ours:   # behind all others
+            ours.sendall(b"GET / HTTP/1.1\r\n\r\n")
+            assert last.wait(20) and srv.hits <= 2   # one before it, on a very busy Mac none
+    finally:
+        srv.close()
+
+
+def test_with_a_question_whether_to_stop_the_answer_and_the_deadline_are_the_same(fake):
+    r = make(fake).refine(RAW, "clean", stop=lambda: False)
+    assert (r.text, r.used_fallback, r.reason) == (CLEAN, False, "")
+    srv = RawServer(_drip_body_chunked)
+    try:
+        began = time.monotonic()
+        r = OpenAIRefiner("m", srv.url, 0.5).refine(RAW, "clean", stop=lambda: False)
+        assert time.monotonic() - began < 2.0
+    finally:
+        srv.close()
+    assert (r.text, r.used_fallback, r.reason) == (RAW, True, "timeout")

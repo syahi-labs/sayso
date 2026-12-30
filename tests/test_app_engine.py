@@ -2,15 +2,17 @@
 import dataclasses
 import os
 import threading
+import types
 
 import numpy as np
 import pytest
 
 from app_fakes import run_now
 from fakes import FakeRecorder, FakeRefiner, FakeTranscriber, build as real_session
-from sayso import cli, config
+from sayso import again, cli, config
 from sayso.app import engine as eng, errors
 from sayso.app.state import AppState
+from sayso.cli import force_exit_after as real_force_exit_after  # bound before conftest
 from sayso.config import Config
 from sayso.history import History
 from sayso.hotkey import HotkeyPermissionError
@@ -266,6 +268,32 @@ def test_stop_gives_the_mic_back_and_waits_for_a_dictation_in_flight(monkeypatch
     assert session.closed == 1 and waited == [eng.QUIT_GRACE_S]
     assert armed and armed[0][0] == eng.QUIT_FORCE_EXIT_S
     assert armed[0][1]["still_working"]() is True
+
+
+@pytest.mark.parametrize("at_work, ends_after", [
+    ("no session yet", 3), ("nothing", 3), ("a dictation", 11), ("a reading", 11)])
+def test_the_process_ends_also_when_something_never_does(monkeypatch, at_work, ends_after):
+    """Three seconds after Quit. What is at work with a model gets up to eight more."""
+    clock, exits, waited = [0.0], [], []
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    def arm(*args, **kw):
+        real_force_exit_after(*args, **kw, sleep=sleep, now=lambda: clock[0]).join(20)
+
+    monkeypatch.setattr(cli, "force_exit_after", arm)
+    monkeypatch.setattr(cli, "exit_now", lambda code: exits.append((code, round(clock[0]))))
+    engine, _, _ = make()
+    engine.session = None if at_work == "no session yet" else FakeSession(Config())
+    if at_work == "a dictation":
+        engine.session.state = PROCESSING
+        engine.session.wait_idle = waited.append
+    elif at_work == "a reading":
+        engine._turn = again.Turn("a line", lambda: None)
+        engine._turn.finished = types.SimpleNamespace(is_set=lambda: False, wait=waited.append)
+    engine.stop()
+    assert exits == [(0, ends_after)] and waited == ([8.0] if ends_after == 11 else [])
 
 
 def test_stop_with_no_session_does_nothing():

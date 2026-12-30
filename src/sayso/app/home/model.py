@@ -15,7 +15,7 @@ from . import text as t
 # Actions. The window sends one of these with at most one value; `home.Home.act` checks both.
 A_COPY, A_PASTE, A_DELETE = "history.copy", "history.paste", "history.delete"
 A_ORIGINAL, A_SEARCH, A_DELETE_ALL = "history.original", "history.search", "history.delete_all"
-A_USE_ORIGINAL = "history.use_original"
+A_USE_ORIGINAL, A_AGAIN = "history.use_original", "history.again"
 A_ADD, A_REMOVE, A_REMOVE_ALL = "dictionary.add", "dictionary.remove", "dictionary.remove_all"
 A_DICTIONARY_FOLDER = "dictionary.folder"
 A_SCRIPT, A_STRENGTH = "styles.script", "styles.strength"
@@ -204,7 +204,7 @@ def styles_page(cfg: Config, *, smart_progress: str = "",
     if strength == CLEANUP_POLISHED and on_own_server(cfg):
         note = t.STRENGTH_POLISHED_SERVER
     if basic_replaces_ollama(cfg):
-        note = f"{note} {t.STRENGTH_OLLAMA_REMOVED}"
+        note = f"{note} {t.OLLAMA_REMOVED}"
     if smart_progress and strength != CLEANUP_POLISHED:
         note = t.STRENGTH_DOWNLOADING.format(progress=smart_progress)
     apps = tuple(AppStyle(app_name(bundle), t.APP_STYLE_TITLES.get(mode, mode), bundle)
@@ -312,11 +312,11 @@ def settings_rows(cfg: Config, *, running: Config | None, login_status: str,
         switch=Switch(A_TALKING, t.TALKING, cfg.stt.transcribe_while_talking,
                       enabled=not talking_ruled_out)))
 
-    # Smart clean-up: the one download. Not offered while the person's own server does it:
+    # Polished clean-up: the one download. Not offered while the person's own server does it:
     # Download… there would change nothing.
     smart_desc = t.SMART_DESC.format(size=smart_size)
     if basic_replaces_ollama(cfg):
-        smart_desc = f"{smart_desc} {t.SMART_OLLAMA_REMOVED}"
+        smart_desc = f"{smart_desc} {t.OLLAMA_REMOVED}"
     if on_own_server(cfg) and smart_view is None:
         rows.append(SettingRow("smart", t.SMART, smart_desc, value=t.SMART_SERVER))
     elif smart_view is not None:

@@ -196,10 +196,10 @@ class _OpenAttempt:
 # (kAudioDevicePropertyBufferFrameSize), and a stream that is just stopping then waits for that news
 # while the news waits for the stream. On GitHub's Macs both hung for good, and no microphone opened
 # in that process any more. It is a known fault of PortAudio (its issue 1174), cured in its source in
-# October 2026 but in no release so far. PortAudio asks for the same step at every open, which changes
-# nothing after the first one. So all streams at 16,000 samples a second use the same two numbers:
-# don't make them depend on the microphone or on the recording. Without such a change it is rare,
-# but it happens (`stuck`).
+# October 2026 but in no release so far. The app has a PortAudio with the cure (packaging/portaudio),
+# Sayso from source has not. PortAudio asks for the same step at every open, which changes nothing
+# after the first one. So all streams at 16,000 samples a second use the same two numbers: don't make
+# them depend on the microphone or on the recording. An end that hangs all the same is noticed (`stuck`).
 #
 # Both are chosen for 16,000 samples a second, what Sayso records at, and are only used there. At
 # 48,000 the buffer would last 0.34 s, and an old headset hands over up to 0.51 s at a time. With

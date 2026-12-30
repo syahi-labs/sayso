@@ -22,7 +22,7 @@ On a keyboard without Fn, use the right Option key the same way.
 
 If the Globe key also opens the emoji picker, go to System Settings > Keyboard and set "Press Globe key to" to "Do Nothing".
 
-Sayso pastes the text where your cursor is, then puts your previous clipboard back. If no text field has the focus, the text stays on the clipboard and the menu says "Copied. Press Command-V to paste." From macOS 27.3 on, macOS can also refuse the paste, when Sayso is allowed for chosen apps only or not at all. The text is on the clipboard then too, and in History, and the menu says "Copied, not pasted" and leads to the [setup guide](install.md#5-the-setup-guide).
+Sayso pastes the text where your cursor is, then puts your previous clipboard back. If no text field has the focus, the text stays on the clipboard and the menu says "Copied. Press Command-V to paste." From macOS 27.3 on, macOS can also refuse the paste, when Sayso is allowed for chosen apps only or not at all. The text is on the clipboard then too, the dictation is kept like any other, and the menu says "Copied, not pasted" and leads to the [setup guide](install.md#5-the-setup-guide).
 
 A sentence that mixes Hindi and English usually keeps each word in its own script, or, if you choose, comes out the way you would text it: Hindi words in Roman letters, English words in English. See [Hindi words](clean-up.md#hindi-words-devanagari-or-roman-script).
 
@@ -53,7 +53,7 @@ The menu has, from top to bottom:
 
 - What Sayso is doing now. When something goes wrong the menu says so in plain words and offers the fix.
 - Paste Last Transcript and Copy Last Transcript: from your history. With history off, or when your last dictation could not be saved there, it is the last one since Sayso started.
-- The clean-up tier: Basic or Smart, or a line that says clean-up runs on your own server. See [Clean-up](clean-up.md).
+- The clean-up level: Light or Polished, or a line that says clean-up runs on your own server. See [Clean-up](clean-up.md).
 - Where speech runs.
 - Open at Login.
 - Sound Effects.
@@ -158,6 +158,14 @@ Each one has Copy, Paste (Sayso steps back so the text goes to the app you were 
 
 When clean-up took words out, a line under the text names up to five of them, for example "Clean-up removed: um, matlab"; when it changed words, the line says "Clean-up changed some words". Punctuation, capital letters, Roman script and names spelled your way from the Dictionary do not count as changes.
 
+Transcribe Again is there while the recording of a dictation is still on your Mac, which is three days unless you [changed that](settings.md#privacy-settings). Use it when Sayso heard something wrong, for example after you added a name to your Dictionary. Sayso listens to the recording once more with the settings you have now (language, Dictionary and clean-up) and puts the new text at the top, marked "Transcribed again". Nothing is pasted and your clipboard stays as it is: copy or paste the new text from there. The old text stays too, and the numbers count the dictation once.
+
+A new dictation always goes first. When you press your key meanwhile, Sayso stops transcribing the recording and History says so. Choose Transcribe Again once more when you are done. With [a speech server](settings.md#where-speech-becomes-text), Sayso closes the connection at that moment. A server that does not notice goes on with the recording, and your dictation may have to wait until it is done.
+
+A dictation that Sayso could not turn into text is listed too while its recording is there, with a line that says so, Transcribe Again and Delete. So is one of three seconds or more in which Sayso heard no words. A shorter one is mostly a key pressed by accident. A dictation that Sayso turned into text but could not paste is listed with its text, so you can copy it, and with a line that says so. One that is only on the clipboard, because no text field had the focus or macOS did not let Sayso paste, is listed like any other.
+
+With [faster-whisper](settings.md#where-speech-becomes-text), or when Sayso keeps no recordings (`keep_audio_days = 0`), History has neither Transcribe Again nor these entries. That is so too while older recordings are still on your Mac.
+
 Time saved is the time typing the words would take at 40 words a minute, less the time you spent speaking them.
 
 With history off the page says so and shows nothing else.
@@ -175,15 +183,15 @@ The words and names in your [Dictionary file](settings.md#your-dictionary-file).
 
 Language display: Hindi words in Roman script, like you text (kal milte hain), or in Devanagari (कल मिलते हैं, the default); see [Hindi words: Devanagari or Roman script](clean-up.md#hindi-words-devanagari-or-roman-script).
 
-Then the clean-up strength and the [per-app styles](settings.md#a-different-style-for-each-app) you have set, each under the app's name (point at a name to see its bundle id).
+Then the clean-up level and the [per-app styles](settings.md#a-different-style-for-each-app) you have set, each under the app's name (point at a name to see its bundle id).
 
-Off, Light and Polished: Off runs no clean-up at all (`refine.strength = "off"`, with your tier kept for when you turn it back on), Light is Basic, and Polished is Smart (it downloads Smart once if needed) or keeps [your own server](clean-up.md#clean-up-on-your-own-server).
+[Off, Light and Polished](clean-up.md#off-light-and-polished-in-short): Off runs no clean-up at all. To turn it back on, choose Light or Polished, here or in the menu. Light is built in. Polished downloads its model once if needed.
 
-Choosing a tier in the menu turns clean-up back on.
+If [your own server](clean-up.md#clean-up-on-your-own-server) does the clean-up, this page shows Polished, and choosing Polished again after Off brings the server back. Choosing Light here, or a level in the menu, replaces the server.
 
 ### Settings
 
-The shortcut key and how it works, the Use Original shortcut, where speech runs (On This Mac, or Your Server… with its address), Transcribe while talking (off by default, see [Where speech becomes text](settings.md#where-speech-becomes-text)), the Smart clean-up download (not offered while your own server does the clean-up), the recording bar and sound effects, Open at Login, how long history is kept, Delete All History… (it asks first, and says so if something stayed) and Open Settings Folder.
+The shortcut key and how it works, the Use Original shortcut, where speech runs (On This Mac, or Your Server… with its address), Transcribe while talking (off by default, see [Where speech becomes text](settings.md#where-speech-becomes-text)), the Polished clean-up download (not offered while your own server does the clean-up), the recording bar and sound effects, Open at Login, how long history is kept, Delete All History… (it asks first, and says so if something stayed) and Open Settings Folder.
 
 The line at the bottom of the sidebar says where your audio and text go: it names every server in use now or after the next start, so it changes when you choose a server and keeps naming the old one until Sayso is reopened.
 

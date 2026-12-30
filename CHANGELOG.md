@@ -11,11 +11,12 @@ The first version for everyone.
 - Hold Fn (or the right Option key), speak, let go, and your words are pasted where you are typing. Tap for hands-free. Esc cancels.
 - English, Hindi and Hinglish. Hindi words come out in Devanagari or in Roman script, as you choose.
 - Speech becomes text on your Mac. After the speech model is there, no internet is needed.
-- Clean-up in two tiers: Basic, built in, and Smart, an optional download.
+- Three levels of clean-up: Off, Light, which is built in, and Polished, an optional download.
 - Ranges and minus signs stay in numbers: 5-6, -5.
 - A name in your Dictionary keeps its spelling in a Hindi sentence too: सागर becomes Sagar. [Which words stay](docs/settings.md#your-dictionary-file).
 - Use Original brings back the words before the clean-up.
 - The Sayso window: History with search, your Dictionary, Styles and Settings.
+- Transcribe Again in History: Sayso listens once more to a dictation it got wrong, or could not turn into text, with the settings you have now.
 - A recording bar that shows when Sayso listens, works, and is done.
 - A setup guide, and Check Setup for when something does not work.
 - When macOS does not let go of the microphone after a recording, Sayso says so and offers [Restart Sayso](docs/guide.md#restart-sayso).

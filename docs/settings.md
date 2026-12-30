@@ -31,7 +31,7 @@ Some common settings:
 | `audio.max_seconds` | `120.0` | The longest dictation. Sayso warns you 10 seconds before. |
 | `audio.sound_effects` | `true` | The start and stop sounds. |
 | `recording_bar.show` | `"always"` | `always`, `while_dictating` or `off`. |
-| `refine.backend` | `"basic"` | The [clean-up](clean-up.md) tier: `basic`, `smart`, `openai` or `none`. |
+| `refine.backend` | `"basic"` | The [clean-up](clean-up.md) level: `basic` is Light, `smart` is Polished, `none` is Off, and `openai` means your own server. Off in the Sayso window sets `refine.strength = "off"` instead, and that [wins over this setting](clean-up.md#off). |
 | `refine.hindi_script` | `"devanagari"` | `devanagari` or `roman`. |
 | `history.enabled` | `true` | `false` saves no text and no recordings. |
 | `stt.language` | `"hi"` | `hi`: Hindi, English and a mix of both. `en`: [only English](#if-you-dictate-only-in-english). `auto`: the speech model guesses the language of every dictation. |
@@ -66,7 +66,7 @@ In `~/.config/sayso/config.toml`:
 - Switching windows before the text lands does not change the style.
 - `sayso styles` lists the table and the app in front now, without recording; `sayso styles --wait 5` waits 5 seconds first so you can switch to the app you want to check.
 - `sayso once` always uses `refine.mode`, because no app is involved.
-- Basic treats every mode as `clean`, and Smart does `clean` only (in another mode it steps aside and the fallback cleans the text).
+- Light treats every mode as `clean`, and Polished does `clean` only (in another mode it steps aside and the fallback cleans the text).
 - Sayso uses the app only to pick the style, and never stores or sends which app it was. `history.jsonl` records the mode that was used.
 - With [Hindi words in Roman script](clean-up.md#hindi-words-devanagari-or-roman-script), an app whose style is `hindi` keeps Devanagari.
 
@@ -113,7 +113,7 @@ Sayso runs whisper.cpp on the Mac GPU through Metal, which is fast. The app incl
 `stt.backend` picks the way.
 
 - **Automatic (the default).** `stt.backend = "auto"`. whisper.cpp on the Mac GPU, and faster-whisper on the CPU when pywhispercpp does not import. The fallback is logged once and `sayso doctor` explains it. Your audio stays on this Mac either way.
-- **Local on the CPU.** `stt.backend = "whisper"`. faster-whisper always. Your audio stays on this Mac.
+- **Local on the CPU.** `stt.backend = "whisper"`. faster-whisper always. Your audio stays on this Mac. History has no Transcribe Again with it, and does not list [dictations that went wrong](guide.md#history): faster-whisper cannot stop part way when you start a new dictation.
 - **Local on the Mac GPU.** `stt.backend = "whispercpp"`. whisper.cpp always, through Metal, and its default model is 574 MB. Your audio stays on this Mac. The Sayso app already includes it; from source, install it first:
 
       uv sync --extra whispercpp --extra smart
@@ -167,5 +167,5 @@ In local mode, which is the default, your audio and text stay on this Mac. The m
 - No analytics, no crash reports, no update check.
 - `~/.local/share/sayso/history.jsonl` holds your dictated text, with file mode 0600. Turn it off with `history.enabled = false`. Wipe it with `sayso wipe`.
 - `~/.local/share/sayso/fix-counts.json` holds counts only: how many dictations were pasted and how many you said again within 30 seconds. No text. Zero it with `sayso stats --reset`.
-- Recordings are kept for 3 days and history for 90 days on a new config. Change `recordings_days` and `history_days`, or set `keep_audio_days = 0` to save no audio.
+- Recordings are kept for 3 days and history for 90 days on a new config. Change `recordings_days` and `history_days`, or set `keep_audio_days = 0` to save no audio. [Transcribe Again](guide.md#history) in History needs the recording.
 - `sayso doctor` prints a `privacy` line that names every server on another machine that your dictation can be sent to.

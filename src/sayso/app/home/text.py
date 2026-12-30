@@ -44,6 +44,33 @@ CLEAN_UP_CHANGED = "Clean-up changed some words"
 USE_ORIGINAL = "Use Original"
 ORIGINAL_COPIED = "Copied. Press Command-V to paste."
 ORIGINAL_IN_PLACE = "The original is already in place."
+# On a dictation whose recording is still on this Mac, and on the button while it is at work.
+AGAIN, AGAIN_WORKING = "Transcribe Again", "Transcribing…"
+# Beside the time of a text that came from Transcribe Again.
+AGAIN_MARK = "Transcribed again"
+# In place of the text of a dictation that failed, and under one that only the paste failed.
+HISTORY_FAILED = "Sayso could not transcribe this dictation."
+HISTORY_SILENT = "Sayso heard no words in this dictation."
+HISTORY_NOT_PASTED = "Sayso could not paste this dictation."
+AGAIN_DONE = "Transcribed again. The new text is at the top of History."
+AGAIN_DONE_BELOW = "Transcribed again. The new text is in History, marked \"Transcribed again\"."
+AGAIN_DONE_SEARCH = "Transcribed again. Clear the search to see the new text."
+AGAIN_WHILE_DICTATING = "A dictation is in progress. Choose Transcribe Again when it is done."
+# Why there is no new text (sayso/again.py).
+AGAIN_SAYS = {
+    "dictation": "Stopped, because you started to dictate. Choose Transcribe Again to start over.",
+    "not_ready": "Sayso is not ready, so it cannot transcribe now.",
+    "busy": "Sayso is still transcribing another recording.",
+    "entry_gone": "This dictation is no longer in History.",
+    "history_off": "",   # the page says so itself
+    "no_recording": "The recording is no longer on this Mac.",
+    "no_words": "Sayso heard no words in this recording.",
+    "no_answer": "Sayso got no text from your speech server. Try again in a moment.",
+    "not_saved": "Sayso could not save the new text. Try again in a moment.",
+    "disk_full": ("Sayso could not save the new text, because the disk is full. Free some space, "
+                  "then try again."),
+    "failed": "Sayso could not transcribe this recording.",
+}
 HISTORY_OFF = "History is off. Sayso does not save your dictations."
 HISTORY_OFF_HOW = "To keep them, choose how long under History in Settings."
 HISTORY_EMPTY = "No dictations yet. Hold {keys} and speak, and they appear here."
@@ -150,8 +177,9 @@ STRENGTH_NOTES = {
 # Polished on a server of the person's own: the text goes there, so not "on this Mac".
 STRENGTH_POLISHED_SERVER = ("Also removes harder filler words and can add a missing question mark. "
                             "Clean-up goes through your server. Never changes your words.")
-# Behind the note, until the person chooses. Light is Basic.
-STRENGTH_OLLAMA_REMOVED = "Ollama was removed. Sayso uses Light now."
+# Behind a note on the Styles page and on the Settings page, and in the menu, until the person
+# chooses.
+OLLAMA_REMOVED = "Ollama was removed. Sayso uses Light now."
 STRENGTH_DOWNLOADING = "Polished needs a one-time download. {progress}"
 BY_APP = "By app"
 BY_APP_NONE = "Sayso uses the same style in every app."
@@ -213,9 +241,8 @@ TALKING_RULED_OUT = {
     "length": ("Does not work when your settings file limits a dictation to 20 seconds or less. "
                + _EDITED),
 }
-SMART = "Smart clean-up"
+SMART = "Polished clean-up"
 SMART_DESC = "Better punctuation and fewer filler words, on this Mac. One download of {size}."
-SMART_OLLAMA_REMOVED = "Ollama was removed. Sayso uses Basic now."
 SMART_DOWNLOAD = "Download…"
 SMART_DOWNLOADED = "Downloaded"
 SMART_CANCEL = "Cancel"

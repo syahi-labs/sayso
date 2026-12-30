@@ -15,12 +15,14 @@ It is an allowlist, not a blocklist, so a renamed library cannot slip through:
     (LSMinimumSystemVersion): on that older macOS the file may fail to load;
   - with --require-whispercpp, libwhisper, the ggml CPU, base and Metal libraries and the
     compiled pywhispercpp module must all be there;
-  - with --require-llama, llama.cpp (the Smart clean-up tier, from llama-cpp-python) must be there:
+  - with --require-llama, llama.cpp (the Polished clean-up, from llama-cpp-python) must be there:
     libllama and its own ggml CPU, base and Metal libraries inside a `llama_cpp` folder;
   - no real PyAV files (av.libs, av-*.dist-info, compiled av modules, an `av` folder that is
     not our stub), and exactly one stub `av` package;
   - no Windows library or program, by its name or by how every one of them begins, inside a zip
     too: they are of no use on a Mac, and PortAudio's hold an SDK with a licence of its own;
+  - PortAudio is there, and each copy of it is the one that packaging/portaudio builds, with its
+    makers' cure for a stop that can hang for good: its version text and its code both show it;
   - the app icon is Contents/Resources/Sayso.icns, byte for byte the repository's
     packaging/Sayso.icns, and Info.plist names it as CFBundleIconFile;
   - the licence texts are in Contents/Resources: LICENSE, NOTICE, THIRD_PARTY_NOTICES.md and
@@ -69,7 +71,7 @@ LIBRARIES = {
     # links a codec library, which the link and byte scans below confirm.
     "whisper": "### whisper.cpp and ggml",
     "ggml(?:-base|-blas|-cpu|-metal)?": "### whisper.cpp and ggml",
-    # From the llama-cpp-python wheel: the Smart clean-up tier. Its own ggml copy sits in
+    # From the llama-cpp-python wheel: the Polished clean-up. Its own ggml copy sits in
     # llama_cpp/lib and has other version numbers than whisper.cpp's, so the two never share a
     # file name. libmtmd (multimodal) is loaded by the Python wrapper at import.
     "llama": "### llama.cpp and ggml", "mtmd": "### llama.cpp and ggml",
@@ -81,6 +83,9 @@ WINDOWS_MAGIC = b"MZ"
 REQUIRED_WHISPERCPP = ("libwhisper", "libggml-metal", "libggml-cpu", "libggml-base", "_pywhispercpp")
 # What a bundle that ships llama.cpp must contain (`--require-llama`), inside a llama_cpp folder.
 REQUIRED_LLAMA = ("libllama", "libggml-metal", "libggml-cpu", "libggml-base")
+# What the app's PortAudio must hold (packaging/portaudio): the version text it is built with, and the
+# name of a queue that only the cure for a stop that hangs brings into it.
+PORTAUDIO_CURED = (b"revision 147dd72+sayso.1175", b"PortAudio.CoreAudio.startStop")
 BAD_LINK = re.compile(
     r"(libav\w*|libsw(?:scale|resample)|libpostproc|libx26[45]|libvpx|libSvtAv1\w*|libopus"
     r"|libmp3lame|libdav1d|libopencore\w*|libwebp\w*|libsharpyuv)", re.IGNORECASE)
@@ -264,6 +269,15 @@ def icon_problems(app: Path, repo: Path = REPO) -> list[str]:
     return found
 
 
+def portaudio_problems(app: Path) -> list[str]:
+    """The app has no PortAudio, or one without the cure."""
+    copies = sorted(p for p in app.rglob("libportaudio*.dylib") if not p.is_symlink())
+    if not copies:
+        return ["PortAudio is missing from the bundle"]
+    return [f"PortAudio lacks the cure for a stop that hangs (packaging/portaudio): {p.relative_to(app)}"
+            for p in copies if not all(words in p.read_bytes() for words in PORTAUDIO_CURED)]
+
+
 def account_home() -> str:
     """The home folder of the account running the check, from the password database: a temp
     HOME (as the tests and some build scripts set) does not hide it."""
@@ -414,6 +428,7 @@ def problems(app: Path, linked: Callable[[Path], list[str]] = otool_links,
     needles = build_paths(repo) if needles is None else needles
     found += notice_problems(app, repo)
     found += icon_problems(app, repo)
+    found += portaudio_problems(app)
     oldest = declared_minimum(app)
     if oldest == "":
         found.append("Info.plist names no LSMinimumSystemVersion")
@@ -519,8 +534,8 @@ def main(argv: list[str]) -> int:
             print(f"  {line}")
         return 1
     print("bundle check ok: no PyAV, no unexpected dylib, no Windows file, no codec links or strings, "
-          "stub av present, app icon and licence texts present, no build path, no file built for a "
-          "newer macOS")
+          "stub av present, PortAudio with its cure, app icon and licence texts present, no build "
+          "path, no file built for a newer macOS")
     print("shared libraries in the app: " + ", ".join(shared_libraries(Path(args[0]))))
     return 0
 

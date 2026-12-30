@@ -22,9 +22,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from ... import config as config_module, original as original_module, session as session_module
+from ... import (again, config as config_module, original as original_module,
+                 session as session_module)
 from ...config import CLEANUP_OFF, CLEANUP_POLISHED, CLEANUP_STRENGTHS
-from ...history import RECORDING_STAYED, History, WipeLockError
+from ...history import RECORDING_STAYED, History, WipeLockError, audio_policy
 from ...live import ruled_out_by
 from ...names import load_name_corrector
 from ...pipeline import roman_original
@@ -65,7 +66,7 @@ def _is_id(value) -> bool:
 # setting this window offers) check that too, in their handler.
 ACTIONS: dict[str, Callable[[object], bool]] = {
     m.A_COPY: _is_id, m.A_PASTE: _is_id, m.A_DELETE: _is_id, m.A_ORIGINAL: _is_id,
-    m.A_USE_ORIGINAL: _is_id,
+    m.A_USE_ORIGINAL: _is_id, m.A_AGAIN: _is_id,
     m.A_SEARCH: _text(history_view.MAX_QUERY), m.A_DELETE_ALL: _none,
     m.A_ADD: _text(MAX_ADD_CHARS), m.A_REMOVE: _text(MAX_ADD_CHARS), m.A_REMOVE_ALL: _none,
     m.A_DICTIONARY_FOLDER: _none,
@@ -126,6 +127,16 @@ class Home:
         self._history_key: object = object()   # never equal to a real key: the first refresh reads
         self._vocab_key: object = object()
         self._reading: set[str] = set()
+        # The dictation whose recording is being read again; what came of the last one until the
+        # History page has said it; and which dictation that was about.
+        self._again_id: str | None = None
+        self._again_outcome = self._again_of = ""
+        # The dictations somebody chose to delete in this window: the page says what came of it.
+        self._deleted: set[str] = set()
+        # And those that a Delete All takes with it, unless it could not start.
+        self._wiped: set[str | None] = set()
+        # Those that Delete took out of the history. Their rows can still be on the page.
+        self._gone: set[str] = set()
         # Set when an Add went in, so the window clears the field (and keeps it on a refusal).
         self.word_added = False
         # Set by the window: redraw (main thread), hide Sayso before a paste, and the app name
@@ -163,9 +174,9 @@ class Home:
         if not self._load:
             return
         if self.cfg.history.enabled:
-            key = _stat_key(self.cfg.history.path)
-            if key != self._history_key:
-                self._read("history", key, self._read_dictations)
+            now = self._history_now()
+            if now != self._history_key:
+                self._read("history", now, lambda: self._read_dictations(offered=now[-1]))
         key = _stat_key(self.cfg.stt.vocabulary_path)
         if key != self._vocab_key or self._words_problem:
             self._read("words", key, self._read_words)
@@ -178,11 +189,26 @@ class Home:
         finally:
             self.app.engine.look_for_words()
 
-    def _read_dictations(self) -> list[history_view.Dictation]:
+    def _history_now(self) -> tuple:
+        """What the rows of the History page depend on: the file, whether they have Transcribe
+        Again, and then the recordings."""
+        path, offered = self.cfg.history.path, self._offers_again()
+        return _stat_key(path), _stat_key(History(path).audio_dir) if offered else None, offered
+
+    def _offers_again(self) -> bool:
+        """Whether History has Transcribe Again: Sayso keeps recordings, and its speech can give
+        way to a dictation (again.py)."""
+        h = self.cfg.history
+        return (audio_policy(h.keep_audio_days, h.recordings_days)[0]
+                and again.possible(self.cfg, getattr(self._session(), "transcriber", None)))
+
+    def _read_dictations(self, offered: bool) -> list[history_view.Dictation]:
         """On the worker. The Dictionary goes along, so that a name it spelled is not put down to
-        clean-up. One that Sayso cannot read has no names."""
-        return history_view.read_dictations(self.cfg.history.path,
-                                            load_name_corrector(self.cfg.stt.vocabulary_path))
+        clean-up. One that Sayso cannot read has no names. The recordings that are there go along
+        when they can be read again."""
+        path = self.cfg.history.path
+        return history_view.read_dictations(path, load_name_corrector(self.cfg.stt.vocabulary_path),
+                                            History(path).recordings() if offered else None)
 
     def forget(self) -> None:
         """The window closed: drop the dictations it read, so they are not held in memory until
@@ -191,6 +217,8 @@ class Home:
             self._dictations, self._history_key = None, object()
             self.open_ids.clear()
             self.notices = {tab: "" for tab in t.TABS}
+            if self._again_outcome == again.DONE:   # no news by then, and the new text says it
+                self._again_outcome = ""
 
     def _read(self, what: str, key, reader) -> None:
         if what in self._reading:
@@ -240,10 +268,12 @@ class Home:
     def history_page(self) -> history_view.HistoryPage:
         from ...hotkey import describe_chord
 
+        self._say_again_outcome()
         return history_view.build_page(self._dictations, enabled=self.cfg.history.enabled,
                                        query=self.query, now=self._now(),
                                        open_ids=frozenset(self.open_ids),
-                                       keys=describe_chord(self.cfg.hotkey.chord))
+                                       keys=describe_chord(self.cfg.hotkey.chord),
+                                       again_id=self._again_id)
 
     def words(self) -> list[dictionary.Word] | None:
         return self._words
@@ -324,6 +354,11 @@ class Home:
                 return d
         return None
 
+    def _with_text(self, did: str) -> history_view.Dictation | None:
+        """The dictation, unless it failed: its row has no text to copy, paste or compare."""
+        d = self._dictation(did)
+        return d if d is not None and d.text else None
+
     def _write(self, section: str, key: str, value) -> None:
         """Write one setting to config.toml and keep it. Not re-read from disk, for the same reason
         as a tier switch in the menu: a misspelled setting elsewhere must not turn a click into an
@@ -338,12 +373,12 @@ class Home:
         self.query = query
 
     def _history_original(self, did: str):
-        if self._dictation(did) is None:
+        if self._with_text(did) is None:
             return False
         self.open_ids ^= {did}
 
     def _history_copy(self, did: str):
-        d = self._dictation(did)
+        d = self._with_text(did)
         if d is None:
             return False
         self.app.shell.copy_text(d.text)
@@ -352,7 +387,7 @@ class Home:
     def _history_paste(self, did: str):
         from ..controller import paste_message
 
-        d = self._dictation(did)
+        d = self._with_text(did)
         if d is None:
             return False
         paste_text = getattr(self._session(), "paste_text", None)
@@ -384,7 +419,7 @@ class Home:
         at once, the way the Copy button copies: there is no paste of it to replace."""
         from ..controller import use_original_message
 
-        d = self._dictation(did)
+        d = self._with_text(did)
         if d is None or not original_module.has_original(d.text, d.original):
             return False   # the row shows no original, so no Use Original either
         # Each check below, and what is used, is the original as it goes back. Show Original
@@ -436,11 +471,92 @@ class Home:
             kept = ()
         return roman_original(d.original, kept)
 
+    def _history_again(self, did: str):
+        """Read the recording of a dictation once more (again.py), on the worker. The new text
+        comes up as the newest dictation; this one stays. The page says what came of it when it is
+        shown next, which can be later: the person may look at another page meanwhile, or close the
+        window."""
+        d = self._dictation(did)
+        if d is None or not d.recording:
+            return False
+        refused = ""
+        if self._again_id is not None:
+            refused = t.AGAIN_SAYS[again.BUSY]
+        elif self.app.state.snapshot().phase != "ready":
+            refused = t.AGAIN_SAYS[again.NOT_READY]
+        elif self.app.engine.session_state() != session_module.IDLE:
+            refused = t.AGAIN_WHILE_DICTATING
+        if refused:
+            self._notice(t.TAB_HISTORY, refused)
+            return
+        self._again_id = did
+        self._deleted.discard(did)   # a Delete that failed before has no part in this reading
+        path = self.cfg.history.path
+
+        def work() -> None:
+            try:
+                outcome = self.app.engine.read_again(did, path)
+            except Exception:  # noqa: BLE001 - a worker must end in a message
+                outcome = again.FAILED
+            if outcome == again.ENTRY_GONE and self._somebody_deleted(did):
+                outcome = ""   # what the page says about Delete stays
+
+            def done() -> None:
+                self._again_id = None
+                self._again_of = did
+                if self._dictations is not None:
+                    self._again_outcome = outcome
+                    self._reread("history")
+                elif outcome != again.DONE:   # the window is closed, and the new text shows itself
+                    self._again_outcome = outcome
+                self.on_change()
+
+            self.app.shell.on_main(done)
+
+        try:
+            self.app._run_async(work)
+        except Exception:
+            self._again_id = None
+            raise
+
+    def _somebody_deleted(self, did: str) -> bool:
+        """Whether a Delete or a Delete All in this window took this dictation, or is about to."""
+        return did in self._deleted or did in self._gone or did in self._wiped
+
+    def _say_again_outcome(self) -> None:
+        """What came of the last Transcribe Again becomes the notice of the History page, once the
+        page has read the file as it is now, with the new text."""
+        if (not self._again_outcome or self._dictations is None
+                or self._history_key != self._history_now()):
+            return
+        outcome, self._again_outcome = self._again_outcome, ""
+        if not self.cfg.history.enabled:   # the page says that History is off
+            return
+        if outcome != again.DONE and self._dictation(self._again_of) is None:
+            if self._somebody_deleted(self._again_of):   # the page has said so
+                return
+            outcome = again.ENTRY_GONE   # another program took it out since then
+        if outcome != again.DONE:
+            self._notice(t.TAB_HISTORY, t.AGAIN_SAYS[outcome])
+            return
+        new = next((d for d in self._dictations if d.again), None)
+        if new is None:   # deleted by now
+            return
+        if not history_view.matches(new, self.query):
+            words = t.AGAIN_DONE_SEARCH
+        else:   # dictations can have come after it
+            words = t.AGAIN_DONE if new is self._dictations[0] else t.AGAIN_DONE_BELOW
+        self._notice(t.TAB_HISTORY, words)
+
     def _history_delete(self, did: str):
         d = self._dictation(did)
         if d is None:
             return False
         history = History(self.cfg.history.path, True)
+        self._deleted.add(did)
+        # At the click: only a new line that is being written now still comes.
+        self.app.engine.stop_reading(did)
+        rows = self._dictations
 
         def work() -> None:
             try:
@@ -448,10 +564,20 @@ class Home:
             except Exception:  # noqa: BLE001
                 ok = False
             if ok:
+                self._gone.add(did)
+                # Once more: while Delete waited for the history file, the row was there to click.
+                self.app.engine.stop_reading(did)
+            if ok and d.text:   # nothing of a dictation that failed is in memory
+                # A text that Transcribe Again made was never dictated: Copy Last Transcript does
+                # not mean it, and Use Original only when it was pasted from here. Often another
+                # row has the same text, and the paste in memory can be that one's.
+                others = [row for row in rows if d.again and row.id not in self._gone]
                 # When it was the last paste, the copy held in memory for Use Original goes too,
-                # whatever original that paste was kept with.
-                self._forget_original(d.text)
-                self.app.state.forget_text(d.text)
+                # whatever original that paste was kept with, unless it is that of a row that stays.
+                if not self._last_paste_is_of(others, d.text):
+                    self._forget_original(d.text)
+                if not d.again:
+                    self.app.state.forget_text(d.text)
             message = t.DELETED_ONE if ok else t.DELETE_FAILED
             if ok == RECORDING_STAYED:
                 message = t.DELETED_BUT_RECORDING.format(folder=_short(history.audio_dir))
@@ -467,6 +593,16 @@ class Home:
             self.app.shell.on_main(done)
 
         self.app._run_async(work)
+
+    def _last_paste_is_of(self, dictations: list, text: str) -> bool:
+        """Whether the last paste, as memory holds it for Use Original, has this text and is one of
+        `dictations`, with its words before clean-up. Two readings of one recording can come out
+        with the same text and other words."""
+        originals = getattr(self._session(), "originals", None)
+        kept = originals.original_of(text) if originals is not None else None
+        return kept is not None and any(
+            original_module.same_text(d.text, text)
+            and original_module.same_text(kept, self._original_for_use(d)) for d in dictations)
 
     def _forget_original(self, text: str | None = None) -> None:
         """Drop the last paste the running session holds for Use Original: any, or only one
@@ -485,6 +621,10 @@ class Home:
             return
         h = self.cfg.history
         history = History(h.path, h.enabled, h.keep_audio_days, h.recordings_days, h.history_days)
+        # The one that is read again now, the last one that was, and each that can still be chosen
+        # for that while Delete waits for the history file.
+        self._wiped.update([self._again_id, self._again_of,
+                            *(d.id for d in self._dictations or ())])
 
         def work() -> None:
             busy = False
@@ -492,9 +632,11 @@ class Home:
                 message = _deleted_all(history.wipe()[-1], h.path.parent)
             except WipeLockError:   # nothing was deleted
                 busy, message = True, t.DELETE_ALL_BUSY
+                self._wiped.clear()
             except Exception:  # noqa: BLE001 - some of it may be gone
                 message = t.DELETE_ALL_FAILED.format(folder=_short(h.path.parent))
             if not busy:   # also when the file itself stayed: the person asked for it to go
+                self.app.engine.stop_reading()
                 self._forget_original()   # the last paste, held in memory for Use Original
                 self.app.state.forget_text()
 
@@ -601,8 +743,8 @@ class Home:
 
     def _styles_strength(self, strength: str):
         """Off runs no clean-up (refine.strength = "off"), with the tier kept for when it comes
-        back. Light is Basic. Polished is Smart (downloaded first if needed), or the person's own
-        server when the settings name one. refine.strength is written only once the tier really
+        back. Light is "basic". Polished is "smart" (downloaded first if needed), or the person's
+        own server when the settings name one. refine.strength is written only once the tier really
         runs."""
         tier = settings.tier_of(self.cfg.refine.backend)
         if strength == CLEANUP_OFF:
@@ -705,8 +847,8 @@ class Home:
             self.app.engine.apply_transcribe_while_talking(self.cfg)
 
     def _settings_smart(self, _value):
-        """Download Smart clean-up and switch to it, also when the settings already say Smart and
-        the model file is missing. Not offered while the person's own server does the
+        """Download the Polished clean-up model and switch to it, also when the settings say "smart"
+        already and the file is missing. Not offered while the person's own server does the
         clean-up."""
         if settings.tier_of(self.cfg.refine.backend) == settings.TIER_POWER:
             return False

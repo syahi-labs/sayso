@@ -27,9 +27,11 @@ To start the menu bar app from the terminal, use `uv run sayso app`.
 
 In rare cases macOS does not let go of the microphone after a recording, and `sayso run` says so. Press Ctrl+C, then start it again. The app has a button for this, [Restart Sayso](guide.md#restart-sayso).
 
-With the `whispercpp` extra, the first run downloads the speech model from `models.syahi.sh`. An install without that extra uses faster-whisper, which downloads its model from Hugging Face. After that download, dictation works with the network off, apart from two cases with faster-whisper that [PRIVACY.md](../PRIVACY.md#local-mode-the-default) describes. The `whispercpp` extra is the fast engine on the Mac GPU and the `smart` extra is the Smart clean-up tier.
+With the `whispercpp` extra, the first run downloads the speech model from `models.syahi.sh`. An install without that extra uses faster-whisper, which downloads its model from Hugging Face. After that download, dictation works with the network off, apart from two cases with faster-whisper that [PRIVACY.md](../PRIVACY.md#local-mode-the-default) describes. The `whispercpp` extra is the fast engine on the Mac GPU and the `smart` extra is what the Polished clean-up runs on.
 
 The speech engine, faster-whisper, pulls in PyAV, whose macOS wheel bundles GPL-licensed FFmpeg codecs. Sayso never calls PyAV for decoding, and the Sayso app does not include it.
+
+From source, Sayso records with the PortAudio of the sounddevice package, unless another one lies in `~/lib` or `/usr/local/lib`. The end of a recording can hang in it, and then no microphone opens until you start Sayso again. The Sayso app has [a PortAudio of its own](../packaging/README.md#portaudio-is-built-here), where this is cured except in one case.
 
 ## Command line
 

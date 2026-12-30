@@ -57,6 +57,10 @@ class Transcript:
     names_corrected: int = 0
 
 
+class DecodeAborted(Exception):
+    """A decode cut short on purpose: what it had so far is a fragment, never a result."""
+
+
 class Transcriber(Protocol):
     name: str
     last_reason: str

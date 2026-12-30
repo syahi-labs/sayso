@@ -60,6 +60,9 @@ class FakeOriginals:
     def already_in_place(self, text, original):
         return self.used and self.last == (text, original)
 
+    def original_of(self, text):
+        return self.last[1] if self.last is not None and self.last[0] == text else None
+
     def forget(self, text=None):
         """As UseOriginal.forget: the text alone decides, whatever original the paste holds."""
         self.forgot += 1
@@ -106,6 +109,9 @@ class FakeEngine:
 
     def look_for_words(self):
         pass   # the tests about that start the real one (test_dictionary_file.py)
+
+    def stop_reading(self, did=None):
+        pass   # as here (test_home_again.py)
 
     def apply_refine_backend(self, cfg, *, rebuild=False):
         """As the real one: only the clean-up settings reach the running session."""
@@ -1058,6 +1064,16 @@ def test_polished_on_a_server_of_ones_own_keeps_the_server_and_says_so(paths):
     assert "on this Mac" not in page.strength_note
 
 
+def test_light_takes_the_place_of_a_server_and_polished_is_then_the_model_on_this_mac(paths):
+    smart = FakeSmart()
+    home, app, *_ = make(paths, cfg=with_refine(backend="openai"), smart=smart)
+    home.act(m.A_STRENGTH, "light")
+    assert app.cfg.refine.backend == "basic" and home.styles_page().strength == "light"
+    home.act(m.A_STRENGTH, "polished")
+    assert smart.selected == 1 and app.cfg.refine.backend == "smart"
+    assert home.styles_page().strength_note == t.STRENGTH_NOTES["polished"]
+
+
 def test_the_hindi_script_choice_is_hidden_and_refused_while_the_guide_step_is_off(
         paths, monkeypatch):
     from sayso.app import guide
@@ -1403,14 +1419,14 @@ def test_a_broken_settings_file_refuses_every_setting_but_the_folder(paths):
 def test_a_choice_on_styles_ends_the_line_about_ollama(paths, choice):
     paths["config"].write_text('[refine]\nbackend = "ollama"\n', encoding="utf-8")
     home, app, *_ = make(paths, cfg=config.load_config())
-    said = t.STRENGTH_OLLAMA_REMOVED
+    said = t.OLLAMA_REMOVED
     assert said in home.styles_page().strength_note and home.styles_page().strength == "light"
-    assert t.SMART_OLLAMA_REMOVED in {r.id: r for r in home.settings_rows()}["smart"].desc
+    assert t.OLLAMA_REMOVED in {r.id: r for r in home.settings_rows()}["smart"].desc
     home.act(m.A_SOUNDS, False)   # another setting is saved, and is not that choice
     assert said in home.styles_page().strength_note and saved()["refine"]["backend"] == "ollama"
     home.act(m.A_STRENGTH, choice)
     assert said not in home.styles_page().strength_note
-    assert t.SMART_OLLAMA_REMOVED not in {r.id: r for r in home.settings_rows()}["smart"].desc
+    assert t.OLLAMA_REMOVED not in {r.id: r for r in home.settings_rows()}["smart"].desc
     home.act(m.A_STRENGTH, "light")
     assert said not in home.styles_page().strength_note and saved()["refine"]["backend"] == "basic"
 

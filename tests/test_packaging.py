@@ -99,9 +99,14 @@ def _add_icon(app: Path) -> None:
                         "LSMinimumSystemVersion": "14.0"}))
 
 
+# As much of the app's PortAudio as the check looks at (tests/test_portaudio.py).
+CURED = b"PortAudio V19.7.0-devel, revision 147dd72+sayso.1175\0PortAudio.CoreAudio.startStop\0"
+
+
 def _make_app(tmp_path: Path, with_stub: bool = True) -> Path:
     app = tmp_path / "Sayso.app"
     (app / "Contents" / "Resources").mkdir(parents=True)
+    (app / "Contents" / "Resources" / "libportaudio.dylib").write_bytes(CURED)
     _add_notices(app)
     _add_icon(app)
     if with_stub:
@@ -1460,6 +1465,50 @@ def test_a_list_that_the_person_has_named_stays(tmp_path):
                    encoding="utf-8")
     assert _after_the_app_entry(SSL_CERT_FILE=str(one)) == (str(one), 1)
     assert _after_the_app_entry(SSL_CERT_DIR=str(tmp_path))[0] == "None"
+
+
+# ---- PortAudio: the app's, whatever else is on the Mac ----------------------------------------------
+
+# sounddevice itself is asked, up to where it opens the library. With a second argument the app's own
+# first lines run before it.
+WHAT_SOUNDDEVICE_OPENS = """
+import ctypes.util, runpy, sys, types
+
+def dlopen(name):
+    print(name)
+    raise SystemExit
+
+sys.modules["_sounddevice"] = types.SimpleNamespace(ffi=types.SimpleNamespace(dlopen=dlopen))
+if sys.argv[2:]:
+    before = ctypes.util.find_library("c")
+    sys._MEIPASS = sys.argv[1]
+    runpy.run_path(sys.argv[2], run_name="entry")
+    assert ctypes.util.find_library("c") == before, "it is only about PortAudio"
+import sounddevice
+"""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="other systems look elsewhere")
+@pytest.mark.parametrize("folder, setting", [("home/lib", None), ("old", "DYLD_FALLBACK_LIBRARY_PATH")])
+def test_the_app_takes_its_own_portaudio_and_no_other_on_the_mac(tmp_path, folder, setting):
+    """PyInstaller's start code means to have the app looked at first, but in a packed app that part
+    of it does nothing. So nothing of PyInstaller runs here either."""
+    app, old = tmp_path / "app", tmp_path / folder / "libportaudio.dylib"
+    own = app / PORTAUDIO / "libportaudio.dylib"
+    for file in (own, old):
+        file.parent.mkdir(parents=True)
+        file.write_text("a library")
+    env = {name: value for name, value in os.environ.items() if not name.startswith("DYLD_")}
+    env |= {"HOME": str(tmp_path / "home")} | ({setting: str(old.parent)} if setting else {})
+
+    def opened(*first: str) -> str:
+        said = subprocess.run([sys.executable, "-c", WHAT_SOUNDDEVICE_OPENS, str(app), *first],
+                              cwd=tmp_path, env=env, capture_output=True, text=True, check=False)
+        assert said.returncode == 0, said.stderr[-600:]
+        return said.stdout.strip()
+
+    assert opened() == str(old)     # one that sounddevice would take
+    assert opened(str(PACKAGING / "entry.py")) == str(own)
 
 
 mac_only = pytest.mark.skipif(sys.platform != "darwin", reason="sandbox-exec is part of macOS")
