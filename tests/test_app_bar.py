@@ -847,6 +847,16 @@ def test_a_stuck_microphone_shows_by_itself_with_a_button_that_says_what_it_does
         assert m.update(inp(outcome=done, stuck=stuck), later).state == bm.RESTING
 
 
+@pytest.mark.parametrize("stuck, last", [
+    (mic_stuck(True), " Your last dictation is safe."), (mic_stuck(False), ""),
+    (mic_stuck(True, transcribing=True), " Your last dictation is still being transcribed.")])
+def test_voiceover_says_of_the_last_dictation_what_is_true(stuck, last):
+    m = bm.BarModel()
+    rest = m.update(inp(), 0)
+    assert bm.announcement(rest, m.update(inp(stuck=stuck), 1)) == (
+        "macOS did not let go of the microphone. Sayso can't hear you." + last)
+
+
 def test_a_resting_bar_does_not_ask_for_the_shortcut_while_the_microphone_is_stuck():
     """A look at the bar shows the message again, with its button."""
     m = bm.BarModel()

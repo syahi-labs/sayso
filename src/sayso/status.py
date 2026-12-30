@@ -52,3 +52,18 @@ TEXT = {
     MIC_STUCK: "macOS did not let go of the microphone, so Sayso can't hear you.",
     COPIED_NO_FIELD: "Copied. Press Command-V to paste.",
 }
+
+
+def got_there(rec: dict) -> bool:
+    """The words of this dictation got to the person: they were pasted, or are on the clipboard for
+    the person to paste. Not so when only filler words were said and nothing was left to paste."""
+    return rec.get("injected") is True or rec.get("code") in ON_CLIPBOARD
+
+
+def about_last_dictation(safe: bool, transcribing: bool) -> str:
+    """What is true about the last dictation, beside a message that only a new start of Sayso helps
+    (MIC_STUCK). `safe`: `got_there` says so of it. While one is still being transcribed, only that:
+    it can fail. "" when there is nothing good to say, or nothing at all."""
+    if transcribing:
+        return "Your last dictation is still being transcribed."
+    return "Your last dictation is safe." if safe else ""

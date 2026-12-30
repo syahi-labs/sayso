@@ -191,6 +191,16 @@ def test_a_stuck_microphone_says_what_happened_what_is_safe_and_what_helps():
                         "last dictation is safe. Choose Restart Sayso in the Sayso menu.")
 
 
+def test_a_dictation_that_is_still_transcribed_is_not_called_safe():
+    """It can still fail, and who chooses Quit Sayso now gets no paste."""
+    for the_one_before in (True, False):
+        err = errors.mic_stuck(last_is_safe=the_one_before, transcribing=True)
+        assert err.more == "Sayso can't hear you. Your last dictation is still being transcribed."
+        assert err.help == ("macOS did not let go of the microphone, so Sayso can't hear you. Your "
+                            "last dictation is still being transcribed. Choose Restart Sayso in "
+                            "the Sayso menu.")
+
+
 def test_a_dictation_that_failed_is_not_called_safe():
     err = errors.mic_stuck(last_is_safe=False)
     assert err.more == "Sayso can't hear you."

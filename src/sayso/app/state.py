@@ -16,7 +16,7 @@ from ..original import (COPIED as ORIGINAL_COPIED, FAILED as ORIGINAL_FAILED, NO
                         SAME as ORIGINAL_SAME, SWAPPED as ORIGINAL_SWAPPED, has_original,
                         same_text, same_words)
 from ..session import IDLE, PASTE_BUSY, PROCESSING, RECORDING
-from ..status import COPIED_NO_FIELD, MIC_STUCK as MIC_STUCK_CODE, ON_CLIPBOARD, REFUSED
+from ..status import COPIED_NO_FIELD, MIC_STUCK as MIC_STUCK_CODE, ON_CLIPBOARD, REFUSED, got_there
 from .errors import (CANNOT_PASTE, MIC_STUCK, FriendlyError, cannot_paste, friendly_error,
                      mic_stuck, record_error, record_notice)
 
@@ -138,7 +138,7 @@ class AppState:
         self._error: FriendlyError | None = None
         self._error_stopped = False
         self._stuck: FriendlyError | None = None
-        self._last_worked = False   # the last dictation of this run is no loss (observe_microphone)
+        self._last_safe = False     # the last dictation of this run got there (observe_microphone)
         self._hotkey_words = hotkey_words
         self._last_problem = ""
         self._no_speech = False
@@ -274,7 +274,7 @@ class AppState:
 
     def _new_stuck(self) -> FriendlyError:
         """Holds the lock."""
-        return mic_stuck(self._session_state == PROCESSING or self._last_worked)
+        return mic_stuck(self._last_safe, transcribing=self._session_state == PROCESSING)
 
     def observe_session(self, state: str) -> None:
         """The session's own state (IDLE, RECORDING, PROCESSING), polled from the main thread.
@@ -386,7 +386,7 @@ class AppState:
                                     self._paste_asking if pasted else False)
             self._outcome_paste = self._pastes if pasted else 0
             if code != MIC_STUCK_CODE:   # a press that was refused is no dictation
-                self._last_worked = status == "ok"
+                self._last_safe = got_there(rec)
 
     def observe_use_original(self, outcome: str, words: int = 0, notice: str = "") -> None:
         """What came of a Use Original (original.py), from a worker. `notice` is the status

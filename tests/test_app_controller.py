@@ -2026,6 +2026,22 @@ def test_test_microphone_while_listening_does_not_open_a_second_stream():
     assert mic == [] and shell.events[-1] == ("mic", ctl.MIC_IN_USE)
 
 
+@pytest.mark.parametrize("record, state_of_session, last", [
+    ({"injected": True}, "IDLE", " Your last dictation is safe."),
+    ({"injected": False}, "IDLE", ""),
+    ({"injected": True}, "PROCESSING", " Your last dictation is still being transcribed.")])
+def test_check_setup_says_of_the_last_dictation_what_is_true(monkeypatch, record, state_of_session,
+                                                             last):
+    c, _, engine, state, _ = make(granted())
+    state.ready()
+    state.observe_record({"status": "ok", "refined": "", **record})
+    monkeypatch.setattr(engine, "session_state", lambda: state_of_session)
+    monkeypatch.setattr(recorder, "stuck", lambda: True)
+    c.tick()
+    assert c.no_mic_test() == ("macOS did not let go of the microphone, so Sayso can't hear you."
+                               f"{last} Choose Restart Sayso in the Sayso menu.")
+
+
 @pytest.mark.parametrize("ready", [True, False])
 def test_test_microphone_opens_nothing_while_macos_keeps_the_microphone(monkeypatch, ready):
     """"Hold your shortcut and say something" would not help, and a test would hear nothing."""

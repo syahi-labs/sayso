@@ -683,12 +683,15 @@ def terminal(monkeypatch, tmp_path, capsys):
 
 
 SAFE = " Your last dictation is safe."
-OK_RECORD = {"status": "ok", "refined": "Kal milte hain.", "latency_ms": {"total": 900}}
+IN_THE_WORKS = " Your last dictation is still being transcribed."
+OK_RECORD = {"status": "ok", "refined": "Kal milte hain.", "injected": True,
+             "latency_ms": {"total": 900}}
 
 
-def cannot_hear_you(safe=""):
-    return (f"macOS did not let go of the microphone, so Sayso can't hear you.{safe} Press Ctrl+C, "
-            f"then start Sayso again.\n")
+def cannot_hear_you(last=""):
+    return (f"macOS did not let go of the microphone, so Sayso can't hear you.{last} "
+            + ("Wait for it, then press Ctrl+C and start Sayso again.\n" if last == IN_THE_WORKS
+               else "Press Ctrl+C, then start Sayso again.\n"))
 
 
 def test_run_says_once_and_without_a_press_that_macos_keeps_the_microphone(terminal):
@@ -710,9 +713,13 @@ def test_run_says_once_and_without_a_press_that_macos_keeps_the_microphone(termi
     assert terminal.run(steps) == 0
 
 
-@pytest.mark.parametrize("records, state, safe", [
+@pytest.mark.parametrize("records, state, last", [
     ([], "IDLE", ""),
     ([OK_RECORD], "IDLE", SAFE),
+    ([{**OK_RECORD, "code": "copied_no_field"}], "IDLE", SAFE),
+    ([{**OK_RECORD, "code": "copied_limited", "injected": False}], "IDLE", SAFE),
+    ([{**OK_RECORD, "code": "copied_not_allowed", "injected": False}], "IDLE", SAFE),
+    ([OK_RECORD, {**OK_RECORD, "refined": "", "injected": False}], "IDLE", ""),  # filler words only
     ([OK_RECORD, {"status": "error", "error": "it failed"}], "IDLE", ""),
     ([OK_RECORD, {"status": "cancelled"}], "IDLE", ""),
     ([OK_RECORD, {"status": "empty"}], "IDLE", ""),
@@ -720,15 +727,17 @@ def test_run_says_once_and_without_a_press_that_macos_keeps_the_microphone(termi
     # Presses that recorded nothing are no dictation.
     ([OK_RECORD, {"status": "busy", "code": "busy"}], "IDLE", SAFE),
     ([OK_RECORD, {"status": "error", "code": "mic_stuck", "error": "-"}], "IDLE", SAFE),
-    ([{"status": "error", "error": "it failed"}], "PROCESSING", SAFE),   # the one in the works
+    # The one that is being transcribed can still fail, and Ctrl+C would cost its paste.
+    ([OK_RECORD], "PROCESSING", IN_THE_WORKS),
+    ([{"status": "error", "error": "it failed"}], "PROCESSING", IN_THE_WORKS),
 ])
-def test_run_calls_the_last_dictation_safe_only_when_it_is(terminal, records, state, safe):
+def test_run_says_of_the_last_dictation_what_is_true(terminal, records, state, last):
     def steps():
-        terminal.says()
         for record in records:
             terminal.record(record)
+        terminal.says()   # what a start prints, and what a paste that macOS refused says itself
         terminal.session.state, terminal.stuck = state, True
-        assert terminal.says() == cannot_hear_you(safe)
+        assert terminal.says() == cannot_hear_you(last)
         terminal.session.state = "IDLE"
     assert terminal.run(steps) == 0
 

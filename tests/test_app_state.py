@@ -665,17 +665,22 @@ def test_a_press_that_was_refused_before_the_tick_says_it_too():
     assert st.snapshot().status_line == STUCK_LINE and st.snapshot().error is None
 
 
+FILLERS_ONLY = {"status": "ok", "refined": "", "injected": False, "raw": "um"}
+
+
 @pytest.mark.parametrize("record, safe", [
     (OK, True),
-    ({"status": "ok", "refined": "Kal.", "code": "copied_no_field"}, True),
-    ({"status": "ok", "refined": "Kal.", "code": "copied_limited"}, True),
+    ({"status": "ok", "refined": "Kal.", "injected": True, "code": "copied_no_field"}, True),
+    ({"status": "ok", "refined": "Kal.", "injected": False, "code": "copied_limited"}, True),
+    ({"status": "ok", "refined": "Kal.", "injected": False, "code": "copied_not_allowed"}, True),
+    (FILLERS_ONLY, False),              # the bar says "Nothing pasted"
     ({"status": "error", "error": "boom"}, False),
     ({"status": "empty"}, False),
     ({"status": "low_confidence", "raw": "kal"}, False),
     ({"status": "cancelled"}, False),
     (None, False),
 ])
-def test_only_a_dictation_that_worked_is_called_safe(record, safe):
+def test_only_a_dictation_whose_words_got_there_is_called_safe(record, safe):
     st = ready_state()
     if record is not None:
         st.observe_record(record)
@@ -691,20 +696,29 @@ def test_only_a_dictation_that_worked_is_called_safe(record, safe):
         assert "Your last dictation is safe." in st.snapshot().stuck.more
 
 
-@pytest.mark.parametrize("record, safe", [(OK, True),
-                                          ({"status": "error", "error": "boom"}, False)])
-def test_a_dictation_that_is_still_transcribed_is_safe_until_it_fails(record, safe):
-    """The hang is known after three seconds. A long dictation takes longer than that."""
+@pytest.mark.parametrize("record, then", [
+    (OK, " Your last dictation is safe."), (FILLERS_ONLY, ""),
+    ({"status": "error", "error": "boom"}, "")])
+@pytest.mark.parametrize("the_one_before", [OK, None])
+def test_of_a_dictation_that_is_still_transcribed_only_that_is_said(the_one_before, record, then):
+    """The hang is known after three seconds. A long dictation takes longer than that, and can fail
+    then."""
     st = ready_state()
+    if the_one_before is not None:
+        st.observe_record(the_one_before)
     st.observe_session(PROCESSING)
     st.observe_microphone(True)
     snap = st.snapshot()
-    assert snap.status_line == STUCK_LINE and "safe" in snap.stuck.more
+    assert snap.status_line == STUCK_LINE
+    assert snap.stuck.more == ("Sayso can't hear you. Your last dictation is still being "
+                               "transcribed.")
+    assert "safe" not in snap.stuck.help
     st.observe_record(record)           # the record comes before the session is idle again
     st.observe_microphone(True)
     st.observe_session(IDLE)
     st.observe_microphone(True)
-    assert ("safe" in st.snapshot().stuck.more) is safe
+    assert st.snapshot().stuck.more == "Sayso can't hear you." + then
+    assert st.snapshot().stuck is not snap.stuck            # so the bar shows it
 
 
 def test_a_stuck_microphone_stands_before_another_problem_and_does_not_take_its_place():
