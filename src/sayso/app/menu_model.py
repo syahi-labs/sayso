@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from .. import __version__
 from ..config import CLEANUP_OFF, Config
+from ..status import INTERRUPTED_TEXT
 from .home.text import OLLAMA_REMOVED
 from .settings import TIER_POWER, TIERS, tier_of, tier_title
 from .state import Snapshot
@@ -136,6 +137,8 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
         # Not running with nothing wrong (it stopped, or a start was refused while the last run
         # was still stopping): the way to start it again.
         items.append(MenuItem(title="Try Again", action=ACT_RETRY))
+    if snap.interrupted and snap.status_line != INTERRUPTED_TEXT:
+        items.append(MenuItem(KIND_HEADER, INTERRUPTED_TEXT))
     items.append(separator())
 
     items.append(MenuItem(title="Paste Last Transcript", action=ACT_PASTE_LAST,

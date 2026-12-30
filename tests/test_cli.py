@@ -1939,6 +1939,17 @@ def test_format_record_shows_an_implausible_rate_tag():
         == "[ok 0.9s rate:implausible] one two three four five six"
 
 
+def test_format_record_says_that_the_microphone_was_interrupted():
+    assert cli.format_record({"status": "ok", "refined": "hello", "interrupted": "more",
+                              "latency_ms": {"total": 900}}) == "[ok 0.9s mic:interrupted] hello"
+    assert cli.format_record({"status": "empty", "audio_s": 0.4, "interrupted": "ended"}) \
+        == "[empty mic:interrupted] nothing heard (0.4s of audio)"
+    assert cli.format_record({"status": "low_confidence", "interrupted": "less"}) \
+        .startswith("[low_confidence mic:interrupted] server unavailable")
+    assert cli.format_record({"status": "error", "error": "boom", "interrupted": "ended"}) \
+        == "[error] boom"
+
+
 def test_format_record_never_shows_a_busy_retry():
     """busy_retry is a history field for diagnosis, not something the terminal line tells the user
     about: a retried dictation reads like any other, with or without a fallback after it."""

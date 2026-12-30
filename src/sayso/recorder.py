@@ -28,6 +28,12 @@ The duration cap is enforced from inside the callback, which stops appending onc
 is reached and fires `on_limit` once, on a fresh thread. The callback never touches the stream:
 ending it waits for the audio thread, and a thread cannot wait for itself.
 
+A microphone can be interrupted in the middle of a recording: another program changes its rate, or
+the headset goes away. PortAudio then ends the stream by itself, or the sound no longer fits the
+time that passes: there is too much of it, or too little. `_Microphone` notices all three,
+`interrupted` keeps which one it was, and the recording ends the way it does at the cap, with what it
+has. Nothing of this counts before the first sound: a press that hears nothing has its own answer.
+
 Shortly before the cap (`warn_seconds` ahead of it) `on_warn` fires once per recording the same way,
 so the user can wrap up instead of being cut mid-sentence.
 
@@ -74,9 +80,11 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import math
 import sys
 import threading
 import time
+from collections import deque
 from typing import Callable
 
 import numpy as np
@@ -218,6 +226,73 @@ FETCH_EVERY_S = 0.01
 # of it.
 LAST_SOUND_WAIT_S = 0.3
 
+# What interrupted a microphone (`Recorder.interrupted`): PortAudio ended the stream by itself, or
+# there was more or less sound than time that passed.
+ENDED, MORE, LESS = "ended", "more", "less"
+
+# How long a recording goes on after PortAudio ended its stream by itself. The one hang we still
+# know needs our end at the very moment at which macOS refuses the sound: once in 4,046 recordings on
+# GitHub's Macs.
+ENDED_WAIT_S = 0.3
+
+# How far sound and time have to be apart before the microphone is called interrupted. The most that
+# `_Pace` counted in a normal recording was 0.09 s (579 of them on GitHub's Macs, busy ones too). The
+# sound comes in steps of 0.26 s at most (see `LATENCY_S`).
+APART_S = 1.0
+WITHIN_S = 5.0
+MARK_EVERY_S = 1.0
+ON_TIME_S, LATE_S = 0.1, 0.3    # from one look to the next (see FETCH_EVERY_S)
+
+
+class _Pace:
+    """Compares the sound of a recording with the time that passes, look by look.
+
+    MORE: APART_S more sound than time within WITHIN_S. The device's rate went up, and PortAudio goes
+    on with the old one: double the rate makes double the sound, at half the speed. It counts against
+    the most that the sound was ever ahead of the time until then. So sound that is only late never
+    counts, also when we were held up and then read what waited piece by piece: it only gets back to
+    where it was.
+
+    LESS: the microphone left sound out, or is gone. A busy Mac loses sound too, and that is no
+    interruption. So it takes one of two things, and both only after the first second of sound,
+    because a headset that wakes up may pause:
+    - not one sample for APART_S, while each of our looks came on time,
+    - APART_S less sound than time within WITHIN_S, while none of our looks was late, nor the one
+      before them, and PortAudio lost nothing. A rate that goes up and right back can do that."""
+
+    def __init__(self, began: float, now: float) -> None:
+        self._began, self._looked, self._late = began, now, -math.inf
+        self._sound = self._without = self._most = 0.0
+        # (when, the most that the sound was ever ahead of the time until then), a second apart.
+        self._marks = deque([(began, 0.0)], maxlen=round(WITHIN_S / MARK_EVERY_S) + 1)
+        # (when, how far ahead) of the last WITHIN_S: only what no later one reached again.
+        self._highs: deque[tuple[float, float]] = deque()
+
+    def look(self, sound: float, now: float, lost: bool) -> str:
+        """One look, over at `now`, found `sound` seconds of it, and PortAudio says whether it lost
+        some. MORE, LESS or ""."""
+        passed, self._looked = now - self._looked, now
+        if lost or passed > LATE_S:
+            self._late = now
+        self._sound += sound
+        ahead = self._sound - (now - self._began)
+        self._most = max(self._most, ahead)
+        if now - self._marks[-1][0] >= MARK_EVERY_S:
+            self._marks.append((now, self._most))
+        if ahead - self._marks[0][1] >= APART_S:
+            return MORE
+        if self._sound < APART_S:
+            return ""
+        self._without = 0.0 if sound or passed > ON_TIME_S else self._without + passed
+        while self._highs and self._highs[-1][1] <= ahead:
+            self._highs.pop()
+        self._highs.append((now, ahead))
+        while self._highs[0][0] < now - WITHIN_S:
+            self._highs.popleft()
+        left_out = self._highs[0][1] - ahead
+        punctual = now - self._late > WITHIN_S + LATE_S
+        return LESS if self._without >= APART_S or (left_out >= APART_S and punctual) else ""
+
 
 class _Microphone:
     """The default input device, read by a thread of our own. To the recorder it looks like a
@@ -234,6 +309,8 @@ class _Microphone:
         import sounddevice as sd
 
         self._callback = callback
+        self._rate = sample_rate
+        self._began = 0.0
         self._over = threading.Event()
         self._asked = threading.Event()       # somebody waits in catch_up()
         self._caught_up = threading.Event()
@@ -242,6 +319,7 @@ class _Microphone:
                                       blocksize=BLOCK_SAMPLES, latency=LATENCY_S)
 
     def start(self) -> None:
+        self._began = _now()    # before the first sound can come
         self._stream.start()
         self._fetcher = threading.Thread(target=self._fetch, name="recorder-fetch", daemon=True)
         self._fetcher.start()
@@ -252,21 +330,29 @@ class _Microphone:
             may_nap = _stay_awake()
         try:
             noted = looked = False
+            pace = _Pace(self._began, _now())
             while not self._over.is_set():
                 asked = self._asked.is_set()
                 try:
+                    # Asked before the look, which then finds all that came before an end.
+                    running = self._stream.active
                     # Only what is there: a read of more would wait inside PortAudio, and for good
                     # when the device is gone.
                     frames = self._stream.read_available
                     block, lost = self._stream.read(frames) if frames else (None, False)
                 except Exception as e:  # noqa: BLE001 - what was recorded so far still counts
                     _note(f"the microphone stopped ({type(e).__name__})")
+                    self._callback.interrupted(ENDED)
                     return
                 if lost and not noted:
                     noted = True
                     _note("this Mac was too busy to take all of the sound: some sound is missing")
                 if frames:
                     self._callback(block, frames, None, None)
+                what = pace.look(frames / self._rate, _now(), lost) if running else ENDED
+                if what:
+                    self._callback.interrupted(what)
+                    return
                 if asked:
                     # The first look brings what was there when somebody asked. What the device was
                     # still collecting at that moment comes with its next step.
@@ -442,6 +528,8 @@ class Recorder:
         # dictation. None until known. Numbers only; written to history by the session.
         self.last_open_ms: float | None = None
         self.last_first_frame_ms: float | None = None
+        # What interrupted the microphone in the last dictation: ENDED, MORE, LESS, or "".
+        self.interrupted = ""
         self._factory = stream_factory or _default_stream_factory
         self._audio_init = audio_init or _default_audio_init
         self._clock = clock
@@ -530,6 +618,8 @@ class Recorder:
                     pass
 
         callback.recorder = self  # type: ignore[attr-defined]
+        callback.interrupted = (  # type: ignore[attr-defined]
+            lambda what: self._interrupted(token, what))
         return callback
 
     def _callback(self, indata, frames, time_info, status) -> None:
@@ -571,6 +661,28 @@ class Recorder:
         if hit and fire is not None:
             # Never run user code inline on the audio thread; it will call stop().
             threading.Thread(target=fire, name="recorder-on-limit", daemon=True).start()
+
+    def _interrupted(self, token: object, what: str) -> None:
+        """The last word of the audio thread: no more sound comes for this dictation, or none that is
+        right. Before the first sound it is a press that heard nothing (`_wait_for_frames` in the
+        session)."""
+        with self._lock:
+            if not (token is self._token and self.is_recording and self.first_frame_seen.is_set()):
+                return
+            self.interrupted = what
+        end = threading.Timer(ENDED_WAIT_S if what == ENDED else 0.0, self._end_interrupted,
+                              (token,))
+        end.name, end.daemon = "recorder-interrupted", True
+        end.start()
+
+    def _end_interrupted(self, token: object) -> None:
+        """End the recording as at the cap, unless somebody has done so by now."""
+        with self._lock:
+            if token is not self._token:
+                return
+            self._limit_fired, fire = True, self.on_limit
+        if fire is not None:
+            fire()
 
     def _probe_device(self) -> object | None:
         try:
@@ -767,6 +879,7 @@ class Recorder:
             self._warn_fired = False
             self.first_frame_seen.clear()
             self.last_open_ms = self.last_first_frame_ms = None
+            self.interrupted = ""
             self._take += 1
             take = self._take
             self._started_at = t0 = self._clock()

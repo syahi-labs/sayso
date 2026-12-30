@@ -16,7 +16,8 @@ from ..original import (COPIED as ORIGINAL_COPIED, FAILED as ORIGINAL_FAILED, NO
                         SAME as ORIGINAL_SAME, SWAPPED as ORIGINAL_SWAPPED, has_original,
                         same_text, same_words)
 from ..session import IDLE, PASTE_BUSY, PROCESSING, RECORDING
-from ..status import COPIED_NO_FIELD, MIC_STUCK as MIC_STUCK_CODE, ON_CLIPBOARD, REFUSED
+from ..status import (COPIED_NO_FIELD, INTERRUPTED_TEXT, MIC_STUCK as MIC_STUCK_CODE, ON_CLIPBOARD,
+                      REFUSED, interrupted)
 from .errors import (CANNOT_PASTE, MIC_STUCK, FriendlyError, cannot_paste, friendly_error,
                      mic_stuck, record_error, record_notice)
 
@@ -68,6 +69,9 @@ class Snapshot:
     # macOS did not let go of the microphone. While Sayso is ready this stands before `error`: no
     # dictation works until it is over.
     stuck: FriendlyError | None = None
+    # The microphone was interrupted in the last dictation; cleared by the next. The menu says so
+    # also when the status line has something else to say.
+    interrupted: bool = False
 
     @property
     def icon(self) -> str:
@@ -104,6 +108,8 @@ class Snapshot:
                 return self.transient or LINE_TRANSCRIBING
             if self.transient:
                 return self.transient
+            if self.interrupted and not self.notice:
+                return INTERRUPTED_TEXT
             if self.no_speech:
                 return LINE_NO_SPEECH
             if self.notice:
@@ -124,6 +130,7 @@ class Outcome:
     original: bool = False  # it was pasted, and what was said differs: Use Original
     app: int = 0            # it was pasted: the number of the app it went to, 0 when not known
     asking: bool = False    # which app that was is being asked right now
+    interrupted: bool = False   # the microphone was interrupted: some of the text may be missing
 
 
 NO_OUTCOME = Outcome()
@@ -141,7 +148,7 @@ class AppState:
         self._last_worked = False   # the last dictation of this run is no loss (observe_microphone)
         self._hotkey_words = hotkey_words
         self._last_problem = ""
-        self._no_speech = False
+        self._no_speech = self._interrupted = False
         self._last_text = ""
         self._last_text_unsaved = False
         self._last_text_mark: int | None = None
@@ -178,7 +185,8 @@ class AppState:
                             self._error if self._phase != RESTARTING else None, self._hotkey_words,
                             self._last_problem, self._no_speech, self._last_text, self._notice,
                             self._transient, self._last_text_unsaved, self._last_text_mark,
-                            self._error_stopped, self._stuck if self._phase == READY else None)
+                            self._error_stopped, self._stuck if self._phase == READY else None,
+                            self._interrupted and self._phase == READY)
 
     def forget_text(self, text: str | None = None) -> None:
         """The history was deleted, or the dictation with this `text`: what memory still has of it
@@ -285,7 +293,7 @@ class AppState:
             self._session_state = state
             if state == RECORDING and self._phase == READY:
                 self._error = None   # the user is trying again; the old complaint is stale
-                self._no_speech = False
+                self._no_speech = self._interrupted = False
                 self._notice = ""
                 if started and not self._transient_busy:
                     self._transient = ""   # said before this recording
@@ -313,6 +321,7 @@ class AppState:
             return
         with self._lock:
             self._transient = ""   # the dictation the busy press waited on has its result
+            self._interrupted = interrupted(rec)
         if status == "error":
             self.fail(record_error(rec), dictation=True)
             with self._lock:
@@ -383,7 +392,7 @@ class AppState:
             self._outcome = Outcome(seq, str(status or ""), injected,
                                     code if isinstance(code, str) else "", words, original,
                                     self._paste_app if pasted else 0,
-                                    self._paste_asking if pasted else False)
+                                    self._paste_asking if pasted else False, interrupted(rec))
             self._outcome_paste = self._pastes if pasted else 0
             if code != MIC_STUCK_CODE:   # a press that was refused is no dictation
                 self._last_worked = status == "ok"

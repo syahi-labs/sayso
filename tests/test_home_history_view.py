@@ -178,6 +178,17 @@ def test_a_row_says_what_clean_up_did_to_its_words(text, heard, note):
     assert notes([d(text, NOW, original=heard)]) == [note]
 
 
+def test_a_row_says_that_the_microphone_was_interrupted(tmp_path):
+    said = "The microphone was interrupted. Some of the text may be missing or wrong."
+    path = tmp_path / "history.jsonl"
+    write(path, {**rec("Kal milte hain.", NOW), "interrupted": "more"},
+          {**rec("Theek hai.", NOW - timedelta(minutes=1), raw="um theek hai"),
+           "interrupted": "ended"},
+          rec("Kal milte hain.", NOW - timedelta(minutes=2), raw="um kal milte hain"))
+    assert notes(hv.read_dictations(path)) == [said, f"{said} Clean-up removed: um",
+                                               "Clean-up removed: um"]
+
+
 def test_a_name_the_dictionary_spelled_is_not_put_down_to_clean_up(tmp_path):
     path = tmp_path / "history.jsonl"
     vocabulary = tmp_path / "vocabulary.txt"

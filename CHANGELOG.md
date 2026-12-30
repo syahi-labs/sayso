@@ -19,6 +19,7 @@ The first version for everyone.
 - A recording bar that shows when Sayso listens, works, and is done.
 - A setup guide, and Check Setup for when something does not work.
 - When macOS does not let go of the microphone after a recording, Sayso says so and offers [Restart Sayso](docs/guide.md#restart-sayso).
+- When the microphone is interrupted while you speak, by a headset that disconnects or another app that changes its settings, Sayso ends the recording, pastes what it has and says that some of the text may be missing or wrong.
 
 ### Good to know
 

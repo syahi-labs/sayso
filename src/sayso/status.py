@@ -52,3 +52,14 @@ TEXT = {
     MIC_STUCK: "macOS did not let go of the microphone, so Sayso can't hear you.",
     COPIED_NO_FIELD: "Copied. Press Command-V to paste.",
 }
+
+# Not a code but a field of its own, because the text can be pasted, on the clipboard or missing as
+# after any dictation: a short word for what interrupted the microphone while it recorded
+# (recorder.py), in the record of such a dictation only.
+INTERRUPTED = "interrupted"
+INTERRUPTED_TEXT = "The microphone was interrupted. Some of the text may be missing or wrong."
+
+
+def interrupted(rec: dict) -> bool:
+    """Whether to say that of this dictation. One that failed says why instead."""
+    return bool(rec.get(INTERRUPTED)) and rec.get("status") != "error"

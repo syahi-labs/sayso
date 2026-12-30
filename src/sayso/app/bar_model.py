@@ -20,6 +20,8 @@ States, in the order a dictation goes through them:
                   Use Original with nothing to use, in its own words
     COPIED        the words are only on the clipboard, because no text field had the focus:
                   "Copied. Press Command-V to paste"
+    INTERRUPTED   the microphone was interrupted, so some of the text may be missing: in place of
+                  PASTED and NO_SPEECH, and after COPIED, which says what to do
     ATTENTION     a problem, with one Fix… button that opens the fix for that kind of problem. When
                   macOS did not let go of the microphone, the button says Restart Sayso
 """
@@ -36,17 +38,18 @@ from ..original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, SAME as ORIGINAL_
 from ..session import IDLE as SESSION_IDLE
 from ..session import PROCESSING as SESSION_PROCESSING
 from ..session import RECORDING as SESSION_RECORDING
-from ..status import COPIED_NO_FIELD, MIC_STUCK, ON_CLIPBOARD
+from ..status import COPIED_NO_FIELD, INTERRUPTED_TEXT, MIC_STUCK, ON_CLIPBOARD
 from .errors import ACTION_RESTART, mic_stuck
 from .state import LINE_LISTENING, LINE_TRANSCRIBING, NO_OUTCOME, READY, Outcome
 
 # ---- states, settings and words -------------------------------------------------------------
 
 (HIDDEN, RESTING, LISTENING, HANDS_FREE, TRANSCRIBING, PASTED, NO_SPEECH, NOTHING_PASTED, COPIED,
- ATTENTION) = ("hidden", "resting", "listening", "hands_free", "transcribing", "pasted",
-               "no_speech", "nothing_pasted", "copied", "attention")
+ INTERRUPTED, ATTENTION) = ("hidden", "resting", "listening", "hands_free", "transcribing",
+                            "pasted", "no_speech", "nothing_pasted", "copied", "interrupted",
+                            "attention")
 STATES = (HIDDEN, RESTING, LISTENING, HANDS_FREE, TRANSCRIBING, PASTED, NO_SPEECH, NOTHING_PASTED,
-          COPIED, ATTENTION)
+          COPIED, INTERRUPTED, ATTENTION)
 
 # recording_bar.show
 SHOW_ALWAYS, SHOW_WHILE_DICTATING, SHOW_OFF = "always", "while_dictating", "off"
@@ -70,6 +73,7 @@ META_NOTHING_PASTED = "Nothing pasted"
 # The bar's labels carry no full stop, as in the design; the status line's sentence for the same
 # code ends with one.
 LABEL_COPIED = "Copied. Press Command-V to paste"
+LABEL_INTERRUPTED = INTERRUPTED_TEXT.removesuffix(".")
 # Use Original when there is nothing to use, or it failed: shown in the Nothing pasted capsule
 # and held as long, keyed by the outcome code AppState.observe_use_original records. The status
 # line says the same in a sentence.
@@ -108,6 +112,7 @@ NAME_WAIT_S = 0.5          # how long VoiceOver waits for the app, longer than m
 NEW_BUTTON_S = 0.5         # how long a button that a message brings takes no click
 NO_SPEECH_HOLD_S = 1.5
 COPIED_HOLD_S = 4.0        # long enough to read what to press
+INTERRUPTED_HOLD_S = 8.0   # it comes when nobody expects it, and there is a lot to read
 ATTENTION_HOLD_S = 8.0
 HIDE_FOR_S = 3600.0
 FAST_TICK_S = 1 / 30       # while the bars or the dots move
@@ -199,6 +204,7 @@ class BarModel:
         self._app = ""                      # the app Pasted names, only while it shows
         self._asked = 0                     # the number of the app whose name was asked for last
         self._nothing = LABEL_NOTHING_PASTED   # what the Nothing pasted capsule says
+        self._interrupted = False           # INTERRUPTED is still to be shown
         self._input = BarInput()
 
     # ---- inputs from the view -----------------------------------------------------------------
@@ -270,6 +276,7 @@ class BarModel:
 
     def _begin(self, inp: BarInput, now: float) -> None:
         self._started = now
+        self._interrupted = False
         self._seen_error = inp.error        # an older problem is not this dictation's
         if self._is_new(inp.outcome):
             self._seen_seq = inp.outcome.seq   # nor an older outcome
@@ -280,7 +287,7 @@ class BarModel:
         what the app happened to remember of earlier ones."""
         out = inp.outcome if self._is_new(inp.outcome) else None
         if out is not None:
-            self._seen_seq = out.seq
+            self._seen_seq, self._interrupted = out.seq, out.interrupted
             if out.code == MIC_STUCK and inp.stuck is not None:
                 self._show_stuck(inp, now)   # a press that was refused: the reason, at once
                 return
@@ -293,6 +300,8 @@ class BarModel:
             # Cancelled before anything was recorded, or discarded: straight back to rest. A
             # problem recorded a moment later still shows, as a fresh error on the next tick.
             self._enter(self._rest_state(inp, now), now)
+        elif out.interrupted and out.code not in ON_CLIPBOARD:
+            self._show_interrupted(now)
         elif out.status == "empty":
             self._result(NO_SPEECH, now)
         elif out.status == "ok" and out.code in ON_CLIPBOARD:
@@ -329,10 +338,17 @@ class BarModel:
         self._seen_stuck = self._error = inp.stuck
         self._result(ATTENTION, now)
 
+    def _show_interrupted(self, now: float) -> None:
+        self._interrupted = False
+        self._result(INTERRUPTED, now)
+
     def _next(self, inp: BarInput, now: float) -> None:
-        """What was on show had its time, or nothing was: back to rest. But first a stuck
-        microphone, if that has not been shown yet, or somebody points at the bar."""
-        if inp.stuck is not None and (inp.stuck is not self._seen_stuck or self.hover):
+        """What was on show had its time, or nothing was: back to rest. But first what is still to
+        be said about this dictation, and then a stuck microphone, if that has not been shown yet,
+        or somebody points at the bar."""
+        if self._interrupted:
+            self._show_interrupted(now)
+        elif inp.stuck is not None and (inp.stuck is not self._seen_stuck or self.hover):
             self._show_stuck(inp, now)
         else:
             self._enter(self._rest_state(inp, now), now)
@@ -348,7 +364,7 @@ class BarModel:
                           PASTED_NAMED_HOLD_S if self._app else PASTED_HOLD_S),
                  NO_SPEECH: NO_SPEECH_HOLD_S,
                  NOTHING_PASTED: NO_SPEECH_HOLD_S, COPIED: COPIED_HOLD_S,
-                 ATTENTION: ATTENTION_HOLD_S}
+                 INTERRUPTED: INTERRUPTED_HOLD_S, ATTENTION: ATTENTION_HOLD_S}
         if self.state in holds:
             problem = inp.stuck if self._error is self._seen_stuck else inp.error
             if self.state == ATTENTION and problem is None:
@@ -418,6 +434,9 @@ class BarModel:
                            spoken=self._nothing)
         if s == COPIED:
             return BarView(s, "capsule", label=LABEL_COPIED, lamp=LAMP_DONE, spoken=LABEL_COPIED)
+        if s == INTERRUPTED:
+            return BarView(s, "capsule", label=LABEL_INTERRUPTED, lamp=LAMP_ATTENTION,
+                           spoken=INTERRUPTED_TEXT)
         title = getattr(self._error, "title", "") or "Something went wrong"
         more = getattr(self._error, "more", "")
         # A click on Fix… opens something. After this one Sayso is gone for a moment, so it says so.
@@ -446,7 +465,7 @@ class BarModel:
 # States a VoiceOver user is told about as they happen, without moving to the bar. Only once the
 # microphone has closed: spoken while it listens, VoiceOver would be recorded (on the built-in
 # speakers) and could end up in the pasted text. The start cue marks the start.
-ANNOUNCED = (TRANSCRIBING, PASTED, NO_SPEECH, NOTHING_PASTED, COPIED, ATTENTION)
+ANNOUNCED = (TRANSCRIBING, PASTED, NO_SPEECH, NOTHING_PASTED, COPIED, INTERRUPTED, ATTENTION)
 
 
 def announcement(previous: BarView, view: BarView) -> str:
@@ -830,8 +849,9 @@ def sample_views(hotkey_words: str = "Fn or right Option") -> list[BarView]:
                                         (Outcome(0, "ok", False, NO_ORIGINAL), None),
                                         (Outcome(0, "low_confidence"), None),
                                         (Outcome(0, "ok", True, CODE_COPIED_NO_FIELD, 4), None),
+                                        (Outcome(0, "ok", True, interrupted=True), None),
                                         (Outcome(0, "error"), _Problem())), start=3):
         m.update(rec, 20.0)
-        out = Outcome(seq, out.status, out.injected, out.code, out.words)
+        out = replace(out, seq=seq)
         views.append(m.update(BarInput(ready=True, outcome=out, error=error), 21.0))
     return views

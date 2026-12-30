@@ -594,13 +594,15 @@ def test_a_program_ends_without_portaudio_while_a_stream_is_stuck(takes, said):
 class PortAudioStream:
     """sounddevice's InputStream without a callback: the sound waits in PortAudio's buffer until it
     is read, and what doesn't fit is gone. As in PortAudio, nobody may touch it once it stopped, and
-    a microphone that goes away raises nothing: there is just no more sound."""
+    a microphone that goes away raises nothing: there is just no more sound. `ended`: PortAudio gave
+    up by itself, because macOS refused the sound."""
 
     ROOM = 8192
 
     def __init__(self, **settings):
         self.settings, self.calls, self.looks = settings, [], 0
         self._waiting, self._lost, self._lock = np.zeros(0, np.float32), False, threading.Lock()
+        self.ended, self.after_this_look = False, None
 
     def arrive(self, sound):
         with self._lock:
@@ -614,10 +616,18 @@ class PortAudioStream:
             raise RuntimeError("PortAudio: stream is not running")
 
     @property
+    def active(self):
+        self._running()
+        return not self.ended
+
+    @property
     def read_available(self):
         self._running()
         self.looks += 1
-        return len(self._waiting)
+        there, then, self.after_this_look = len(self._waiting), self.after_this_look, None
+        if then is not None:
+            then()
+        return there
 
     def read(self, frames):
         self._running()
@@ -839,7 +849,8 @@ def test_what_a_microphone_gave_before_it_went_away_is_kept(microphone):
     assert len(r.stop()) == 800
 
 
-def test_an_error_while_fetching_ends_the_fetching_not_the_recording(monkeypatch, microphone, capsys):
+def test_an_error_while_fetching_ends_the_recording_with_what_it_has(monkeypatch, microphone,
+                                                                     capsys):
     r, streams = microphone
     monkeypatch.setitem(sys.modules, "Foundation", busy := Foundation(streams))
     r.start()
@@ -851,6 +862,7 @@ def test_an_error_while_fetching_ends_the_fetching_not_the_recording(monkeypatch
     stop.join(5)
     assert not stop.is_alive()                      # a stop that waits at that moment goes on
     until(lambda: not r._stream._fetcher.is_alive())
+    assert r.interrupted == recorder.ENDED          # no more sound can come: see below
     assert busy.seen and not busy.busy              # and macOS may slow Sayso down again
     began = time.monotonic()
     r.catch_up(30)                                  # nobody waits for a thread that is gone
@@ -867,6 +879,349 @@ def test_the_fetching_rests_while_there_is_nothing(microphone):
     time.sleep(0.2)
     looks, passed = streams[0].looks - before, time.monotonic() - began
     assert looks <= passed / recorder.FETCH_EVERY_S + 2
+
+
+# ---- the microphone is interrupted ---------------------------------------------------------------
+# Another program changes its rate, or the headset goes away. The recording then ends by itself with
+# what it has, and says so. Nobody who dictates normally may ever see that.
+
+def ends(r):
+    """Set when the recorder ends its recording by itself."""
+    over = threading.Event()
+    r.on_limit = over.set
+    return over
+
+
+def test_a_recording_whose_sound_ended_by_itself_ends_with_all_of_it(microphone):
+    r, streams = microphone
+    over, ended = ends(r), []
+    r.start()
+    stream = streams[0]
+    stream.arrive(np.ones(800, np.float32))
+    until(lambda: r._frames == 800)
+
+    def the_last_of_it():                       # comes when this look has already found nothing
+        stream.arrive(np.ones(160, np.float32))
+        stream.ended = True
+        ended.append(time.monotonic())
+
+    stream.after_this_look = the_last_of_it
+    assert over.wait(5)
+    # Not at once: an end of ours at the very moment of the refusal can hang.
+    assert time.monotonic() - ended[0] >= 0.3
+    assert r.interrupted == recorder.ENDED and not r.is_recording
+    assert len(r.stop()) == 960
+
+
+def test_a_stop_right_after_that_end_is_the_only_one(microphone, monkeypatch):
+    """The key is let go before the recording ends by itself, and the next one has begun by then."""
+    r, streams = microphone
+    monkeypatch.setitem(type(r).start.__globals__, "ENDED_WAIT_S", 1.0)     # time for a busy Mac
+    over = ends(r)
+    r.start()
+    streams[0].arrive(np.ones(800, np.float32))
+    streams[0].ended = True
+    until(lambda: r.interrupted)
+    began = time.monotonic()
+    r.catch_up(30)                              # no more sound is on its way
+    assert time.monotonic() - began < 5
+    assert len(r.stop()) == 800 and r.interrupted == recorder.ENDED
+    r.start()
+    assert not r.interrupted
+    assert not over.wait(1.1) and r.is_recording
+
+
+def test_the_microphone_of_an_earlier_recording_says_nothing_about_this_one():
+    """It is let go on a thread of its own, and that can take longer than the next press."""
+    streams = []
+    r = make_recorder(streams)
+    over = ends(r)
+    r.start()
+    streams[0].feed(800)
+    r.stop()
+    r.start()
+    streams[1].feed(800)
+    streams[0].callback.interrupted(recorder.MORE)
+    assert not over.wait(0.1) and not r.interrupted and r.is_recording
+    streams[1].callback.interrupted(recorder.MORE)
+    assert over.wait(5) and r.interrupted == recorder.MORE
+    r.close()
+
+
+def test_a_microphone_that_ends_before_its_first_sound_is_a_press_that_heard_nothing(microphone):
+    """That one has its own message, which says what to do."""
+    r, streams = microphone
+    over = ends(r)
+    r.start()
+    streams[0].ended = True
+    until(lambda: not r._stream._fetcher.is_alive())
+    assert not r.wait_ready(recorder.ENDED_WAIT_S + 0.1)
+    assert not over.is_set() and not r.interrupted and r.is_recording
+
+
+def test_at_the_length_limit_there_is_one_end_and_no_message(microphone):
+    r, streams = microphone
+    said, r.max_frames = [], 800
+    r.on_limit = lambda: said.append(r.interrupted)
+    r.start()
+    streams[0].arrive(np.ones(800, np.float32))
+    until(lambda: said)
+    streams[0].ended = True
+    until(lambda: not r._stream._fetcher.is_alive())
+    time.sleep(recorder.ENDED_WAIT_S + 0.1)
+    assert said == [""] and not r.interrupted
+
+
+@pytest.fixture
+def timed(microphone, monkeypatch):
+    """The same with a clock that only the test moves: (recorder, one step of the recording)."""
+    r, streams = microphone
+    now = [100.0]
+    monkeypatch.setitem(type(r).start.__globals__, "_now", lambda: now[0])
+
+    def step(seconds, sound):
+        """`seconds` pass, `sound` seconds of sound come, and our thread looks at both."""
+        looks = streams[-1].looks
+        now[0] += seconds
+        streams[-1].arrive(np.ones(round(sound * 16000), np.float32))
+        until(lambda: streams[-1].looks > looks + 1 or not r._stream._fetcher.is_alive())
+
+    step.now = now
+    return r, step
+
+
+def test_a_microphone_whose_rate_went_up_ends_the_recording(timed):
+    """PortAudio goes on with the old rate: everything is there, twice as long and half as fast."""
+    r, step = timed
+    over = ends(r)
+    r.start()
+    for _ in range(70):
+        step(0.1, 0.1)
+    assert not r.interrupted
+    steps = 0
+    while not r.interrupted and steps < 40:
+        step(0.1, 0.2)
+        steps += 1
+    assert r.interrupted == recorder.MORE and 9 <= steps <= 12
+    assert over.wait(5) and not r.is_recording
+    assert len(r.stop()) == 16000 * 7 + 3200 * steps
+
+
+def test_the_time_counts_from_before_the_microphone_starts(timed, monkeypatch):
+    """The first of the sound is there before PortAudio is done with the start."""
+    r, step = timed
+    over, starts = ends(r), PortAudioStream.start
+
+    def takes_half_a_second(stream):
+        starts(stream)
+        step.now[0] += 0.5
+        stream.arrive(np.ones(8000, np.float32))
+
+    monkeypatch.setattr(PortAudioStream, "start", takes_half_a_second)
+    r.start()
+    until(lambda: r._frames == 8000)
+    for _ in range(9):
+        step(0.1, 0.2)
+    assert not r.interrupted
+    step(0.1, 0.25)
+    assert over.wait(5) and r.interrupted == recorder.MORE
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_a_microphone_that_leaves_sound_out_ends_the_recording(timed, monkeypatch, lost):
+    """Not when PortAudio lost some of it: then this Mac was too busy, and that is nobody's switch. The
+    half second that PortAudio needs for the start is no look of ours that came late."""
+    r, step = timed
+    over, starts = ends(r), PortAudioStream.start
+    monkeypatch.setattr(PortAudioStream, "start",
+                        lambda stream: (starts(stream), step.now.append(step.now.pop() + 0.5)))
+    r.start()
+    for _ in range(12):
+        step(0.1, 0.1)
+    if lost:
+        step(0.1, 0.6)                          # more than PortAudio's buffer holds
+    steps = 0
+    while not r.interrupted and steps < 14:
+        step(0.1, 0.1 if steps in (5, 6) else 0)
+        steps += 1
+    if lost:
+        assert not r.interrupted and r.is_recording
+    else:
+        assert r.interrupted == recorder.LESS and 12 <= steps <= 13
+        assert over.wait(5) and len(r.stop()) == 14 * 1600
+
+
+def test_a_microphone_that_gives_nothing_any_more_ends_the_recording(timed):
+    """It went away, and PortAudio did not notice."""
+    r, step = timed
+    over = ends(r)
+    r.start()
+    for _ in range(12):
+        step(0.1, 0.1)
+    steps = 0
+    while not r.interrupted and steps < 60:
+        step(0.05, 0)
+        steps += 1
+    assert r.interrupted == recorder.LESS and 19 <= steps <= 22
+    assert over.wait(5) and len(r.stop()) == 19200
+
+
+# What `_Pace` says about a made-up recording. No thread and no waiting, so these can be long.
+
+DOUBLE, NORMAL = 2.0, 1.0
+
+
+def says(seconds, speed=lambda t: NORMAL, *, step=0.013, held=(), pieces=1, room=math.inf,
+         loses=(), every=0.01):
+    """(what, when), or ("", None) for a recording that nobody ends.
+
+    The microphone hands over its sound every `step` seconds, `speed(t)` seconds of sound a second.
+    Our thread looks `every` so many, but not from and to the times in `held`. What waited is then
+    read in `pieces`, a millisecond apart. PortAudio's buffer has `room` for so many seconds. It says
+    when that was too little, and also at the times in `loses`."""
+    pace, held = recorder._Pace(0.0, 0.0), sorted(held)
+    t = given = waiting = 0.0
+    left, lost = 1, False
+    while t < seconds:
+        t += 0.001 if left > 1 else every
+        left = max(left - 1, 1)
+        while held and t >= held[0][0]:
+            t, left = max(t, held[0][1]), pieces
+            held = held[1:]
+        while given + step <= t:
+            given += step
+            waiting += step * speed(given)
+            waiting, lost = min(room, waiting), lost or waiting > room
+        sound = waiting / left
+        waiting -= sound
+        what = pace.look(sound, t, lost or any(t - every < at <= t for at in loses))
+        lost = False
+        if what:
+            return what, t
+    return "", None
+
+
+STEPS = [0.001, 0.013, 0.043, 0.13, 0.26]      # a MacBook, a USB microphone, a headset, an old one
+PORTAUDIO = 8192 / 16000
+
+
+@pytest.mark.parametrize("step", [0.013, 0.26])
+@pytest.mark.parametrize("speed", [NORMAL, 0.9978, 1.001, 48000 / 44100],
+                         ids=["right", "a busy Mac loses some", "a fast clock", "44,100 to 48,000"])
+def test_a_normal_recording_is_never_ended_however_long_it_is(step, speed):
+    """0.9978: the most sound that a busy Mac lost in our trials, second after second. The last one
+    is 9% too slow: the words are all there."""
+    assert says(1000, lambda t: speed, step=step, every=0.05) == ("", None)
+
+
+@pytest.mark.parametrize("step", [0.013, 0.26])
+@pytest.mark.parametrize("room", [PORTAUDIO, math.inf])
+@pytest.mark.parametrize("pieces", [1, 7])
+@pytest.mark.parametrize("held", [0.3, 1, 2, 4])
+def test_sound_that_was_only_late_is_not_too_much(held, pieces, room, step):
+    """Our thread did not get its turn, and then reads what waited. Right after the first piece the
+    sound is far behind, and a moment later all of it is there."""
+    for at in (0.0, 2.95, 8.5):
+        assert says(at + held + 8, step=step, held=[(at, at + held)], pieces=pieces, room=room) \
+            == ("", None)
+    again = [(at, at + held) for at in np.arange(1.0, 20.0, held + 0.7)]
+    assert says(30, step=step, held=again, pieces=pieces, room=room) == ("", None)
+
+
+@pytest.mark.parametrize("room, latest", [(math.inf, 1.6), (PORTAUDIO, 5.2)])
+@pytest.mark.parametrize("held", [1, 2, 4])
+def test_a_rate_that_goes_up_right_after_that_is_still_noticed(held, room, latest):
+    """What was lost meanwhile has to be made up for first: up to 3.5 s of it."""
+    over = 3.0 + held
+    what, when = says(30, lambda t: DOUBLE if t > over else NORMAL, held=[(3.0, over)], pieces=7,
+                      room=room)
+    assert what == recorder.MORE and over + 0.7 <= when <= over + latest
+
+
+@pytest.mark.parametrize("step", STEPS)
+@pytest.mark.parametrize("change, soonest, latest", [
+    (96000 / 48000, 0.7, 1.4), (48000 / 24000, 0.7, 1.4), (24000 / 16000, 1.4, 2.6),
+    (48000 / 40000, 3.5, 6.5)])
+def test_a_rate_that_goes_up_is_noticed_after_one_second_too_much(change, soonest, latest, step):
+    for at in (0.0, 2.0, 20.0):
+        what, when = says(at + 10, lambda t, at=at: change if t > at else NORMAL, step=step)
+        assert what == recorder.MORE and at + soonest <= when <= at + latest
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_a_microphone_that_is_gone_is_noticed_after_one_second_without_sound(step):
+    """Also when this Mac was busy right before."""
+    for held in [], [(5.0, 5.5)]:
+        what, when = says(20, lambda t: NORMAL if t < 6 else 0, step=step, held=held)
+        assert what == recorder.LESS and 6.7 <= when <= 7.1
+
+
+def left_out(*holes):
+    """The speed of a microphone that gives nothing in `holes`, from and to these times."""
+    return lambda t: 0 if any(a < t <= b for a, b in holes) else NORMAL
+
+
+# Together 1.2 s without sound, and never one second of it at a time.
+HOLES = (0.0, 0.6), (0.8, 1.4)
+
+
+@pytest.mark.parametrize("step", STEPS[:4])
+@pytest.mark.parametrize("at", [1.5, 4.0, 30.0])
+def test_sound_that_is_left_out_is_noticed_after_one_second_of_it(at, step):
+    """A rate that goes up and right back can do that, also at the start of a recording."""
+    what, when = says(at + 10, left_out(*((at + a, at + b) for a, b in HOLES)), step=step)
+    assert what == recorder.LESS and at + 1.0 <= when <= at + 1.5
+
+
+def test_sound_that_is_left_out_adds_up_for_five_seconds():
+    what, when = says(20, left_out((6, 6.55), (10, 10.55)))
+    assert what == recorder.LESS and 10.4 <= when <= 10.6
+
+
+def test_a_start_that_takes_long_leaves_nothing_out():
+    """Neither before the first sound nor for our punctual looks: the thread was not there yet."""
+    late = (2.0, 2.2), (2.3, 2.6)
+    assert says(20, left_out((0, 2.0), *late), step=0.043) == ("", None)
+    pace, t = recorder._Pace(0.0, 2.0), 2.0     # PortAudio took two seconds for the start
+    for n in range(1, 500):
+        t = 2.0 + n / 100
+        if pace.look(0.01 if left_out((3.5, 4.1), (4.3, 4.9))(t) else 0, t, False):
+            break
+    assert 4.6 <= t <= 4.75
+
+
+@pytest.mark.parametrize("holes", [
+    [(6, 6.6), (6.8, 7.1)],                                 # 0.9 s
+    [(n, n + 0.4) for n in range(3, 60, 3)],                # 0.8 s in each five seconds
+    [(n, n + 0.15) for n in range(3, 300)]])                # 0.75 s, for minutes
+def test_a_little_less_sound_is_no_interruption(holes):
+    assert says(holes[-1][1] + 8, left_out(*holes), step=0.013) == ("", None)
+
+
+@pytest.mark.parametrize("held, loses, soonest", [
+    ([(9.9, 10.15)], [], 11.0),                 # our thread came a little late, within its time
+    ([(5.2, 5.6)], [], 11.0),                   # that was more than five seconds before
+    ([(7.0, 7.4)], [], 12.7),                   # it counts when these five seconds are over
+    ([(9.9, 10.25)], [], None), ([(11.1, 11.45)], [], None),
+    ([], [5.6], 11.0), ([], [7.4], 12.7), ([], [10.7], None)])
+def test_sound_left_out_does_not_count_when_this_mac_was_busy_then(held, loses, soonest):
+    """One of our looks came late, or PortAudio lost some: the rest can be the Mac's doing too."""
+    holes = left_out(*((10.0 + a, 10.0 + b) for a, b in HOLES))
+    what, when = says(25, holes, held=held, loses=loses, every=0.005)
+    assert what == (recorder.LESS if soonest else "")
+    assert soonest is None or soonest <= when <= soonest + 0.5
+
+
+def test_a_headset_that_wakes_up_may_pause():
+    """It gives a little sound, then nothing for a while, and then goes on."""
+    assert says(20, lambda t: 0 if 0.5 < t < 4 else NORMAL, step=0.13) == ("", None)
+
+
+def test_a_mac_that_stands_still_is_no_microphone_that_is_gone():
+    """No program gets its turn, macOS's sound included. It goes on later, and so does the
+    recording."""
+    still = [(at, at + 0.35) for at in np.arange(5.0, 12.0, 0.4)]
+    assert says(30, lambda t: 0 if 5 < t < 12 else NORMAL, held=still) == ("", None)
 
 
 # ---- the end of a recording ------------------------------------------------------------------------
