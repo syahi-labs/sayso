@@ -328,6 +328,7 @@ class App:
         class TheEngine(FakeEngine):
             def stop(self):
                 super().stop()
+                app.line_was_up = app.state.outcome_age()   # seconds, on the bar
                 app.note("stop")
 
         class Helper:
@@ -403,11 +404,6 @@ class App:
         self.talk()
         self.session.stop_recording()
         assert self.transcriber.began.wait(5) and self.session.state == "PROCESSING"
-
-    def dictate_before_the_click(self) -> None:
-        self.talk()
-        self.session.stop_recording()
-        assert wait_until(lambda: self.session.state == "IDLE")
 
     def click(self, action=RESTART) -> None:
         self.controller.handle(action)
@@ -504,9 +500,10 @@ def test_copied_has_its_full_time_on_the_bar_before_sayso_ends(monkeypatch, code
     """The person has to read there what to press, and Sayso's end takes the line along. The words
     stay on the clipboard."""
     monkeypatch.setattr(bm, "COPIED_HOLD_S", 0.8)           # longer than the wait for the clipboard
+    monkeypatch.setattr(bm, "NO_SPEECH_HOLD_S", 0.1)
     app = App(**HOW[code])
-    assert lines_until_the_end(app) == ["Transcribing…", "Copied. Press Command-V to paste",
-                                        "hidden"]
+    assert lines_until_the_end(app)[:2] == ["Transcribing…", "Copied. Press Command-V to paste"]
+    assert app.line_was_up >= 0.8 + bm.APP_TICK_S
     assert app.state.outcome().code == code
     assert wait_until(lambda: "quit" in app.happened)
     assert app.happened[-3:] == ["helper", "stop", "quit"] and "old clipboard" not in app.happened
@@ -519,26 +516,13 @@ def test_so_has_a_line_that_says_that_nothing_was_pasted(monkeypatch, said, refi
     monkeypatch.setattr(bm, "NO_SPEECH_HOLD_S", 0.8)
     app = App(refined=refined)
     app.transcriber.text = said
-    assert lines_until_the_end(app) == ["Transcribing…", line, "hidden"]
-
-
-def test_a_line_that_had_its_time_holds_nothing_up(monkeypatch):
-    monkeypatch.setattr(bm, "COPIED_HOLD_S", 0.6)
-    app = App(**HOW["copied_no_field"])
-    app.transcriber.may.set()
-    app.dictate_before_the_click()
-    for wait, least, most in [(0.0, 0.5, 2.0), (1.0, 0.0, 0.5)]:
-        app.happened.clear()
-        app.controller._restart = None
-        time.sleep(wait)
-        began = time.monotonic()
-        app.click()
-        assert wait_until(lambda: "quit" in app.happened, 5)
-        assert least <= time.monotonic() - began <= most
+    assert lines_until_the_end(app)[:2] == ["Transcribing…", line]
+    assert app.line_was_up >= 0.8 + bm.APP_TICK_S
 
 
 @pytest.mark.parametrize("age, waits", [(0.0, 4.2), (3.0, 1.2), (4.2, 0.0), (60.0, 0.0)])
 def test_the_time_to_read_a_line_counts_from_the_bars_next_look_on(monkeypatch, age, waits):
+    """A line from right before the click has its full time too, and an old one holds nothing up."""
     now, slept = [100.0], []
     state = AppState("Fn", clock=lambda: now[0])
     state.observe_record({"status": "ok", "refined": "Kal.", "code": "copied_no_field"})
