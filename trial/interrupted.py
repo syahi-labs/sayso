@@ -28,8 +28,9 @@ KEEPS = ctypes.PyDLL(None)      # calls through this keep the interpreter while 
 AT_ONCE = 5                     # so many programs record at the same time
 LONG_S, NULL_S = 4.8, 10.0      # a dictation, from the press to the stop
 NULL = "44,100 and 48,000"
-PLAN = (["control"] * 3 + ["opens", "call"] * 3 + ["limit", "esc"] + ["stays"] * 16 + ["back"] * 8 + ["asks"] * 3
-        + ["gone"] * 4 + [NULL] * 6 + ["control"] * 3)
+SERVICE = "the sound service starts again"      # all microphones are gone for a moment
+PLAN = (["control"] * 3 + ["opens", "call"] * 3 + ["limit", "esc"] + ["stays"] * 12 + ["back"] * 16 + ["asks"] * 3
+        + ["gone"] * 3 + [NULL] * 4 + ["control"] * 3 + [SERVICE] * 4)
 
 
 def busy(over):
@@ -49,6 +50,13 @@ LOADS = {"quiet": None, "python busy": busy, "held 0.3 s every second": held(0.3
          "all cores busy": None}
 
 
+def restarts_the_sound_service(at, done):
+    assert os.environ.get("GITHUB_ACTIONS") == "true", "only on GitHub's Macs"
+    early_end.sleep_until(at)
+    subprocess.run(["sudo", "-n", "killall", "coreaudiod"], check=False)
+    done.append(time.monotonic())
+
+
 def say(what):
     ctypes.CDLL(None).fflush(None)      # PortAudio's own lines first
     print(json.dumps(what), flush=True)
@@ -62,28 +70,32 @@ class Near:
 
         look, self.looks = recorder._Pace.look, []
 
-        def noted(pace, sound, now):
-            what = look(pace, sound, now)
+        def noted(pace, sound, now, lost):
+            what = look(pace, sound, now, lost)
             ahead = pace._sound - (now - pace._began)
-            self.looks.append((now, sound, ahead, ahead - pace._marks[0][1], pace._without))
+            punctual = now - pace._late > recorder.WITHIN_S + recorder.LATE_S
+            out = pace._highs[0][1] - ahead if pace._highs and punctual else 0.0
+            self.looks.append((now, sound, ahead, ahead - pace._marks[0][1], pace._without, out, lost))
             return what
 
         recorder._Pace.look = noted
 
     def tell(self):
-        """fast, silent: the most that counted towards a message, which comes at 1. more, less: the most that the
-        sound gained on the time or fell behind it within five seconds, one step of the microphone included."""
+        """fast, silent, out: the most that counted towards a message, which comes at 1. more, less: the most that the
+        sound gained on the time or fell behind it within five seconds, one step of the microphone included. lost: how
+        often PortAudio said that it lost some."""
         looks, self.looks[:] = list(self.looks), []
         heard = [n for n, x in enumerate(looks) if x[1]]
         if not heard:
             return {}
-        times, sound, ahead, fast, silent = np.array(looks[heard[0]:]).T
+        times, sound, ahead, fast, silent, out, lost = np.array(looks[heard[0]:], float).T
         before, more, less = ahead - sound, 0.0, 0.0
         for n, now in enumerate(times):
             since = np.searchsorted(times, now - 5)
             more = max(more, ahead[n] - before[since:n + 1].min())
             less = max(less, ahead[since:n + 1].max() - before[n])
-        return {"fast": round(float(fast.max()), 3), "silent": round(float(silent.max()), 3), "more": round(float(more), 3),
+        return {"fast": round(float(fast.max()), 3), "silent": round(float(silent.max()), 3), "out": round(float(out.max()), 3),
+                "lost": int(lost.sum()), "more": round(float(more), 3),
                 "less": round(float(less), 3), "late": round(float(np.diff(times).max(initial=0)), 3)}
 
 
@@ -155,6 +167,7 @@ def about_normals(results):
                f"{sum(x['long'] for x in some) / 60:.1f} minutes, messages: {sum(bool(x['interrupted']) for x in some)}, "
                f"ended by itself: {sum(x['ended'] for x in some)}")
         for what, name in (("fast", "too much sound, as the rule counts it (1 is a message)"), ("silent", "no sound, the same"),
+                           ("out", "too little sound, the same"),
                            ("more", "more sound than time within 5 s"), ("less", "less sound than time within 5 s"),
                            ("late", "longest time between two looks")):
             yield f"    {name}: {spread([x[what] for x in heard])}"
@@ -251,6 +264,9 @@ def dictations(first, over, errors):
             time.sleep(0.002)
         if order and sound:
             helper.tell(order | {"at": sound["first"] + CHANGE_S} | more)
+        gone = []
+        if kind == SERVICE and sound:
+            threading.Thread(target=restarts_the_sound_service, args=(sound["first"] + CHANGE_S, gone)).start()
         while time.monotonic() < pressed + long and not records:
             if noticed is None and r.interrupted:
                 noticed = time.monotonic()
@@ -265,7 +281,7 @@ def dictations(first, over, errors):
             thread.join(max(0, by - time.monotonic()))
         hangs = any(t.is_alive() for t in [*r._releasers, *r._abandoned])
         answer = helper.answer() if order and sound else {}
-        changed = [at for at in answer.get("changed", []) if at]
+        changed = [at for at in answer.get("changed", []) if at] or gone
         begun, bar, menu = sound.get("first"), *(shown(rec) if rec and kind != "esc" else ("", ""))
         at = changed[0] if changed else None
         say({"n": n, "kind": kind, "rates": answer.get("rates") or [rate], "headset": more.get("headset"),
@@ -276,6 +292,9 @@ def dictations(first, over, errors):
              **near.tell()})
         if hangs:
             os._exit(3)
+        if kind == SERVICE:
+            say({"again": n + 1})       # PortAudio knows nothing of the new service: a new program for the next one
+            os._exit(0)
         time.sleep(0.3)
     say({"done": True})
     helper.p.kill()
@@ -301,7 +320,8 @@ def about_dictations(results, refused):
         yield (f"  of the time until the change, kept: "
                f"{spread([min(x['kept'] - x['step'], x['changed']) - x['changed'] for x in heard if x['changed'] and x['kept']])}")
         yield f"  time without its sound: {spread([x['open'] - (x['kept'] - x['step']) for x in heard if x['kept']])}"
-        yield (f"  towards a message: too much {spread([x.get('fast') for x in some])}, none {spread([x.get('silent') for x in some])}")
+        yield (f"  towards a message: too much {spread([x.get('fast') for x in some])}, none {spread([x.get('silent') for x in some])}, "
+               f"too little {spread([x.get('out') for x in some])}")
         for sees, n in collections.Counter((x["bar"], x["menu"], x["status"]) for x in some).most_common():
             yield f"  {n} times a person sees: bar '{sees[0]}', menu '{sees[1]}', status {sees[2]}"
         yield f"  active at the end: {tally(x['active'] for x in some)}. Hangs: {sum(x['hangs'] for x in some)}. Refused by macOS: {refused[kind]}"
@@ -315,7 +335,7 @@ def happenings(over):
         with tempfile.NamedTemporaryFile() as errors:
             p = subprocess.Popen([sys.executable, "-X", "faulthandler", "-u", __file__, "dictations", str(at), str(over), errors.name],
                                  stdout=subprocess.PIPE, stderr=errors)
-            rest, done, why = b"", False, ""
+            rest, done, again, why = b"", False, False, ""
             while True:
                 if not select.select([p.stdout], [], [], early_end.QUIET_S)[0]:
                     why = f"dictation {at} ({PLAN[at]}) hangs"
@@ -331,7 +351,7 @@ def happenings(over):
                     lately += b"Error on line" in line
                     if line.startswith(b"{"):
                         x = json.loads(line)
-                        done = done or "done" in x
+                        done, again = done or "done" in x, again or "again" in x
                         if "kind" in x:
                             results.append(x)
                             refused[named(x)] += lately
@@ -343,6 +363,10 @@ def happenings(over):
             print("\n".join(f"stderr, {n} times: {line}" for line, n in collections.Counter(said.splitlines()).most_common(12)), flush=True)
             if done:
                 break
+            if again:
+                daily.soon(lambda: daily.default_microphone() and daily.rate(daily.default_microphone()), 20)
+                time.sleep(2)
+                continue
             trouble += 1
             print(why or f"dictation {at} ended the program with {code}", flush=True)
             if not (results and results[-1]["hangs"] and results[-1]["n"] == at - 1):

@@ -30,7 +30,7 @@ ending it waits for the audio thread, and a thread cannot wait for itself.
 
 A microphone can be interrupted in the middle of a recording: another program changes its rate, or
 the headset goes away. PortAudio then ends the stream by itself, or the sound no longer fits the
-time that passes: there is too much of it, or none at all. `_Microphone` notices all three,
+time that passes: there is too much of it, or too little. `_Microphone` notices all three,
 `interrupted` keeps which one it was, and the recording ends the way it does at the cap, with what it
 has. Nothing of this counts before the first sound: a press that hears nothing has its own answer.
 
@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import math
 import sys
 import threading
 import time
@@ -225,9 +226,9 @@ FETCH_EVERY_S = 0.01
 # of it.
 LAST_SOUND_WAIT_S = 0.3
 
-# What interrupted a microphone (`Recorder.interrupted`): PortAudio ended the stream by itself, more
-# sound came than time passed, or no sound came any more.
-ENDED, FAST, SILENT = "ended", "fast", "silent"
+# What interrupted a microphone (`Recorder.interrupted`): PortAudio ended the stream by itself, or
+# there was more or less sound than time that passed.
+ENDED, MORE, LESS = "ended", "more", "less"
 
 # How long a recording goes on after PortAudio ended its stream by itself. The one hang we still
 # know needs our end at the very moment at which macOS refuses the sound: once in 4,046 recordings on
@@ -238,45 +239,59 @@ ENDED_WAIT_S = 0.3
 # comes in steps of 0.26 s at most (see `LATENCY_S`). In our trials a normal recording was never more
 # than 0.2 s apart in five seconds, on busy Macs too.
 APART_S = 1.0
-MARK_EVERY_S, MARKS = 1.0, 6    # `_Pace` compares with five to six seconds ago
-ON_TIME_S = 0.1                 # a look after a longer time than this came late (see FETCH_EVERY_S)
+WITHIN_S = 5.0
+MARK_EVERY_S = 1.0
+ON_TIME_S, LATE_S = 0.1, 0.3    # from one look to the next (see FETCH_EVERY_S)
 
 
 class _Pace:
     """Compares the sound of a recording with the time that passes, look by look.
 
-    FAST: APART_S more sound than time within about five seconds. The device's rate went up, and
-    PortAudio goes on with the old one: double the rate makes double the sound, at half the speed.
-    It counts against the most that the sound was ever ahead of the time until five seconds ago. So
-    sound that is only late never counts, also when we were held up and then read what waited piece
-    by piece: it only gets back to where it was.
+    MORE: APART_S more sound than time within WITHIN_S. The device's rate went up, and PortAudio goes
+    on with the old one: double the rate makes double the sound, at half the speed. It counts against
+    the most that the sound was ever ahead of the time until then. So sound that is only late never
+    counts, also when we were held up and then read what waited piece by piece: it only gets back to
+    where it was.
 
-    SILENT: not one sample for APART_S. It counts after the first second of sound, because a headset
-    that wakes up may pause, and only over looks that came on time: with a late one it begins anew,
-    because then it was the Mac that stood still.
+    LESS: the microphone left sound out, or is gone. A busy Mac loses sound too, and that is no
+    interruption. So it takes one of two things, and both only after the first second of sound,
+    because a headset that wakes up may pause:
+    - not one sample for APART_S, while each of our looks came on time,
+    - APART_S less sound than time within WITHIN_S, while none of our looks was late, nor the one
+      before them, and PortAudio lost nothing. A rate that goes up and right back can do that."""
 
-    Less sound than time is no sign: a busy Mac loses a little now and then."""
+    def __init__(self, began: float, now: float) -> None:
+        self._began, self._looked, self._late = began, now, -math.inf
+        self._sound = self._without = self._most = 0.0
+        # (when, the most that the sound was ever ahead of the time until then), a second apart.
+        self._marks = deque([(began, 0.0)], maxlen=round(WITHIN_S / MARK_EVERY_S) + 1)
+        # (when, how far ahead) of the last WITHIN_S: only what no later one reached again.
+        self._highs: deque[tuple[float, float]] = deque()
 
-    def __init__(self, began: float) -> None:
-        self._began = self._looked = began
-        self._sound = self._without = self._ahead = 0.0
-        self._marks = deque([(began, 0.0)], maxlen=MARKS)   # (when, the most ahead until then)
-
-    def look(self, sound: float, now: float) -> str:
-        """One look, over at `now`, found `sound` seconds of it. FAST, SILENT or ""."""
+    def look(self, sound: float, now: float, lost: bool) -> str:
+        """One look, over at `now`, found `sound` seconds of it, and PortAudio says whether it lost
+        some. MORE, LESS or ""."""
         passed, self._looked = now - self._looked, now
-        if sound or passed > ON_TIME_S or self._sound < APART_S:
-            self._without = 0.0
-        else:
-            self._without += passed
+        if lost or passed > LATE_S:
+            self._late = now
         self._sound += sound
         ahead = self._sound - (now - self._began)
-        self._ahead = max(self._ahead, ahead)
+        self._most = max(self._most, ahead)
         if now - self._marks[-1][0] >= MARK_EVERY_S:
-            self._marks.append((now, self._ahead))
+            self._marks.append((now, self._most))
         if ahead - self._marks[0][1] >= APART_S:
-            return FAST
-        return SILENT if self._without >= APART_S else ""
+            return MORE
+        if self._sound < APART_S:
+            return ""
+        self._without = 0.0 if sound or passed > ON_TIME_S else self._without + passed
+        while self._highs and self._highs[-1][1] <= ahead:
+            self._highs.pop()
+        self._highs.append((now, ahead))
+        while self._highs[0][0] < now - WITHIN_S:
+            self._highs.popleft()
+        left_out = self._highs[0][1] - ahead
+        punctual = now - self._late > WITHIN_S + LATE_S
+        return LESS if self._without >= APART_S or (left_out >= APART_S and punctual) else ""
 
 
 class _Microphone:
@@ -315,7 +330,7 @@ class _Microphone:
             may_nap = _stay_awake()
         try:
             noted = looked = False
-            pace = _Pace(self._began)
+            pace = _Pace(self._began, _now())
             while not self._over.is_set():
                 asked = self._asked.is_set()
                 try:
@@ -334,7 +349,7 @@ class _Microphone:
                     _note("this Mac was too busy to take all of the sound: some sound is missing")
                 if frames:
                     self._callback(block, frames, None, None)
-                what = pace.look(frames / self._rate, _now()) if running else ENDED
+                what = pace.look(frames / self._rate, _now(), lost) if running else ENDED
                 if what:
                     self._callback.interrupted(what)
                     return
@@ -513,7 +528,7 @@ class Recorder:
         # dictation. None until known. Numbers only; written to history by the session.
         self.last_open_ms: float | None = None
         self.last_first_frame_ms: float | None = None
-        # What interrupted the microphone in the last dictation: ENDED, FAST, SILENT, or "".
+        # What interrupted the microphone in the last dictation: ENDED, MORE, LESS, or "".
         self.interrupted = ""
         self._factory = stream_factory or _default_stream_factory
         self._audio_init = audio_init or _default_audio_init

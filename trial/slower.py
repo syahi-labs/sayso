@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 import time
-import wave
+from pathlib import Path
 
 import numpy as np
 
@@ -26,8 +26,9 @@ def sound(url):
     folder = tempfile.mkdtemp()
     subprocess.run(["curl", "-sSfL", "--max-time", "60", "-o", f"{folder}/clip", url], check=True)
     subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", f"{folder}/clip", f"{folder}/clip.wav"], check=True)
-    with wave.open(f"{folder}/clip.wav") as file:
-        return np.frombuffer(file.readframes(file.getnframes()), np.int16).astype(np.float32) / 32768
+    raw = Path(folder, "clip.wav").read_bytes()     # macOS 26 writes a form that Python 3.11's wave can't read
+    at = raw.index(b"data") + 8
+    return np.frombuffer(raw[at:at + (len(raw) - at) // 2 * 2], np.int16).astype(np.float32) / 32768
 
 
 def words(text):
