@@ -154,7 +154,7 @@ Transcribe Again is there while the recording of a dictation is still on your Ma
 
 A new dictation always goes first. When you press your key meanwhile, Sayso stops transcribing the recording and History says so. Choose Transcribe Again once more when you are done. With [a speech server](settings.md#where-speech-becomes-text), Sayso closes the connection at that moment. A server that does not notice goes on with the recording, and your dictation may have to wait until it is done.
 
-A dictation that Sayso could not turn into text is listed too while its recording is there, with a line that says so, Transcribe Again and Delete. So is one of three seconds or more in which Sayso heard no words. A shorter one is mostly a key pressed by accident. A dictation that Sayso turned into text but could not paste is listed with its text, so you can copy it, and with a line that says so. One that macOS did not let Sayso paste (from macOS 27.3 on) is listed like any other, without such a line.
+A dictation that Sayso could not turn into text is listed too while its recording is there, with a line that says so, Transcribe Again and Delete. So is one of three seconds or more in which Sayso heard no words. A shorter one is mostly a key pressed by accident. A dictation that Sayso turned into text but could not paste is listed with its text, so you can copy it, and with a line that says so. One that is only on the clipboard, because no text field had the focus or macOS did not let Sayso paste, is listed like any other.
 
 With [faster-whisper](settings.md#where-speech-becomes-text), or when Sayso keeps no recordings (`keep_audio_days = 0`), History has neither Transcribe Again nor these entries. That is so too while older recordings are still on your Mac.
 

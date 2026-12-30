@@ -127,10 +127,10 @@ class Home:
         self._history_key: object = object()   # never equal to a real key: the first refresh reads
         self._vocab_key: object = object()
         self._reading: set[str] = set()
-        # The dictation whose recording is being read again, and what came of the last one until
-        # the History page has said it.
+        # The dictation whose recording is being read again; what came of the last one until the
+        # History page has said it; and which dictation that was about.
         self._again_id: str | None = None
-        self._again_outcome = ""
+        self._again_outcome = self._again_of = ""
         # The dictations somebody chose to delete in this window: the page says what came of it.
         self._deleted: set[str] = set()
         # And those that a Delete All takes with it, unless it could not start.
@@ -490,6 +490,7 @@ class Home:
             self._notice(t.TAB_HISTORY, refused)
             return
         self._again_id = did
+        self._deleted.discard(did)   # a Delete that failed before has no part in this reading
         path = self.cfg.history.path
 
         def work() -> None:
@@ -497,11 +498,12 @@ class Home:
                 outcome = self.app.engine.read_again(did, path)
             except Exception:  # noqa: BLE001 - a worker must end in a message
                 outcome = again.FAILED
-            if outcome == again.ENTRY_GONE and (did in self._deleted or did in self._wiped):
+            if outcome == again.ENTRY_GONE and self._somebody_deleted(did):
                 outcome = ""   # what the page says about Delete stays
 
             def done() -> None:
                 self._again_id = None
+                self._again_of = did
                 if self._dictations is not None:
                     self._again_outcome = outcome
                     self._reread("history")
@@ -517,6 +519,10 @@ class Home:
             self._again_id = None
             raise
 
+    def _somebody_deleted(self, did: str) -> bool:
+        """Whether a Delete or a Delete All in this window took this dictation, or is about to."""
+        return did in self._deleted or did in self._gone or did in self._wiped
+
     def _say_again_outcome(self) -> None:
         """What came of the last Transcribe Again becomes the notice of the History page, once the
         page has read the file as it is now, with the new text."""
@@ -524,6 +530,12 @@ class Home:
                 or self._history_key != self._history_now()):
             return
         outcome, self._again_outcome = self._again_outcome, ""
+        if not self.cfg.history.enabled:   # the page says that History is off
+            return
+        if outcome != again.DONE and self._dictation(self._again_of) is None:
+            if self._somebody_deleted(self._again_of):   # the page has said so
+                return
+            outcome = again.ENTRY_GONE   # another program took it out since then
         if outcome != again.DONE:
             self._notice(t.TAB_HISTORY, t.AGAIN_SAYS[outcome])
             return
@@ -609,9 +621,10 @@ class Home:
             return
         h = self.cfg.history
         history = History(h.path, h.enabled, h.keep_audio_days, h.recordings_days, h.history_days)
-        # The one that is read again now, and each that can still be chosen for that while Delete
-        # waits for the history file.
-        self._wiped.update([self._again_id, *(d.id for d in self._dictations or ())])
+        # The one that is read again now, the last one that was, and each that can still be chosen
+        # for that while Delete waits for the history file.
+        self._wiped.update([self._again_id, self._again_of,
+                            *(d.id for d in self._dictations or ())])
 
         def work() -> None:
             busy = False

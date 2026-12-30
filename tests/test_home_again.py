@@ -473,8 +473,10 @@ def test_deleting_the_dictation_that_is_read_again_ends_that(paths):
 
 @pytest.mark.parametrize("begins", ["before the line is gone", "after it"])
 @pytest.mark.parametrize("action, words", [
-    (m.A_DELETE, "Deleted."), (m.A_DELETE_ALL, "Your history is deleted.")])
-def test_a_reading_chosen_while_delete_waits_ends_with_the_line(paths, action, words, begins):
+    (m.A_DELETE, "Deleted."), (m.A_DELETE_ALL, "Your history is deleted."),
+    (m.A_DELETE, "The text is deleted, but its recording may still be")])
+def test_a_reading_chosen_while_delete_waits_ends_with_the_line(paths, monkeypatch, action, words,
+                                                                begins):
     """With the real engine. Delete can have to wait for the history file, and the row stays on the
     page for as long."""
     from test_transcribe_again import Mac
@@ -483,6 +485,8 @@ def test_a_reading_chosen_while_delete_waits_ends_with_the_line(paths, action, w
     home, app, shell, _ = make(paths, keep_audio_days=3)
     app.engine, shell.alert = mac.engine, lambda *a, **k: True
     home.refresh()
+    if "recording" in words:
+        monkeypatch.setattr(History, "remove_recording", lambda self, rel: False)
     jobs, run = [], app._run_async
     app._run_async = jobs.append
     home.act(action, mac.did if action == m.A_DELETE else None)
@@ -496,7 +500,7 @@ def test_a_reading_chosen_while_delete_waits_ends_with_the_line(paths, action, w
     reading()
     assert mac.speech.heard == [] and mac.clean_up.modes == []   # told to stop
     assert not mac.path.exists() or mac.lines() == []
-    assert rows(home) == [] and said(home) == words
+    assert rows(home) == [] and said(home).startswith(words)
 
 
 @pytest.mark.parametrize("action, words, closed", [
@@ -754,3 +758,35 @@ def test_no_new_text_comes_after_a_click_on_delete(paths):
         jobs.pop(0)()
     assert mac.lines() == [] and mac.recordings() == []
     assert rows(home) == [] and said(home) == "Deleted."
+
+
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("outcome", [again.DONE, again.DICTATION, again.NO_WORDS, again.NO_ANSWER])
+@pytest.mark.parametrize("action, value, words", [
+    (m.A_DELETE_ALL, None, "Your history is deleted."), (m.A_HISTORY, "off", "")])
+def test_what_came_of_a_reading_is_not_said_once_history_is_empty(paths, action, value, words,
+                                                                  outcome, closed):
+    """It ended while Settings was shown, or while the window was closed, and in Settings the person
+    then deleted everything or turned History off. There is no text to look at and no button."""
+    [did] = save(paths, SAID)
+    home, _, shell, engine = start(paths)
+    shell.alert = lambda *a, **k: True
+    engine.outcome, engine.meanwhile = outcome, home.forget if closed else None
+    home.act(m.A_AGAIN, did)
+    home.refresh()
+    home.act(action, value)
+    assert rows(home) == [] and said(home) == words
+
+
+def test_an_entry_that_is_gone_is_named_also_after_a_delete_that_failed(paths, monkeypatch):
+    """The disk was full at the click on Delete. Then the entry was read again, and `sayso wipe` took
+    it out meanwhile."""
+    [did] = save(paths, SAID)
+    home, _, _, engine = start(paths)
+    with monkeypatch.context() as patch:
+        patch.setattr(History, "remove", lambda self, did: False)
+        home.act(m.A_DELETE, did)
+    assert said(home) == "Sayso could not delete that dictation. Try again in a moment."
+    engine.outcome, engine.meanwhile = again.ENTRY_GONE, History(paths["history"]).wipe
+    home.act(m.A_AGAIN, did)
+    assert rows(home) == [] and said(home) == "This dictation is no longer in History."
