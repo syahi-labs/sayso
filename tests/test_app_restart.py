@@ -25,7 +25,8 @@ from test_inject import FakeClipboard, FakePaster
 from test_recorder import FakeStream
 
 from sayso import recorder
-from sayso.app import controller as ctl, engine as engine_module, menu_model as mm, restart
+from sayso.app import (bar_model as bm, controller as ctl, engine as engine_module,
+                       menu_model as mm, restart)
 from sayso.app.settings import StubSmartHook
 from sayso.app.state import AppState
 from sayso.config import Config
@@ -330,6 +331,8 @@ class App:
             def stop(self):
                 app.note("helper stopped")
 
+        self.through = threading.Event()        # while it is clear, the end of a recording goes on
+        self.through.set()
         self.reopen = Helper
         self.shell, self.state = Shell(), AppState("Fn")
         self.engine = TheEngine(self.state)
@@ -359,8 +362,28 @@ class App:
             self.happened.append(what)
 
     def stream(self, sample_rate, callback):
-        self.streams.append(FakeStream(callback, autofeed=160))
+        app = self
+
+        class Stream(FakeStream):
+            def stop(self):
+                app.through.wait(10)
+                super().stop()
+
+        self.through.wait(10)       # and no other microphone opens before that is through
+        self.streams.append(Stream(callback, autofeed=160))
         return self.streams[-1]
+
+    @property
+    def let_go(self) -> bool:
+        return not recorder.stuck()
+
+    @let_go.setter
+    def let_go(self, yes: bool) -> None:
+        """Whether macOS lets go of the microphone. If not, it has kept it for a minute already."""
+        recorder._ending.pop("macOS", None)
+        if not yes:
+            recorder._heard_at = float("-inf")
+            recorder._ending["macOS"] = recorder._now() - 60
 
     def talk(self) -> None:
         """The key goes down, and something is said."""
@@ -388,10 +411,8 @@ def in_a_thread(fn) -> None:
 
 
 @pytest.fixture()
-def app(monkeypatch):
-    monkeypatch.setattr(recorder, "stuck", lambda: not app.let_go)
+def app():
     app = App()
-    app.let_go = True
     app.dictate()
     app.let_go = False          # macOS keeps the microphone from here on
     app.controller.tick()
@@ -519,6 +540,40 @@ def test_no_thread_for_it_is_a_restart_that_cannot_be_done(app):
     app.controller._run_async = no_thread
     app.click()
     assert app.shell.events == [("alert", "Sayso", CANNOT)] and app.offers() == [RESTART]
+
+
+def test_a_press_that_opens_after_all_takes_the_message_back(monkeypatch):
+    """A headset can be slow to end: Sayso has said by then that macOS keeps the microphone."""
+    monkeypatch.setattr(recorder, "STUCK_AFTER_S", 0.1)
+    app, bar, now = App(), bm.BarModel(), [0.0]
+    app.recorder.open_timeout = 5.0
+    app.transcriber.may.set()
+
+    def look() -> bm.BarView:
+        """One tick of the app, a fifth of a second after the last one."""
+        now[0] += 0.2
+        app.controller.tick()
+        return bar.update(bm.read_input(app.controller), now[0])
+
+    look()
+    app.talk()
+    app.through.clear()
+    app.session.stop_recording()
+    assert wait_until(lambda: look().action == "Restart Sayso")
+    assert app.first_line() == STUCK_LINE and app.offers() == [RESTART]
+
+    in_a_thread(app.session.start_recording)
+    assert wait_until(lambda: look().state == bm.LISTENING)
+    app.through.set()
+    assert wait_until(lambda: look() and app.first_line() == "Listening…")
+    assert app.offers() == [] and app.state.snapshot().stuck is None
+    app.streams[-1].feed(16000)
+    app.session.stop_recording()
+    assert wait_until(lambda: app.happened.count("pasted Hello there.") == 2
+                      and app.session.state == "IDLE")
+    after = [look() for _ in range(300)]                    # a minute
+    assert {v.state for v in after} == {bm.PASTED, bm.RESTING} and after[-1].state == bm.RESTING
+    assert app.first_line().startswith("Ready. ") and app.offers() == []
 
 
 def test_sayso_never_restarts_by_itself(app):

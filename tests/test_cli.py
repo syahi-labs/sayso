@@ -12,10 +12,11 @@ import wave
 import numpy as np
 import pytest
 
-from fakes import FakeTrust, with_own_server
+from fakes import FakeTrust, build, with_own_server
 from helpers import wait_until
+from test_recorder import FakeStream
 
-from sayso import access, cli, config, doctor, hotkey
+from sayso import access, cli, config, doctor, hotkey, recorder
 from sayso.cli import force_exit_after as real_force_exit_after  # bound before conftest
 from sayso.recorder import MIC_STUCK_HINT, RELEASE_JOIN_SECONDS
 from sayso.refine.base import RefineResult
@@ -730,6 +731,47 @@ def test_run_calls_the_last_dictation_safe_only_when_it_is(terminal, records, st
         assert terminal.says() == cannot_hear_you(safe)
         terminal.session.state = "IDLE"
     assert terminal.run(steps) == 0
+
+
+def test_a_press_that_opens_after_all_takes_the_line_back(monkeypatch, capsys):
+    """A headset can be slow to end, and no other microphone opens before that end is through."""
+    monkeypatch.setattr(recorder, "STUCK_AFTER_S", 0.1)
+    monkeypatch.setattr(cli, "STUCK_LOOK_S", 0.005)
+    through, streams, said = threading.Event(), [], []
+
+    class Stream(FakeStream):
+        def stop(self):
+            through.wait(10)
+            super().stop()
+
+    def factory(sample_rate, callback):
+        assert not streams or through.wait(10)
+        streams.append(Stream(callback, autofeed=160))
+        return streams[-1]
+
+    def says(what):
+        said.append(capsys.readouterr().err)
+        return what in "".join(said)
+
+    watch = cli.MicrophoneWatch()
+    session, parts = build(on_record=watch.on_record, recorder=recorder.Recorder(
+        16000, 10, stream_factory=factory, open_timeout=5.0))
+    watch.start(session)
+    session.start_recording()
+    streams[0].feed(16000)
+    session.stop_recording()
+    assert wait_until(lambda: says("macOS did not let go of the microphone"))
+    threading.Thread(target=session.start_recording, daemon=True).start()
+    assert wait_until(lambda: session.state == "RECORDING")
+    through.set()
+    assert wait_until(lambda: says("Sayso can hear you again."))
+    streams[1].feed(16000)
+    session.stop_recording()
+    time.sleep(0.1)
+    watch.stop()
+    said.append(capsys.readouterr().err)
+    assert [r["status"] for r in parts["history"].records] == ["ok", "ok"]
+    assert "".join(said).count("\n") == 2                  # nothing after that
 
 
 def test_run_looks_no_more_after_its_end(terminal, capsys):
