@@ -369,13 +369,16 @@ def main() -> None:
     pointer(200, 300)   # not on the recording bar
     (fr.home / KEPT[1]).parent.mkdir(parents=True, exist_ok=True)
     (fr.home / KEPT[1]).touch()
-    results = []
+    results, busy = [], []
     for number in range(1, int(os.environ.get("ROUNDS", "40")) + 1):
+        # Every ten rounds twice as many programs that keep the machine busy: 4, 8, 16, 32.
+        while len(busy) < 4 << (number - 1) // 10:
+            busy.append(subprocess.Popen(["/usr/bin/yes"], stdout=subprocess.DEVNULL))
         results.append(one(number))
         if not results[-1] and results.count(False) == 1:
             take_a_picture()
-            for entry in fr.in_macos_log()[-120:]:
-                print(entry[:300], flush=True)
+    for program in busy:
+        program.kill()
     fr.note(f"over: {results.count(True)} of {len(results)} recorded")
 
 
