@@ -33,13 +33,18 @@ RECORDS = {
     "cancelled without sound": {"status": "cancelled", "audio_s": 0.0},
     "pasted, interrupted": {**OK, "interrupted": ENDED},
     "copied, interrupted": {**OK, "code": "copied_no_field", "interrupted": ENDED},
+    "copied, limited access, interrupted": {**OK, "injected": False, "code": "copied_limited",
+                                            "interrupted": ENDED},
     "no speech, interrupted": {"status": "empty", "interrupted": ENDED},
+    "filler words, interrupted": {"status": "ok", "refined": "", "injected": False, "raw": "um",
+                                  "interrupted": ENDED},
     "too unsure, interrupted": {"status": "low_confidence", "injected": False, "raw": "kal",
                                 "interrupted": ENDED},
     "none so far": {},
     "never ends": None,
 }
 ACCESS = {"pasted, limited access": "limited", "copied, limited access": "limited",
+          "copied, limited access, interrupted": "limited",
           "copied, no access": "missing", "too unsure, limited access": "limited",
           "failed, limited access": "limited"}
 
@@ -134,11 +139,14 @@ def test_nobody_knows_less_because_of_the_message(ended, beside, history, monkey
         for show, view in was.bars.items():     # a problem may come a little earlier or later
             if view.label and view.state != bm.ATTENTION:
                 assert now.bars[show].label == view.label, (now.time, show)
+    # The bar has just said why this text was not pasted, and the new line needs its time. The menu
+    # says it again.
+    known = {CANNOT_PASTE} if ended == "copied, limited access, interrupted" else set()
     for show in new.bars:
-        for line in {look.bars[show].label for look in old.looks} - {""}:
+        for line in {look.bars[show].label for look in old.looks} - {""} - known:
             same = (NO_SOUND, STUCK) if line == NO_SOUND else (line,)
             assert seconds(new.looks, show, *same) > seconds(old.looks, show, line) - 1.5 * LOOK_S
-    for line in {look.said for look in old.looks} - {"", NO_SOUND}:
+    for line in {look.said for look in old.looks} - {"", NO_SOUND} - known:
         assert line in {look.said for look in new.looks}
 
 
@@ -274,10 +282,14 @@ def test_a_restart_waits_until_a_person_could_read_that_the_microphone_was_inter
         return
     # What to press, or that there is no text, comes first.
     before, held = {"copied, interrupted": ([COPIED[1]], bm.COPIED_HOLD_S),
+                    "copied, limited access, interrupted": ([COPIED[1]], bm.ATTENTION_HOLD_S),
+                    "filler words, interrupted": ([bm.LABEL_NOTHING_PASTED], bm.NO_SPEECH_HOLD_S),
                     "no speech, interrupted": ([bm.LABEL_NO_SPEECH], bm.NO_SPEECH_HOLD_S),
                     "too unsure, interrupted": ([bm.LABEL_NOTHING_PASTED], bm.NO_SPEECH_HOLD_S),
                     }.get(ended, ([], 0.0))
     line = {"copied, interrupted": COPIED[0], "no speech, interrupted": TO_READ["no speech"][0],
+            "copied, limited access, interrupted": COPIED[0],
+            "filler words, interrupted": "Only filler words. Nothing was pasted.",
             "too unsure, interrupted": UNSURE}.get(ended, "Restarting…")
     assert this.ended == pytest.approx(max(click, result + held + bm.INTERRUPTED_HOLD_S), abs=0.4)
     since = since[1:]           # it asks ten times a second whether the result is there
@@ -289,8 +301,8 @@ def test_a_restart_waits_until_a_person_could_read_that_the_microphone_was_inter
                 != (since[i - 1].bars[show].label if i else None)]
         assert this.ended < click + 1.5 or says in (
             [bm.LABEL_INTERRUPTED], [*before, bm.LABEL_INTERRUPTED])
-        if this.ended > click + 6:      # it is there to be read, not for a moment
-            assert seconds(since, show, bm.LABEL_INTERRUPTED) >= 5
+        left = this.ended - max(click, result + held)       # it has all of that to be read
+        assert seconds(since, show, bm.LABEL_INTERRUPTED) >= left - 0.6
 
 
 def test_a_dictation_that_never_ends_takes_two_clicks_and_the_menu_says_so(monkeypatch):

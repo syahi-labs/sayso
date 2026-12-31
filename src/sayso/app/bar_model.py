@@ -130,6 +130,7 @@ class BarInput:
     stuck: object | None = None    # the one for a microphone that macOS did not let go of, or None
     outcome: Outcome = NO_OUTCOME  # what came of the last dictation (state.Outcome)
     reading: bool = False          # a restart waits until the person has read that
+    age: float = 0.0               # then: how many seconds ago it came
     hotkey_words: str = ""         # "Fn or right Option"
     can_start: bool = False        # a click can start hands-free mode right now
 
@@ -160,7 +161,9 @@ def reading_time(out: Outcome) -> float:
     when it shows none. Sayso does not end before that (restart.py): they would go with it. A pasted
     one needs no time, it is there to be seen, but not that words may be missing in it."""
     first = 0.0
-    if out.code in ON_CLIPBOARD:
+    if out.interrupted and out.code in REFUSED:
+        first = ATTENTION_HOLD_S    # it says why macOS did not let Sayso paste, for so long
+    elif out.code in ON_CLIPBOARD:
         first = COPIED_HOLD_S
     elif out.status in ("ok", "empty", "low_confidence") and not out.injected:
         first = NO_SPEECH_HOLD_S
@@ -277,8 +280,9 @@ class BarModel:
             # message about the microphone is on show.
             self._new_problem(inp, now)
         elif inp.reading and self.state not in (COPIED, NO_SPEECH, NOTHING_PASTED, INTERRUPTED):
+            # A press since, or the click, took it off the bar. It goes on where it would be now.
             self._interrupted = inp.outcome.interrupted
-            self._show(inp.outcome, now)    # a press since, or the click, took it off the bar
+            self._show(inp.outcome, now - inp.age)
 
         if (self.state == PASTED and inp.outcome.seq == self._seen_seq
                 and inp.outcome.app != self._asked):
@@ -541,7 +545,7 @@ def read_input(controller) -> BarInput:
     session = engine.session_state()
     controller.state.observe_session(session)
     snap = controller.state.snapshot()
-    outcome = controller.state.result()[0] if snap.reading else controller.state.outcome()
+    outcome, age = controller.state.result() if snap.reading else (controller.state.outcome(), 0.0)
     remote = hotkey_remote(controller)
     hands_free = False
     if remote is not None:
@@ -553,6 +557,7 @@ def read_input(controller) -> BarInput:
             hands_free = False
     return BarInput(ready=snap.phase == READY, session=session, hands_free=hands_free,
                     error=snap.error, stuck=snap.stuck, outcome=outcome, reading=snap.reading,
+                    age=age,
                     hotkey_words=snap.hotkey_words,
                     can_start=remote is not None and snap.phase == READY)
 

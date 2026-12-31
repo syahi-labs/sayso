@@ -190,9 +190,11 @@ INTERRUPTED = "The microphone was interrupted. Some of the text may be missing o
 
 @pytest.mark.parametrize("record, line", [
     ({"status": "ok", "refined": "Kal tak bhej dena.", "injected": True}, INTERRUPTED),
-    ({"status": "ok", "refined": "", "injected": False}, INTERRUPTED),
-    ({"status": "low_confidence", "injected": False}, INTERRUPTED),
-    ({"status": "empty"}, "No speech detected. Nothing was pasted.")])  # and the new line below it
+    # and the new line below it:
+    ({"status": "ok", "refined": "", "injected": False}, "Only filler words. Nothing was pasted."),
+    ({"status": "low_confidence", "injected": False},
+     "Sayso was not sure what you said. Nothing was pasted."),
+    ({"status": "empty"}, "No speech detected. Nothing was pasted.")])
 def test_an_interrupted_microphone_is_said_until_the_next_recording(record, line):
     st = AppState("Fn")
     st.ready()
@@ -208,6 +210,15 @@ def test_an_interrupted_microphone_is_said_until_the_next_recording(record, line
     st.observe_record(interrupted)
     st.observe_record({"status": "ok", "refined": "Theek hai.", "injected": True})
     assert st.snapshot().status_line == "Ready. Hold Fn to talk." and not st.outcome().interrupted
+
+
+@pytest.mark.parametrize("record", [
+    {"status": "ok", "refined": "", "injected": False}, {"status": "low_confidence"}])
+def test_without_an_interruption_the_bar_alone_says_that_nothing_was_pasted(record):
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record(record)
+    assert st.snapshot().status_line == "Ready. Hold Fn to talk."
 
 
 def test_a_dictation_that_failed_says_why_and_not_that_the_microphone_was_interrupted():
@@ -1241,3 +1252,18 @@ def test_below_missing_access_a_line_for_a_moment_comes_before_an_older_failure(
     assert (problem.title, line) == (NO_ACCESS, "Something went wrong")
     st.observe_use_original(PASTE_BUSY, notice="A dictation is in progress.")
     assert st.snapshot().beside_stuck == (problem, "A dictation is in progress.")
+
+
+def test_beside_the_message_a_press_that_heard_nothing_is_named_once():
+    """Two such presses, and the second one was refused: one reason from two places."""
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "error", "code": "mic_no_sound", "error": "whatever"})
+    st.observe_session(RECORDING)
+    st.observe_session(IDLE)
+    st.observe_microphone(True)
+    st.observe_record(REFUSED_PRESS)
+    st.observe_microphone(False)
+    st.observe_microphone(True)
+    why, line = st.snapshot().beside_stuck
+    assert why.kind == "mic_no_sound" and line == ""

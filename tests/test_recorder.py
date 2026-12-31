@@ -1260,11 +1260,13 @@ def test_a_headset_that_wakes_up_may_pause():
     assert says(20, lambda t: 0 if 0.5 < t < 4 else NORMAL, step=0.13) == ("", None)
 
 
-def test_a_mac_that_stands_still_is_no_microphone_that_is_gone():
+@pytest.mark.parametrize("over, still", [
+    (12, [(at, at + 0.35) for at in np.arange(5.0, 12.0, 0.4)]),
+    (8, [(5.0, 5.35), (9.0, 9.35), *((at, at + 0.25) for at in np.arange(5.4, 8.0, 0.3))])])
+def test_a_mac_that_stands_still_is_no_microphone_that_is_gone(over, still):
     """No program gets its turn, macOS's sound included. It goes on later, and so does the
     recording."""
-    still = [(at, at + 0.35) for at in np.arange(5.0, 12.0, 0.4)]
-    assert says(30, lambda t: 0 if 5 < t < 12 else NORMAL, held=still) == ("", None)
+    assert says(30, lambda t: 0 if 5 < t < over else NORMAL, held=still) == ("", None)
 
 
 # ---- the end of a recording ------------------------------------------------------------------------

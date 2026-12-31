@@ -253,7 +253,7 @@ ENDED, MORE, LESS = "ended", "more", "less"
 ENDED_WAIT_S = 0.3
 
 # How far sound and time have to be apart before the microphone is called interrupted. The most that
-# `_Pace` counted in a normal recording was 0.09 s (579 of them on GitHub's Macs, busy ones too). The
+# `_Pace` counted in a normal recording was 0.12 s (577 of them on GitHub's Macs, busy ones too). The
 # sound comes in steps of 0.26 s at most (see `LATENCY_S`).
 APART_S = 1.0
 WITHIN_S = 5.0
