@@ -145,6 +145,11 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
         # was still stopping): the way to start it again.
         items.append(MenuItem(title="Try Again", action=ACT_RETRY))
     if snap.interrupted and snap.status_line != INTERRUPTED_TEXT:
+        # Where the text is, or that there is none, comes first, also when another line took its
+        # place (missing access, say): else a person looks for a text that is not there.
+        if (snap.last_line and snap.last_error is None
+                and all(item.title != snap.last_line for item in items)):
+            items.append(MenuItem(KIND_HEADER, snap.last_line))
         items.append(MenuItem(KIND_HEADER, INTERRUPTED_TEXT))
     items.append(separator())
 

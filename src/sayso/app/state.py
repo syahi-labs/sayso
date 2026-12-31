@@ -183,6 +183,7 @@ class AppState:
         self._last_error: FriendlyError | None = None       # these two: Snapshot
         self._last_line = ""
         self._last_interrupted = False      # and this one: also after a press, beside `stuck`
+        self._original_interrupted = False  # the same of the one that Use Original goes back to
         self._failures = 0          # dictations of this run whose words are lost (failure_count)
         self._failed_at = float("-inf")
         self._stuck: FriendlyError | None = None
@@ -457,7 +458,8 @@ class AppState:
                 if not refused and not self._has_reason():
                     self._error = None
                 self._no_speech = False
-                self._notice = line_about(rec)  # "Copied. Press Command-V to paste", or nothing
+                # "Copied. Press Command-V to paste", only filler words, or nothing
+                self._notice = line_about(rec)
                 if isinstance(text, str) and text.strip():
                     self._last_text = text
                     self._last_text_unsaved = rec.get("history_saved") is False
@@ -525,6 +527,8 @@ class AppState:
                 self._last_safe, self._heard_nothing, self._last_error = got_there(rec), None, err
                 self._last_line = line_about(rec)
                 self._last_interrupted = interrupted(rec)
+                if self._last_safe:
+                    self._original_interrupted = self._last_interrupted
                 self._failed_at = float("-inf")
                 if status in ("error", "low_confidence"):
                     self._failures, self._failed_at = self._failures + 1, self._clock()
@@ -562,6 +566,8 @@ class AppState:
                 self._no_speech = False
                 self._notice = self._last_line = notice
                 self._last_error = None
+                # It is an earlier text when nothing came of the last dictation.
+                self._interrupted = self._last_interrupted = self._original_interrupted
                 code = COPIED_NO_FIELD if outcome == ORIGINAL_COPIED else ""
                 self._came(Outcome(self._outcome.seq + 1, "ok", True, code, words,
                                    app=0 if code else self._paste_app,

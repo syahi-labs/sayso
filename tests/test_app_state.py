@@ -190,6 +190,8 @@ INTERRUPTED = "The microphone was interrupted. Some of the text may be missing o
 
 @pytest.mark.parametrize("record, line", [
     ({"status": "ok", "refined": "Kal tak bhej dena.", "injected": True}, INTERRUPTED),
+    # real words that were not pasted, because Sayso was ending:
+    ({"status": "ok", "refined": "Kal tak bhej dena.", "injected": False}, INTERRUPTED),
     # and the new line below it:
     ({"status": "ok", "refined": "", "injected": False}, "Only filler words. Nothing was pasted."),
     ({"status": "low_confidence", "injected": False},
@@ -566,6 +568,25 @@ def test_the_app_of_a_paste_may_come_after_its_record_but_never_after_the_next_p
 
 
 NOTHING_TO_USE_LINE = "There is no original to use yet."
+
+
+@pytest.mark.parametrize("outcome, notice", [
+    ("swapped", ""), ("copied", "Copied. Press Command-V to paste.")])
+@pytest.mark.parametrize("first, second, said", [
+    (False, None, False), (True, None, True),       # the original has the same gaps
+    (False, True, False), (True, False, True), (True, True, True)])
+def test_after_use_original_the_menu_speaks_of_the_text_it_went_back_to(
+        first, second, said, outcome, notice):
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "ok", "refined": "Kal tak bhej dena.", "injected": True,
+                       **({"interrupted": "more"} if first else {})})
+    if second is not None:      # nothing came of this one: Use Original goes back to the first
+        st.observe_record({"status": "empty", **({"interrupted": "more"} if second else {})})
+    st.observe_use_original(outcome, 4, notice)
+    snap = st.snapshot()
+    assert snap.interrupted == said
+    assert snap.status_line == (notice or (INTERRUPTED if said else "Ready. Hold Fn to talk."))
 
 
 def test_use_original_with_nothing_to_use_is_a_result_on_the_bar_and_a_moment_on_the_line():

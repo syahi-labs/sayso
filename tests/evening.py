@@ -183,6 +183,12 @@ class Evening:
         assert "Restart Sayso" in self.looks[-1].menu
         self.app.handle(RESTART)
 
+    def click_the_bar(self) -> None:
+        """The same on the bar, where that button is on show: the pointer stays there."""
+        for show, bar in self.bars.items():
+            bar.hover = self.looks[-1].bars[show].action == "Restart Sayso"
+        self.click()
+
     # ---- the clock, and what there is to read ---------------------------------------------------
 
     def sleep(self, seconds: float) -> None:

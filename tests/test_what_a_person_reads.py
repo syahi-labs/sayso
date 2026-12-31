@@ -227,6 +227,9 @@ CLICKS = {
     "while a press waits, a moment later": (3.2, None, ((3.4, "press"), (4.8, "click"))),
 }
 COPIED = ("Copied. Press Command-V to paste.", "Copied. Press Command-V to paste", bm.COPIED_HOLD_S)
+CLICKS |= {f"{when}, on the bar": (takes, hangs, tuple(
+    (at, "click_the_bar" if what == "click" else what) for at, what in does))
+    for when, (takes, hangs, does) in CLICKS.items()}
 TO_READ = {     # during a restart: the menu, the bar, for how long
     "copied, no text field": COPIED, "copied, limited access": COPIED, "copied, no access": COPIED,
     "no speech": ("No speech detected. Nothing was pasted.", "No speech detected",
@@ -243,7 +246,7 @@ WHY = {"too unsure": UNSURE, "too unsure, limited access": UNSURE,
                                    if ended != "never ends" and "interrupted" not in ended])
 def test_a_restart_takes_no_words_and_no_reason_away_unread(ended, clicked, monkeypatch):
     result, _, does = CLICKS[clicked]
-    click = next(when for when, what in does if what == "click")
+    click = next(when for when, what in does if "click" in what)
     this = evening(monkeypatch, ended, CLICKS[clicked]).until(40)
     if ended == "none so far":
         assert this.ended == click
@@ -273,7 +276,7 @@ def test_a_restart_takes_no_words_and_no_reason_away_unread(ended, clicked, monk
 def test_a_restart_waits_until_a_person_could_read_that_the_microphone_was_interrupted(
         ended, clicked, monkeypatch):
     result, _, does = CLICKS[clicked]
-    click = next(when for when, what in does if what == "click")
+    click = next(when for when, what in does if "click" in what)
     this = evening(monkeypatch, ended, CLICKS[clicked]).until(40)
     since = [look for look in this.looks if look.time >= max(click, result)]
     if ended == "too unsure, interrupted" and click < result + 2:       # it stays open and says why
@@ -282,7 +285,8 @@ def test_a_restart_waits_until_a_person_could_read_that_the_microphone_was_inter
         return
     # What to press, or that there is no text, comes first.
     before, held = {"copied, interrupted": ([COPIED[1]], bm.COPIED_HOLD_S),
-                    "copied, limited access, interrupted": ([COPIED[1]], bm.ATTENTION_HOLD_S),
+                    "copied, limited access, interrupted": (    # why not, until the click
+                        [COPIED[1]], min(max(click - result, bm.COPIED_HOLD_S), bm.ATTENTION_HOLD_S)),
                     "filler words, interrupted": ([bm.LABEL_NOTHING_PASTED], bm.NO_SPEECH_HOLD_S),
                     "no speech, interrupted": ([bm.LABEL_NO_SPEECH], bm.NO_SPEECH_HOLD_S),
                     "too unsure, interrupted": ([bm.LABEL_NOTHING_PASTED], bm.NO_SPEECH_HOLD_S),
@@ -303,6 +307,24 @@ def test_a_restart_waits_until_a_person_could_read_that_the_microphone_was_inter
             [bm.LABEL_INTERRUPTED], [*before, bm.LABEL_INTERRUPTED])
         left = this.ended - max(click, result + held)       # it has all of that to be read
         assert seconds(since, show, bm.LABEL_INTERRUPTED) >= left - 0.6
+
+
+@pytest.mark.parametrize("does", [(), ((7, "no_original"),)], ids=["nothing else", "a line on top"])
+@pytest.mark.parametrize("access", ["full", "limited", "missing"])
+@pytest.mark.parametrize("ended, line", [
+    ("no speech, interrupted", "No speech detected. Nothing was pasted."),
+    ("filler words, interrupted", "Only filler words. Nothing was pasted."),
+    ("too unsure, interrupted", UNSURE)])
+def test_the_menu_says_that_there_is_no_text_whatever_else_it_says(
+        ended, line, access, does, monkeypatch):
+    this = Evening(monkeypatch, paste=access).dictation(RECORDS[ended], 0.6, 0.1)
+    for when, what in does:
+        this.at(when, getattr(this, what))
+    since = [look for look in this.until(12).looks if look.time > 0.6]
+    for look in since:
+        assert (CANNOT_PASTE in look.menu) == (access != "full")
+        assert look.menu.count(line) == look.menu.count(INTERRUPTED_TEXT) == 1
+        assert look.menu.index(line) == look.menu.index(INTERRUPTED_TEXT) - 1
 
 
 def test_a_dictation_that_never_ends_takes_two_clicks_and_the_menu_says_so(monkeypatch):

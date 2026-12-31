@@ -950,6 +950,16 @@ def test_the_time_that_a_line_needs_is_the_time_that_the_bar_shows_it(result):
         assert first == bm.RESTING
 
 
+def test_in_a_restart_the_pointer_does_not_hold_back_that_the_microphone_was_interrupted():
+    m, o = bm.BarModel(), out(status="empty", injected=False, interrupted=True)
+    m.update(inp(outcome=o), 0)
+    m.hover = True      # who clicked the bar's own Restart Sayso has it there
+    held = bm.NO_SPEECH_HOLD_S
+    waits = inp(ready=False, outcome=o, reading=True)
+    assert m.update(replace(waits, age=held - 0.1), held - 0.1).label == bm.LABEL_NO_SPEECH
+    assert m.update(replace(waits, age=held + 0.1), held + 0.1).label == bm.LABEL_INTERRUPTED
+
+
 @pytest.mark.parametrize("stuck, last", [
     (mic_stuck(True), " Your last dictation is safe."), (mic_stuck(False), ""),
     (mic_stuck(True, transcribing=True), " Your last dictation is still being transcribed."),

@@ -156,13 +156,15 @@ class BarView:
         return self.shape != "none"
 
 
-def reading_time(out: Outcome) -> float:
+def reading_time(out: Outcome, age: float = ATTENTION_HOLD_S) -> float:
     """How long the bar shows the lines about a dictation that was not pasted, or not all of it, 0
     when it shows none. Sayso does not end before that (restart.py): they would go with it. A pasted
-    one needs no time, it is there to be seen, but not that words may be missing in it."""
+    one needs no time, it is there to be seen, but not that words may be missing in it. `age`: how
+    long ago it came when the restart begins."""
     first = 0.0
     if out.interrupted and out.code in REFUSED:
-        first = ATTENTION_HOLD_S    # it says why macOS did not let Sayso paste, for so long
+        # It says why macOS did not let Sayso paste, until a restart puts Copied in its place.
+        first = min(max(age, COPIED_HOLD_S), ATTENTION_HOLD_S)
     elif out.code in ON_CLIPBOARD:
         first = COPIED_HOLD_S
     elif out.status in ("ok", "empty", "low_confidence") and not out.injected:
@@ -406,8 +408,10 @@ class BarModel:
     def _kept(self, inp: BarInput, now: float) -> bool:
         """The pointer keeps what it lies on, so that nobody has to hurry. But it can lie there for
         long (whoever clicked Done has it there), and a stuck microphone has to be said. So then it
-        keeps only what has a button: a click meant for that one would hit Restart Sayso."""
-        return self.hover and (inp.stuck is None or self.view(now).action != "")
+        keeps only what has a button: a click meant for that one would hit Restart Sayso. And a
+        restart does not wait for the pointer: who clicked the bar's own button has it there."""
+        return (self.hover and not inp.reading
+                and (inp.stuck is None or self.view(now).action != ""))
 
     def _expire(self, inp: BarInput, now: float) -> None:
         holds = {PASTED: (PASTED_ORIGINAL_HOLD_S if self._original else
