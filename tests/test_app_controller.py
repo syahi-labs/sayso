@@ -2599,6 +2599,7 @@ def test_paste_last_transcript_tells_the_state_what_is_true_of_its_dictation(
     of it, and the text in memory comes with no original of its own."""
     cfg = history_cfg(tmp_path)
     write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena.",
+                                     "raw": "umm kal tak bhej dena",
                                      **({"interrupted": "ended"} if cut else {})})
     c, _, engine, state, _ = make(granted(), cfg=cfg, seen=True)
     c.launch()
@@ -2619,6 +2620,24 @@ def test_paste_last_transcript_tells_the_state_what_is_true_of_its_dictation(
     state2.observe_paste_again = heard2.append
     c2.handle(mm.ACT_PASTE_LAST)
     assert heard2 == [] and engine2.session.given == [("Kal tak bhej dena.", None)]
+
+
+@pytest.mark.parametrize("cut", [True, False], ids=["interrupted", "whole"])
+def test_paste_last_transcript_without_words_before_clean_up_leaves_the_state_as_it_was(
+        tmp_path, cut):
+    """Review round 5: a record without its words before clean-up hands the session no original,
+    so Use Original goes back to the last paste's own when the text is the same. The state keeps
+    that paste's word too."""
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena.",
+                                     **({"interrupted": "ended"} if cut else {})})
+    c, _, engine, state, _ = make(granted(), cfg=cfg, seen=True)
+    c.launch()
+    engine.session = SessionWithSounds()
+    heard = []
+    state.observe_paste_again = heard.append
+    c.handle(mm.ACT_PASTE_LAST)
+    assert engine.session.given == [("Kal tak bhej dena.", None)] and heard == []
 
 
 def test_paste_last_transcript_is_off_while_a_dictation_is_running(tmp_path):

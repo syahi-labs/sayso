@@ -434,6 +434,23 @@ def test_paste_tells_the_state_what_is_true_of_the_rows_dictation(paths, outcome
     assert heard == ([cut] if told else [])
 
 
+@pytest.mark.parametrize("cut", [True, False], ids=["interrupted", "whole"])
+def test_paste_of_a_row_without_words_before_clean_up_leaves_the_state_as_it_was(paths, cut):
+    """Review round 5: such a row hands the session no original, so Use Original goes back to the
+    last paste's own when it has the same text. The state keeps that paste's word too."""
+    home, app, _, engine = make(paths)
+    rec = {"ts": NOW.isoformat(), "status": "ok", "refined": "Kal milte hain.", "audio_s": 2.0,
+           **({"interrupted": "ended"} if cut else {})}
+    paths["history"].write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    ids = [line_id(line) for line in paths["history"].read_bytes().split(b"\n") if line.strip()]
+    home.refresh()
+    heard = []
+    app.state.observe_paste_again = heard.append
+    home.act(m.A_PASTE, ids[0])
+    assert engine.session.pasted == ["Kal milte hain."]
+    assert engine.session.pasted_originals == [None] and heard == []
+
+
 # ---- Use Original in History ----------------------------------------------------------------------
 
 ROW, ROW_RAW = "Meera Iyer ko call karo.", "umm meera iyer ko call karo"

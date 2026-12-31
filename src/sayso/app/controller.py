@@ -585,9 +585,11 @@ class AppController:
                     # As History's Paste hands it: the original as Use Original puts it back.
                     original = convert(original)
                 outcome = paste_text(text, original or None) if text else PASTE_BLANK
-                if outcome in REMEMBERED and interrupted is not None:
-                    # Use Original goes back to this text now: what is true of its dictation.
-                    self.state.observe_paste_again(interrupted)
+                if outcome in REMEMBERED and original:
+                    # Use Original goes back to these words before clean-up now: what is true of
+                    # their dictation. Without them (no history, or a record with none) the session
+                    # keeps the last paste's own when the text is the same: so does the state.
+                    self.state.observe_paste_again(bool(interrupted))
             except Exception:  # noqa: BLE001 - a worker must end in a message
                 outcome = PASTE_NOT_PASTED
             message = paste_message(outcome)
