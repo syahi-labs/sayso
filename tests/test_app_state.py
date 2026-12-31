@@ -1,12 +1,12 @@
 """The icon and the status line: what the user sees, from the engine's and the session's state."""
 import pytest
 
-from sayso import access, status
+from sayso import access, original, status
 from sayso.app.errors import make_error
 from sayso.app.state import (ICON_ERROR, ICON_IDLE, ICON_LISTENING, ICON_SETUP, ICON_WORKING,
                              AppState)
 from sayso.hotkey import ChosenAppsOnlyError, HotkeyPermissionError
-from sayso.session import IDLE, PROCESSING, RECORDING
+from sayso.session import IDLE, PASTE_BUSY, PROCESSING, RECORDING
 
 
 def test_a_fresh_state_is_idle_and_not_running():
@@ -1155,3 +1155,56 @@ def test_what_came_of_a_dictation_is_old_once_a_later_recording_heard_something(
     assert st.snapshot().last_error is not None
     st.observe_microphone(True, heard_at=130.0)
     assert st.snapshot().last_error is None and st.snapshot().last_line == ""
+
+
+COPIED = {"status": "ok", "refined": "Kal milte hain.", "injected": True, "code": "copied_no_field"}
+COPIED_LINE = "Copied. Press Command-V to paste."
+
+
+def taken_back(st):
+    """A press that waits for the microphone, and Esc."""
+    st.observe_session(RECORDING)
+    st.observe_record({"status": "cancelled", "audio_s": 0.0})
+    st.observe_session(IDLE)
+
+
+def test_words_on_the_clipboard_stay_in_the_menu_beside_a_microphone_that_a_test_of_it_kept():
+    """Test Microphone hears something too, but it is no dictation: nothing took the words away."""
+    now = [100.0]
+    st = ready_state()
+    st._clock = lambda: now[0]
+    st.observe_record(COPIED)
+    st.observe_microphone(True, heard_at=130.0)
+    assert st.snapshot().beside_stuck == (None, COPIED_LINE)
+
+
+def test_use_original_is_the_last_thing_said_of_a_dictation_also_after_a_press():
+    st = ready_state()
+    st.observe_record({"status": "low_confidence", "injected": False, "raw": "kal"})
+    st.observe_microphone(True)
+    st.observe_use_original(original.COPIED, 1, notice=COPIED_LINE)
+    taken_back(st)
+    assert st.snapshot().beside_stuck == (None, COPIED_LINE)
+
+
+def test_words_on_the_clipboard_are_still_there_after_a_new_start():
+    st = ready_state()
+    st.observe_record(COPIED)
+    st.observe_microphone(True)
+    taken_back(st)
+    st.starting()
+    st.ready()
+    assert st.snapshot().beside_stuck == (None, COPIED_LINE)
+
+
+def test_below_missing_access_a_line_for_a_moment_comes_before_an_older_failure(macos):
+    macos(27, 3)
+    st = ready_state()
+    st.observe_microphone(True)
+    st.observe_record({"status": "error", "error": "boom"})
+    taken_back(st)
+    st.observe_access(access.MISSING)
+    problem, line = st.snapshot().beside_stuck
+    assert (problem.title, line) == (NO_ACCESS, "Something went wrong")
+    st.observe_use_original(PASTE_BUSY, notice="A dictation is in progress.")
+    assert st.snapshot().beside_stuck == (problem, "A dictation is in progress.")

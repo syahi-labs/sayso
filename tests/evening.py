@@ -131,6 +131,10 @@ class Evening:
         else:
             self.at(self.time + 0.1, self._ask, since)
 
+    def release(self) -> None:
+        """The key goes up again before the microphone gave any sound."""
+        self._stop()
+
     def esc(self) -> None:
         if self.session.state == "RECORDING":
             self.session.state = "IDLE"
@@ -162,7 +166,7 @@ class Evening:
     def _stop(self) -> None:
         if self.session.state != "RECORDING":
             return
-        if recorder._ending:                    # the restart ends a press that still waits
+        if recorder._ending:                    # the key went up, or the restart ends the press
             self.session.state = "IDLE"
             self._record({"status": "empty", "audio_s": 0.0})
             return
