@@ -38,8 +38,8 @@ from ..original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, SAME as ORIGINAL_
 from ..session import IDLE as SESSION_IDLE
 from ..session import PROCESSING as SESSION_PROCESSING
 from ..session import RECORDING as SESSION_RECORDING
-from ..status import COPIED_NO_FIELD, INTERRUPTED_TEXT, MIC_STUCK, ON_CLIPBOARD
-from .errors import ACTION_RESTART, mic_stuck
+from ..status import COPIED_NO_FIELD, INTERRUPTED_TEXT, MIC_STUCK, ON_CLIPBOARD, REFUSED
+from .errors import ACTION_RESTART, CANNOT_PASTE, mic_stuck
 from .state import LINE_LISTENING, LINE_TRANSCRIBING, NO_OUTCOME, READY, Outcome
 
 # ---- states, settings and words -------------------------------------------------------------
@@ -129,6 +129,7 @@ class BarInput:
     error: object | None = None    # the current FriendlyError (title, action), or None
     stuck: object | None = None    # the one for a microphone that macOS did not let go of, or None
     outcome: Outcome = NO_OUTCOME  # what came of the last dictation (state.Outcome)
+    reading: bool = False          # a restart waits until the person has read that
     hotkey_words: str = ""         # "Fn or right Option"
     can_start: bool = False        # a click can start hands-free mode right now
 
@@ -152,6 +153,18 @@ class BarView:
     @property
     def visible(self) -> bool:
         return self.shape != "none"
+
+
+def reading_time(out: Outcome) -> float:
+    """How long the bar shows the lines about a dictation that was not pasted, or not all of it, 0
+    when it shows none. Sayso does not end before that (restart.py): they would go with it. A pasted
+    one needs no time, it is there to be seen, but not that words may be missing in it."""
+    first = 0.0
+    if out.code in ON_CLIPBOARD:
+        first = COPIED_HOLD_S
+    elif out.status in ("ok", "empty", "low_confidence") and not out.injected:
+        first = NO_SPEECH_HOLD_S
+    return first + (INTERRUPTED_HOLD_S if out.interrupted else 0.0)
 
 
 def word_count(text: str) -> int:
@@ -257,12 +270,15 @@ class BarModel:
         elif prev in (SESSION_RECORDING, SESSION_PROCESSING) or self._is_new(inp.outcome):
             # A dictation just ended (or ended between two reads, unseen): show what came of it.
             self._finish(inp, now)
-        elif inp.error is not None and inp.error is not self._seen_error and inp.stuck is None:
+        elif inp.error is not None and inp.error is not self._seen_error and not (
+                inp.stuck and self.state == ATTENTION and self._error is self._seen_stuck):
             # A problem outside a dictation (the engine could not start), or one recorded just
-            # after the session went idle (a microphone that never delivered). It waits while no
-            # dictation can work at all.
-            self._seen_error = self._error = inp.error
-            self._enter(ATTENTION, now)
+            # after the session went idle (a microphone that never delivered). It waits while the
+            # message about the microphone is on show.
+            self._new_problem(inp, now)
+        elif inp.reading and self.state not in (COPIED, NO_SPEECH, NOTHING_PASTED, INTERRUPTED):
+            self._interrupted = inp.outcome.interrupted
+            self._show(inp.outcome, now)    # a press since, or the click, took it off the bar
 
         if (self.state == PASTED and inp.outcome.seq == self._seen_seq
                 and inp.outcome.app != self._asked):
@@ -270,6 +286,25 @@ class BarModel:
             self._app, self._asked = self._name_that_fits(inp.outcome.app), inp.outcome.app
         self._expire(inp, now)
         return self._on_show(now)
+
+    def _new_problem(self, inp: BarInput, now: float) -> None:
+        self._seen_error = inp.error
+        if (inp.stuck is not None and self.state in (COPIED, INTERRUPTED)
+                and getattr(inp.error, "kind", "") in CANNOT_PASTE):
+            return      # the menu was opened, asked for the access and says so. This says what to do
+        in_its_place = self.state == ATTENTION and self._error is self._seen_stuck
+        if getattr(inp.error, "of_refused", False):
+            # macOS let go of the microphone, and the app says of a press that was refused before
+            # that it heard nothing (AppState.observe_microphone). The bar says so in the place of
+            # the reason that it shows for that press, and no longer than that one would have stayed.
+            if in_its_place:
+                self._error = inp.error
+            return
+        self._error = inp.error
+        if in_its_place:
+            self._result(ATTENTION, now)    # macOS let go: this one has a time of its own
+        else:
+            self._enter(ATTENTION, now)
 
     def _is_new(self, outcome: Outcome) -> bool:
         return self._seen_seq is not None and outcome.seq > self._seen_seq
@@ -291,16 +326,26 @@ class BarModel:
             if out.code == MIC_STUCK and inp.stuck is not None:
                 self._show_stuck(inp, now)   # a press that was refused: the reason, at once
                 return
-        if inp.error is not None and inp.error is not self._seen_error:
+        if (inp.error is not None and inp.error is not self._seen_error
+                and (out is None or not inp.ready or out.status == "error"
+                     or out.code in REFUSED)):
             self._seen_error = self._error = inp.error
             self._enter(ATTENTION, now)
             return
-        self._seen_error = inp.error
+        self._seen_error = inp.error    # one that is not about this result: the menu says it
         if out is None:
             # Cancelled before anything was recorded, or discarded: straight back to rest. A
             # problem recorded a moment later still shows, as a fresh error on the next tick.
             self._enter(self._rest_state(inp, now), now)
-        elif out.interrupted and out.code not in ON_CLIPBOARD:
+        elif not self._show(out, now) and self.state != ATTENTION:
+            self._enter(self._rest_state(inp, now), now)   # cancelled (Esc, the cancel button)
+        # Else Sayso ended while this one was being written. The reason stays on show for its time.
+
+    def _show(self, out: Outcome, now: float) -> bool:
+        """The line about a dictation, or a Use Original. False when there is none."""
+        if (out.interrupted and out.status == "ok" and out.injected
+                and out.code not in ON_CLIPBOARD):
+            # In place of Pasted. Where else the text is, or that there is none, comes first (`_next`).
             self._show_interrupted(now)
         elif out.status == "empty":
             self._result(NO_SPEECH, now)
@@ -320,9 +365,10 @@ class BarModel:
             # Fillers only, or too unsure to paste: something was heard, nothing was pasted.
             self._nothing = LABEL_NOTHING_PASTED
             self._result(NOTHING_PASTED, now)
-        elif self.state != ATTENTION:
-            self._enter(self._rest_state(inp, now), now)   # cancelled (Esc, the cancel button)
-        # Else Sayso ended while this one was being written. The reason stays on show for its time.
+        else:
+            self._interrupted = False
+            return False
+        return True
 
     def _name_that_fits(self, app: int) -> str:
         """The name of the app for Pasted, asked for once per result. "" when there is none, and
@@ -369,7 +415,8 @@ class BarModel:
             problem = inp.stuck if self._error is self._seen_stuck else inp.error
             if self.state == ATTENTION and problem is None:
                 self._next(inp, now)   # fixed (Try Again worked, or macOS let go after all)
-            elif now - self._since >= holds[self.state] and not self._kept(inp, now):
+            elif (now - self._since >= holds[self.state] and not self._kept(inp, now)
+                  and (self._interrupted or not inp.reading)):
                 self._next(inp, now)
         elif self.state in (HIDDEN, RESTING):
             self._next(inp, now)
@@ -438,7 +485,7 @@ class BarModel:
             return BarView(s, "capsule", label=LABEL_INTERRUPTED, lamp=LAMP_ATTENTION,
                            spoken=INTERRUPTED_TEXT)
         title = getattr(self._error, "title", "") or "Something went wrong"
-        more = getattr(self._error, "more", "")
+        more = getattr(self._error, "more", "").replace("\n", " ")
         # A click on Fix… opens something. After this one Sayso is gone for a moment, so it says so.
         restarts = self.fix_action == ACTION_RESTART
         return BarView(ATTENTION, "capsule", label=title,
@@ -494,7 +541,7 @@ def read_input(controller) -> BarInput:
     session = engine.session_state()
     controller.state.observe_session(session)
     snap = controller.state.snapshot()
-    outcome = controller.state.outcome()
+    outcome = controller.state.result()[0] if snap.reading else controller.state.outcome()
     remote = hotkey_remote(controller)
     hands_free = False
     if remote is not None:
@@ -505,7 +552,7 @@ def read_input(controller) -> BarInput:
         except Exception:  # noqa: BLE001 - a bar must never break on a read
             hands_free = False
     return BarInput(ready=snap.phase == READY, session=session, hands_free=hands_free,
-                    error=snap.error, stuck=snap.stuck, outcome=outcome,
+                    error=snap.error, stuck=snap.stuck, outcome=outcome, reading=snap.reading,
                     hotkey_words=snap.hotkey_words,
                     can_start=remote is not None and snap.phase == READY)
 

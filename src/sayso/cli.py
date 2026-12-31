@@ -33,13 +33,12 @@ from .inject import (
     make_clipboard,
 )
 from .names import NameCorrector, load_name_corrector
-from .recorder import (MIC_STUCK_HINT, START_AGAIN, Recorder, mic_authorization,
-                       stuck as microphone_stuck)
+from .recorder import START_AGAIN, Recorder, mic_authorization, stuck as microphone_stuck
 from .refine.base import MODES as REFINE_MODES
 from .session import PROCESSING, RECORDING, Session
 from .sounds import NullSounds, Sounds
 from .status import (BUSY, COPIED_LIMITED, COPIED_NO_FIELD, COPIED_NOT_ALLOWED, MIC_STUCK, REFUSED,
-                     TEXT as STATUS_TEXT, interrupted)
+                     TEXT as STATUS_TEXT, about_last_dictation, got_there, interrupted, is_dictation)
 from .stt.base import to_16k
 from .stt.chunking import warm_voice_detection
 from .stt.remote import BUSY_RETRY_MAX_S
@@ -302,14 +301,14 @@ class MicrophoneWatch:
     it, Restart Sayso. Here the person starts Sayso again."""
 
     def __init__(self) -> None:
-        self._last_worked = False   # the last dictation of this run is no loss
+        self._last_safe = False     # the last dictation of this run got there
         self._over = threading.Event()
 
     def on_record(self, rec: dict) -> None:
         """The result of each dictation: printed, and kept in mind."""
         print_record(rec)
-        if rec.get("code") not in (BUSY, MIC_STUCK):   # presses that recorded nothing
-            self._last_worked = rec.get("status") == "ok"
+        if is_dictation(rec):
+            self._last_safe = got_there(rec)
 
     def start(self, session) -> None:
         threading.Thread(target=self._watch, args=(session,), name="sayso-microphone-watch",
@@ -329,10 +328,13 @@ class MicrophoneWatch:
             said = stuck
             if not stuck:
                 text = "macOS let go of the microphone after all. Sayso can hear you again."
-            elif self._last_worked or getattr(session, "state", None) == PROCESSING:
-                text = f"{STATUS_TEXT[MIC_STUCK]} Your last dictation is safe. {START_AGAIN}"
             else:
-                text = MIC_STUCK_HINT
+                transcribing = getattr(session, "state", None) == PROCESSING
+                last = about_last_dictation(self._last_safe, transcribing)
+                # Ctrl+C ends Sayso before a dictation in the works is pasted.
+                helps = "Wait for it, then press Ctrl+C and start Sayso again." if transcribing \
+                    else START_AGAIN
+                text = " ".join(part for part in (STATUS_TEXT[MIC_STUCK], last, helps) if part)
             with contextlib.suppress(OSError, ValueError):   # nobody reads it any more
                 print(text, file=sys.stderr, flush=True)
 
@@ -773,6 +775,9 @@ def cmd_record_fixture(args) -> int:
         audio = rec.stop()
     finally:
         rec.close()  # covers a start() or a wait that raised; after stop() it waits for the stream
+    if rec.interrupted:
+        print("the microphone was interrupted, so nothing was written: try again", file=sys.stderr)
+        return 1
     wav_path = out_dir / f"{args.name}.wav"
     with wave.open(str(wav_path), "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)

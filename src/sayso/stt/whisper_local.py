@@ -13,7 +13,7 @@ from typing import Callable, Protocol
 import numpy as np
 
 from ..gpu_fatal import is_fatal_gpu_error
-from .base import WHISPER_SR, Transcript, is_prompt_echo, to_16k
+from .base import WHISPER_SR, DecodeAborted, Transcript, is_prompt_echo, to_16k
 from .chunking import (
     CHUNK_COMPRESSION_RATIO_THRESHOLD,
     CHUNK_THRESHOLD_S,
@@ -251,11 +251,6 @@ class Piece:
     collapsed: bool = False
     edge_dropped: int = 0
     echoed: bool = False
-
-
-class DecodeAborted(Exception):
-    """A decode cut short on purpose (`decode_piece(abort=...)`): what it had so far is a fragment,
-    never a result."""
 
 
 class PieceReuse(Protocol):
@@ -527,6 +522,8 @@ class WhisperLocalTranscriber:
                 prompt=retry_prompt or None,
                 vad_filter=True,
             )
+        except DecodeAborted:   # Transcribe Again was told to stop: no failure
+            raise
         except Exception as e:  # noqa: BLE001 - a best-effort repair must not lose the clip
             if is_fatal_gpu_error(e):
                 raise
@@ -564,6 +561,8 @@ class WhisperLocalTranscriber:
         one per dictation); the fallback keeps every later chunk working either way."""
         try:
             probs = self._language_probs(piece)
+        except DecodeAborted:   # as in _english_retry
+            raise
         except Exception as e:  # noqa: BLE001 - detection is a means to a language pick, not a gate
             if not self._detect_language_failure_logged:
                 self._detect_language_failure_logged = True
