@@ -171,6 +171,11 @@ def stuck() -> bool:
     return _hangs(STUCK_AFTER_S)
 
 
+def heard_at() -> float:
+    """When a recording last began to hear something, on the clock of `time.monotonic`."""
+    return _heard_at
+
+
 class _OpenAttempt:
     """One press's open, shared between the press and its helper thread.
 

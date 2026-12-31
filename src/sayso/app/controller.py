@@ -336,7 +336,7 @@ class AppController:
         Dictionary that Sayso could not read."""
         keylayout.keep()
         self.state.observe_session(self.engine.session_state())
-        self.state.observe_microphone(recorder.stuck())
+        self.state.observe_microphone(recorder.stuck(), recorder.heard_at())
         snap = self.state.snapshot()
         try:
             if self._brought(snap):

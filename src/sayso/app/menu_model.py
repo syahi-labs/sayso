@@ -131,8 +131,10 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
             items.append(MenuItem(title="Try Again", action=ACT_RETRY))
         if snap.stuck is not None:
             why, line = snap.beside_stuck       # Restart Sayso does what Try Again would do
+            if why is not None and why is snap.last_error and line == snap.last_line:
+                line = ""       # the problem says what came of that dictation
             items.extend(MenuItem(KIND_HEADER, text)
-                         for text in ((why.title, why.more) if why else (line,)) if text)
+                         for text in (why.title if why else "", line) if text)
             if why is not None and why.action != "retry":
                 items.append(MenuItem(title=why.action_label, action=ACT_FIX_PREFIX + why.action))
     elif snap.phase == "needs_setup" or not setup_complete:

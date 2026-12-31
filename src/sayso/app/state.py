@@ -82,12 +82,16 @@ class Snapshot:
 
     @property
     def beside_stuck(self) -> tuple[FriendlyError | None, str]:
-        """What the menu says under `stuck`: a problem, or else one line. All that it would say
-        without `stuck`, and what came of the last dictation also when a press took that away: no
-        later dictation can say anything then."""
+        """What the menu says under `stuck`: a problem, a line, or both. First all that it would say
+        without `stuck`. Where that is nothing, what came of the last dictation, which a press can
+        have taken away: no later dictation can say anything then."""
         if self.session_state == PROCESSING:    # there is a newer one: `stuck` says so
             return self.error, self.transient
-        return self.last_error or self.error, self.transient or self.last_line
+        line = self.transient or (LINE_NO_SPEECH if self.no_speech else self.notice)
+        line = line or self.last_line
+        if self.error is None or self.last_error in (None, self.error):
+            return self.error or self.last_error, line
+        return self.error, line or self.last_error.title
 
     @property
     def icon(self) -> str:
@@ -203,8 +207,11 @@ class AppState:
         with self._lock:
             if self._transient and self._clock() >= self._transient_until:
                 self._transient = ""
-            # "Try again in a moment", after a press that was dropped, is not true beside `stuck`.
-            transient = "" if self._transient_busy and self._stuck is not None else self._transient
+            # "Still working on the last dictation", after a press that was dropped, is what `stuck`
+            # says too, with what to do. Every other line for a few seconds stands beside it.
+            transient = self._transient
+            if self._stuck is not None and transient == record_notice({"status": "busy"}):
+                transient = ""
             return Snapshot(self._phase, self._session_state,
                             self._error if self._phase != RESTARTING else None, self._hotkey_words,
                             self._last_problem, self._no_speech, self._last_text, self._notice,
@@ -231,7 +238,6 @@ class AppState:
         with self._lock:
             self._phase, self._error, self._session_state = STARTING, None, IDLE
             self._heard_nothing = self._last_error = None
-            self._last_line = ""
 
     def ready(self) -> None:
         with self._lock:
@@ -344,13 +350,19 @@ class AppState:
             elif self._error is None and self._session_state == IDLE:
                 self._error, self._error_stopped = error, False
 
-    def observe_microphone(self, stuck: bool) -> None:
+    def observe_microphone(self, stuck: bool, heard_at: float = float("-inf")) -> None:
         """Whether macOS keeps the microphone since an earlier recording (`recorder.stuck`), polled
         from the main thread. The message is one object for as long as it says the same: the
         recording bar shows each new one. When macOS lets go and a press was refused before that,
         the menu goes on as after any other press that heard nothing: "Ready" alone would leave open
-        why nothing came of it."""
+        why nothing came of it.
+
+        `heard_at` is when a recording last began to hear something (`recorder.heard_at`). When that
+        is later than the last result, what came of that dictation is old: something else may be on
+        the clipboard by now."""
         with self._lock:
+            if heard_at > self._result_at:
+                self._last_error, self._last_line = None, ""
             said = self._new_stuck() if stuck else None
             if said != self._stuck:
                 self._stuck = said
@@ -520,6 +532,7 @@ class AppState:
                 self._transient = ""
                 self._no_speech = False
                 self._notice = self._last_line = notice
+                self._last_error = None
                 code = COPIED_NO_FIELD if outcome == ORIGINAL_COPIED else ""
                 self._came(Outcome(self._outcome.seq + 1, "ok", True, code, words,
                                    app=0 if code else self._paste_app,
