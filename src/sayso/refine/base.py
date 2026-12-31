@@ -11,6 +11,7 @@ REASON_NUMBER_CHANGED = "number_changed"
 # must match the guardrail fallback reasons in guards.guard_reply
 GUARDRAIL_REASONS = frozenset({REASON_WORD_DRIFT, REASON_LENGTH_RATIO, REASON_SCRIPT_FLIP,
                                REASON_NUMBER_CHANGED})
+REASON_STOPPED = "stopped"   # `refine(..., stop=...)` was told to stop: its text is not wanted
 
 _COMMON = (
     "You clean up raw speech-to-text transcripts. The speaker uses Hindi, English, or both "

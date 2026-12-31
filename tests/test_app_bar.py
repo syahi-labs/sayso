@@ -3,6 +3,7 @@ No AppKit, no window, no microphone: the AppKit side is built offscreen by `self
 import itertools
 import math
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -11,7 +12,8 @@ import pytest
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from sayso import config, hotkey
 from sayso.app import bar_model as bm, controller as ctl, menu_model as mm
-from sayso.app.errors import ACTION_RETRY, MIC_MISSING, make_error, mic_stuck
+from sayso.app.errors import (ACTION_RETRY, MIC_MISSING, MIC_NO_SOUND, NO_FULL_ACCESS, make_error,
+                              mic_stuck)
 from sayso.app.state import AppState, Outcome
 from sayso.config import Config
 from sayso.recorder import Recorder
@@ -153,8 +155,6 @@ def test_a_name_stays_long_enough_to_read_and_a_new_dictation_still_takes_its_pl
 
 
 def test_a_name_that_comes_a_moment_after_the_result_joins_the_line_that_shows():
-    from dataclasses import replace
-
     m, asked = naming({11: "Mail"})
     done = out(words=9)
     assert dictate(m, start=1.0, outcome=done).label == "Pasted" and asked == []
@@ -913,6 +913,40 @@ def test_a_stuck_microphone_shows_by_itself_with_a_button_that_says_what_it_does
         assert m.update(inp(outcome=done, stuck=stuck), later).state == bm.RESTING
 
 
+@pytest.mark.parametrize("result", [
+    {"code": "copied_no_field"}, {"code": "copied_limited", "injected": False},
+    {"code": "copied_not_allowed", "injected": False}, {"injected": False},
+    {"status": "empty", "injected": False}, {"injected": False, "code": bm.NO_ORIGINAL},
+    {"status": "low_confidence", "injected": False}, {"status": "error", "injected": False},
+    {"status": "cancelled", "injected": False}, {"words": 3}, {"words": 3, "original": True}])
+def test_the_time_that_a_line_needs_is_the_time_that_the_bar_shows_it(result):
+    """Restart Sayso ends Sayso after that (restart.py). Not for a pasted one: it is there to be
+    seen."""
+    m, o = bm.BarModel(), out(**result)
+    m.update(inp(P), 0)
+    needs = bm.reading_time(o)
+    first = m.update(inp(outcome=o), 1).state
+    if first == bm.PASTED:
+        assert needs == 0
+    elif needs:
+        assert m.update(inp(outcome=o), 1 + needs - 0.01).state == first != bm.RESTING
+        assert m.update(inp(outcome=o), 1 + needs + 0.01).state == bm.RESTING
+    else:
+        assert first == bm.RESTING
+
+
+@pytest.mark.parametrize("stuck, last", [
+    (mic_stuck(True), " Your last dictation is safe."), (mic_stuck(False), ""),
+    (mic_stuck(True, transcribing=True), " Your last dictation is still being transcribed."),
+    (mic_stuck(True, transcribing=True, waited=True), " Your last dictation is still being "
+     "transcribed. Click Restart Sayso again to restart without it.")])
+def test_voiceover_says_of_the_last_dictation_what_is_true(stuck, last):
+    m = bm.BarModel()
+    rest = m.update(inp(), 0)
+    assert bm.announcement(rest, m.update(inp(stuck=stuck), 1)) == (
+        "macOS did not let go of the microphone. Sayso can't hear you." + last)
+
+
 def test_a_resting_bar_does_not_ask_for_the_shortcut_while_the_microphone_is_stuck():
     """A look at the bar shows the message again, with its button."""
     m = bm.BarModel()
@@ -1046,6 +1080,17 @@ def test_a_press_that_was_refused_shows_it_again_for_its_full_time(at_rest):
     assert m.update(refused, t + bm.ATTENTION_HOLD_S).state == bm.RESTING
 
 
+def test_a_refused_press_says_why_also_while_another_problem_waits():
+    """An older one, whose button does not help now. Its turn comes when macOS lets go."""
+    m, older, stuck = bm.BarModel(), Problem("No microphone found"), mic_stuck(True)
+    refused = out("error", False, code="mic_stuck")
+    m.update(inp(stuck=stuck), 0)
+    assert m.update(inp(stuck=stuck, error=older), 20).state == bm.RESTING
+    v = m.update(inp(stuck=mic_stuck(True), error=older, outcome=refused), 21)
+    assert (v.label, v.action) == (STUCK_LABEL, "Restart Sayso")
+    assert m.update(inp(error=older, outcome=refused), 22).label == "No microphone found"
+
+
 @pytest.mark.parametrize("seen", [True, False])
 def test_a_refused_press_goes_from_listening_to_the_reason(seen):
     """The session says RECORDING for a moment. The bar may see that, and then the end of it before
@@ -1071,15 +1116,115 @@ def test_a_stuck_microphone_goes_away_when_macos_lets_go():
     assert m.update(inp(stuck=mic_stuck(True)), 2).label == STUCK_LABEL    # and it can come back
 
 
-def test_while_the_microphone_is_stuck_no_other_problem_takes_its_place():
+@pytest.mark.parametrize("after", [0.3, 5.0, 7.8])
+def test_when_macos_lets_go_after_a_refused_press_the_bar_says_that_it_heard_nothing(after):
+    """For the rest of the eight seconds that such a press has on the bar."""
+    m, refused = bm.BarModel(), out("error", False, code="mic_stuck")
+    m.update(inp(), 0)
+    first = m.update(inp(stuck=mic_stuck(True), outcome=refused), 1)
+    assert first.label == STUCK_LABEL
+    now = inp(error=make_error(MIC_NO_SOUND), outcome=refused)
+    v = m.update(now, 1 + after)
+    assert (v.label, v.action) == ("No sound from the microphone", "Fix…")
+    assert bm.announcement(first, v) == "No sound from the microphone"
+    assert m.update(now, 1 + bm.ATTENTION_HOLD_S - 0.01).label == v.label
+    assert m.update(now, 1 + bm.ATTENTION_HOLD_S + 0.01).state == bm.RESTING
+    assert m.update(now, 60).state == bm.RESTING
+
+
+@pytest.mark.parametrize("stuck, kind, cut_short", [
+    (True, NO_FULL_ACCESS, False), (True, MIC_MISSING, True), (False, NO_FULL_ACCESS, True)])
+def test_beside_the_message_missing_access_does_not_cut_copied_short(stuck, kind, cut_short):
+    """The menu says it: it asked macOS for the access when it was opened."""
+    m, copied, problem = bm.BarModel(), out(code="copied_no_field"), make_error(kind)
+    beside = {"stuck": mic_stuck(True)} if stuck else {}
+    m.update(inp(**beside), 0)
+    m.update(inp(**beside), 60)
+    assert m.update(inp(outcome=copied, **beside), 61).label == bm.LABEL_COPIED
+    v = m.update(inp(outcome=copied, error=problem, **beside), 62)
+    assert v.label == (problem.title if cut_short else bm.LABEL_COPIED)
+
+
+def test_a_press_that_heard_nothing_is_on_the_bar_also_when_the_reason_comes_after_the_result():
+    """Two locks, so the bar can look between them."""
+    m, silent = bm.BarModel(), out("error", False, code=MIC_NO_SOUND)
+    m.update(inp(R), 0)
+    m.update(inp(outcome=silent), 1)
+    v = m.update(inp(outcome=silent, error=make_error(MIC_NO_SOUND)), 1.05)
+    assert (v.label, v.action) == ("No sound from the microphone", "Fix…")
+
+
+@pytest.mark.parametrize("result, label", [
+    ({"code": "copied_no_field"}, "Copied. Press Command-V to paste"),
+    ({"code": "copied_limited", "injected": False}, "Copied. Press Command-V to paste"),
+    ({"status": "empty", "injected": False}, "No speech detected"),
+    ({"injected": False}, "Nothing pasted"),
+    ({"status": "low_confidence", "injected": False}, "Nothing pasted")])
+@pytest.mark.parametrize("before", ["a press", "a problem", "nothing"])
+def test_while_a_restart_waits_for_a_line_to_be_read_the_bar_shows_it(result, label, before):
+    """A press that was refused before the click had taken it off the bar, or the click took away
+    why the words were not pasted."""
+    m, done = bm.BarModel(), out(**result)
+    m.update(inp(), 0)
+    if before == "a press":
+        m.update(inp(stuck=mic_stuck(True), outcome=replace(done, code="mic_stuck", seq=2)), 1)
+        done = replace(done, seq=1)
+    elif before == "a problem":
+        m.update(inp(error=Problem("Copied, not pasted: limited access"), outcome=done), 1)
+    else:
+        m.update(inp(outcome=done), 1)
+    waits = inp(ready=False, reading=True, outcome=done)
+    for t in (1.2, 3, 5.4):
+        assert m.update(waits, t).label == label
+    assert m.update(inp(ready=False, outcome=done), 5.5).state == bm.HIDDEN
+
+
+def test_while_a_restart_waits_after_a_paste_the_bar_shows_nothing_new():
+    m, done = bm.BarModel(), out()
+    m.update(inp(), 0)
+    assert m.update(inp(outcome=out("cancelled", False), ready=False, reading=True), 1).state == \
+        bm.HIDDEN
+    assert m.update(inp(outcome=done, ready=False, reading=True), 2).label == "Pasted"
+
+
+def test_when_macos_lets_go_long_after_a_refused_press_the_bar_stays_at_rest():
+    """The press had its time. The menu says it until the next recording."""
+    m, refused, stuck = bm.BarModel(), out("error", False, code="mic_stuck"), mic_stuck(True)
+    m.update(inp(), 0)
+    m.update(inp(stuck=stuck, outcome=refused), 1)
+    assert m.update(inp(stuck=stuck, outcome=refused), 20).state == bm.RESTING
+    late = inp(error=make_error(MIC_NO_SOUND), outcome=refused)
+    for t in (21, 21.2, 40):
+        assert m.update(late, t).state == bm.RESTING
+    other = inp(error=make_error(MIC_MISSING), outcome=refused)     # a new problem still shows
+    assert m.update(other, 41).label == "No microphone found"
+
+
+@pytest.mark.parametrize("lets_go", [False, True])
+def test_another_problem_waits_until_the_message_about_the_microphone_had_its_time(lets_go):
     m = bm.BarModel()
     stuck, other = mic_stuck(True), Problem("Sayso cannot read your Dictionary", "dictionary")
     m.update(inp(stuck=stuck), 0)
-    assert m.update(inp(stuck=stuck, error=other), 1).label == STUCK_LABEL
-    assert m.fix_action == "restart"
-    assert m.update(inp(stuck=stuck, error=other), 60).state == bm.RESTING
-    v = m.update(inp(error=other), 61)
-    assert v.label == "Sayso cannot read your Dictionary" and v.action == "Fix…"
+    for t in (1, 7.8):
+        assert m.update(inp(stuck=stuck, error=other), t).label == STUCK_LABEL
+        assert m.fix_action == "restart"
+    then = inp(error=other) if lets_go else inp(stuck=stuck, error=other)
+    m.update(then, 8)
+    for t in (8.2, 15.8):
+        v = m.update(then, t)
+        assert v.label == "Sayso cannot read your Dictionary" and v.action == "Fix…"
+        assert m.fix_action == "dictionary"
+    assert m.update(then, 16.3).state == bm.RESTING
+
+
+def test_a_problem_that_waited_has_all_of_its_time_when_macos_lets_go():
+    m = bm.BarModel()
+    stuck, other = mic_stuck(True), Problem("Sayso cannot read your Dictionary", "dictionary")
+    m.update(inp(stuck=stuck), 0)
+    assert m.update(inp(stuck=stuck, error=other), 5).label == STUCK_LABEL
+    for t in (6, 13.8):
+        assert m.update(inp(error=other), t).label == "Sayso cannot read your Dictionary"
+    assert m.update(inp(error=other), 14.2).state == bm.RESTING
 
 
 @pytest.mark.parametrize("show, after", [(bm.SHOW_WHILE_DICTATING, bm.HIDDEN), (bm.SHOW_OFF, None)])
@@ -2360,6 +2505,19 @@ def test_the_cancel_button_ends_a_push_to_talk_tail_as_esc_does():
 def test_build_listener_hands_the_bar_the_toggle_esc_counter():
     listener = hotkey.build_listener("<ctrl>+<space>", "toggle", Inline(SessionSpy()))
     assert isinstance(listener.cancels, hotkey.CancelWatch)
+
+
+def test_the_bar_says_that_sayso_stopped_also_when_a_result_comes_with_it():
+    state, session = AppState("Fn"), ["IDLE"]
+    engine = SimpleNamespace(session_state=lambda: session[0], session=None)
+    app, model = SimpleNamespace(engine=engine, state=state), bm.BarModel()
+    state.ready()
+    for i, session[0] in enumerate(("IDLE", "RECORDING", "PROCESSING")):
+        model.update(bm.read_input(app), i / 5)
+    state.observe_record({"status": "ok", "refined": "Kal milte hain.", "injected": True})
+    state.fail("boom", engine_stopped=True)
+    session[0] = "IDLE"
+    assert model.update(bm.read_input(app), 0.6).label == "Something went wrong"
 
 
 def test_the_bar_matches_copied_by_the_status_module_s_own_code():

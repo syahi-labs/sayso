@@ -15,12 +15,12 @@ import threading
 from pathlib import Path
 from typing import Callable
 
-from .. import config as config_module, fixcounts, pasted_in
+from .. import again, config as config_module, fixcounts, pasted_in
 from ..config import Config, load_config
 from ..refine.endpoint import ServerAddressError
 from ..vocabulary import parse_vocabulary, seed_vocabulary
 from . import errors
-from ..session import PROCESSING
+from ..session import IDLE, PROCESSING
 from .state import AppState
 
 QUIT_FORCE_EXIT_S = 3.0
@@ -99,6 +99,9 @@ class Engine:
         self.waits_for_words = False
         # Whether the recording bar can show which app got the text. The controller sets it.
         self.bar_shows: Callable[[], bool] = lambda: False
+        # The recording that is being read again, if one is (read_again).
+        self._turn: again.Turn | None = None
+        self._quitting = False   # Sayso is on its way out (stop), and stays so
 
     @staticmethod
     def _thread(fn: Callable[[], None]) -> None:
@@ -258,23 +261,65 @@ class Engine:
             self.cfg = dataclasses.replace(self.cfg, stt=dataclasses.replace(
                 self.cfg.stt, transcribe_while_talking=on))
 
+    # ---- Transcribe Again --------------------------------------------------------------------
+
+    def read_again(self, did: str, path: Path) -> str:
+        """Listen once more to the recording of the history line `did` in the file `path`, one
+        recording at a time (again.py, with what can come of it). Returns when it is over, so never
+        call it on the main thread. A dictation that begins ends it."""
+        session = self.session
+        turn = again.Turn(did, lambda: self._ends_reading(session))
+        with self._lock:
+            if self._turn is not None:
+                return again.BUSY
+            self._turn = turn
+        try:
+            return again.read(session, path, turn)
+        finally:
+            self._turn = None
+            turn.finished.set()
+
+    def _ends_reading(self, session) -> str | None:
+        """Why the models of `session` are not free for a recording of the history, or None."""
+        if self._quitting or session is None or self.session is not session:
+            return again.NOT_READY
+        if session.state != IDLE:
+            return again.DICTATION
+        return None if session.history.enabled else again.HISTORY_OFF
+
+    def stop_reading(self, did: str | None = None) -> None:
+        """The history line `did` is being deleted or is gone, or, with None, every line is gone.
+        Its recording is read no further."""
+        turn = self._turn
+        if turn is not None and did in (None, turn.did):
+            turn.end(again.ENTRY_GONE)
+
+    # ---- the end -----------------------------------------------------------------------------
+
     def stop(self) -> None:
         """Give the microphone back. Called as the app quits."""
         from .. import cli
 
+        # First, and `_turn` is read after it: the window still takes clicks, and a reading that
+        # begins from here on ends at its first look, before it has a model (_ends_reading). One
+        # that is under way ends at its next.
+        self._quitting = True
         # Same order as `sayso run` on its way out: arm the hard exit first, because closing a
         # wedged audio stream can block, then give the mic back, then let a dictation that is
         # still being written finish (briefly: the user asked to quit). Armed even when there is
-        # no session yet (a model still loading): the process must end either way.
-        session = self.session
-        cli.force_exit_after(QUIT_FORCE_EXIT_S, 0, max_grace_s=QUIT_GRACE_S,
-                             still_working=lambda: getattr(session, "state", None) == PROCESSING)
-        if session is None:
-            return
-        cli.shutdown(session)
-        wait_idle = getattr(session, "wait_idle", None)
-        if wait_idle is not None:
-            wait_idle(QUIT_GRACE_S)
+        # no session yet (a model still loading): the process must end either way. It gives a
+        # model that is at work for a reading as long as it gives a dictation.
+        session, turn = self.session, self._turn
+        cli.force_exit_after(QUIT_FORCE_EXIT_S, 0, max_grace_s=QUIT_GRACE_S, still_working=lambda: (
+            getattr(session, "state", None) == PROCESSING
+            or (turn is not None and not turn.finished.is_set())))
+        if session is not None:
+            cli.shutdown(session)
+            wait_idle = getattr(session, "wait_idle", None)
+            if wait_idle is not None:
+                wait_idle(QUIT_GRACE_S)
+        if turn is not None:   # the process must not end while a model is at work
+            turn.finished.wait(QUIT_GRACE_S)
 
     # ---- the thread --------------------------------------------------------------------------
 

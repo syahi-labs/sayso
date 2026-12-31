@@ -6,6 +6,7 @@ How to dictate, what the bar and the menu show, and what is in the Sayso window.
 - [The menu bar icon](#the-menu-bar-icon)
 - [The menu](#the-menu)
 - [The recording bar](#the-recording-bar)
+- [Restart Sayso](#restart-sayso)
 - [Use Original](#use-original)
 - [The Sayso window](#the-sayso-window)
 - [When a change applies](#when-a-change-applies)
@@ -108,11 +109,13 @@ The bar reads the microphone level only to draw it: the level is worked out on t
 
 ## Restart Sayso
 
-In rare cases macOS does not let go of the microphone after a recording. The microphone light stays on, and Sayso can't hear you any more. A few seconds after that recording Sayso says so, in the menu and on the recording bar, and offers one button: Restart Sayso. Your last dictation is safe. It is pasted like any other.
+In rare cases macOS does not let go of the microphone after a recording. The microphone light stays on, and Sayso can't hear you any more. A few seconds after that recording Sayso says so, in the menu and on the recording bar, and offers one button: Restart Sayso. It also says when your last dictation is safe, because it was pasted or is on the clipboard for you to paste, and when it is still being transcribed. If no speech was heard, something went wrong, or Sayso was not sure what you said, the menu says so.
 
-Click Restart Sayso. If a dictation is still being transcribed, it is finished and pasted first. Then Sayso closes and opens again. Your settings, your history and a download that has begun stay as they are. Only your click does this: Sayso never restarts by itself.
+Click Restart Sayso, and Sayso closes and opens again. A dictation that is still being transcribed is finished and pasted first. If it fails, or Sayso is not sure what you said, Sayso says why and stays open, and you can click Restart Sayso again. Your settings and your history stay as they are. A download that was running stops: start it again, and it goes on from where it was. Only your click does this: Sayso never restarts by itself.
 
-If macOS lets go of the microphone after all, the message goes away and you can dictate again.
+When a dictation is still not finished after several minutes, Sayso says so, and your next click restarts it without that dictation. It is not pasted then, and History lists it only if it finished while Sayso was closing. Its recording stays on your Mac [as long as any other](settings.md#privacy-settings).
+
+If macOS lets go of the microphone after all, the message goes away and you can dictate again. If you pressed your key in between, the menu says that it heard nothing, "No sound from the microphone", until your next dictation.
 
 ## Use Original
 
@@ -158,6 +161,14 @@ This week's numbers (words, time saved and dictations, all counted on this Mac f
 Each one has Copy, Paste (Sayso steps back so the text goes to the app you were in), Show Original (the words before clean-up, when the history has them, with [Use Original](#use-original) under them) and Delete.
 
 When clean-up took words out, a line under the text names up to five of them, for example "Clean-up removed: um, matlab"; when it changed words, the line says "Clean-up changed some words". Punctuation, capital letters, Roman script and names spelled your way from the Dictionary do not count as changes.
+
+Transcribe Again is there while the recording of a dictation is still on your Mac, which is three days unless you [changed that](settings.md#privacy-settings). Use it when Sayso heard something wrong, for example after you added a name to your Dictionary. Sayso listens to the recording once more with the settings you have now (language, Dictionary and clean-up) and puts the new text at the top, marked "Transcribed again". Nothing is pasted and your clipboard stays as it is: copy or paste the new text from there. The old text stays too, and the numbers count the dictation once.
+
+A new dictation always goes first. When you press your key meanwhile, Sayso stops transcribing the recording and History says so. Choose Transcribe Again once more when you are done. With [a speech server](settings.md#where-speech-becomes-text), Sayso closes the connection at that moment. A server that does not notice goes on with the recording, and your dictation may have to wait until it is done.
+
+A dictation that Sayso could not turn into text is listed too while its recording is there, with a line that says so, Transcribe Again and Delete. So is one of three seconds or more in which Sayso heard no words. A shorter one is mostly a key pressed by accident. A dictation that Sayso turned into text but could not paste is listed with its text, so you can copy it, and with a line that says so. One that is only on the clipboard, because no text field had the focus or macOS did not let Sayso paste, is listed like any other.
+
+With [faster-whisper](settings.md#where-speech-becomes-text), or when Sayso keeps no recordings (`keep_audio_days = 0`), History has neither Transcribe Again nor these entries. That is so too while older recordings are still on your Mac.
 
 Time saved is the time typing the words would take at 40 words a minute, less the time you spent speaking them.
 

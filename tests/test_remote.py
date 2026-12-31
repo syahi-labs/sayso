@@ -1,18 +1,26 @@
 """RemoteTranscriber: no network anywhere in here. `post` and `get` are injected."""
+import dataclasses
 import email
 import email.policy
+import gc
 import io
 import json
+import socket
 import ssl
+import threading
+import time
 import urllib.error
 import wave
 
 import numpy as np
 import pytest
 
-from sayso.stt.base import Transcript, is_prompt_echo
+from sayso.stt.base import DecodeAborted, Transcript, is_prompt_echo
 from sayso.stt.remote import (
     RemoteTranscriber,
+    _default_get,
+    _until,
+    _Upload,
     busy_retry_wait,
     encode_multipart,
     encode_wav,
@@ -257,6 +265,25 @@ def test_encode_wav_round_trips_amplitude():
     with wave.open(io.BytesIO(encode_wav(x, 16000)), "rb") as w:
         back = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
     assert list(back) == [0, 16383, -16383, 32767, -32767]
+
+
+@pytest.mark.parametrize("half, shown", [("\\ud83d", "\ufffd"), ("\\ude00", "\ufffd"),
+                                         ("\\ud83d\\ude00", "\U0001f600")])
+def test_half_an_emoji_from_the_server_costs_no_dictation(tone_audio, half, shown):
+    """JSON can hold half an emoji. No clipboard and no history file takes one, so the whole dictation
+    was lost. A whole emoji stays what it is."""
+    audio, sr = tone_audio
+    said = json.loads(f'"कल मिलते हैं {half} okay"')
+    reply = {**CANNED, "text": said, "language": "hi" + json.loads(f'"{half}"'),
+             "syahi": {**CANNED["syahi"], "raw": said, "reason": said, "skipped": said,
+                       "refine_backend": said}}
+    t = make(FakePost(reply)).transcribe(audio, sr, "hi")
+    whole = f"कल मिलते हैं {shown} okay"
+    assert (t.text, t.final_text, t.refine_reason, t.refine_skipped, t.refine_backend) == (whole,) * 5
+    assert t.language == "hi" + shown
+    json.dumps(dataclasses.asdict(t), ensure_ascii=False).encode("utf-8")
+    silent = make(FakePost({**reply, "text": "", "syahi": {"raw": "", "reason": said}}))
+    assert silent.transcribe(audio, sr, "hi").text == "" and silent.last_reason == whole
 
 
 # ---- the echo guard, shared with the local backend ------------------------------------------
@@ -1017,3 +1044,202 @@ def test_a_plain_success_clears_the_outage_marker(tone_audio):
     assert ft.now == 30.0
     tr.transcribe(audio, sr, "hi")                       # loading again, 30 s after: full wait
     assert ft.now == 60.0 and lines == [30.0, 30.0]
+
+
+# ---- a reading that gives way to a dictation (Transcribe Again, sayso/again.py) ------------------
+
+def test_a_second_reading_asks_the_server_as_a_dictation_does(tone_audio):
+    """The same address, fields and sound, in one request."""
+    audio, sr = tone_audio
+    sent = []
+
+    def post(url, body, content_type, timeout_s):
+        size, body = len(body), body if isinstance(body, bytes) else body.read()
+        assert size == len(body)
+        sent.append((url, parts_of(body, content_type), timeout_s))
+        return CANNED
+
+    tr = make(post, get=lambda *args: pytest.fail("a second request"))
+    first, second = (x.transcribe(audio, sr, "hi", mode="formal")
+                     for x in (tr, tr.stoppable(lambda: False)))
+    assert first == second and sent[0] == sent[1] and len(sent) == 2
+
+
+@pytest.mark.parametrize("error", [lambda: urllib.error.URLError("refused"), LOADING])
+def test_a_second_reading_has_no_stand_in_and_says_nothing_about_waiting(tone_audio, error):
+    """The model on this Mac cannot be stopped, and the line about waiting belongs to a dictation. The
+    dictations keep both."""
+    audio, sr = tone_audio
+    ft, local, lines = FakeTime(), FakeLocal(), []
+    tr = waiter(ft, ScriptedGet(ft, NOT_READY), ScriptedPost(error(), error()), local,
+                on_wait=lines.append)
+    with pytest.raises(urllib.error.URLError):
+        tr.stoppable(lambda: False).transcribe(audio, sr, "hi")
+    assert (local.transcribes, lines) == (0, [])
+    assert tr.transcribe(audio, sr, "hi").text == "local text" and local.transcribes == 1
+    assert tr.last_reason and bool(lines) == (error is LOADING)
+
+
+@pytest.mark.parametrize("silent", ["the answer", "the refusal", "the check", "the pause"])
+def test_a_second_reading_does_not_wait_for_a_silent_server(tone_audio, silent):
+    """A server can take a minute to answer, to say why not, or to come back. A dictation cannot
+    wait for that."""
+    audio, sr = tone_audio
+    stopped, answers = threading.Event(), threading.Event()
+
+    def hang(*args):
+        stopped.set()   # the key is pressed now
+        answers.wait(20)
+
+    refusal = LOADING()
+    if silent == "the refusal":
+        refusal.read = hang
+    tr = make(hang if silent == "the answer" else ScriptedPost(refusal),
+              get=hang if silent == "the check" else lambda *args: NOT_READY,
+              sleep=hang if silent == "the pause" else (lambda seconds: None))
+    begun = time.monotonic()
+    try:
+        with pytest.raises(DecodeAborted):
+            tr.stoppable(stopped.is_set).transcribe(audio, sr, "hi")
+        assert time.monotonic() - begun < 5 and not answers.is_set()
+    finally:
+        answers.set()
+
+
+def test_a_second_reading_sends_no_more_of_the_recording_once_it_is_stopped(tone_audio):
+    audio, sr = tone_audio
+    stopped, sent, ended = threading.Event(), [], threading.Event()
+
+    def post(url, body, content_type, timeout_s):
+        try:
+            while block := body.read(8192):   # as http.client reads it
+                sent.append(len(block))
+                stopped.set()
+        finally:
+            ended.set()
+
+    with pytest.raises(DecodeAborted):
+        make(post).stoppable(stopped.is_set).transcribe(audio, sr, "hi")
+    assert ended.wait(5) and sent == [8192]
+
+
+def test_a_second_reading_that_stops_in_its_upload_hangs_up_first():
+    """http.client only closes the connection. Over https something that the server sent lies unread
+    in it by then, and macOS resets such a line instead of ending it: a server on the same Mac that
+    waits for the rest is often not told."""
+    told = []
+    upload = _Upload(b"RIFF", lambda: True)
+    upload.connected(lambda: told.append("the line has ended"))
+    with pytest.raises(DecodeAborted):
+        upload.read(4)
+    assert told == ["the line has ended"]
+
+
+def test_a_second_reading_looks_many_times_a_second_whether_to_stop(tone_audio):
+    """Until then the server is at work for it, and the dictation waits."""
+    audio, sr = tone_audio
+    asked, often = [], threading.Event()
+
+    def stop():
+        asked.append(1)
+        if len(asked) == 8:
+            often.set()
+        return False
+
+    def post(*args):
+        assert often.wait(4), "it looks too seldom"
+        return CANNED
+
+    assert make(post).stoppable(stop).transcribe(audio, sr, "hi").text
+
+
+def broken_off():
+    """The connection ends in the middle of the reason."""
+    err = PROXY_502()
+    err.read = lambda size: err.nothing_more_comes
+    return err
+
+
+def refused(err, reads):
+    """`err`, and `reads` gets one more each time somebody reads the reason in its body."""
+    read = getattr(err, "read", None)
+    err.read = lambda size: reads.append(1) or read(size)
+    return err
+
+
+@pytest.mark.parametrize("times", [1, 2])
+@pytest.mark.parametrize("refuse, asks_again, reads", [
+    (LOADING, True, 1), (GPU_GONE, True, 1), (PROXY_502, True, 1), (PROXY_504, True, 1),
+    (broken_off, True, 1), (lambda: busy("1.5"), True, 1),
+    (lambda: api_error(503, "queue_full", "9"), False, 1), (lambda: api_error(401, "x"), False, 0),
+    (lambda: api_error(413, "x"), False, 0), (lambda: api_error(500, "x"), False, 0)],
+    ids=["LOADING", "GPU_GONE", "PROXY_502", "PROXY_504", "BROKEN_OFF", "BUSY", "OTHER", "401",
+         "413", "500"])
+def test_a_second_reading_takes_a_refusal_as_a_dictation_does(tone_audio, refuse, asks_again, reads,
+                                                              times):
+    """It waits for the server as long, asks as often, keeps the same marks, and reads the reason
+    only where it counts: a server can stall in it."""
+    audio, sr = tone_audio
+    seen = []
+    for second in (False, True):
+        ft, read = FakeTime(), []
+        get = ScriptedGet(ft, NOT_READY, READY)
+        post = ScriptedPost(*[refused(refuse(), read) for _ in range(times)], CANNED)
+        tr = waiter(ft, get, post)
+        if second:
+            tr = tr.stoppable(lambda: False)
+        try:
+            text = tr.transcribe(audio, sr, "hi").text
+        except urllib.error.HTTPError as exc:
+            text = exc.code
+        seen.append((text, ft.sleeps, len(get.calls), len(post.calls), tr.last_busy_retry,
+                     tr.last_ready_wait, len(read)))
+    assert seen[0] == seen[1] and len(read) == reads
+    assert isinstance(text, str) == (asks_again and times == 1)   # a text, or the number
+
+
+def test_a_second_reading_that_is_stopped_already_asks_nobody(tone_audio):
+    audio, sr = tone_audio
+    post = FakePost()
+    with pytest.raises(DecodeAborted):
+        make(post).stoppable(lambda: True).transcribe(audio, sr, "hi")
+    assert post.calls == []
+
+
+def test_a_second_reading_that_is_stopped_before_it_reads_the_reason_hangs_up():
+    """The refusal has come and its connection is still open. A server is told at once here too."""
+    read, hung_up = [], []
+    with pytest.raises(DecodeAborted):
+        _until(lambda: True, read.append, "the refusal", leave=lambda: hung_up.append(True))
+    assert read == [] and hung_up == [True]
+
+
+def test_a_second_reading_keeps_no_line_open_after_an_answer_that_never_ends(monkeypatch):
+    """A server on another machine sends `/health` on to https and does not finish that answer. Python
+    reads it up to the time limit and closes the line with the last trace of the error. A server that
+    takes one request at a time would miss the dictation behind it."""
+    monkeypatch.setattr("sayso.connect.is_this_mac", lambda host: False)
+    closed = threading.Event()
+
+    def serve():
+        line, _ = listening.accept()
+        with line:
+            line.settimeout(10)
+            line.recv(65536)
+            line.sendall(b"HTTP/1.1 302 Found\r\nLocation: https://server.example.com/health\r\n"
+                         b"Content-Length: 10\r\n\r\nab")
+            if line.recv(1) == b"":
+                closed.set()
+
+    with socket.create_server(("127.0.0.1", 0)) as listening:
+        server = threading.Thread(target=serve, daemon=True)
+        server.start()
+        gc.disable()   # it would close the line some time later
+        try:
+            with pytest.raises(TimeoutError):
+                _until(lambda: False, _default_get,
+                       f"http://127.0.0.1:{listening.getsockname()[1]}/health", 0.3)
+            assert closed.wait(5)
+        finally:
+            gc.enable()
+            server.join(10)

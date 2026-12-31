@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import smart_model
-from .base import MODES, RefineResult
+from .base import MODES, REASON_STOPPED, RefineResult
 from .danda import latin_danda_to_period
 from .guards import fallback_result, guard_reply, prepare_input
 
@@ -190,7 +190,12 @@ class SmartRefiner:
 
     # ---- the Refiner protocol ----------------------------------------------------------------
 
-    def refine(self, text: str, mode: str) -> RefineResult:
+    # `refine` takes a `stop`, asked between tokens (Transcribe Again, sayso.again): once it says
+    # so the model is let go, and what comes back is a fallback that nobody wants.
+    takes_stop = True
+
+    def refine(self, text: str, mode: str,
+               stop: Callable[[], bool] | None = None) -> RefineResult:
         if mode not in MODES:
             raise ValueError(f"unknown refine mode: {mode}")
         trimmed_text, input_loop_trimmed = prepare_input(text)
@@ -215,12 +220,14 @@ class SmartRefiner:
         if not self._lock.acquire(timeout=wait):
             return fallback(REASON_LOADING)
         try:
+            if stop is not None and stop():
+                return fallback(REASON_STOPPED)
             loaded = self._llm is not None
             llm = self._model()
             # A first-use load is not charged to the writing, but the time already spent waiting
             # for the lock is.
             t0 = started if loaded else self._clock()
-            raw, why = self._generate(llm, trimmed_text, t0)
+            raw, why = self._generate(llm, trimmed_text, t0, stop)
         except _Unavailable as exc:
             return fallback(str(exc))
         except Exception as exc:  # noqa: BLE001 - fallback is the contract
@@ -235,9 +242,10 @@ class SmartRefiner:
         return guard_reply(trimmed_text, latin_danda_to_period(out), mode, self.name,
                            input_loop_trimmed, self.strict_word_guard)
 
-    def _generate(self, llm, text: str, t0: float) -> tuple[str, str]:
-        """(reply, why-not). Called with the lock held. Streams so the clock and the closed flag
-        are checked between tokens: a slow Mac must not hold the paste."""
+    def _generate(self, llm, text: str, t0: float,
+                  stop: Callable[[], bool] | None = None) -> tuple[str, str]:
+        """(reply, why-not). Called with the lock held. Streams so the clock, the closed flag and
+        `stop` are checked between tokens: a slow Mac must not hold the paste."""
         prompt = build_prompt(text)
         # special=True so <|im_start|> and <|im_end|> are the single tokens the model was trained on
         n_prompt = len(llm.tokenize(prompt.encode("utf-8"), add_bos=False, special=True))
@@ -255,6 +263,8 @@ class SmartRefiner:
                 finish = choice.get("finish_reason") or finish
                 if self._closed:
                     return "", REASON_CLOSED
+                if stop is not None and stop():
+                    return "", REASON_STOPPED
                 if self._clock() - t0 > self.timeout_s:
                     return "", "timeout"
         finally:

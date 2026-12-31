@@ -16,6 +16,7 @@ The first version for everyone.
 - A name in your Dictionary keeps its spelling in a Hindi sentence too: सागर becomes Sagar. [Which words stay](docs/settings.md#your-dictionary-file).
 - Use Original brings back the words before the clean-up.
 - The Sayso window: History with search, your Dictionary, Styles and Settings.
+- Transcribe Again in History: Sayso listens once more to a dictation it got wrong, or could not turn into text, with the settings you have now.
 - A recording bar that shows when Sayso listens, works, and is done.
 - A setup guide, and Check Setup for when something does not work.
 - When macOS does not let go of the microphone after a recording, Sayso says so and offers [Restart Sayso](docs/guide.md#restart-sayso).

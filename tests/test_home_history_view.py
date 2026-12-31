@@ -1,4 +1,5 @@
 """The History page's data: reading history.jsonl, the week's numbers, search and the day groups."""
+import dataclasses
 import json
 from datetime import datetime, timedelta
 
@@ -65,6 +66,19 @@ def test_stats_count_only_this_week_from_monday():
              d("five six", monday - timedelta(minutes=1))]
     s = hv.stats(items, NOW)
     assert (s.words, s.dictations) == (4, 1)
+
+
+def test_a_recording_counts_once_however_often_it_is_read():
+    monday = datetime(2026, 12, 21, 0, 0)
+
+    def said(text, hours, audio, **kw):
+        return dataclasses.replace(d(text, monday + timedelta(hours=hours)), audio=audio, **kw)
+
+    last_week = said("one two three", -1, "a")
+    assert hv.stats([said("one two", 9, "a", again=True), last_week], NOW).dictations == 0
+    s = hv.stats([said("one two", 9, "b", again=True), said("one", 8, "b", again=True),
+                  said("x", 7, "", again=True), said("", 6, "b"), last_week], NOW)
+    assert (s.words, s.dictations) == (2, 1)
 
 
 def test_time_saved_is_typing_time_less_speaking_time_never_negative():
@@ -187,6 +201,24 @@ def test_a_row_says_that_the_microphone_was_interrupted(tmp_path):
           rec("Kal milte hain.", NOW - timedelta(minutes=2), raw="um kal milte hain"))
     assert notes(hv.read_dictations(path)) == [said, f"{said} Clean-up removed: um",
                                                "Clean-up removed: um"]
+
+
+def test_the_rows_that_transcribe_again_brings_say_it_too(tmp_path):
+    """A second reading of such a recording, and one in which no words were heard. One that failed
+    says why instead."""
+    said = "The microphone was interrupted. Some of the text may be missing or wrong."
+    path, name = tmp_path / "history.jsonl", "20261230T101500-abcdef.wav"
+    ago = [NOW - timedelta(minutes=m) for m in range(3)]
+    write(path, *({**rec(text, when, audio_s=5.0, status=status), "interrupted": "more",
+                   "audio_path": name}
+                  for text, when, status in zip(("Kal milte hain.", "", ""), ago,
+                                                ("again", "empty", "error"))))
+    items = hv.read_dictations(path, recordings=frozenset([name]))
+    page = hv.build_page(items, enabled=True, query="", now=NOW)
+    assert [(row.text, row.note) for group in page.groups for row in group.rows] == [
+        ("Kal milte hain.", said),
+        ("Sayso heard no words in this dictation.", said),
+        ("Sayso could not transcribe this dictation.", "")]
 
 
 def test_a_name_the_dictionary_spelled_is_not_put_down_to_clean_up(tmp_path):

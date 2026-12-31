@@ -188,16 +188,97 @@ def test_a_stuck_microphone_says_what_is_safe_and_has_one_button():
     st = AppState("Fn")
     st.ready()
     st.observe_record({"status": "ok", "refined": "Kal tak bhej dena.", "injected": True})
-    st.fail(make_error(MIC_MISSING))     # an older problem, with a button of its own
     st.observe_microphone(True)
     assert first_part(menu(st)) == [
         (mm.KIND_HEADER, "macOS did not let go of the microphone", ""),
         (mm.KIND_HEADER, "Sayso can't hear you. Your last dictation is safe.", ""),
         (mm.KIND_ITEM, "Restart Sayso", "fix:restart")]
     assert all(i.enabled for i in menu(st) if i.title == "Restart Sayso")
-    st.observe_microphone(False)
-    assert first_part(menu(st)) == [(mm.KIND_HEADER, "No microphone found", ""),
-                                    (mm.KIND_ITEM, "Try Again", "fix:retry")]
+
+
+@pytest.mark.parametrize("kind", ["dictionary_unreadable", "no_full_access"])
+@pytest.mark.parametrize("session", ["IDLE", "PROCESSING"])
+def test_a_problem_that_the_person_can_mend_is_said_beside_a_stuck_microphone_too(kind, session):
+    """The two that come without a dictation while Sayso is ready."""
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "ok", "refined": "Kal tak bhej dena.", "injected": True})
+    st.observe_session(session)
+    st.fail(make_error(kind))
+    alone = [part for part in first_part(menu(st)) if part[1] != "Try Again"]
+    assert len(alone) >= 2 and alone[-1][0] == mm.KIND_ITEM
+    st.observe_microphone(True)
+    assert first_part(menu(st))[3:] == alone
+    st.clear_error(kind)
+    assert len(first_part(menu(st))) == 3
+
+
+@pytest.mark.parametrize("record, title, buttons", [
+    ({"status": "error", "error": "boom"}, "Something went wrong", ["Check Setup…"]),
+    # Its button is Try Again, and Restart Sayso does that too.
+    ({"status": "error", "error": "MemoryError: out of memory"}, "Your Mac is low on memory", []),
+    ({"status": "ok", "refined": "Kal.", "code": "copied_limited"},
+     "Copied, not pasted: Sayso has limited access", ["Open Setup Guide"])])
+def test_what_the_last_dictation_failed_with_is_said_beside_a_stuck_microphone(record, title,
+                                                                               buttons):
+    """No later dictation can say it, and Restart Sayso does not bring the words back."""
+    alone = AppState("Fn")
+    alone.ready()
+    alone.observe_record(record)
+    why = [part for part in first_part(menu(alone)) if part[1] != "Try Again"]
+    assert [part[1] for part in why] == [title, *buttons]
+    st = AppState("Fn")
+    st.ready()
+    st.observe_microphone(True)
+    st.observe_record(record)
+    parts = first_part(menu(st))
+    assert parts[0][1] == "macOS did not let go of the microphone"
+    assert parts[2] == (mm.KIND_ITEM, "Restart Sayso", "fix:restart") and parts[3:] == why
+    st.observe_session("RECORDING")                         # the person tries again, in vain
+    assert first_part(menu(st))[3:] == why
+    st.observe_session("PROCESSING")                        # there is a newer one
+    assert len(first_part(menu(st))) == 3
+
+
+@pytest.mark.parametrize("record, line", [
+    ({"status": "ok", "refined": "Kal.", "injected": True, "code": "copied_no_field"},
+     "Copied. Press Command-V to paste."),
+    ({"status": "empty"}, "No speech detected. Nothing was pasted."),
+    ({"status": "low_confidence", "raw": "kal"},
+     "Sayso was not sure what you said. Nothing was pasted."),
+    ({"status": "ok", "refined": "Kal.", "injected": True}, None),
+    ({"status": "ok", "refined": "", "injected": False}, None), ({"status": "cancelled"}, None)])
+def test_the_line_about_the_last_dictation_is_said_beside_a_stuck_microphone(record, line):
+    """Without that message it would be the first line of the menu."""
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record(record)
+    st.observe_microphone(True)
+    parts = first_part(menu(st))
+    assert parts[0][1] == "macOS did not let go of the microphone"
+    assert parts[2] == (mm.KIND_ITEM, "Restart Sayso", "fix:restart")
+    assert parts[3:] == ([(mm.KIND_HEADER, line, "")] if line else [])
+    st.observe_session("RECORDING")                         # the person tries again, in vain
+    assert first_part(menu(st))[3:] == parts[3:]
+    st.observe_use_original("no_original", notice="No original to use.")
+    assert first_part(menu(st))[3:] == [(mm.KIND_HEADER, "No original to use.", "")]
+    st.observe_session("PROCESSING")                        # there is a newer one
+    st.observe_record({"status": "busy", "code": "busy"})   # "Try again in a moment" helps nobody
+    assert len(first_part(menu(st))) == 3
+
+
+def test_after_a_restart_waited_in_vain_the_menu_says_what_the_next_click_does():
+    st = AppState("Fn")
+    st.ready()
+    st.observe_session("PROCESSING")
+    st.waited_in_vain()
+    st.observe_microphone(True)
+    assert first_part(menu(st)) == [
+        (mm.KIND_HEADER, "macOS did not let go of the microphone", ""),
+        (mm.KIND_HEADER, "Sayso can't hear you. Your last dictation is still being transcribed.",
+         ""),
+        (mm.KIND_HEADER, "Click Restart Sayso again to restart without it.", ""),
+        (mm.KIND_ITEM, "Restart Sayso", "fix:restart")]
 
 
 def test_an_interrupted_microphone_has_a_line_of_its_own_when_something_else_comes_first():

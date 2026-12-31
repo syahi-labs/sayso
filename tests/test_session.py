@@ -1930,7 +1930,7 @@ def test_the_dictation_whose_end_hangs_is_pasted_and_the_next_press_is_told_at_o
 
     dictate()
     assert p["injector"].texts == ["Hello there."] and p["history"].records[0]["status"] == "ok"
-    now[0] += recorder.STUCK_AFTER_S
+    now[0] += recorder.REFUSE_AFTER_S
     pressed = time.monotonic()
     s.start_recording()
     assert time.monotonic() - pressed < 1.0

@@ -12,11 +12,12 @@ call with which PortAudio ends a recording, for as long as a file is there. So i
 whether PortAudio still has the fault that brings this about in real life.
 
 Sayso lies in a folder with spaces and Hindi letters in its name. It has to say by itself that macOS
-did not let go of the microphone, also on a recording bar that the pointer lies on, refuse the next
-press at once, and take the message back when the microphone comes back after all. Then Restart
-Sayso is clicked, once in the menu and once on the recording bar. Each time the old Sayso has to end
-by itself, the same app has to open again, never two at a time, and the settings, the history and a
-half-finished download have to be as they were. Quit Sayso then has to end it for good.
+did not let go of the microphone, also on a recording bar that the pointer lies on, and take the
+message back when the microphone comes back after all. A press beside an end that is only slow has
+to record, and one after ten seconds has to be refused at once. Then Restart Sayso is clicked, once
+in the menu and once on the recording bar. Each time the old Sayso has to end by itself, the same
+app has to open again, never two at a time, and the settings, the history and a half-finished
+download have to be as they were. Quit Sayso then has to end it for good.
 
 Not covered: dictating after the restart. The Sayso that macOS opens has none of the permissions
 that GitHub gives to the programs of its own machine, so it shows the setup guide.
@@ -39,7 +40,8 @@ import ApplicationServices as ax
 import Quartz
 
 from sayso.app import bar_model as bm
-from sayso.app.errors import mic_stuck
+from sayso.app.errors import MIC_NO_SOUND, make_error, mic_stuck
+from sayso.recorder import REFUSE_AFTER_S
 from sayso.refine.smart_model import FILENAME
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging"))
@@ -47,6 +49,7 @@ import first_run as fr
 
 FOLDER = "My Apps मेरे ऐप"
 STUCK = mic_stuck(False)   # such a machine has nothing to say, so no dictation of it is "safe"
+NO_SOUND = make_error(MIC_NO_SOUND)
 KEPT = (".config/sayso/config.toml", ".local/share/sayso/history.jsonl",
         f"Library/Application Support/Sayso/models/{FILENAME}.part")
 # From the right end of the recording bar to a point on its button (bar_model.layout).
@@ -179,17 +182,32 @@ def with_the_mouse() -> None:
     click_its_button()
 
 
-def get_stuck(dictate) -> None:
-    """One recording whose end hangs. After it nobody touches a key or the mouse: the message has to
-    come by itself. When it came is read off the recording bar, whose widths tell its lines apart.
-    Opening the menu takes longer than a second."""
+def hold_up_the_end(dictate) -> tuple[float, float]:
+    """One recording whose end hangs from now on, and when it was over, on two clocks."""
     time.sleep(1)   # a recording before this one has ended by now
     held.unlink(missing_ok=True)
     hold.touch()
     dictate()
-    over, clock, widths = time.monotonic(), time.time(), [(0.0, 0)]
+    over, clock = time.monotonic(), time.time()
     fr.wait_for("a recording whose end hangs (if not, this check is wrong, and not Sayso)",
                 held.exists, 10)
+    return over, clock
+
+
+def wait_until_the_end_has_run(seconds: float) -> None:
+    time.sleep(max(0.0, held.stat().st_birthtime + seconds - time.time()))
+
+
+def refused() -> int:
+    """How many presses Sayso has refused so far, from its history."""
+    return (fr.home / KEPT[1]).read_text(encoding="utf-8").count('"mic_stuck"')
+
+
+def get_stuck(dictate) -> None:
+    """One recording whose end hangs. After it nobody touches a key or the mouse: the message has to
+    come by itself. When it came is read off the recording bar, whose widths tell its lines apart.
+    Opening the menu takes longer than a second."""
+    (over, clock), widths = hold_up_the_end(dictate), [(0.0, 0)]
     while widths[-1][1] < MESSAGE_WIDTH and time.monotonic() < over + 20:
         width = round(bar()[2])
         time.sleep(0.05)
@@ -208,6 +226,38 @@ def get_stuck(dictate) -> None:
     wanted = [STUCK.title, STUCK.more, STUCK.action_label]
     fr.wait_for("the message in the menu", lambda: menu_rows()[:3] == wanted, 20)
     fr.note(f"in the menu: {' | '.join(wanted)}")
+
+
+def press_after_ten_seconds() -> None:
+    """Refused at once: the key is still down then, and a press that waits would wait longer."""
+    wait_until_the_end_has_run(REFUSE_AFTER_S + 0.5)
+    before, pressed = refused(), time.time()
+    fr.press(fr.RIGHT_OPTION, 2.0)
+    fr.wait_for("the answer to a press after ten seconds", lambda: refused() > before, 3)
+    took = (fr.home / KEPT[1]).stat().st_mtime - pressed
+    if took > 1.5:
+        fr.stop(f"a press after ten seconds was refused only after {took:.1f} s")
+    fr.note(f"a press after ten seconds was refused after {took:.2f} s")
+
+
+def press_beside_a_slow_end() -> None:
+    """As with a headset that takes its time. The press waits as long as any other, and macOS lets
+    go of the microphone meanwhile."""
+    hold_up_the_end(with_the_key)
+    wait_until_the_end_has_run(5)
+    before, pressed = refused(), time.monotonic()
+    fr.press(fr.RIGHT_OPTION, 0.12)   # a tap, so Sayso goes on listening
+    down = time.monotonic() - pressed
+    time.sleep(1.5)
+    hold.unlink()
+    time.sleep(2.5)   # by now a press that waited in vain is over
+    line, more = fr.status(), refused() - before
+    if "Listening" not in line or more:
+        # One of 1,500 such taps lasts 0.3 s or longer on GitHub's Macs. For Sayso the key was held
+        # then, and it is right to stop when it comes up. Try again.
+        fr.stop("a press beside an end that was only slow did not record. The key was down for "
+                f"{down:.2f} s, the menu says {line!r}, and {more} presses were refused")
+    fr.note("a press five seconds after a recording, whose end took more than six, recorded")
 
 
 def click_in_the_menu() -> None:
@@ -293,16 +343,15 @@ def main() -> None:
     pointer(200, 300)   # not on the recording bar
     get_stuck(with_the_key)
     point_at_the_bar()
-    fr.press(fr.RIGHT_OPTION, 1.0)
-    fr.wait_for("the answer to the next press",
-                lambda: '"mic_stuck"' in history.read_text(encoding="utf-8"), 3)
+    press_after_ten_seconds()
     hold.unlink()
-    fr.wait_for("the end of the message", lambda: fr.status() != STUCK.title, 20)
+    fr.wait_for("what came of that press", lambda: fr.status() == NO_SOUND.title, 20)
     fr.press(fr.RIGHT_OPTION, 0.12)
     time.sleep(0.5)
     if "Listening" not in fr.status():
         fr.stop("macOS let go of the microphone, but Sayso does not listen again")
     fr.note("macOS let go of the microphone after all: the message is gone, and Sayso listens")
+    press_beside_a_slow_end()
 
     get_stuck(with_the_mouse)
     restart("in the menu", click_in_the_menu)

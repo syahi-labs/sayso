@@ -11,15 +11,14 @@ from __future__ import annotations
 import http.client
 import json
 import os
-import socket
 import ssl
 import threading
 import time
 from typing import Callable
 from urllib.parse import urlsplit
 
-from ..connect import why_failed
-from .base import RefineResult, system_prompt
+from ..connect import hang_up, whole_text, why_failed
+from .base import REASON_STOPPED, RefineResult, system_prompt
 from .endpoint import DEFAULT_KEY_ENV, host_of, is_loopback_host, validate_base_url
 from .guards import fallback_result, guard_reply, prepare_input
 
@@ -27,6 +26,7 @@ MAX_TOKENS = 1024
 MAX_BODY_BYTES = 1 << 20
 READ_CHUNK = 16384
 MODELS_TIMEOUT_S = 3.0
+STOP_POLL_S = 0.05   # how often a request that has to give way looks whether to stop
 
 
 def read_key(env_name: str = DEFAULT_KEY_ENV) -> str:
@@ -53,20 +53,19 @@ class _Call:
         self.lock = threading.Lock()
         self.cancelled = False
         self.conn: http.client.HTTPConnection | None = None
+        # The socket of `conn`, kept here because http.client lets go of it once it has read the
+        # head of an answer after which the server closes, while the answer still comes in.
+        self.line = None
         self.outcome: tuple[str, object] | None = None  # ("ok", parsed) or ("fail", reason)
 
     def kill(self) -> None:
         with self.lock:
             self.cancelled = True
-            conn = self.conn
+            conn, line = self.conn, self.line
         if conn is None:
             return
-        sock = getattr(conn, "sock", None)
-        if sock is not None:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)  # wakes a recv blocked in the worker
-            except OSError:
-                pass
+        if line is not None:
+            hang_up(line)  # wakes a recv blocked in the worker
         try:
             conn.close()
         except Exception:  # noqa: BLE001
@@ -88,7 +87,11 @@ def _work(call: _Call, method: str, parts, headers: dict, data: bytes | None,
                 return
             call.conn = conn
         conn.connect()
+        # http.client would connect again by itself, and send the rest there, when `kill` has closed
+        # the connection between two blocks of the request.
+        conn.auto_open = 0
         with call.lock:
+            call.line = conn.sock
             if call.cancelled:  # the deadline passed while connecting: send nothing
                 conn.close()
                 return
@@ -136,10 +139,11 @@ def _work(call: _Call, method: str, parts, headers: dict, data: bytes | None,
 
 
 def _http(method: str, url: str, key: str, timeout_s: float, clock: Callable[[], float],
-          body: dict | None = None) -> object:
+          body: dict | None = None, stop: Callable[[], bool] | None = None) -> object:
     """One request under a hard deadline covering connect, headers and body: a server that
     drips bytes cannot hold the paste past `timeout_s`, because the wait is a thread join and
-    the socket is shut down when it runs out. Returns the parsed JSON or raises _Failure."""
+    the socket is shut down when it runs out, or once `stop` says so. Returns the parsed JSON or
+    raises _Failure."""
     parts = urlsplit(url)
     headers = {"Accept": "application/json"}
     data = None
@@ -152,7 +156,15 @@ def _http(method: str, url: str, key: str, timeout_s: float, clock: Callable[[],
     worker = threading.Thread(target=_work, args=(call, method, parts, headers, data, timeout_s),
                               daemon=True, name="sayso-refine-http")
     worker.start()
-    worker.join(max(timeout_s, 0.0))
+    if stop is None:
+        worker.join(max(timeout_s, 0.0))
+    else:
+        deadline = time.monotonic() + timeout_s
+        while worker.is_alive() and time.monotonic() < deadline:
+            worker.join(STOP_POLL_S)
+            if stop():
+                call.kill()
+                raise _Failure(REASON_STOPPED)
     if worker.is_alive():
         call.kill()
         raise _Failure("timeout")
@@ -193,11 +205,12 @@ class OpenAIRefiner:
     def __repr__(self) -> str:  # a key must not leak through a debug print
         return f"OpenAIRefiner(model={self.model!r}, base_url={self.base_url!r})"
 
-    def _chat(self, messages: list[dict], max_tokens: int, timeout_s: float) -> dict:
+    def _chat(self, messages: list[dict], max_tokens: int, timeout_s: float,
+              stop: Callable[[], bool] | None = None) -> dict:
         body = {"model": self.model, "messages": messages, "temperature": 0,
                 "max_tokens": max_tokens, "stream": False}
         doc = _http("POST", self.base_url + "/chat/completions", self._key, timeout_s,
-                    self._clock, body)
+                    self._clock, body, stop)
         return doc if isinstance(doc, dict) else {}
 
     @staticmethod
@@ -213,9 +226,14 @@ class OpenAIRefiner:
             content = ""
         if not isinstance(content, str):
             raise _Failure("bad_json")
-        return content, finish if isinstance(finish, str) else ""
+        return whole_text(content), finish if isinstance(finish, str) else ""
 
-    def refine(self, text: str, mode: str) -> RefineResult:
+    # `refine` takes a `stop` (Transcribe Again, sayso.again): once it says so the request ends, and
+    # what comes back is a fallback that nobody wants.
+    takes_stop = True
+
+    def refine(self, text: str, mode: str,
+               stop: Callable[[], bool] | None = None) -> RefineResult:
         prompt = system_prompt(mode)  # raises on bad mode before any network call
         trimmed_text, input_loop_trimmed = prepare_input(text)
 
@@ -225,7 +243,7 @@ class OpenAIRefiner:
         try:
             doc = self._chat([{"role": "system", "content": prompt},
                               {"role": "user", "content": trimmed_text}],
-                             MAX_TOKENS, self.timeout_s)
+                             MAX_TOKENS, self.timeout_s, stop)
             reply, finish = self._content(doc)
         except _Failure as e:
             return fallback(e.reason)

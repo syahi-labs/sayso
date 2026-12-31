@@ -1,9 +1,12 @@
 """The History page's data: the saved dictations, the week's numbers, search, and the day groups.
 
-Everything is computed on this Mac from `history.jsonl`, read on a worker thread. Only dictations
-that pasted or kept text are listed (status ok with text). The text before clean-up is the
-record's `raw` field; a record without one shows no Show Original button. What clean-up did to the
-words is worked out from those two texts and never saved."""
+Everything is computed on this Mac from `history.jsonl`, read on a worker thread. Listed are the
+dictations that pasted or kept text (status ok with text) and the texts that came from Transcribe
+Again (status again). Where recordings can be read again, so are the dictations that went wrong: one
+that has a text and could not be pasted, and, while its recording is there, one that failed or a
+longer one in which Sayso heard no words. The text before clean-up is the record's `raw` field; a
+record without one shows no Show Original button. What clean-up did to the words is worked out from
+those two texts and never saved."""
 from __future__ import annotations
 
 import functools
@@ -28,6 +31,9 @@ MAX_ROWS = 200
 MAX_QUERY = 200
 # Words named in the line about clean-up. The others are counted.
 MAX_NAMED = 5
+# From this length on, a dictation in which Sayso heard no words is listed. A key tapped by accident
+# records until the next tap (hotkey.mode), so a second or two without a word are nobody's loss.
+SILENT_S = 3.0
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
@@ -35,13 +41,18 @@ MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", 
 class Dictation:
     id: str            # history.line_id of its line, to delete exactly that one
     when: datetime     # local time
-    text: str          # what was pasted
+    text: str          # what was pasted, or "" for a dictation that failed
     original: str      # the text before clean-up, or "" when the record has none
     audio_s: float
     roman: bool = False   # it wrote its Hindi words in Roman script (history.wrote_roman)
     interrupted: bool = False   # the microphone was interrupted (status.interrupted)
     # The Dictionary, when it spelled a name in this dictation: its work is not clean-up's.
     names: NameCorrector | None = field(default=None, repr=False, compare=False)
+    recording: bool = False   # its recording is there and can be read again
+    again: bool = False       # Transcribe Again made this text
+    unpasted: bool = False    # it has a text, and the paste failed
+    silent: bool = False      # Sayso heard no words in it
+    audio: str = ""           # the recording its line names, also one that is gone
 
     @property
     def words(self) -> int:
@@ -83,11 +94,15 @@ def _nfc_fold(text: str) -> str:
     return unicodedata.normalize("NFC", text).casefold()
 
 
-def read_dictations(path: Path, names: NameCorrector | None = None) -> list[Dictation]:
+def read_dictations(path: Path, names: NameCorrector | None = None,
+                    recordings: frozenset[str] | None = None) -> list[Dictation]:
     """Every saved dictation with text, newest first. A missing file is an empty list; a line that
     cannot be read is skipped, never fatal. `names` is the Dictionary, for the line about clean-up.
     That line is ready for as many dictations as a page shows; an older one gets its own when a
-    search finds it."""
+    search finds it. `recordings` are the ones that are there (`History.recordings`), and with them
+    come the dictations that went wrong: one with a text that could not be pasted, and one without
+    a text while its recording is there. With None, where nothing can be read again, neither kind
+    is listed, on purpose: History is then as it was before there was Transcribe Again."""
     try:
         raw = Path(path).read_bytes()
     except FileNotFoundError:
@@ -100,10 +115,20 @@ def read_dictations(path: Path, names: NameCorrector | None = None) -> list[Dict
             rec = json.loads(line.decode("utf-8"))
         except ValueError:
             continue
-        if not isinstance(rec, dict) or rec.get("status") != "ok":
+        if not isinstance(rec, dict):
             continue
-        text = rec.get("refined")
-        if not isinstance(text, str) or not text.strip():
+        text, status, audio = rec.get("refined"), rec.get("status"), rec.get("audio_path")
+        text = text.strip() if isinstance(text, str) else ""
+        audio = audio if isinstance(audio, str) else ""
+        audio_s = rec.get("audio_s")
+        audio_s = float(audio_s) if isinstance(audio_s, (int, float)) else 0.0
+        recording = audio in (recordings or ())
+        # "ok" without a text: what Sayso heard was only "um", and clean-up took it out.
+        silent = not text and status in ("empty", "ok") and audio_s >= SILENT_S
+        failed = (silent or status in ("error", "low_confidence")) and recordings is not None
+        if not failed and status not in ("ok", "again"):
+            continue
+        if not text and not (failed and recording):
             continue
         try:
             when = datetime.fromisoformat(str(rec.get("ts", "")))
@@ -112,12 +137,11 @@ def read_dictations(path: Path, names: NameCorrector | None = None) -> list[Dict
         if when.tzinfo is not None:
             when = when.astimezone().replace(tzinfo=None)
         original = rec.get("raw")
-        audio_s = rec.get("audio_s")
-        out.append(Dictation(line_id(line), when, text.strip(),
-                             original.strip() if isinstance(original, str) else "",
-                             float(audio_s) if isinstance(audio_s, (int, float)) else 0.0,
-                             wrote_roman(rec), interrupted(rec),
-                             names if rec.get("names_corrected") else None))
+        out.append(Dictation(line_id(line), when, text,
+                             original.strip() if text and isinstance(original, str) else "",
+                             audio_s, wrote_roman(rec), interrupted(rec),
+                             names if rec.get("names_corrected") else None, recording,
+                             status == "again", failed and bool(text), silent, audio))
     out.sort(key=lambda d: d.when, reverse=True)
     for d in out[:MAX_ROWS]:
         d.note   # kept from here on: this is the worker, and the page is drawn on the main thread
@@ -137,11 +161,24 @@ def week_start(now: datetime) -> datetime:
     return datetime(day.year, day.month, day.day)
 
 
+def counted(dictations: list[Dictation]) -> list[Dictation]:
+    """What the numbers at the top of the page count: the dictations that went well, and the newest
+    text that Transcribe Again made of one that did not. A recording was spoken only once, however
+    often it is read."""
+    out = [d for d in dictations if d.text and not d.again and not d.unpasted]
+    spoken = {d.audio for d in out} | {""}
+    for d in dictations:
+        if d.again and d.audio not in spoken:
+            spoken.add(d.audio)
+            out.append(d)
+    return out
+
+
 def stats(dictations: list[Dictation], now: datetime) -> Stats:
     """This week's numbers. Time saved is the time typing the words would take at TYPING_WPM,
     less the time spent speaking them, never below zero for one dictation."""
     start = week_start(now)
-    week = [d for d in dictations if d.when >= start]
+    week = [d for d in counted(dictations) if d.when >= start]
     words = sum(d.words for d in week)
     saved = sum(max(0.0, d.words / TYPING_WPM * 60 - d.audio_s) for d in week)
     return Stats(words, saved, len(week))
@@ -191,7 +228,11 @@ class Row:
     text: str
     original: str          # "" when there is none, or it is the text itself (after NFC)
     original_open: bool
-    note: str = ""         # what clean-up did to the words, or ""
+    # That the microphone was interrupted, what clean-up did to the words, that the paste failed.
+    note: str = ""
+    mark: str = ""         # beside the time: Transcribe Again made this text
+    again: str = ""        # the title of its Transcribe Again button, "" for none
+    failed: bool = False   # there is no text: `text` says so, and there is nothing to copy
 
 
 @dataclass(frozen=True)
@@ -212,9 +253,27 @@ class HistoryPage:
     open_ids: frozenset = field(default_factory=frozenset)
 
 
+def _row(d: Dictation, opened: bool, working: bool) -> Row:
+    again = t.AGAIN_WORKING if working else t.AGAIN if d.recording else ""
+    interrupted_line = INTERRUPTED_TEXT if d.interrupted else ""
+    if not d.text:
+        why = t.HISTORY_SILENT if d.silent else t.HISTORY_FAILED
+        return Row(d.id, format_time(d.when), "", why, "", False, interrupted_line, again=again,
+                   failed=True)
+    # An original to show: not blank, and not the text itself after NFC. Use Original
+    # compares a Roman script row's again, in that script (home.py, _original_for_use).
+    original = d.original if has_original(d.text, d.original) else ""
+    note = t.HISTORY_NOT_PASTED if d.unpasted else d.note if original else ""
+    note = " ".join(filter(None, (interrupted_line, note)))
+    return Row(d.id, format_time(d.when), format_words(d.words), d.text, original,
+               opened and bool(original), note, t.AGAIN_MARK if d.again else "", again)
+
+
 def build_page(dictations: list[Dictation] | None, *, enabled: bool, query: str, now: datetime,
-               open_ids: frozenset = frozenset(), keys: str = "Fn") -> HistoryPage:
-    """The History page. `dictations` None means still loading."""
+               open_ids: frozenset = frozenset(), keys: str = "Fn",
+               again_id: str | None = None) -> HistoryPage:
+    """The History page. `dictations` None means still loading. `again_id` is the dictation whose
+    recording is being read again."""
     if not enabled:
         return HistoryPage(False, True, (), (), empty=t.HISTORY_OFF)
     if dictations is None:
@@ -228,12 +287,7 @@ def build_page(dictations: list[Dictation] | None, *, enabled: bool, query: str,
     today = now.date()
     for d in shown:
         title = format_day(d.when.date(), today)
-        # An original to show: not blank, and not the text itself after NFC. Use Original
-        # compares a Roman script row's again, in that script (home.py, _original_for_use).
-        original = d.original if has_original(d.text, d.original) else ""
-        lines = INTERRUPTED_TEXT if d.interrupted else "", d.note if original else ""
-        row = Row(d.id, format_time(d.when), format_words(d.words), d.text, original,
-                  d.id in open_ids and bool(original), " ".join(filter(None, lines)))
+        row = _row(d, d.id in open_ids, d.id == again_id)
         if groups and groups[-1].title == title:
             groups[-1] = Group(title, groups[-1].rows + (row,))
         else:

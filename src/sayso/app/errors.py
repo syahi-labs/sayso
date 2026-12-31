@@ -6,7 +6,7 @@ menu."""
 from __future__ import annotations
 
 import dataclasses
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .. import access, status
 
@@ -92,7 +92,7 @@ OPEN_GUIDE_TO_DOWNLOAD = "Choose Open Setup Guide to download it."
 # These stand for the setting as this macOS names it (`make_error`).
 ALLOW_SAYSO, SETTING = "{allow Sayso}", "{setting}"
 # This one for the sentence about the last dictation, or for nothing (`mic_stuck`).
-LAST_IS_SAFE = "{last is safe}"
+LAST_DICTATION = "{last dictation}"
 
 _MESSAGES = {
     MIC_MISSING: ("No microphone found",
@@ -108,8 +108,8 @@ _MESSAGES = {
                    "Sayso, and check the input in System Settings > Sound.",
                    ACTION_CHECK_SETUP, "Check Setup…"),
     MIC_STUCK: ("macOS did not let go of the microphone",
-                status.TEXT[status.MIC_STUCK] + LAST_IS_SAFE + " Choose Restart Sayso in the Sayso "
-                "menu.",
+                status.TEXT[status.MIC_STUCK] + LAST_DICTATION + " Choose Restart Sayso in the "
+                "Sayso menu.",
                 ACTION_RESTART, "Restart Sayso"),
     HOTKEY_PERMISSION: ("Sayso cannot detect your shortcut",
                         ALLOW_SAYSO + " and Input Monitoring, then choose Try Again. If it still "
@@ -177,7 +177,7 @@ _MESSAGES = {
 }
 
 
-_MORE = {MIC_STUCK: "Sayso can't hear you." + LAST_IS_SAFE}
+_MORE = {MIC_STUCK: "Sayso can't hear you." + LAST_DICTATION}
 
 
 def _allow_sayso() -> str:
@@ -186,18 +186,24 @@ def _allow_sayso() -> str:
             + f" Sayso in System Settings > Privacy & Security > {access.setting_name()}")
 
 
-def make_error(kind: str, detail: str = "", safe: str = "") -> FriendlyError:
+def make_error(kind: str, detail: str = "", last: str = "") -> FriendlyError:
     title, help_text, action, label = _MESSAGES[kind]
     help_text = help_text.replace(ALLOW_SAYSO, _allow_sayso()).replace(SETTING, access.setting_name())
-    return FriendlyError(kind, title, help_text.replace(LAST_IS_SAFE, safe), action, label, detail,
-                         _MORE.get(kind, "").replace(LAST_IS_SAFE, safe))
+    return FriendlyError(kind, title, help_text.replace(LAST_DICTATION, last), action, label,
+                         detail, _MORE.get(kind, "").replace(LAST_DICTATION, last))
 
 
-def mic_stuck(last_is_safe: bool) -> FriendlyError:
-    """macOS did not let go of the microphone. `last_is_safe`: the last dictation was pasted or
-    copied, or is still being transcribed. Of one that failed, heard nothing or was cancelled
-    nobody may say that it is safe."""
-    return make_error(MIC_STUCK, safe=" Your last dictation is safe." if last_is_safe else "")
+def mic_stuck(last_is_safe: bool, transcribing: bool = False,
+              waited: bool = False) -> FriendlyError:
+    """macOS did not let go of the microphone, with what is true about the last dictation
+    (`status.about_last_dictation`). `waited`: a restart has waited for it in vain, and the next one
+    goes ahead without it."""
+    last = status.about_last_dictation(last_is_safe, transcribing)
+    err = make_error(MIC_STUCK, last=f" {last}" if last else "")
+    if not (transcribing and waited):
+        return err
+    return replace(err, help=err.help.removesuffix(".") + " again to restart without it.",
+                   more=f"{err.more}\nClick Restart Sayso again to restart without it.")
 
 
 # What goes away as soon as Sayso has full access.

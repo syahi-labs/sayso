@@ -12,10 +12,11 @@ import wave
 import numpy as np
 import pytest
 
-from fakes import FakeTrust, with_own_server
+from fakes import FakeTrust, build, with_own_server
 from helpers import wait_until
+from test_recorder import FakeStream
 
-from sayso import access, cli, config, doctor, hotkey
+from sayso import access, cli, config, doctor, hotkey, recorder
 from sayso.cli import force_exit_after as real_force_exit_after  # bound before conftest
 from sayso.recorder import MIC_STUCK_HINT, RELEASE_JOIN_SECONDS
 from sayso.refine.base import RefineResult
@@ -682,19 +683,22 @@ def terminal(monkeypatch, tmp_path, capsys):
 
 
 SAFE = " Your last dictation is safe."
-OK_RECORD = {"status": "ok", "refined": "Kal milte hain.", "latency_ms": {"total": 900}}
+IN_THE_WORKS = " Your last dictation is still being transcribed."
+OK_RECORD = {"status": "ok", "refined": "Kal milte hain.", "injected": True,
+             "latency_ms": {"total": 900}}
 
 
-def cannot_hear_you(safe=""):
-    return (f"macOS did not let go of the microphone, so Sayso can't hear you.{safe} Press Ctrl+C, "
-            f"then start Sayso again.\n")
+def cannot_hear_you(last=""):
+    return (f"macOS did not let go of the microphone, so Sayso can't hear you.{last} "
+            + ("Wait for it, then press Ctrl+C and start Sayso again.\n" if last == IN_THE_WORKS
+               else "Press Ctrl+C, then start Sayso again.\n"))
 
 
 def test_run_says_once_and_without_a_press_that_macos_keeps_the_microphone(terminal):
     """A terminal has no button: the line says what helps. And it is over when macOS lets go of the
     microphone after all."""
     def steps():
-        terminal.says()   # what a start prints
+        assert "microphone" not in terminal.says()   # what a start prints
         terminal.record(OK_RECORD)
         assert terminal.says() == ""
         terminal.stuck = True
@@ -709,27 +713,75 @@ def test_run_says_once_and_without_a_press_that_macos_keeps_the_microphone(termi
     assert terminal.run(steps) == 0
 
 
-@pytest.mark.parametrize("records, state, safe", [
+@pytest.mark.parametrize("records, state, last", [
     ([], "IDLE", ""),
     ([OK_RECORD], "IDLE", SAFE),
+    ([{**OK_RECORD, "code": "copied_no_field"}], "IDLE", SAFE),
+    ([{**OK_RECORD, "code": "copied_limited", "injected": False}], "IDLE", SAFE),
+    ([{**OK_RECORD, "code": "copied_not_allowed", "injected": False}], "IDLE", SAFE),
+    ([OK_RECORD, {**OK_RECORD, "refined": "", "injected": False}], "IDLE", ""),  # filler words only
     ([OK_RECORD, {"status": "error", "error": "it failed"}], "IDLE", ""),
-    ([OK_RECORD, {"status": "cancelled"}], "IDLE", ""),
+    ([OK_RECORD, {"status": "cancelled", "audio_s": 1.2}], "IDLE", ""),
     ([OK_RECORD, {"status": "empty"}], "IDLE", ""),
     ([{"status": "empty"}, OK_RECORD], "IDLE", SAFE),
     # Presses that recorded nothing are no dictation.
     ([OK_RECORD, {"status": "busy", "code": "busy"}], "IDLE", SAFE),
     ([OK_RECORD, {"status": "error", "code": "mic_stuck", "error": "-"}], "IDLE", SAFE),
-    ([{"status": "error", "error": "it failed"}], "PROCESSING", SAFE),   # the one in the works
+    ([OK_RECORD, {"status": "cancelled", "audio_s": 0.0}], "IDLE", SAFE),   # Esc before any sound
+    # The one that is being transcribed can still fail, and Ctrl+C would cost its paste.
+    ([OK_RECORD], "PROCESSING", IN_THE_WORKS),
+    ([{"status": "error", "error": "it failed"}], "PROCESSING", IN_THE_WORKS),
 ])
-def test_run_calls_the_last_dictation_safe_only_when_it_is(terminal, records, state, safe):
+def test_run_says_of_the_last_dictation_what_is_true(terminal, records, state, last):
     def steps():
-        terminal.says()
         for record in records:
             terminal.record(record)
+        terminal.says()   # what a start prints, and what a paste that macOS refused says itself
         terminal.session.state, terminal.stuck = state, True
-        assert terminal.says() == cannot_hear_you(safe)
+        assert terminal.says() == cannot_hear_you(last)
         terminal.session.state = "IDLE"
     assert terminal.run(steps) == 0
+
+
+def test_a_press_that_opens_after_all_takes_the_line_back(monkeypatch, capsys):
+    """A headset can be slow to end, and no other microphone opens before that end is through."""
+    monkeypatch.setattr(recorder, "STUCK_AFTER_S", 0.1)
+    monkeypatch.setattr(cli, "STUCK_LOOK_S", 0.005)
+    through, streams, said = threading.Event(), [], []
+
+    class Stream(FakeStream):
+        def stop(self):
+            through.wait(10)
+            super().stop()
+
+    def factory(sample_rate, callback):
+        assert not streams or through.wait(10)
+        streams.append(Stream(callback, autofeed=160))
+        return streams[-1]
+
+    def says(what):
+        said.append(capsys.readouterr().err)
+        return what in "".join(said)
+
+    watch = cli.MicrophoneWatch()
+    session, parts = build(on_record=watch.on_record, recorder=recorder.Recorder(
+        16000, 10, stream_factory=factory, open_timeout=5.0))
+    watch.start(session)
+    session.start_recording()
+    streams[0].feed(16000)
+    session.stop_recording()
+    assert wait_until(lambda: says("macOS did not let go of the microphone"))
+    threading.Thread(target=session.start_recording, daemon=True).start()
+    assert wait_until(lambda: session.state == "RECORDING")
+    through.set()
+    assert wait_until(lambda: says("Sayso can hear you again."))
+    streams[1].feed(16000)
+    session.stop_recording()
+    time.sleep(0.1)
+    watch.stop()
+    said.append(capsys.readouterr().err)
+    assert [r["status"] for r in parts["history"].records] == ["ok", "ok"]
+    assert "".join(said).count("\n") == 2                  # nothing after that
 
 
 def test_run_looks_no_more_after_its_end(terminal, capsys):

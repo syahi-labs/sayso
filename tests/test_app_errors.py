@@ -4,13 +4,14 @@ import pytest
 from sayso import access, status
 from sayso.app import errors
 from sayso.hotkey import ChosenAppsOnlyError, HotkeyPermissionError
-from sayso.recorder import MicStalled
+from sayso.recorder import MicStalled, MicStuck
 from sayso.stt.models import ModelDownloadError
 
 
 @pytest.mark.parametrize("problem, kind", [
     (MicStalled("no audio from the microphone in 5s: allow your terminal app"), errors.MIC_PERMISSION),
     ("no audio from the microphone in 5.0s: System Settings", errors.MIC_PERMISSION),
+    (MicStuck("the end of an earlier recording hangs"), errors.MIC_STUCK),
     (HotkeyPermissionError("hotkey never armed: grant this terminal app Accessibility"),
      errors.HOTKEY_PERMISSION),
     (ChosenAppsOnlyError(), errors.NO_FULL_ACCESS),
@@ -189,6 +190,16 @@ def test_a_stuck_microphone_says_what_happened_what_is_safe_and_what_helps():
     assert (err.action, err.action_label) == (errors.ACTION_RESTART, "Restart Sayso")
     assert err.help == ("macOS did not let go of the microphone, so Sayso can't hear you. Your "
                         "last dictation is safe. Choose Restart Sayso in the Sayso menu.")
+
+
+def test_a_dictation_that_is_still_transcribed_is_not_called_safe():
+    """It can still fail, and who chooses Quit Sayso now gets no paste."""
+    for the_one_before in (True, False):
+        err = errors.mic_stuck(last_is_safe=the_one_before, transcribing=True)
+        assert err.more == "Sayso can't hear you. Your last dictation is still being transcribed."
+        assert err.help == ("macOS did not let go of the microphone, so Sayso can't hear you. Your "
+                            "last dictation is still being transcribed. Choose Restart Sayso in "
+                            "the Sayso menu.")
 
 
 def test_a_dictation_that_failed_is_not_called_safe():

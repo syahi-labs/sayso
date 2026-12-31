@@ -25,7 +25,7 @@ This is the whole list. A test in this repository compares it with the code and 
 | Analytics, usage data and crash reports | Nowhere | Never | Nothing | There is nothing to turn off |
 | A check for a new version | Nowhere | Never | Nothing | There is nothing to turn off |
 
-`sayso doctor` asks the same servers as Check Setup.
+`sayso doctor` asks the same servers as Check Setup. Transcribe Again in the Sayso window asks the same servers as a dictation.
 
 If your Mac uses a web proxy, requests to other machines can go through it. A server on your own Mac, at an address such as `http://127.0.0.1:8000`, is always reached directly. There is [more about this below](#if-your-mac-uses-a-web-proxy).
 
@@ -35,11 +35,15 @@ If your Mac uses a web proxy, requests to other machines can go through it. A se
 
 `~/.local/share/sayso/history.jsonl` (or the path in `history.path`) holds one JSON line per dictation. Each line has the time, the raw transcript, the text that was pasted, the language and mode, timings (among them how long the paste came after you let go of the key), a status, and the path to the recording if one was saved. When the microphone was interrupted while you spoke, the line has one more short word that says how (`interrupted`). With `stt.transcribe_while_talking` on, a long dictation's line also has a `live` entry of numbers and one short reason word: how many parts the dictation was split into, how many were turned into text while you spoke, how many of those were used and how many parts were done after you let go, the CPU time spent finding finished parts, whether the early work failed, whether the end of the dictation waited for a part it then did not use, and why a part done early was not used (for example `boundary_moved`). It never holds text. The file is plain text and has mode 0600, so only your user can read it. Nothing in the code sends it anywhere.
 
+Transcribe Again in the Sayso window adds a line of its own for the new text, with the status `again` and the path to the same recording. The days of that line are counted from the second reading and not from when you spoke, so its words can stay longer than the line of the dictation.
+
 Turn it off with `history.enabled = false`, or run with `--no-history`. When you choose Off in the Sayso window while a dictation is being turned into text, that dictation gets no line, and the recording Sayso had just made of it is deleted. With history off, the menu bar app still keeps your last dictation in memory, its text and the words before clean-up, only so Copy Last Transcript, Paste Last Transcript and Use Original work (see Use Original below). It is never written to disk and is gone when Sayso quits.
 
 ### Recordings
 
 `~/.local/share/sayso/recordings/` sits beside the history file. It has mode 0700 and holds one 16 kHz mono WAV per dictation, each with mode 0600. Empty and failed takes are saved too, because they often explain a bad transcript later. `sayso once --file` saves nothing.
+
+Transcribe Again in the Sayso window reads a recording in this folder once more. It makes no copy of it and does not keep it any longer: its days are counted from when you spoke.
 
 To save no audio at all, set `keep_audio_days = 0` under `[history]`.
 
@@ -176,6 +180,8 @@ If the server needs a key, Sayso reads it from the environment variable named in
 
 If you choose Your Server in Settings, or set `stt.backend = "remote"` in the settings file (the default is `"auto"`) or with `--set`, your audio goes to the server named in `stt.remote_url`. That is the Syahi API if you were given an invite, or any server you choose. The request carries your audio, the language, the clean-up mode, whether clean-up is wanted, the model name, and the transcription prompt. The prompt contains your vocabulary words, apart from Latin-only aliases, which stay on your Mac. A server that cleans up the text too, as the Syahi API does, sends back the finished text, and then no other clean-up runs.
 
+Transcribe Again in the Sayso window sends the recording of that one dictation to the server you use now, in the same request as a dictation. That is so too for a dictation from before you chose the server. When the server gives no text, History says so and nothing else is tried.
+
 At each start, in Check Setup and `sayso doctor`, and while Sayso waits for a server that is starting again, it also asks the server whether it is ready (`GET /health`). That request holds nothing of yours. If the server does not answer, the speech model on your Mac does the work instead, and `sayso run` first downloads it from Hugging Face if it is not there. `stt.remote_fallback = false` turns that off.
 
 With a remote backend, how long the server keeps your audio and text is that server's choice. Read the privacy policy of whoever runs it before you use it. `refine.backend` and `stt.backend` can point at different machines.
@@ -204,7 +210,7 @@ Clean-up on your own server never goes through a proxy, on your Mac or elsewhere
 
 ## 4. Deleting it
 
-In the Sayso window, Delete on one dictation removes that one line from `history.jsonl` (the file is rewritten with mode 0600 and every other line kept as it was) and the recording it names, if that recording is in the `recordings/` folder. If that recording cannot be deleted, the window says so. Delete All History… in its Settings page does what `sayso wipe` does, after asking. If a file or folder could not be deleted, or a sound file among the recordings is not one that Sayso made, the window says how many files or folders stayed and where to look.
+In the Sayso window, Delete on one dictation removes that one line from `history.jsonl` (the file is rewritten with mode 0600 and every other line kept as it was) and the recording it names, if that recording is in the `recordings/` folder. A dictation and what Transcribe Again made of it name the same recording: it goes with the last of them. If that recording cannot be deleted, the window says so. Delete All History… in its Settings page does what `sayso wipe` does, after asking. If a file or folder could not be deleted, or a sound file among the recordings is not one that Sayso made, the window says how many files or folders stayed and where to look.
 
 `sayso wipe` deletes the history file and every recording that carries a name the recorder wrote. If the Mac or Sayso stopped while Sayso was rewriting the history, a file with a name such as `history.jsonl.prune-tmpab12cd34` can be left beside it, with dictations in it: `sayso wipe` deletes that too, also when nothing else is there. It asks first. Use `--yes` to skip the question. It prints only counts. It does not touch your config, vocabulary or the said-again counts. Stop `sayso run` first. `sayso stats --reset` zeroes those counts.
 

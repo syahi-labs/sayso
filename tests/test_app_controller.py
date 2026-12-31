@@ -1210,6 +1210,34 @@ def test_what_the_menu_says_about_the_permission_stays_while_it_is_missing(macos
     assert [item.title for item in c.menu()[:2]] == [CANNOT_PASTE, "Open Setup Guide"]
 
 
+def test_a_start_refused_for_chosen_apps_only_waits_for_input_monitoring_too(macos):
+    """Access is full again, and the reason stays all the same: without it no start would wait."""
+    macos(27, 3)
+    c, _, engine, state, _ = make(granted(), seen=True)
+    c.launch()
+    c.permissions.limited, c.permissions.im, engine.running = True, False, False
+    state.fail(ChosenAppsOnlyError(), engine_stopped=True)
+    c.tick()
+    before = engine.starts
+    c.permissions.limited = False
+    c.tick()
+    assert engine.starts == before
+    c.permissions.im = True
+    c.tick()
+    assert engine.starts == before + 1
+
+
+def test_a_message_that_is_not_about_the_paste_stays_when_sayso_ended():
+    """Only what the menu says about the permission to paste goes with full access."""
+    c, _, engine, state, _ = make(granted(), seen=True)
+    c.launch()
+    state.observe_record({"status": "error", "code": "mic_permission", "error": "no audio"})
+    engine.running = False
+    state.stopped()
+    c.tick()
+    assert c.menu()[0].title == "No audio from the microphone"
+
+
 def test_a_dictation_that_fails_late_does_not_keep_sayso_from_starting_again():
     """Accessibility goes while a dictation is being written. The person clicks the reason in the
     menu, then the dictation fails, and then the permission is given back."""
@@ -1998,21 +2026,53 @@ def test_test_microphone_while_listening_does_not_open_a_second_stream():
     assert mic == [] and shell.events[-1] == ("mic", ctl.MIC_IN_USE)
 
 
-@pytest.mark.parametrize("ready", [True, False])
-def test_test_microphone_opens_nothing_while_macos_keeps_the_microphone(monkeypatch, ready):
+@pytest.mark.parametrize("record, state_of_session, last", [
+    ({"injected": True}, "IDLE", " Your last dictation is safe."),
+    ({"injected": False}, "IDLE", ""),
+    ({"injected": True}, "PROCESSING", " Your last dictation is still being transcribed.")])
+def test_check_setup_says_of_the_last_dictation_what_is_true(monkeypatch, record, state_of_session,
+                                                             last):
+    c, _, engine, state, _ = make(granted())
+    state.ready()
+    state.observe_record({"status": "ok", "refined": "", **record})
+    monkeypatch.setattr(engine, "session_state", lambda: state_of_session)
+    monkeypatch.setattr(recorder, "stuck", lambda: True)
+    c.tick()
+    assert c.no_mic_test() == ("macOS did not let go of the microphone, so Sayso can't hear you."
+                               f"{last} Choose Restart Sayso in the Sayso menu.")
+
+
+def test_test_microphone_opens_nothing_while_macos_keeps_the_microphone(monkeypatch):
     """"Hold your shortcut and say something" would not help, and a test would hear nothing."""
     mic = []
     c, shell, _, state, _ = make(granted(), mic_tester=lambda **asked: mic.append(1) or "x")
-    if ready:
-        state.ready()
-        state.observe_record({"status": "ok", "refined": "Kal milte hain.", "injected": True})
-    assert c.no_mic_test() == (ctl.MIC_IN_USE if ready else "")
+    state.ready()
+    state.observe_record({"status": "ok", "refined": "Kal milte hain.", "injected": True})
+    assert c.no_mic_test() == ctl.MIC_IN_USE
     monkeypatch.setattr(recorder, "stuck", lambda: True)
     c.tick()
     c.test_microphone()
     text = ("macOS did not let go of the microphone, so Sayso can't hear you. Your last dictation "
-            "is safe. Choose Restart Sayso in the Sayso menu.") if ready else STUCK_NOT_READY
+            "is safe. Choose Restart Sayso in the Sayso menu.")
     assert mic == [] and shell.events[-1] == ("mic", text) and c.no_mic_test() == text
+    state.restarting(True)                  # Sayso ends in a moment: nothing opens beside that
+    c.test_microphone()
+    assert mic == [] and shell.events[-1] == ("mic", STUCK_NOT_READY)
+    monkeypatch.setattr(recorder, "stuck", lambda: False)
+    assert c.no_mic_test() == ctl.MIC_IN_USE
+
+
+@pytest.mark.parametrize("phase", ["needs_setup", "starting", "stopped"])
+def test_while_sayso_is_not_ready_the_test_asks_the_microphone_itself(monkeypatch, phase):
+    """The end of an earlier test may only be slow, and then the microphone works a moment later.
+    The test waits for that, as a press does (`probe_microphone`)."""
+    mic = []
+    c, shell, _, state, _ = make(granted(), mic_tester=lambda **asked: mic.append(1) or "x")
+    getattr(state, phase)()
+    monkeypatch.setattr(recorder, "stuck", lambda: True)
+    assert c.no_mic_test() == ""
+    c.test_microphone()
+    assert mic == [1] and shell.events[-1] == ("mic", "x")
 
 
 def openai_cfg():

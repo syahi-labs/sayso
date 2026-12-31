@@ -2,6 +2,7 @@
 hundreds of dictations redraws only the rows on screen. Copy, Show Original, Delete, a search and
 a new dictation each update in a few milliseconds. The line that says what clean-up did to the
 words is right under the text. An open original has its own Use Original button, under its text.
+A dictation that failed has a line in place of its text, and only Transcribe Again and Delete.
 
 Each row is laid out by hand from one measurement (`geometry`), and the same measurement gives
 the table its row height, so the text can never be cut short: the label is exactly as tall as
@@ -76,12 +77,11 @@ def _buttons_width(titles, measure: _Measure) -> float:
 
 class Geometry:
     """Where everything in one row goes, top-down (the row view is flipped). Whether the buttons
-    sit beside the text or under it depends on the width only (measured with all four buttons),
-    so every row at one width is laid out the same way."""
+    sit beside the text or under it depends on the width only (measured with Copy, Paste, Hide
+    Original and Delete), so every row at one width is laid out the same way. Transcribe Again is a
+    second line of buttons beside the text, and the last button under it."""
 
     def __init__(self, row, width: float, measure: _Measure) -> None:
-        titles = [t.COPY, t.PASTE] + ([self._original_title(row)] if row.original else []) + [t.DELETE]
-        widths = [measure.button_w(x) for x in titles]
         most = _buttons_width((t.COPY, t.PASTE, t.HIDE_ORIGINAL, t.DELETE), measure)
         inner = max(width - 2 * PAD_X, 80.0)
         beside = inner - SIDE_GAP - most >= MIN_TEXT_BESIDE
@@ -111,17 +111,34 @@ class Geometry:
             self.use_original = (PAD_X + BOX_PAD_X, orig_y + orig_h + BOX_GAP,
                                  min(measure.button_w(t.USE_ORIGINAL), text_w - 2 * BOX_PAD_X), bh)
             y += box_h
+        lines = self._button_lines(row, beside)
+        buttons_h = len(lines) * (bh + BUTTON_GAP) - BUTTON_GAP
         if beside:
-            x, by = PAD_X + text_w + SIDE_GAP, PAD_Y - 2
+            left, by = PAD_X + text_w + SIDE_GAP, PAD_Y - 2
         else:
             y += 10
-            x, by = PAD_X, y
-            y += bh
+            left, by = PAD_X, y
+            y += buttons_h
         self.buttons = []
-        for title, w in zip(titles, widths):
-            self.buttons.append((title, (x, by, w, bh)))
-            x += w + BUTTON_GAP
-        self.height = max(y + PAD_Y, 2 * PAD_Y + bh)
+        for titles in lines:
+            x = left
+            for title in titles:
+                # As wide at work as before, so nothing moves.
+                w = (max(measure.button_w(t.AGAIN), measure.button_w(t.AGAIN_WORKING))
+                     if title == row.again else measure.button_w(title))
+                self.buttons.append((title, (x, by, w, bh)))
+                x += w + BUTTON_GAP
+            by += bh + BUTTON_GAP
+        self.height = max(y + PAD_Y, 2 * PAD_Y + buttons_h)
+
+    @classmethod
+    def _button_lines(cls, row, beside: bool) -> list[list[str]]:
+        if row.failed:
+            return [[row.again, t.DELETE]]
+        first = [t.COPY, t.PASTE] + ([cls._original_title(row)] if row.original else []) + [t.DELETE]
+        if not row.again:
+            return [first]
+        return [first, [row.again]] if beside else [first + [row.again]]
 
     @staticmethod
     def _original_title(row) -> str:
@@ -339,8 +356,10 @@ class HistoryList:
         if cell is None:
             cell = self._new_cell()
         cell.row = value
-        cell.meta.setStringValue_(f"{value.time} · {value.words}")
+        cell.meta.setStringValue_(" · ".join(x for x in (value.time, value.words, value.mark) if x))
         cell.body.setStringValue_(value.text)
+        cell.body.setTextColor_(NSColor.secondaryLabelColor() if value.failed
+                                else NSColor.labelColor())
         cell.body.setAccessibilityLabel_(value.text)
         cell.note.setStringValue_(value.note)
         cell.original.setStringValue_(value.original)
@@ -378,14 +397,13 @@ class HistoryList:
             cell.addSubview_(view)
         cell.targets = []
         cell.buttons = {}
-        for name in (t.COPY, t.PASTE, "original", t.DELETE):
-            action = {t.COPY: "history.copy", t.PASTE: "history.paste",
-                      "original": "history.original", t.DELETE: "history.delete"}[name]
+        for name, action in ((t.COPY, "history.copy"), (t.PASTE, "history.paste"),
+                             (t.SHOW_ORIGINAL, "history.original"), (t.DELETE, "history.delete"),
+                             (t.AGAIN, "history.again")):
             target = _HomeCellAction.alloc().initWithFn_(
                 lambda _s, c=cell, a=action: self.act(a, c.row.id))
             cell.targets.append(target)
-            button = NSButton.buttonWithTitle_target_action_(name if name != "original"
-                                                             else t.SHOW_ORIGINAL, target, "fire:")
+            button = NSButton.buttonWithTitle_target_action_(name, target, "fire:")
             cell.addSubview_(button)
             cell.buttons[name] = button
         target = _HomeCellAction.alloc().initWithFn_(
@@ -418,13 +436,15 @@ class HistoryList:
             cell.use_original.setAccessibilityLabel_(f"{t.USE_ORIGINAL}, {row.time}")
             cell.background.setFrame_(NSMakeRect(2, 2, cell.frame().size.width - 4, g.height - 4))
         places = dict(g.buttons)
-        original_title = t.HIDE_ORIGINAL if row.original_open else t.SHOW_ORIGINAL
+        # The two buttons whose title changes.
+        titles = {t.SHOW_ORIGINAL: g._original_title(row), t.AGAIN: row.again}
         for name, button in cell.buttons.items():
-            title = original_title if name == "original" else name
+            title = titles.get(name, name)
             frame = places.get(title)
             button.setHidden_(frame is None)
             if frame is not None:
                 if button.title() != title:
                     button.setTitle_(title)
                 button.setFrame_(NSMakeRect(*frame))
+                button.setEnabled_(title != t.AGAIN_WORKING)
                 button.setAccessibilityLabel_(f"{title}, {row.time}")

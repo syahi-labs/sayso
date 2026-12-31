@@ -119,7 +119,7 @@ def test_mic_test_messages():
 
 def test_a_microphone_that_macos_keeps_is_no_question_of_its_cable_or_a_switch(monkeypatch):
     """Through the real probe and the real recorder. Nothing is opened."""
-    monkeypatch.setattr(recorder, "stuck", lambda: True)
+    recorder._ending["an end that hangs"] = recorder._now() - 60
     opened = []
     monkeypatch.setattr(recorder, "_default_stream_factory", lambda *a: opened.append(a))
     assert report.test_microphone() == (

@@ -15,7 +15,7 @@ from . import text as t
 # Actions. The window sends one of these with at most one value; `home.Home.act` checks both.
 A_COPY, A_PASTE, A_DELETE = "history.copy", "history.paste", "history.delete"
 A_ORIGINAL, A_SEARCH, A_DELETE_ALL = "history.original", "history.search", "history.delete_all"
-A_USE_ORIGINAL = "history.use_original"
+A_USE_ORIGINAL, A_AGAIN = "history.use_original", "history.again"
 A_ADD, A_REMOVE, A_REMOVE_ALL = "dictionary.add", "dictionary.remove", "dictionary.remove_all"
 A_DICTIONARY_FOLDER = "dictionary.folder"
 A_SCRIPT, A_STRENGTH = "styles.script", "styles.strength"
