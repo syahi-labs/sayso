@@ -6,6 +6,7 @@ How to dictate, what the bar and the menu show, and what is in the Sayso window.
 - [The menu bar icon](#the-menu-bar-icon)
 - [The menu](#the-menu)
 - [The recording bar](#the-recording-bar)
+- [Restart Sayso](#restart-sayso)
 - [Use Original](#use-original)
 - [The Sayso window](#the-sayso-window)
 - [When a change applies](#when-a-change-applies)
@@ -85,7 +86,7 @@ A small dark bar sits at the bottom of the screen the pointer is on, just above 
 - No speech detected, when it heard only silence, or Nothing pasted, when it heard only filler words or was too unsure of what it heard to paste it.
 - Copied. Press Command-V to paste, when no text field had the focus. The dictation stays on the clipboard.
 - No original to use, Original already in place, or Could not use the original, for a moment after a [Use Original](#use-original) that had nothing to do or failed.
-- A problem, such as No microphone found, with one Fix… button. "Copied, not pasted" is one too: macOS did not let Sayso paste, and the dictation is on the clipboard.
+- A problem, such as No microphone found, with one Fix… button. "Copied, not pasted" is one too: macOS did not let Sayso paste, and the dictation is on the clipboard. When macOS did not let go of the microphone, the button is [Restart Sayso](#restart-sayso).
 
 ### Click it and move it
 
@@ -104,6 +105,16 @@ To hide it, right-click the resting bar and choose Hide for 1 Hour (it still app
 The setting is `recording_bar.show` (`always`, `while_dictating` or `off`) in the settings file, where the bar's place is `recording_bar.position` (`centre`, `left` or `right`). Set `recording_bar.hide_from_screen_sharing = true` to leave it out of screen sharing and screen recordings.
 
 The bar reads the microphone level only to draw it: the level is worked out on this Mac and never saved.
+
+## Restart Sayso
+
+In rare cases macOS does not let go of the microphone after a recording. The microphone light stays on, and Sayso can't hear you any more. A few seconds after that recording Sayso says so, in the menu and on the recording bar, and offers one button: Restart Sayso. It also says when your last dictation is safe, because it was pasted or is on the clipboard for you to paste, and when it is still being transcribed. If no speech was heard, something went wrong, or Sayso was not sure what you said, the menu says so.
+
+Click Restart Sayso, and Sayso closes and opens again. A dictation that is still being transcribed is finished and pasted first. If it fails, or Sayso is not sure what you said, Sayso says why and stays open, and you can click Restart Sayso again. Your settings and your history stay as they are. A download that was running stops: start it again, and it goes on from where it was. Only your click does this: Sayso never restarts by itself.
+
+When a dictation is still not finished after several minutes, Sayso says so, and your next click restarts it without that dictation. It is not pasted then, and History lists it only if it finished while Sayso was closing. Its recording stays on your Mac [as long as any other](settings.md#privacy-settings).
+
+If macOS lets go of the microphone after all, the message goes away and you can dictate again. If you pressed your key in between, the menu says that it heard nothing, "No sound from the microphone", until your next dictation.
 
 ## Use Original
 

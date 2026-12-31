@@ -1813,3 +1813,76 @@ def test_an_esc_that_lands_with_the_first_block_skips_the_start_cue():
     assert s.state == "RECORDING" and "start" not in p["sounds"].events
     s.cancel()
     assert s.state == "IDLE" and p["history"].records[-1]["status"] == "cancelled"
+
+
+# ---- the end of an earlier recording hangs in macOS (#170) --------------------------------------
+
+
+class StuckRecorder(FakeRecorder):
+    stuck = True
+
+
+@pytest.mark.parametrize("grant", ["granted", "denied", None])
+@pytest.mark.parametrize("opens", [False, True])
+def test_a_press_with_a_stuck_microphone_names_the_cause(grant, opens):
+    """Refused at once, or opened and never heard. Whatever macOS says about the permission: a
+    recording has ended in this process, so it had the microphone."""
+    from sayso.recorder import MIC_STUCK_HINT, MicStuck
+
+    rec_ = StuckRecorder(np.zeros(0, dtype=np.float32), ready=False,
+                         start_exc=None if opens else MicStuck(MIC_STUCK_HINT))
+    s, p = build(recorder=rec_)
+    s.mic_status = lambda: grant
+    told = []
+    s.on_idle = lambda: told.append(s.state)
+    s.start_recording()
+    assert s.state == "IDLE" and told == ["IDLE"]
+    [rec] = p["history"].records
+    assert rec == {"status": "error", "code": "mic_stuck", "error": MIC_STUCK_HINT}
+    assert p["sounds"].events == ["error"]
+
+
+def test_the_words_for_a_stuck_microphone():
+    from sayso import status
+    from sayso.recorder import MIC_STUCK_HINT
+
+    said = "macOS did not let go of the microphone, so Sayso can't hear you."
+    assert status.TEXT[status.MIC_STUCK] == said
+    # The terminal has no button.
+    assert MIC_STUCK_HINT == said + " Press Ctrl+C, then start Sayso again."
+
+
+def test_the_dictation_whose_end_hangs_is_pasted_and_the_next_press_is_told_at_once(monkeypatch):
+    """The whole way through the real recorder: the dictation is not lost, the next press does not
+    listen for three seconds, and when macOS lets go after all, dictation works again."""
+    from test_recorder import wait_until, wedged_first_close
+
+    from sayso import recorder
+
+    now = [100.0]
+    monkeypatch.setattr(recorder, "_now", lambda: now[0])
+    gate, streams = threading.Event(), []
+    rec_ = Recorder(16000, max_seconds=60.0, stream_factory=wedged_first_close(streams, gate),
+                    open_timeout=8.0, device_probe=lambda: 41, refresh_devices=lambda: None)
+    s, p = build(recorder=rec_)
+    s.mic_status = lambda: "granted"
+
+    def dictate():
+        threading.Thread(target=lambda: (wait_until(lambda: rec_.is_recording and rec_.is_open),
+                                         streams[-1].feed(16000)), daemon=True).start()
+        s.start_recording()
+        s.stop_recording()
+
+    dictate()
+    assert p["injector"].texts == ["Hello there."] and p["history"].records[0]["status"] == "ok"
+    now[0] += recorder.REFUSE_AFTER_S
+    pressed = time.monotonic()
+    s.start_recording()
+    assert time.monotonic() - pressed < 1.0
+    assert s.state == "IDLE" and len(streams) == 1
+    assert p["history"].records[1]["code"] == "mic_stuck"
+    gate.set()
+    assert wait_until(lambda: not rec_.stuck)
+    dictate()
+    assert p["injector"].texts == ["Hello there."] * 2
+    assert [r["status"] for r in p["history"].records] == ["ok", "error", "ok"]

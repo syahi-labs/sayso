@@ -645,6 +645,12 @@ class Injector:
         except Exception:  # noqa: BLE001 - a missed restore must not break anything else
             pass
 
+    def settled(self) -> bool:
+        """False while the old clipboard waits to be put back: the app in front may not have read
+        the text of the last paste yet, so this is no moment for `flush`."""
+        with self._lock:
+            return self._pending is None
+
     def flush(self) -> None:
         """Put a waiting restore back now. For shutdown, so quitting right after a dictation
         does not leave the dictation where the user's clipboard was."""

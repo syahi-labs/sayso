@@ -21,7 +21,7 @@ from .pipeline import (SKIP_SHORT_CLEAN, finalize, name_step, roman_original, sc
                        wants_roman)
 from . import status
 from .recorder import (LAST_SOUND_WAIT_S, MIC_GRANTED, MIC_NO_SOUND_HINT, MIC_STALL_HINT,
-                       MicOpenAborted, MicOpenTimeout)
+                       MIC_STUCK_HINT, MicOpenAborted, MicOpenTimeout)
 from .status import REFUSED
 from .stt.remote import FALLBACK_NAME
 from .styles import StyleResolver
@@ -755,7 +755,10 @@ class Session:
     def _mic_failure(self, seconds: float) -> dict:
         """The record for a press that heard nothing. Only a microphone macOS says is allowed
         gets the "no sound" text; a refused, undecided or unreadable grant keeps the permission
-        hint, which is what a dead press has almost always meant."""
+        hint, which is what a dead press has almost always meant. Before both: a microphone that
+        macOS keeps since an earlier recording, which is a known cause (recorder.stuck)."""
+        if getattr(self.recorder, "stuck", False):
+            return {"status": "error", "code": status.MIC_STUCK, "error": MIC_STUCK_HINT}
         try:
             grant = self.mic_status() if self.mic_status is not None else None
         except Exception:  # noqa: BLE001 - unknown

@@ -2,8 +2,10 @@
 import dataclasses
 import email
 import email.policy
+import gc
 import io
 import json
+import socket
 import ssl
 import threading
 import time
@@ -16,6 +18,7 @@ import pytest
 from sayso.stt.base import DecodeAborted, Transcript, is_prompt_echo
 from sayso.stt.remote import (
     RemoteTranscriber,
+    _default_get,
     _until,
     _Upload,
     busy_retry_wait,
@@ -1209,3 +1212,34 @@ def test_a_second_reading_that_is_stopped_before_it_reads_the_reason_hangs_up():
     with pytest.raises(DecodeAborted):
         _until(lambda: True, read.append, "the refusal", leave=lambda: hung_up.append(True))
     assert read == [] and hung_up == [True]
+
+
+def test_a_second_reading_keeps_no_line_open_after_an_answer_that_never_ends(monkeypatch):
+    """A server on another machine sends `/health` on to https and does not finish that answer. Python
+    reads it up to the time limit and closes the line with the last trace of the error. A server that
+    takes one request at a time would miss the dictation behind it."""
+    monkeypatch.setattr("sayso.connect.is_this_mac", lambda host: False)
+    closed = threading.Event()
+
+    def serve():
+        line, _ = listening.accept()
+        with line:
+            line.settimeout(10)
+            line.recv(65536)
+            line.sendall(b"HTTP/1.1 302 Found\r\nLocation: https://server.example.com/health\r\n"
+                         b"Content-Length: 10\r\n\r\nab")
+            if line.recv(1) == b"":
+                closed.set()
+
+    with socket.create_server(("127.0.0.1", 0)) as listening:
+        server = threading.Thread(target=serve, daemon=True)
+        server.start()
+        gc.disable()   # it would close the line some time later
+        try:
+            with pytest.raises(TimeoutError):
+                _until(lambda: False, _default_get,
+                       f"http://127.0.0.1:{listening.getsockname()[1]}/health", 0.3)
+            assert closed.wait(5)
+        finally:
+            gc.enable()
+            server.join(10)

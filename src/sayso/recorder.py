@@ -51,12 +51,19 @@ Esc check while the press waits and gives up the same way, with `MicOpenAborted`
 returns at all keeps its stream; nothing can safely stop a stream from another thread while
 PortAudio is still inside it.
 
-The trade a stuck call forces. PortAudio does not promise that two of its calls can run at once,
-but a call that is stuck is stuck for good as far as a press can tell, and refusing to open until
-it returns would turn one bad device into no dictation at all. So while a close or an open is
-still stuck on its thread, later presses open new streams beside it on the device list PortAudio
-already has, and the device refresh waits until the stuck call has returned. The note saying so
-is printed once per stuck call, not on every press.
+The trade a slow call forces. PortAudio does not promise that two of its calls can run at once,
+but refusing to open until a slow one returns would cost the first words of the next dictation. So
+while a close or an open is still running on its thread, later presses open new streams beside it
+on the device list PortAudio already has, and the device refresh waits until that call has
+returned. The note saying so is printed once per call, not on every press.
+
+A close that hangs. A fault of PortAudio (see `LATENCY_S`) can keep the thread that ends a
+recording for good, and then every open in this process hangs too: only a new start of Sayso helps.
+`stuck()` says so once an end has been running for `STUCK_AFTER_S`. But a slow headset looks the
+same, and its close does come through. So a press waits its own time beside such a close, as beside
+any other: when its open works by then, it records, and `stuck()` is over. If not, it raises
+`MicStuck`. Only from `REFUSE_AFTER_S` on does a press raise that at once. What that costs: a close
+that takes even longer can come through right after such a press, which would have recorded.
 
 PortAudio lists devices once, when it initialises, so it keeps naming the old default input after
 AirPods connect or a USB mic is unplugged. Before each open, `start()` asks CoreAudio which device
@@ -81,13 +88,19 @@ MIC_STALL_HINT = ("no audio from the microphone in {seconds}s: "
                   "System Settings > Privacy & Security > Microphone, allow your terminal app")
 # The press heard nothing although macOS says the microphone is allowed. Honest about what is
 # known: the device opened and stayed silent, which is what a Bluetooth headset that is still
-# waking up, a muted or unplugged input, or a device held by another app looks like, and also a
-# stream that hangs in macOS, which only a new start of Sayso ends (see `LATENCY_S`). Deliberately
-# free of the words of the permission hint, so it is never shown as a permission problem.
+# waking up, a muted or unplugged input, or a device held by another app looks like, and also an
+# open that hangs in macOS, which only a new start of Sayso ends. (An end that hangs is known, and
+# has its own words below.) Deliberately free of the words of the permission hint, so it is never
+# shown as a permission problem.
 MIC_NO_SOUND_HINT = ("the microphone sent no sound within {seconds}s of the key press: a "
                      "Bluetooth headset can take a moment to wake up, so try again; if it keeps "
                      "happening, start Sayso again, and check the input in System Settings > "
                      "Sound")
+
+# The end of an earlier recording hangs in macOS (`stuck`). For the terminal; the app has a button
+# for it, Restart Sayso (app/errors.py).
+START_AGAIN = "Press Ctrl+C, then start Sayso again."
+MIC_STUCK_HINT = f"macOS did not let go of the microphone, so Sayso can't hear you. {START_AGAIN}"
 
 # Longest that a press that needs a device refresh, and close(), wait for streams still closing. A
 # healthy close takes about a quarter of a second (213 to 308 ms on GitHub's Macs). No press waits
@@ -95,7 +108,19 @@ MIC_NO_SOUND_HINT = ("the microphone sent no sound within {seconds}s of the key 
 # stream opens on the old device list meanwhile.
 RELEASE_JOIN_SECONDS = 0.5
 
-# The wait for a stream to open is sliced this finely when the caller's Esc check can cut it.
+# The end of a recording that has been running this long hangs. A healthy one takes 0.15 to 0.45 s,
+# and the slowest on GitHub's Macs, kept busy on purpose, took 1.55 s: this is about twice as long.
+# It is also what a press waits for a waking headset (`audio.stall_seconds`), so one made right
+# after a recording that hangs knows the cause when it gives up. A headset that takes even longer to
+# end gets the message too early, and the message goes away by itself.
+STUCK_AFTER_S = 3.0
+
+# From here on a press is refused at once, so that nobody talks for three seconds to a microphone
+# that will not open. Not sooner: with a headset that is slow to end, a press that waits its three
+# seconds can still record. Ten seconds is more than six times the slowest end measured (above).
+REFUSE_AFTER_S = 10.0
+
+# The wait for a stream to open is sliced this finely, so that the caller's Esc check can cut it.
 OPEN_WAIT_SLICE_S = 0.025
 
 # Microphone permission words, as `mic_authorization` reports them.
@@ -113,9 +138,42 @@ class MicOpenTimeout(MicStalled):
     closes the stream when its stuck call returns."""
 
 
+class MicStuck(MicOpenTimeout):
+    """macOS keeps the microphone from this process, because the end of an earlier recording hangs
+    (`stuck`). Raised when a press has waited in vain, and at once when that end has been running
+    for REFUSE_AFTER_S. Only a new start of Sayso helps."""
+
+
 class MicOpenAborted(RuntimeError):
     """The caller's `abort_if` (Esc) ended the wait for the stream to open. Handled like a
     timeout inside the recorder, but not a microphone problem, so nothing is reported."""
+
+
+_now = time.monotonic   # it stands still while the Mac sleeps
+
+# The ends of recordings that run right now, with the time each began, and when a recording last
+# heard its first sound. For the whole process, as the fault is: a new recorder (Try Again builds
+# one, and Test Microphone has its own) gets no microphone either.
+_ending: dict[object, float] = {}
+_heard_at = float("-inf")
+
+
+def _hangs(seconds: float) -> bool:
+    """The end of a recording has been running for `seconds`, and no later recording has heard
+    anything since that end began."""
+    now = _now()
+    return any(began >= _heard_at and now - began >= seconds for began in list(_ending.values()))
+
+
+def stuck() -> bool:
+    """True while macOS keeps the microphone from this process, as far as anybody can tell: the end
+    of a recording hangs (`STUCK_AFTER_S`)."""
+    return _hangs(STUCK_AFTER_S)
+
+
+def heard_at() -> float:
+    """When a recording last began to hear something, on the clock of `time.monotonic`."""
+    return _heard_at
 
 
 class _OpenAttempt:
@@ -158,7 +216,7 @@ class _OpenAttempt:
 # October 2026 but in no release so far. The app has a PortAudio with the cure (packaging/portaudio),
 # Sayso from source has not. PortAudio asks for the same step at every open, which changes nothing
 # after the first one. So all streams at 16,000 samples a second use the same two numbers: don't make
-# them depend on the microphone or on the recording.
+# them depend on the microphone or on the recording. An end that hangs all the same is noticed (`stuck`).
 #
 # Both are chosen for 16,000 samples a second, what Sayso records at, and are only used there. At
 # 48,000 the buffer would last 0.34 s, and an old headset hands over up to 0.51 s at a time. With
@@ -366,6 +424,10 @@ class Recorder:
     # the bar is off) costs one attribute read.
     level_tap: Callable | None = None
 
+    # True while Sayso restarts (app/controller.py): the process is about to end, and a recording
+    # that begins now would end with it. A press gets the same answer as with a stuck microphone.
+    on_hold = False
+
     def __init__(
         self,
         sample_rate: int,
@@ -442,6 +504,12 @@ class Recorder:
         return self._armed and not self._limit_fired
 
     @property
+    def stuck(self) -> bool:
+        """Whether that is why a press heard nothing: macOS keeps the microphone, or Sayso is about
+        to end (`on_hold`)."""
+        return self.on_hold or stuck()
+
+    @property
     def seconds_recorded(self) -> float:
         return self._frames / self.sample_rate
 
@@ -483,6 +551,7 @@ class Recorder:
         return callback
 
     def _callback(self, indata, frames, time_info, status) -> None:
+        global _heard_at
         # `_take` is read before `_armed` so that an interleaved stop()+start() can only ever
         # make this block look stale, never make a stale block look current.
         take = self._take
@@ -500,6 +569,7 @@ class Recorder:
                 started = self._started_at
                 if started is not None:
                     self.last_first_frame_ms = round((self._clock() - started) * 1000.0, 1)
+                _heard_at = _now()
                 self.first_frame_seen.set()
             room = self.max_frames - self._frames
             take = min(room, len(indata))
@@ -672,18 +742,15 @@ class Recorder:
         self._opener = thread = threading.Thread(target=run, name="recorder-open", daemon=True)
         thread.start()
         aborted = False
-        if abort_if is None:
-            thread.join(self.open_timeout)
-        else:
-            deadline = time.monotonic() + (self.open_timeout or 0.0)
-            while thread.is_alive():
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    break
-                thread.join(min(OPEN_WAIT_SLICE_S, left))
-                if thread.is_alive() and abort_if():
-                    aborted = True
-                    break
+        deadline = time.monotonic() + (self.open_timeout or 0.0)
+        while thread.is_alive():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            thread.join(min(OPEN_WAIT_SLICE_S, left))
+            if thread.is_alive() and abort_if is not None and abort_if():
+                aborted = True
+                break
         if thread.is_alive():
             if self._give_up_open(take, attempt):
                 # The open finished between the last look and the give-up. It is ours and
@@ -694,6 +761,8 @@ class Recorder:
             self._abandoned.append(thread)
             if aborted:
                 raise MicOpenAborted("the wait for the microphone to open was cancelled")
+            if stuck():
+                raise MicStuck(MIC_STUCK_HINT)
             raise MicOpenTimeout(f"the microphone did not open within {self.open_timeout}s")
         if failure:
             raise failure[0]
@@ -706,7 +775,10 @@ class Recorder:
         Bluetooth headset; it does not wait for the first block (see `wait_ready`). Raises what
         PortAudio raises (no input device, for example), `MicOpenTimeout`, or `MicOpenAborted`
         when `abort_if` (polled only with `open_timeout` set) ends the wait, with the recording
-        disarmed again in every case."""
+        disarmed again in every case. With a microphone that has been stuck for long, and while
+        Sayso restarts, it raises `MicStuck` at once."""
+        if self.on_hold or _hangs(REFUSE_AFTER_S):
+            raise MicStuck(MIC_STUCK_HINT)
         with self._lock:
             self._chunks, self._frames, self._limit_fired = [], 0, False
             self._warn_fired = False
@@ -783,7 +855,8 @@ class Recorder:
         is still opening, or that a stop() is still closing, on a thread of its own is waited for:
         were the program to end first, that same handler would run beside the thread, and the
         process would abort. When one needs longer than the wait (a slow headset, a stuck device),
-        the handler is taken out instead: macOS takes the device back with the process."""
+        or is another recorder's, the handler is taken out instead: macOS takes the device back
+        with the process."""
         self._finish(self._detach())
         with self._lock:
             leftover, self._live = list(self._live), set()
@@ -794,7 +867,7 @@ class Recorder:
                 if t is not None and t.is_alive()]
         for thread in busy:
             thread.join(max(0.0, deadline - time.monotonic()))
-        if any(t.is_alive() for t in busy):
+        if any(t.is_alive() for t in busy) or _ending:
             drop_exit_handler()
 
     def _detach(self):
@@ -809,14 +882,20 @@ class Recorder:
 
     @staticmethod
     def _finish(stream) -> None:
-        """End a stream we no longer own. Never under the lock, and never from the callback."""
+        """End a stream we no longer own. Never under the lock, and never from the callback. Every
+        recording ends here, so this is where `stuck` can see one that hangs."""
         if stream is None:
             return
-        for step in (stream.stop, stream.close):
-            try:
-                step()
-            except Exception:  # noqa: BLE001 - the stream may already have finished
-                pass
+        ending, this = _ending, object()
+        ending[this] = _now()
+        try:
+            for step in (stream.stop, stream.close):
+                try:
+                    step()
+                except Exception:  # noqa: BLE001 - the stream may already have finished
+                    pass
+        finally:
+            del ending[this]
 
     def wait_ready(self, timeout: float) -> bool:
         """True once a block has arrived since the last start(); False on timeout."""

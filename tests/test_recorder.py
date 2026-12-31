@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from sayso import recorder, session
+from sayso.config import Config
 from sayso.recorder import Recorder
 from sayso.recorder import mic_authorization as real_mic_authorization  # conftest stubs the module's
 
@@ -1673,6 +1674,350 @@ def test_a_start_refused_because_the_stream_was_closed_meanwhile_is_not_an_error
     r = Recorder(16000, 10, stream_factory=factory)
     r.start()
     assert not r.is_open and not r.is_recording and streams[0].closed
+
+
+# ---- the end of a recording that hangs -----------------------------------------------------------
+# macOS can keep the thread that ends a recording for good (#170). No microphone opens in this
+# process any more then. Each press used to listen for its whole time, and then blamed the headset.
+
+class Later:
+    """The clock that tells how long an end has been running, moved by hand."""
+
+    def __init__(self, monkeypatch):
+        self.now = 100.0
+        monkeypatch.setattr(recorder, "_now", lambda: self.now)
+
+
+@pytest.fixture
+def later(monkeypatch):
+    return Later(monkeypatch)
+
+
+def hangs(streams, gate, **kw):
+    """A recorder whose first recording has ended, but macOS keeps that end until `gate` is set.
+    Later streams are healthy."""
+    r = Recorder(16000, 10, stream_factory=wedged_first_close(streams, gate), **kw)
+    r.start()
+    streams[0].feed(160)
+    r.stop()
+    assert wait_until(lambda: recorder._ending)
+    return r
+
+
+def test_an_end_that_hangs_is_known_after_a_while_and_forgotten_when_it_comes_through(later):
+    gate, streams = threading.Event(), []
+    r = hangs(streams, gate)
+    assert not recorder.stuck() and not r.stuck
+    later.now += recorder.STUCK_AFTER_S - 0.1
+    assert not recorder.stuck()
+    later.now += 0.1
+    assert recorder.stuck() and r.stuck
+    later.now += 3600
+    assert recorder.stuck()
+    gate.set()
+    assert wait_until(lambda: not recorder.stuck())
+    assert not r.stuck and streams[0].closed
+
+
+def test_the_time_is_longer_than_a_healthy_end_and_not_longer_than_a_press_listens():
+    """The slowest healthy end that was measured, on a Mac kept busy on purpose, took 1.55 s. And a
+    press that began when the end hung already gets the right words when it gives up."""
+    assert 1.5 * 1.55 < recorder.STUCK_AFTER_S <= Config().audio.stall_seconds
+
+
+@pytest.mark.parametrize("step", ["stop", "close"])
+def test_an_end_that_fails_is_over(later, step):
+    class Refuses(FakeStream):
+        pass
+
+    def refuse(self):
+        raise RuntimeError("PortAudio")
+
+    setattr(Refuses, step, refuse)
+    streams = []
+
+    def factory(sample_rate, callback):
+        streams.append(Refuses(callback, autofeed=0))
+        return streams[-1]
+
+    r = Recorder(16000, 10, stream_factory=factory)
+    r.start()
+    r._release_async(r._detach()).join(2)
+    later.now += 60
+    assert not recorder.stuck() and not recorder._ending
+
+
+class SlowEnd:
+    """A headset whose recordings take `ends` seconds to end. macOS opens no other microphone before
+    that end is through. The time moves only while a press waits, a quarter of a second at each
+    look, so a busy Mac changes nothing here."""
+
+    def __init__(self, monkeypatch, ends):
+        self.now, self.ends, self.through, self.streams = 0.0, ends, threading.Event(), []
+        monkeypatch.setattr(recorder, "_now", lambda: self.now)
+        monkeypatch.setattr(recorder, "time", types.SimpleNamespace(monotonic=lambda: self.now))
+        monkeypatch.setattr(recorder, "OPEN_WAIT_SLICE_S", 0.001)
+        self.recorder = Recorder(16000, 10, stream_factory=self.open,
+                                 open_timeout=Config().audio.stall_seconds)
+        self.recorder.start()
+        self.recorder.stop()
+        assert wait_until(lambda: recorder._ending)
+
+    def open(self, sample_rate, callback):
+        headset, first = self, not self.streams
+
+        class Stream(FakeStream):
+            def stop(self):
+                assert not first or headset.through.wait(10)
+                super().stop()
+
+        assert first or self.through.wait(10)
+        self.streams.append(Stream(callback))
+        return self.streams[-1]
+
+    def is_through(self):
+        self.through.set()
+        assert wait_until(lambda: not recorder._ending)
+
+    def look(self):
+        """What the recorder asks again and again while a press waits (`abort_if`)."""
+        self.now += 0.25
+        if self.now >= self.ends and not self.through.is_set():
+            self.is_through()
+            self.recorder._opener.join(5)
+        return False
+
+    def press(self, at):
+        """How long this press waited, and what it raised, if it did."""
+        self.now = at
+        if at >= self.ends:
+            self.is_through()
+        try:
+            self.recorder.start(abort_if=self.look)
+        except recorder.MicOpenTimeout as error:
+            return self.now - at, error
+        return self.now - at, None
+
+
+@pytest.mark.parametrize("ends", [3.6, 5.0, 9.0])
+def test_a_slow_end_costs_no_press_that_would_have_recorded(monkeypatch, ends):
+    """Each press waits its own three seconds, as for a headset that wakes up. When the end is
+    through by then it records, although Sayso has said by now that macOS keeps the microphone.
+    Before Sayso knew of such ends the same presses recorded: from 1.0, 2.0 and 6.0 seconds on."""
+    for half_seconds in range(int(ends * 2) + 1):
+        at = half_seconds / 2
+        headset = SlowEnd(monkeypatch, ends)
+        waited, error = headset.press(at)
+        r = headset.recorder
+        if ends - at <= 3.0:
+            assert error is None and r.is_recording, at
+            assert r.first_frame_seen.is_set() and not recorder.stuck()
+            headset.streams[1].feed(160)
+            assert r.stop().shape == (320,)         # its first block, and what was said
+        else:
+            assert isinstance(error, recorder.MicStuck) and waited == 3.0, at
+            assert not r.is_recording and not r.is_open
+            headset.is_through()
+        assert all(released(stream) for stream in headset.streams) and len(headset.streams) == 2
+
+
+def test_a_press_is_refused_at_once_only_after_ten_seconds(later):
+    gate, streams = threading.Event(), []
+    r = hangs(streams, gate, open_timeout=5.0)
+    later.now += 9.9
+    assert recorder.stuck()
+    r.start()                           # here macOS opens a microphone beside that end
+    assert r.is_recording and len(streams) == 2
+    r.stop()
+    gate.set()
+
+
+@pytest.mark.parametrize("open_timeout", [None, 5.0])
+def test_after_ten_seconds_a_press_says_it_at_once_and_opens_nothing(later, open_timeout):
+    gate, streams, looks = threading.Event(), [], []
+    r = hangs(streams, gate, open_timeout=open_timeout,
+              device_probe=lambda: looks.append(1), refresh_devices=lambda: looks.append(2))
+    looks.clear()
+    later.now += 10.0
+    for _ in range(2):
+        t0 = time.monotonic()
+        with pytest.raises(recorder.MicStuck):
+            r.start()
+        assert time.monotonic() - t0 < 0.5
+        assert not r.is_recording and not r.is_open and r.elapsed_seconds == 0.0
+    assert len(streams) == 1 and looks == []
+    gate.set()
+    assert wait_until(lambda: not recorder.stuck())
+    r.start()                           # it came through after all: the next press records
+    streams[1].feed(160)
+    assert r.stop().shape == (160,)
+
+
+def test_a_microphone_that_is_stuck_is_a_press_that_heard_nothing():
+    """The session, the hot key and `sayso doctor` know that error already."""
+    assert issubclass(recorder.MicStuck, recorder.MicOpenTimeout)
+
+
+@pytest.mark.parametrize("comes_through", [True, False])
+@pytest.mark.parametrize("abort_if", [None, lambda: False])
+def test_a_press_that_waits_already_keeps_its_own_time(later, abort_if, comes_through):
+    """Pressed again right after the recording that hangs: this open hangs as well. That becomes
+    known while the press waits, also after more than ten seconds, and changes nothing for it."""
+    gate, streams, inside = threading.Event(), [], threading.Event()
+    wedged = wedged_first_close(streams, gate)
+
+    def factory(sample_rate, callback):
+        if streams:
+            inside.set()
+            gate.wait(10)
+        return wedged(sample_rate, callback)
+
+    r = Recorder(16000, 10, stream_factory=factory, open_timeout=5.0 if comes_through else 0.6)
+    r.start()
+    r.stop()
+    assert wait_until(lambda: recorder._ending)
+
+    def then():
+        inside.wait(5)
+        later.now += 2 * recorder.REFUSE_AFTER_S
+        time.sleep(0.3)
+        if comes_through:
+            gate.set()
+
+    threading.Thread(target=then, daemon=True).start()
+    t0 = time.monotonic()
+    if comes_through:
+        r.start(abort_if=abort_if)
+        assert r.is_recording and wait_until(lambda: not recorder.stuck())
+        r.stop()
+    else:
+        with pytest.raises(recorder.MicStuck):
+            r.start(abort_if=abort_if)
+        assert time.monotonic() - t0 >= 0.6
+        assert not r.is_recording and not r.is_open
+        gate.set()
+    assert wait_until(lambda: len(streams) == 2 and streams[1].closed)   # never left running
+
+
+def test_esc_while_such_a_press_waits_is_still_an_esc(later):
+    from sayso.recorder import MicOpenAborted
+
+    gate, streams = threading.Event(), []
+    wedged = wedged_first_close(streams, gate)
+
+    def factory(sample_rate, callback):
+        if streams:
+            gate.wait(10)
+        return wedged(sample_rate, callback)
+
+    r = Recorder(16000, 10, stream_factory=factory, open_timeout=8.0)
+    r.start()
+    r.stop()
+    with pytest.raises(MicOpenAborted):
+        r.start(abort_if=lambda: True)
+    gate.set()
+
+
+def test_a_microphone_that_does_not_open_and_nothing_else_keeps_its_words(later):
+    """A sleeping headset: no end hangs, so nothing says that macOS keeps the microphone."""
+    gate = threading.Event()
+
+    def factory(sample_rate, callback):
+        gate.wait(10)
+        return FakeStream(callback)
+
+    r = Recorder(16000, 10, stream_factory=factory, open_timeout=0.1)
+    with pytest.raises(recorder.MicOpenTimeout) as caught:
+        r.start()
+    assert not isinstance(caught.value, recorder.MicStuck)
+    later.now += 60
+    assert not recorder.stuck() and not r.stuck
+    gate.set()
+
+
+def test_a_later_recording_that_was_heard_says_that_the_microphone_works(later):
+    """An end can hang for another reason, and the next recording works beside it."""
+    gate, streams = threading.Event(), []
+
+    def factory(sample_rate, callback):
+        class Hangs(FakeStream):
+            def stop(self):
+                gate.wait(10)
+                super().stop()
+        streams.append(Hangs(callback, autofeed=0))
+        return streams[-1]
+
+    r = Recorder(16000, 10, stream_factory=factory)
+    r.start()
+    r.stop()
+    assert wait_until(lambda: len(recorder._ending) == 1)
+    later.now += 1.0
+    r.start()
+    later.now += 60
+    assert recorder.stuck()             # it opened, but nothing came
+    streams[1].feed(160)
+    assert not recorder.stuck()
+    r.stop()                            # and the end of this one hangs too
+    assert wait_until(lambda: len(recorder._ending) == 2)
+    assert not recorder.stuck()
+    later.now += recorder.STUCK_AFTER_S
+    assert recorder.stuck()
+    gate.set()
+    assert wait_until(lambda: not recorder.stuck())
+
+
+def test_sound_that_came_before_the_end_does_not_count(later):
+    """The clock can show the same time for the last sound and for the end after it."""
+    gate, streams = threading.Event(), []
+    hangs(streams, gate)
+    assert recorder._heard_at == later.now
+    later.now += recorder.STUCK_AFTER_S
+    assert recorder.stuck()
+    gate.set()
+
+
+def test_every_recorder_of_this_process_knows(later):
+    """Try Again builds a new one, and Test Microphone has its own: macOS keeps the microphone from
+    all of them."""
+    gate, streams, others = threading.Event(), [], []
+    hangs(streams, gate)
+    later.now += recorder.REFUSE_AFTER_S
+    other = make_recorder(others, open_timeout=5.0)
+    with pytest.raises(recorder.MicStuck):
+        other.start()
+    assert others == [] and other.stuck
+    gate.set()
+    assert wait_until(lambda: not other.stuck)
+
+
+def test_on_hold_nothing_is_recorded():
+    """While Sayso restarts: a press that would record now is cut off by the end of the process."""
+    streams = []
+    r = make_recorder(streams)
+    r.on_hold = True
+    with pytest.raises(recorder.MicStuck):
+        r.start()
+    assert r.stuck and streams == [] and not r.is_recording
+    r.on_hold = False
+    r.start()
+    assert not r.stuck and r.is_recording
+
+
+def test_close_knows_the_end_that_another_recorder_started(monkeypatch):
+    """After Try Again the old session's recorder is gone, and its end hangs still: with
+    sounddevice's exit handler beside it, the process would end with an abort."""
+    taken_out, audio = [], types.ModuleType("sounddevice")
+    audio._exit_handler = object()
+    monkeypatch.setitem(sys.modules, "sounddevice", audio)
+    monkeypatch.setattr("sayso.recorder.atexit.unregister", taken_out.append)
+    monkeypatch.setattr("sayso.recorder.RELEASE_JOIN_SECONDS", 0.05)
+    gate, streams, others = threading.Event(), [], []
+    make_recorder(others).close()
+    assert taken_out == []
+    hangs(streams, gate)
+    make_recorder(others).close()
+    assert taken_out == [audio._exit_handler]
+    gate.set()
 
 
 # ---- the microphone grant ---------------------------------------------------------------------------

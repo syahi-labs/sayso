@@ -12,11 +12,13 @@ import wave
 import numpy as np
 import pytest
 
-from fakes import FakeTrust, with_own_server
+from fakes import FakeTrust, build, with_own_server
+from helpers import wait_until
+from test_recorder import FakeStream
 
-from sayso import access, cli, config, doctor, hotkey
+from sayso import access, cli, config, doctor, hotkey, recorder
 from sayso.cli import force_exit_after as real_force_exit_after  # bound before conftest
-from sayso.recorder import RELEASE_JOIN_SECONDS
+from sayso.recorder import MIC_STUCK_HINT, RELEASE_JOIN_SECONDS
 from sayso.refine.base import RefineResult
 from sayso.sounds import NullSounds
 from sayso.stt.base import Transcript
@@ -642,6 +644,169 @@ def test_run_hands_the_microphone_back_however_the_hotkey_loop_ends(monkeypatch,
     assert session.cancelled == 1
     assert session.state == "IDLE"
     assert session.closed == 1   # the stream outlives the recording now, so shutdown closes it
+
+
+class Terminal:
+    """`sayso run` with the steps of a test in the place of its hotkey loop. `stuck` is what
+    sayso.recorder says about the microphone."""
+
+    def __init__(self, monkeypatch, tmp_path, capsys):
+        self.session, self.stuck, self.looks = RecordingSession("IDLE"), False, 0
+        self._patch, self._config, self._said = monkeypatch, tmp_path / "none.toml", capsys
+        monkeypatch.setattr(cli, "free_ram_gb", lambda: 8.0)
+        monkeypatch.setattr(cli, "build_session", self._build)
+        monkeypatch.setattr(cli, "microphone_stuck", self._look)
+        monkeypatch.setattr(cli, "STUCK_LOOK_S", 0.005)
+
+    def _build(self, cfg, on_record=None, **kw):
+        self.record = on_record   # gets the result of each dictation
+        return self.session
+
+    def _look(self):
+        self.looks += 1
+        return self.stuck
+
+    def says(self):
+        """What came on stderr since the last call, once the run has looked again."""
+        seen = self.looks
+        assert wait_until(lambda: self.looks >= seen + 2)
+        return self._said.readouterr().err
+
+    def run(self, steps):
+        self._patch.setattr(cli, "run_hotkey_loop", lambda chord, mode, session: steps())
+        return cli.main(["run", "--config", str(self._config)])
+
+
+@pytest.fixture
+def terminal(monkeypatch, tmp_path, capsys):
+    return Terminal(monkeypatch, tmp_path, capsys)
+
+
+SAFE = " Your last dictation is safe."
+IN_THE_WORKS = " Your last dictation is still being transcribed."
+OK_RECORD = {"status": "ok", "refined": "Kal milte hain.", "injected": True,
+             "latency_ms": {"total": 900}}
+
+
+def cannot_hear_you(last=""):
+    return (f"macOS did not let go of the microphone, so Sayso can't hear you.{last} "
+            + ("Wait for it, then press Ctrl+C and start Sayso again.\n" if last == IN_THE_WORKS
+               else "Press Ctrl+C, then start Sayso again.\n"))
+
+
+def test_run_says_once_and_without_a_press_that_macos_keeps_the_microphone(terminal):
+    """A terminal has no button: the line says what helps. And it is over when macOS lets go of the
+    microphone after all."""
+    def steps():
+        assert "microphone" not in terminal.says()   # what a start prints
+        terminal.record(OK_RECORD)
+        assert terminal.says() == ""
+        terminal.stuck = True
+        assert terminal.says() == cannot_hear_you(SAFE)
+        assert terminal.says() == ""   # once
+        terminal.stuck = False
+        assert terminal.says() == ("macOS let go of the microphone after all. Sayso can hear you "
+                                   "again.\n")
+        assert terminal.says() == ""
+        terminal.stuck = True
+        assert terminal.says() == cannot_hear_you(SAFE)
+    assert terminal.run(steps) == 0
+
+
+@pytest.mark.parametrize("records, state, last", [
+    ([], "IDLE", ""),
+    ([OK_RECORD], "IDLE", SAFE),
+    ([{**OK_RECORD, "code": "copied_no_field"}], "IDLE", SAFE),
+    ([{**OK_RECORD, "code": "copied_limited", "injected": False}], "IDLE", SAFE),
+    ([{**OK_RECORD, "code": "copied_not_allowed", "injected": False}], "IDLE", SAFE),
+    ([OK_RECORD, {**OK_RECORD, "refined": "", "injected": False}], "IDLE", ""),  # filler words only
+    ([OK_RECORD, {"status": "error", "error": "it failed"}], "IDLE", ""),
+    ([OK_RECORD, {"status": "cancelled", "audio_s": 1.2}], "IDLE", ""),
+    ([OK_RECORD, {"status": "empty"}], "IDLE", ""),
+    ([{"status": "empty"}, OK_RECORD], "IDLE", SAFE),
+    # Presses that recorded nothing are no dictation.
+    ([OK_RECORD, {"status": "busy", "code": "busy"}], "IDLE", SAFE),
+    ([OK_RECORD, {"status": "error", "code": "mic_stuck", "error": "-"}], "IDLE", SAFE),
+    ([OK_RECORD, {"status": "cancelled", "audio_s": 0.0}], "IDLE", SAFE),   # Esc before any sound
+    # The one that is being transcribed can still fail, and Ctrl+C would cost its paste.
+    ([OK_RECORD], "PROCESSING", IN_THE_WORKS),
+    ([{"status": "error", "error": "it failed"}], "PROCESSING", IN_THE_WORKS),
+])
+def test_run_says_of_the_last_dictation_what_is_true(terminal, records, state, last):
+    def steps():
+        for record in records:
+            terminal.record(record)
+        terminal.says()   # what a start prints, and what a paste that macOS refused says itself
+        terminal.session.state, terminal.stuck = state, True
+        assert terminal.says() == cannot_hear_you(last)
+        terminal.session.state = "IDLE"
+    assert terminal.run(steps) == 0
+
+
+def test_a_press_that_opens_after_all_takes_the_line_back(monkeypatch, capsys):
+    """A headset can be slow to end, and no other microphone opens before that end is through."""
+    monkeypatch.setattr(recorder, "STUCK_AFTER_S", 0.1)
+    monkeypatch.setattr(cli, "STUCK_LOOK_S", 0.005)
+    through, streams, said = threading.Event(), [], []
+
+    class Stream(FakeStream):
+        def stop(self):
+            through.wait(10)
+            super().stop()
+
+    def factory(sample_rate, callback):
+        assert not streams or through.wait(10)
+        streams.append(Stream(callback, autofeed=160))
+        return streams[-1]
+
+    def says(what):
+        said.append(capsys.readouterr().err)
+        return what in "".join(said)
+
+    watch = cli.MicrophoneWatch()
+    session, parts = build(on_record=watch.on_record, recorder=recorder.Recorder(
+        16000, 10, stream_factory=factory, open_timeout=5.0))
+    watch.start(session)
+    session.start_recording()
+    streams[0].feed(16000)
+    session.stop_recording()
+    assert wait_until(lambda: says("macOS did not let go of the microphone"))
+    threading.Thread(target=session.start_recording, daemon=True).start()
+    assert wait_until(lambda: session.state == "RECORDING")
+    through.set()
+    assert wait_until(lambda: says("Sayso can hear you again."))
+    streams[1].feed(16000)
+    session.stop_recording()
+    time.sleep(0.1)
+    watch.stop()
+    said.append(capsys.readouterr().err)
+    assert [r["status"] for r in parts["history"].records] == ["ok", "ok"]
+    assert "".join(said).count("\n") == 2                  # nothing after that
+
+
+def test_run_looks_no_more_after_its_end(terminal, capsys):
+    assert terminal.run(terminal.says) == 0
+    terminal.stuck = True
+    assert wait_until(lambda: not [t for t in threading.enumerate() if "microphone" in t.name])
+    assert "microphone" not in capsys.readouterr().err
+
+
+def test_a_run_that_ends_during_a_look_says_nothing_more(monkeypatch, capsys):
+    watch = cli.MicrophoneWatch()
+
+    def look():
+        watch.stop()
+        return True
+
+    monkeypatch.setattr(cli, "microphone_stuck", look)
+    monkeypatch.setattr(cli, "STUCK_LOOK_S", 0)
+    watch._watch(session=None)
+    assert capsys.readouterr().err == ""
+
+
+def test_a_press_that_was_refused_says_what_helps_in_the_terminal(capsys):
+    cli.print_record({"status": "error", "code": "mic_stuck", "error": MIC_STUCK_HINT})
+    assert capsys.readouterr().out == "[error] " + cannot_hear_you()
 
 
 def test_shutdown_leaves_an_idle_session_alone_but_still_closes_the_stream():

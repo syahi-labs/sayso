@@ -26,7 +26,7 @@ Users install the app from a DMG. Developers run it from source. An optional rem
 | `src/sayso/roman/` | Hindi words in Roman script: the spelling rules, the Hindi and English word lists, and the guard that keeps a dictation in Devanagari when a word cannot be written cleanly. Also the sounds and the everyday words by which `names.py` tells a Dictionary word written in Hindi letters. |
 | `src/sayso/app/` | The menu bar app and the first-run guide (PyObjC). |
 | `tests/` | The pytest suite. Hardware, network and models are faked. |
-| `scripts/` | The house-style and private-details gates, the script that draws the pictures in the docs, and speed and accuracy benchmarks. |
+| `scripts/` | The house-style and private-details gates, the script that draws the pictures in the docs, a check of Restart Sayso with the built app, and speed and accuracy benchmarks. |
 | `packaging/` | The PyInstaller spec, the DMG build script and the bundle check. |
 | `.github/workflows/` | `tests` (every PR and push to main), `build` (tags and manual runs), two manual speed jobs. |
 

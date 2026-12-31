@@ -33,11 +33,12 @@ from .inject import (
     make_clipboard,
 )
 from .names import NameCorrector, load_name_corrector
-from .recorder import Recorder, mic_authorization
+from .recorder import START_AGAIN, Recorder, mic_authorization, stuck as microphone_stuck
 from .refine.base import MODES as REFINE_MODES
 from .session import PROCESSING, RECORDING, Session
 from .sounds import NullSounds, Sounds
-from .status import COPIED_LIMITED, COPIED_NO_FIELD, COPIED_NOT_ALLOWED, REFUSED
+from .status import (BUSY, COPIED_LIMITED, COPIED_NO_FIELD, COPIED_NOT_ALLOWED, MIC_STUCK, REFUSED,
+                     TEXT as STATUS_TEXT, about_last_dictation, got_there, is_dictation)
 from .stt.base import to_16k
 from .stt.chunking import warm_voice_detection
 from .stt.remote import BUSY_RETRY_MAX_S
@@ -54,6 +55,7 @@ SECOND_CTRL_C_S = 1.0
 # real, per-run value cmd_run actually uses).
 FORCE_EXIT_MAX_GRACE_S = 30.0
 FORCE_EXIT_POLL_S = 0.05
+STUCK_LOOK_S = 1.0   # how often `run` looks whether macOS keeps the microphone (MicrophoneWatch)
 # Added to a request's own worst-case budget (see max_grace_s) as slack for the local pipeline
 # steps around it: decode, inject, and the thread scheduling overhead of it all.
 GRACE_MARGIN_S = 5.0
@@ -291,6 +293,50 @@ def print_record(rec: dict) -> None:
         print(hint, file=sys.stderr, flush=True)
 
 
+class MicrophoneWatch:
+    """For `run`: says that macOS did not let go of the microphone (recorder.stuck) as soon as it is
+    known, not at the next press only, and says so when it did after all. The app shows a button for
+    it, Restart Sayso. Here the person starts Sayso again."""
+
+    def __init__(self) -> None:
+        self._last_safe = False     # the last dictation of this run got there
+        self._over = threading.Event()
+
+    def on_record(self, rec: dict) -> None:
+        """The result of each dictation: printed, and kept in mind."""
+        print_record(rec)
+        if is_dictation(rec):
+            self._last_safe = got_there(rec)
+
+    def start(self, session) -> None:
+        threading.Thread(target=self._watch, args=(session,), name="sayso-microphone-watch",
+                         daemon=True).start()
+
+    def stop(self) -> None:
+        self._over.set()
+
+    def _watch(self, session) -> None:
+        said = False
+        while not self._over.wait(STUCK_LOOK_S):
+            stuck = microphone_stuck()
+            if self._over.is_set():
+                return   # the run ended during this look: nothing more is said
+            if stuck == said:
+                continue
+            said = stuck
+            if not stuck:
+                text = "macOS let go of the microphone after all. Sayso can hear you again."
+            else:
+                transcribing = getattr(session, "state", None) == PROCESSING
+                last = about_last_dictation(self._last_safe, transcribing)
+                # Ctrl+C ends Sayso before a dictation in the works is pasted.
+                helps = "Wait for it, then press Ctrl+C and start Sayso again." if transcribing \
+                    else START_AGAIN
+                text = " ".join(part for part in (STATUS_TEXT[MIC_STUCK], last, helps) if part)
+            with contextlib.suppress(OSError, ValueError):   # nobody reads it any more
+                print(text, file=sys.stderr, flush=True)
+
+
 def shutdown(session) -> None:
     """Give the microphone stream back before returning, whatever ended the hotkey loop.
 
@@ -505,9 +551,10 @@ def cmd_run(args) -> int:
         problem_word = "problem" if vocab_problems == 1 else "problems"
         print(f"vocabulary: {vocab_problems} {problem_word} in {cfg.stt.vocabulary_path}; "
               f"run `sayso vocab --check`", file=sys.stderr, flush=True)
+    watch = MicrophoneWatch()
     try:
         session = build_session(cfg, on_record=fixcounts.for_config(cfg).chain(
-            print_record, enabled=cfg.history.enabled))
+            watch.on_record, enabled=cfg.history.enabled))
         stt_s = session.transcriber.warmup()
         stt_s += warm_voice_detection(session.transcriber)
         refine_s = session.refiner.warmup()
@@ -529,6 +576,7 @@ def cmd_run(args) -> int:
     except Exception as e:
         retention_warning(e)
     stop_pruning = start_prune_loop(session.history.prune)
+    watch.start(session)
     code = 0
     began = None   # when this run began to end
 
@@ -609,6 +657,7 @@ def cmd_run(args) -> int:
             # long a dictation that is still within a normal request's own budget (the remote
             # path's worst-case timeout, plus the refiner's) might legitimately still be running.
             stop_pruning.set()
+            watch.stop()
             grace_s = max_grace_s(cfg)
             # Armed BEFORE shutdown, not after it. shutdown -> Session.close -> Recorder.close ->
             # Pa_StopStream is the call that can block, and it runs here on the main thread where

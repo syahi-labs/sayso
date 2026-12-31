@@ -118,12 +118,25 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
     says whether the last dictation can be copied or pasted (both off when None)."""
     last = last or LastTranscript()
     items: list[MenuItem] = [MenuItem(KIND_HEADER, snap.status_line)]
-    if snap.error is not None:
-        items.append(MenuItem(title=snap.error.action_label,
-                              action=ACT_FIX_PREFIX + snap.error.action))
-        # Not twice, and not when Sayso runs and nothing failed: it would only hide the message.
-        if snap.error.action not in ("retry", "dictionary"):
+    problem = snap.stuck or snap.error
+    if snap.phase == "restarting":
+        pass   # it ends in a moment, and nothing here can be done meanwhile
+    elif problem is not None:
+        items.extend(MenuItem(KIND_HEADER, line) for line in problem.more.splitlines())
+        items.append(MenuItem(title=problem.action_label,
+                              action=ACT_FIX_PREFIX + problem.action))
+        # Not twice, not when Sayso runs and nothing failed: it would only hide the message. And
+        # not when only a restart helps.
+        if problem.action not in ("retry", "dictionary", "restart"):
             items.append(MenuItem(title="Try Again", action=ACT_RETRY))
+        if snap.stuck is not None:
+            why, line = snap.beside_stuck       # Restart Sayso does what Try Again would do
+            if why is not None and why is snap.last_error and line == snap.last_line:
+                line = ""       # the problem says what came of that dictation
+            items.extend(MenuItem(KIND_HEADER, text)
+                         for text in (why.title if why else "", line) if text)
+            if why is not None and why.action != "retry":
+                items.append(MenuItem(title=why.action_label, action=ACT_FIX_PREFIX + why.action))
     elif snap.phase == "needs_setup" or not setup_complete:
         items.append(MenuItem(title="Finish Setup…", action=ACT_GUIDE))
     elif snap.phase == "stopped":

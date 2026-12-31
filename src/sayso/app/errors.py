@@ -6,7 +6,7 @@ menu."""
 from __future__ import annotations
 
 import dataclasses
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .. import access, status
 
@@ -14,6 +14,7 @@ from .. import access, status
 MIC_MISSING = "mic_missing"            # no microphone is connected or selected
 MIC_PERMISSION = "mic_permission"      # a microphone exists but gives us nothing
 MIC_NO_SOUND = "mic_no_sound"          # allowed, but this press heard nothing (waking headset)
+MIC_STUCK = "mic_stuck"                # macOS keeps it since an earlier recording (recorder.stuck)
 HOTKEY_PERMISSION = "hotkey_permission"  # Accessibility (see access.py) or Input Monitoring is missing
 # From macOS 27.3 on: copied, not pasted, because Sayso is allowed for chosen apps only, or not at
 # all. And either of the two while there is no dictation yet.
@@ -36,6 +37,7 @@ ACTION_OPEN_SETTINGS_FOLDER = "settings_folder"
 ACTION_CHECK_SETUP = "check_setup"
 ACTION_RETRY = "retry"
 ACTION_OPEN_DICTIONARY = "dictionary"
+ACTION_RESTART = "restart"
 
 
 class ConfigError(RuntimeError):
@@ -82,12 +84,15 @@ class FriendlyError:
     action: str         # one of the ACTION_ constants
     action_label: str
     detail: str = ""    # exception class and message, for Check Setup only
+    more: str = ""      # a second line under the title in the menu, for what cannot wait
 
 
 # The setup guide leaves this sentence out: it is open already.
 OPEN_GUIDE_TO_DOWNLOAD = "Choose Open Setup Guide to download it."
 # These stand for the setting as this macOS names it (`make_error`).
 ALLOW_SAYSO, SETTING = "{allow Sayso}", "{setting}"
+# This one for the sentence about the last dictation, or for nothing (`mic_stuck`).
+LAST_DICTATION = "{last dictation}"
 
 _MESSAGES = {
     MIC_MISSING: ("No microphone found",
@@ -102,6 +107,10 @@ _MESSAGES = {
                    status.TEXT[status.MIC_NO_SOUND] + " If it keeps happening, quit and reopen "
                    "Sayso, and check the input in System Settings > Sound.",
                    ACTION_CHECK_SETUP, "Check Setup…"),
+    MIC_STUCK: ("macOS did not let go of the microphone",
+                status.TEXT[status.MIC_STUCK] + LAST_DICTATION + " Choose Restart Sayso in the "
+                "Sayso menu.",
+                ACTION_RESTART, "Restart Sayso"),
     HOTKEY_PERMISSION: ("Sayso cannot detect your shortcut",
                         ALLOW_SAYSO + " and Input Monitoring, then choose Try Again. If it still "
                         "does not work, quit and reopen Sayso. If another app has Secure Keyboard "
@@ -168,16 +177,33 @@ _MESSAGES = {
 }
 
 
+_MORE = {MIC_STUCK: "Sayso can't hear you." + LAST_DICTATION}
+
+
 def _allow_sayso() -> str:
     # From macOS 27.3 on Sayso is not in the list before the person adds it: nothing to turn on.
     return (("Allow" if access.can_choose_apps() else "Turn on")
             + f" Sayso in System Settings > Privacy & Security > {access.setting_name()}")
 
 
-def make_error(kind: str, detail: str = "") -> FriendlyError:
+def make_error(kind: str, detail: str = "", last: str = "") -> FriendlyError:
     title, help_text, action, label = _MESSAGES[kind]
     help_text = help_text.replace(ALLOW_SAYSO, _allow_sayso()).replace(SETTING, access.setting_name())
-    return FriendlyError(kind, title, help_text, action, label, detail)
+    return FriendlyError(kind, title, help_text.replace(LAST_DICTATION, last), action, label,
+                         detail, _MORE.get(kind, "").replace(LAST_DICTATION, last))
+
+
+def mic_stuck(last_is_safe: bool, transcribing: bool = False,
+              waited: bool = False) -> FriendlyError:
+    """macOS did not let go of the microphone, with what is true about the last dictation
+    (`status.about_last_dictation`). `waited`: a restart has waited for it in vain, and the next one
+    goes ahead without it."""
+    last = status.about_last_dictation(last_is_safe, transcribing)
+    err = make_error(MIC_STUCK, last=f" {last}" if last else "")
+    if not (transcribing and waited):
+        return err
+    return replace(err, help=err.help.removesuffix(".") + " again to restart without it.",
+                   more=f"{err.more}\nClick Restart Sayso again to restart without it.")
 
 
 # What goes away as soon as Sayso has full access.
@@ -197,6 +223,8 @@ def _kind_of(name: str, text: str) -> str:
         return OUT_OF_MEMORY
     if "microphone sent no sound" in low:
         return MIC_NO_SOUND   # allowed but silent: never sent to the permission settings
+    if name == "MicStuck":
+        return MIC_STUCK
     if name == "MicStalled" or "no audio from the microphone" in low:
         return MIC_PERMISSION
     if name == "HotkeyPermissionError" or "hotkey never armed" in low:
@@ -251,6 +279,7 @@ def friendly_error(problem: BaseException | str) -> FriendlyError:
 
 # Record codes (see sayso.status) that name their own kind, so the record's text is not guessed at.
 _CODE_KINDS = {status.MIC_NO_SOUND: MIC_NO_SOUND, status.MIC_PERMISSION: MIC_PERMISSION,
+               status.MIC_STUCK: MIC_STUCK,
                status.COPIED_LIMITED: PASTE_LIMITED, status.COPIED_NOT_ALLOWED: PASTE_NOT_ALLOWED}
 
 

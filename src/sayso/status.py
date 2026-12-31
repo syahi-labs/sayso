@@ -16,6 +16,10 @@ MIC_PERMISSION = "mic_permission"
 # a muted or unplugged input, or a device another app holds. Not a permission problem.
 MIC_NO_SOUND = "mic_no_sound"
 
+# macOS did not let go of the microphone after an earlier recording: no press hears anything before
+# Sayso starts again (recorder.stuck).
+MIC_STUCK = "mic_stuck"
+
 # The text was pasted and the clipboard is (or will shortly be) back to what it held before.
 PASTED = "pasted"
 
@@ -34,7 +38,7 @@ REFUSED = (COPIED_LIMITED, COPIED_NOT_ALLOWED)
 # last transcript, like one that was pasted.
 ON_CLIPBOARD = (COPIED_NO_FIELD, *REFUSED)
 
-CODES = (BUSY, MIC_PERMISSION, MIC_NO_SOUND, PASTED, *ON_CLIPBOARD)
+CODES = (BUSY, MIC_PERMISSION, MIC_NO_SOUND, MIC_STUCK, PASTED, *ON_CLIPBOARD)
 
 # Plain words for each code that has something to tell the user, for whichever surface shows it
 # (the menu, the recording bar, the terminal). Honest about the cause: a silent microphone that is
@@ -45,5 +49,27 @@ TEXT = {
                      "Privacy & Security > Microphone."),
     MIC_NO_SOUND: ("The microphone sent no sound. A Bluetooth headset can take a moment to wake "
                    "up, so try again."),
+    MIC_STUCK: "macOS did not let go of the microphone, so Sayso can't hear you.",
     COPIED_NO_FIELD: "Copied. Press Command-V to paste.",
 }
+
+
+def is_dictation(rec: dict) -> bool:
+    """Not so for a press that recorded nothing: dropped, refused, or ended before the microphone
+    gave any sound. What is said of the last dictation is still true after one."""
+    return rec.get("audio_s") != 0 and rec.get("code") not in (BUSY, MIC_STUCK)
+
+
+def got_there(rec: dict) -> bool:
+    """The words of this dictation got to the person: they were pasted, or are on the clipboard for
+    the person to paste. Not so when only filler words were said and nothing was left to paste."""
+    return rec.get("injected") is True or rec.get("code") in ON_CLIPBOARD
+
+
+def about_last_dictation(safe: bool, transcribing: bool) -> str:
+    """What is true about the last dictation, beside a message that only a new start of Sayso helps
+    (MIC_STUCK). `safe`: `got_there` says so of it. While one is still being transcribed, only that:
+    it can fail. "" when there is nothing good to say, or nothing at all."""
+    if transcribing:
+        return "Your last dictation is still being transcribed."
+    return "Your last dictation is safe." if safe else ""

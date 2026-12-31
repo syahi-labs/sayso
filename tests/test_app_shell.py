@@ -508,6 +508,20 @@ def test_voiceover_hears_a_reason_once_when_the_start_fails_while_the_page_is_dr
     assert heard == [f"Try it. {g.STARTING}", "Sayso is not running. Your Mac is low on memory."]
 
 
+@pytest.mark.parametrize("why", ["", "Sayso is using the microphone."])
+def test_the_microphone_button_of_check_setup_is_off_with_its_reason(monkeypatch, why):
+    pytest.importorskip("AppKit")
+    from sayso.app import ui
+
+    said, on, front = [], [], []
+    window = types.SimpleNamespace(
+        controller=types.SimpleNamespace(no_mic_test=lambda: why), window="Check Setup",
+        mic_button=types.SimpleNamespace(setEnabled_=on.append), set_mic=said.append)
+    monkeypatch.setattr(ui, "_bring_front", front.append)
+    ui.ReportWindow.show(window)
+    assert (on, said, front) == ([not why], [why] if why else [], ["Check Setup"])
+
+
 def test_the_last_button_of_the_guide_counts_as_closing_it():
     """The program closes the window then, and macOS asks nobody."""
     pytest.importorskip("AppKit")

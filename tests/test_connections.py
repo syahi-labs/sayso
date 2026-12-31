@@ -90,6 +90,8 @@ STAYS_ON_THIS_MAC = {
     "app/global_shortcut.py _Carbon.__init__": "loads Carbon, for the Use Original shortcut",
     "app/global_shortcut.py self_check": "loads Carbon, to see if it has what that shortcut needs",
     "app/permissions.py MacPermissions.__init__": "runs open, to show a page of System Settings",
+    "app/restart.py Helper.__init__": "runs a shell that opens this same app again, once it ended",
+    "app/restart.py _original_place": "loads Security, to read where the app was opened from",
     "app/ui.py AppKitShell.open_folder": "shows a folder in Finder",
     "app/ui.py framework_problems": "imports the macOS frameworks the app needs",
     "cli.py _selftest_huggingface_hub": "reads two settings of huggingface_hub",

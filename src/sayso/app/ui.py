@@ -33,7 +33,7 @@ from Foundation import NSAttributedString, NSObject, NSRunLoop, NSRunLoopCommonM
 from PyObjCTools import AppHelper
 
 from . import guide as guide_mod, icons, menu_model as mm, report
-from .controller import MIC_IN_USE, AppController
+from .controller import AppController
 from .state import ICON_STATES
 
 ICON_SIZE = 18
@@ -545,11 +545,11 @@ class ReportWindow:
         self.mic.setStringValue_("Listening…" if text is None else text)
 
     def show(self) -> None:
-        # While Sayso is listening it holds the microphone, so the test is off and says why.
-        listening = self.controller.state.snapshot().phase == "ready"
-        self.mic_button.setEnabled_(not listening)
-        if listening:
-            self.set_mic(MIC_IN_USE)
+        # While Sayso is ready the microphone is its own, so the test is off and says why.
+        why_not = self.controller.no_mic_test()
+        self.mic_button.setEnabled_(not why_not)
+        if why_not:
+            self.set_mic(why_not)
         _bring_front(self.window)
 
 
