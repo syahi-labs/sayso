@@ -775,6 +775,9 @@ def cmd_record_fixture(args) -> int:
         audio = rec.stop()
     finally:
         rec.close()  # covers a start() or a wait that raised; after stop() it waits for the stream
+    if rec.interrupted:
+        print("the microphone was interrupted, so nothing was written: try again", file=sys.stderr)
+        return 1
     wav_path = out_dir / f"{args.name}.wav"
     with wave.open(str(wav_path), "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)

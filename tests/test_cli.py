@@ -2307,3 +2307,25 @@ def test_the_ready_line_says_clean_up_is_off_when_the_window_turned_it_off():
     assert " refine=off. " in line
     none = replace(cfg, refine=replace(cfg.refine, backend="none"))   # Off in the settings file
     assert cli.format_ready_line(none, version="9.9") == line
+
+
+@pytest.mark.parametrize("interrupted", ["", "more"])
+def test_record_fixture_keeps_no_clip_whose_microphone_was_interrupted(
+        tmp_path, monkeypatch, capsys, interrupted):
+    """Every later bench would measure against it."""
+    class Recorded:
+        is_recording, seconds_recorded = False, 3.0
+
+        def __init__(self, *_):
+            self.interrupted = interrupted
+
+        start = close = lambda self: None
+
+        def stop(self):
+            return np.zeros(48000, np.float32)
+
+    monkeypatch.setattr(cli, "Recorder", Recorded)
+    monkeypatch.setattr("builtins.input", lambda *_: "")
+    assert cli.main(["record-fixture", "greeting", "--dir", str(tmp_path)]) == bool(interrupted)
+    assert (tmp_path / "greeting.wav").exists() is not bool(interrupted)
+    assert ("interrupted" in capsys.readouterr().err) is bool(interrupted)

@@ -159,12 +159,12 @@ def reading_time(out: Outcome) -> float:
     """How long the bar shows the lines about a dictation that was not pasted, or not all of it, 0
     when it shows none. Sayso does not end before that (restart.py): they would go with it. A pasted
     one needs no time, it is there to be seen, but not that words may be missing in it."""
-    if out.interrupted:
-        return INTERRUPTED_HOLD_S + (COPIED_HOLD_S if out.code in ON_CLIPBOARD else 0.0)
+    first = 0.0
     if out.code in ON_CLIPBOARD:
-        return COPIED_HOLD_S
-    shown = out.status in ("ok", "empty", "low_confidence") and not out.injected
-    return NO_SPEECH_HOLD_S if shown else 0.0
+        first = COPIED_HOLD_S
+    elif out.status in ("ok", "empty", "low_confidence") and not out.injected:
+        first = NO_SPEECH_HOLD_S
+    return first + (INTERRUPTED_HOLD_S if out.interrupted else 0.0)
 
 
 def word_count(text: str) -> int:
@@ -343,7 +343,9 @@ class BarModel:
 
     def _show(self, out: Outcome, now: float) -> bool:
         """The line about a dictation, or a Use Original. False when there is none."""
-        if out.interrupted and out.code not in ON_CLIPBOARD:
+        if (out.interrupted and out.status == "ok" and out.injected
+                and out.code not in ON_CLIPBOARD):
+            # In place of Pasted. Where else the text is, or that there is none, comes first (`_next`).
             self._show_interrupted(now)
         elif out.status == "empty":
             self._result(NO_SPEECH, now)
@@ -364,6 +366,7 @@ class BarModel:
             self._nothing = LABEL_NOTHING_PASTED
             self._result(NOTHING_PASTED, now)
         else:
+            self._interrupted = False
             return False
         return True
 

@@ -779,9 +779,8 @@ INTERRUPTED_LABEL = "The microphone was interrupted. Some of the text may be mis
 
 
 @pytest.mark.parametrize("result", [
-    {"words": 3}, {"words": 3, "original": True, "app": 7}, {"injected": False},
-    {"status": "low_confidence", "injected": False}, {"status": "empty", "injected": False}])
-def test_an_interrupted_microphone_is_said_in_place_of_the_usual_result(result):
+    {"words": 3}, {"words": 3, "original": True, "app": 7}])
+def test_an_interrupted_microphone_is_said_in_place_of_pasted(result):
     m = bm.BarModel()
     m.update(inp(), 0)
     done = out(**result, interrupted=True)
@@ -797,20 +796,36 @@ def test_an_interrupted_microphone_is_said_in_place_of_the_usual_result(result):
     assert dictate(m, start=700, outcome=out(words=3)).label == "Pasted"
 
 
-@pytest.mark.parametrize("first, held", [
-    ({"outcome": out(code=bm.CODE_COPIED_NO_FIELD, words=3, interrupted=True)}, bm.COPIED_HOLD_S),
+@pytest.mark.parametrize("first, says, held", [
+    ({"outcome": out(code=bm.CODE_COPIED_NO_FIELD, words=3, interrupted=True)}, "Copied",
+     bm.COPIED_HOLD_S),
     ({"outcome": out(code="copied_limited", words=3, injected=False, interrupted=True),
-      "error": Problem("Copied, not pasted: Sayso has limited access")}, bm.ATTENTION_HOLD_S)])
-def test_where_the_text_is_comes_before_an_interrupted_microphone(first, held):
+      "error": Problem("Copied, not pasted: Sayso has limited access")}, "Copied",
+     bm.ATTENTION_HOLD_S),
+    ({"outcome": out("empty", False, interrupted=True)}, "No speech detected", bm.NO_SPEECH_HOLD_S),
+    ({"outcome": out(injected=False, interrupted=True)}, "Nothing pasted", bm.NO_SPEECH_HOLD_S),
+    ({"outcome": out("low_confidence", False, interrupted=True)}, "Nothing pasted",
+     bm.NO_SPEECH_HOLD_S)])
+def test_where_the_text_is_or_that_there_is_none_comes_before_an_interrupted_microphone(
+        first, says, held):
+    """Else a person looks for a text with gaps where there is none."""
     m = bm.BarModel()
     m.update(inp(P), 0)
     where = m.update(inp(**first), 1)
-    assert where.label.startswith("Copied")
+    assert where.label.startswith(says)
     assert m.update(inp(**first), 1 + held - 0.01).label == where.label
     assert m.update(inp(**first), 1 + held).label == INTERRUPTED_LABEL     # no look at rest between
     assert m.update(inp(**first), 0.9 + held + bm.INTERRUPTED_HOLD_S).label == INTERRUPTED_LABEL
     for later in (1, 2, 600):
         assert m.update(inp(**first), held + bm.INTERRUPTED_HOLD_S + later).state == bm.RESTING
+
+
+def test_a_cancelled_dictation_says_nothing_of_an_interrupted_microphone():
+    m = bm.BarModel()
+    done = out("cancelled", False, interrupted=True)
+    assert dictate(m, outcome=done).state == bm.RESTING
+    for later in (4, 5, 60):
+        assert m.update(inp(outcome=done), later).state == bm.RESTING
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
@@ -1143,6 +1158,15 @@ def test_beside_the_message_missing_access_does_not_cut_copied_short(stuck, kind
     assert m.update(inp(outcome=copied, **beside), 61).label == bm.LABEL_COPIED
     v = m.update(inp(outcome=copied, error=problem, **beside), 62)
     assert v.label == (problem.title if cut_short else bm.LABEL_COPIED)
+
+
+def test_beside_the_message_missing_access_does_not_cut_an_interruption_short():
+    m, done, stuck = bm.BarModel(), out(words=3, interrupted=True), mic_stuck(True)
+    m.update(inp(stuck=stuck), 0)
+    m.update(inp(stuck=stuck), 60)
+    assert m.update(inp(stuck=stuck, outcome=done), 61).label == INTERRUPTED_LABEL
+    now = inp(stuck=stuck, outcome=done, error=make_error(NO_FULL_ACCESS))
+    assert m.update(now, 62).label == INTERRUPTED_LABEL
 
 
 def test_a_press_that_heard_nothing_is_on_the_bar_also_when_the_reason_comes_after_the_result():

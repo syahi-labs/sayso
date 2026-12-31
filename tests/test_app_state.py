@@ -188,17 +188,19 @@ def test_a_dictation_left_on_the_clipboard_says_copied_until_the_next_press():
 INTERRUPTED = "The microphone was interrupted. Some of the text may be missing or wrong."
 
 
-@pytest.mark.parametrize("record", [
-    {"status": "ok", "refined": "Kal tak bhej dena.", "injected": True},
-    {"status": "ok", "refined": "", "injected": False},
-    {"status": "low_confidence", "injected": False}, {"status": "empty"}])
-def test_an_interrupted_microphone_is_said_until_the_next_recording(record):
+@pytest.mark.parametrize("record, line", [
+    ({"status": "ok", "refined": "Kal tak bhej dena.", "injected": True}, INTERRUPTED),
+    ({"status": "ok", "refined": "", "injected": False}, INTERRUPTED),
+    ({"status": "low_confidence", "injected": False}, INTERRUPTED),
+    ({"status": "empty"}, "No speech detected. Nothing was pasted.")])  # and the new line below it
+def test_an_interrupted_microphone_is_said_until_the_next_recording(record, line):
     st = AppState("Fn")
     st.ready()
     interrupted = {**record, "interrupted": "more"}
     st.observe_record(interrupted)
     snap = st.snapshot()
-    assert snap.status_line == INTERRUPTED and snap.icon == ICON_IDLE and snap.error is None
+    assert snap.status_line == line and snap.icon == ICON_IDLE and snap.error is None
+    assert snap.interrupted
     assert st.outcome().interrupted
     st.observe_session(RECORDING)
     st.observe_session(IDLE)

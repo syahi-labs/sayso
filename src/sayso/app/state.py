@@ -132,12 +132,12 @@ class Snapshot:
                 return self.transient or LINE_TRANSCRIBING
             if self.transient:
                 return self.transient
-            if self.interrupted and not self.notice:
-                return INTERRUPTED_TEXT
             if self.no_speech:
                 return LINE_NO_SPEECH
             if self.notice:
                 return self.notice
+            if self.interrupted:    # else it stands below that line (menu_model.py)
+                return INTERRUPTED_TEXT
             return f"Ready. Hold {self.hotkey_words} to talk." if self.hotkey_words else "Ready"
         return LINE_STOPPED
 
@@ -227,8 +227,8 @@ class AppState:
                             self._error_stopped, self._stuck if self._phase == READY else None,
                             self._last_error, self._last_line, self._reading,
                             self._reading and self._last_interrupted or self._phase == READY and (
-                                self._interrupted or self._last_interrupted
-                                and self._stuck is not None and self._session_state != PROCESSING))
+                                self._interrupted
+                                or self._last_interrupted and self._stuck is not None))
 
     def forget_text(self, text: str | None = None) -> None:
         """The history was deleted, or the dictation with this `text`: what memory still has of it

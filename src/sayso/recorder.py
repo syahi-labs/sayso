@@ -268,12 +268,14 @@ class _Pace:
     on with the old one: double the rate makes double the sound, at half the speed. It counts against
     the most that the sound was ever ahead of the time until then. So sound that is only late never
     counts, also when we were held up and then read what waited piece by piece: it only gets back to
-    where it was.
+    where it was. For the same reason a slow start delays this sign, as lost sound does: the time
+    counts from the start on, and what was missing has to be made up for first.
 
     LESS: the microphone left sound out, or is gone. A busy Mac loses sound too, and that is no
     interruption. So it takes one of two things, and both only after the first second of sound,
     because a headset that wakes up may pause:
-    - not one sample for APART_S, while each of our looks came on time,
+    - not one sample for APART_S, counted over the looks that came on time. A late one adds nothing:
+      then this Mac may have stood still, macOS's sound included,
     - APART_S less sound than time within WITHIN_S, while none of our looks was late, nor the one
       before them, and PortAudio lost nothing. A rate that goes up and right back can do that."""
 
@@ -300,7 +302,10 @@ class _Pace:
             return MORE
         if self._sound < APART_S:
             return ""
-        self._without = 0.0 if sound or passed > ON_TIME_S else self._without + passed
+        if sound:
+            self._without = 0.0
+        elif passed <= ON_TIME_S:
+            self._without += passed
         while self._highs and self._highs[-1][1] <= ahead:
             self._highs.pop()
         self._highs.append((now, ahead))
@@ -314,7 +319,8 @@ class _Pace:
 class _Microphone:
     """The default input device, read by a thread of our own. To the recorder it looks like a
     PortAudio stream with a callback: `callback(block, frames, time_info, status)` gets every piece
-    of sound, in order.
+    of sound, in order, and `callback.interrupted(what)` is told once when no more sound comes, or
+    none that is right (ENDED, MORE or LESS).
 
     It is not one, because macOS gives the thread that calls back a few milliseconds each time, and
     a callback in Python first needs the interpreter. Another thread can hold that for longer (a
@@ -380,6 +386,7 @@ class _Microphone:
                 if not frames:
                     self._over.wait(FETCH_EVERY_S)
         finally:
+            self._over.set()        # first: whoever asks from now on has nothing to wait for
             self._caught_up.set()
             if may_nap is not None:
                 may_nap()
@@ -389,7 +396,7 @@ class _Microphone:
         seconds at most. Less than a block (BLOCK_SAMPLES) can stay behind in PortAudio."""
         self._caught_up.clear()
         self._asked.set()
-        if self._fetcher is not None and self._fetcher.is_alive():
+        if self._fetcher is not None and not self._over.is_set():
             if not self._caught_up.wait(timeout):
                 # Python may have been held up all that time. Then the thread gets its turn now.
                 self._caught_up.wait(2 * FETCH_EVERY_S)

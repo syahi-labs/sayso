@@ -20,7 +20,7 @@ from ...cleaned import left_out
 from ...history import line_id, wrote_roman
 from ...names import NameCorrector
 from ...original import has_original
-from ...status import INTERRUPTED_TEXT, interrupted
+from ...status import INTERRUPTED, INTERRUPTED_TEXT, interrupted
 from . import text as t
 
 # Typing speed used for "Time saved": a common figure for typing on a keyboard, in words a minute.
@@ -139,7 +139,8 @@ def read_dictations(path: Path, names: NameCorrector | None = None,
         original = rec.get("raw")
         out.append(Dictation(line_id(line), when, text,
                              original.strip() if text and isinstance(original, str) else "",
-                             audio_s, wrote_roman(rec), interrupted(rec),
+                             audio_s, wrote_roman(rec),
+                             interrupted(rec) or bool(text and rec.get(INTERRUPTED)),
                              names if rec.get("names_corrected") else None, recording,
                              status == "again", failed and bool(text), silent, audio))
     out.sort(key=lambda d: d.when, reverse=True)

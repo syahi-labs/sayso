@@ -192,6 +192,20 @@ def test_a_row_says_what_clean_up_did_to_its_words(text, heard, note):
     assert notes([d(text, NOW, original=heard)]) == [note]
 
 
+def test_a_text_that_could_not_be_pasted_says_it_too(tmp_path):
+    """The menu says why it wasn't pasted. The row has the text that a person copies from there."""
+    said = "The microphone was interrupted. Some of the text may be missing or wrong."
+    path, name = tmp_path / "history.jsonl", "20261230T101500-abcdef.wav"
+    failed = {**rec("Kal milte hain.", NOW, status="error"), "error": "boom", "audio_path": name}
+    write(path, {**failed, "interrupted": "more"}, {**failed, "refined": "", "interrupted": "more"},
+          failed)
+    items = hv.read_dictations(path, recordings=frozenset([name]))
+    assert sorted((d.text, d.interrupted) for d in items) == [
+        ("", False), ("Kal milte hain.", False), ("Kal milte hain.", True)]
+    page = hv.build_page(items, enabled=True, query="", now=NOW)
+    assert sum(said in row.note for group in page.groups for row in group.rows) == 1
+
+
 def test_a_row_says_that_the_microphone_was_interrupted(tmp_path):
     said = "The microphone was interrupted. Some of the text may be missing or wrong."
     path = tmp_path / "history.jsonl"

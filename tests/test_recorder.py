@@ -931,10 +931,30 @@ def test_a_stop_right_after_that_end_is_the_only_one(microphone, monkeypatch):
     assert not over.wait(1.1) and r.is_recording
 
 
-def test_the_microphone_of_an_earlier_recording_says_nothing_about_this_one():
-    """It is let go on a thread of its own, and that can take longer than the next press."""
+def test_a_stop_does_not_wait_for_a_fetching_thread_that_is_done(microphone, monkeypatch):
+    """It is alive for a moment longer: it tells macOS just then that the recording is over."""
+    r, streams = microphone
+    here = type(r).start.__globals__
+    monkeypatch.setitem(here, "ENDED_WAIT_S", 60.0)
+    monkeypatch.setitem(here, "_stay_awake", lambda: lambda: time.sleep(2))
+    r.start()
+    streams[0].arrive(np.ones(800, np.float32))
+    streams[0].ended = True
+    until(lambda: r._stream._over.is_set())
+    time.sleep(0.05)
+    assert r._stream._fetcher.is_alive()
+    began = time.monotonic()
+    r.catch_up(1.5)
+    assert time.monotonic() - began < 0.5
+    assert len(r.stop()) == 800
+
+
+def test_the_microphone_of_an_earlier_recording_says_nothing_about_this_one(monkeypatch):
+    """It is let go on a thread of its own, and that can take longer than the next press. Wrong sound
+    ends a recording at once: only after an end of PortAudio's own does Sayso wait a little."""
     streams = []
     r = make_recorder(streams)
+    monkeypatch.setitem(type(r).start.__globals__, "ENDED_WAIT_S", 60.0)
     over = ends(r)
     r.start()
     streams[0].feed(800)
@@ -1154,6 +1174,29 @@ def test_a_microphone_that_is_gone_is_noticed_after_one_second_without_sound(ste
     for held in [], [(5.0, 5.5)]:
         what, when = says(20, lambda t: NORMAL if t < 6 else 0, step=step, held=held)
         assert what == recorder.LESS and 6.7 <= when <= 7.1
+
+
+@pytest.mark.parametrize("held, every, latest", [
+    ([(n, n + 0.3) for n in range(5, 60)], 0.01, 6.9),      # held up in every second
+    ([(5.0, 5.5)], 0.09, 7.3)])                             # looks far apart, but in time
+def test_a_microphone_that_is_gone_is_noticed_also_on_a_busy_mac(held, every, latest):
+    """A look that comes late adds nothing, but it doesn't start the count again."""
+    gone = 5 if every == 0.01 else 6
+    what, when = says(60, lambda t: NORMAL if t < gone else 0, held=held, every=every)
+    assert what == recorder.LESS and gone + 0.7 <= when <= latest
+
+
+def test_a_slow_start_delays_the_sign_for_too_much_sound():
+    """The two seconds without sound have to be made up for first."""
+    what, when = says(20, lambda t: DOUBLE if t > 2 else 0)
+    assert what == recorder.MORE and 4.7 <= when <= 5.4
+
+
+def test_sound_left_out_right_after_too_much_is_noticed():
+    """A rate that goes up and right back: only what no later look reached again counts."""
+    what, when = says(20, lambda t: DOUBLE if 5 < t <= 5.6 else
+                      0 if 5.6 < t <= 6.2 or 6.4 < t <= 7.0 else NORMAL)
+    assert what == recorder.LESS and when <= 7.1
 
 
 def left_out(*holes):

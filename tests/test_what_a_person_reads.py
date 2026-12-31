@@ -12,6 +12,7 @@ import pytest
 
 from evening import LOOK_S, OK, Evening
 from sayso.app import bar_model as bm
+from sayso.recorder import ENDED
 from sayso.status import INTERRUPTED_TEXT
 
 STUCK, NO_SOUND = "macOS did not let go of the microphone", "No sound from the microphone"
@@ -30,11 +31,11 @@ RECORDS = {
     "failed otherwise": {"status": "error", "error": "boom"},
     "cancelled": {"status": "cancelled", "audio_s": 1.2},
     "cancelled without sound": {"status": "cancelled", "audio_s": 0.0},
-    "pasted, interrupted": {**OK, "interrupted": "stopped"},
-    "copied, interrupted": {**OK, "code": "copied_no_field", "interrupted": "stopped"},
-    "no speech, interrupted": {"status": "empty", "interrupted": "stopped"},
+    "pasted, interrupted": {**OK, "interrupted": ENDED},
+    "copied, interrupted": {**OK, "code": "copied_no_field", "interrupted": ENDED},
+    "no speech, interrupted": {"status": "empty", "interrupted": ENDED},
     "too unsure, interrupted": {"status": "low_confidence", "injected": False, "raw": "kal",
-                                "interrupted": "stopped"},
+                                "interrupted": ENDED},
     "none so far": {},
     "never ends": None,
 }
@@ -271,11 +272,14 @@ def test_a_restart_waits_until_a_person_could_read_that_the_microphone_was_inter
         assert this.ended is None
         assert all(UNSURE in look.menu and INTERRUPTED_TEXT in look.menu for look in since)
         return
-    copied = ended == "copied, interrupted"         # then it says first what to press
+    # What to press, or that there is no text, comes first.
+    before, held = {"copied, interrupted": ([COPIED[1]], bm.COPIED_HOLD_S),
+                    "no speech, interrupted": ([bm.LABEL_NO_SPEECH], bm.NO_SPEECH_HOLD_S),
+                    "too unsure, interrupted": ([bm.LABEL_NOTHING_PASTED], bm.NO_SPEECH_HOLD_S),
+                    }.get(ended, ([], 0.0))
     line = {"copied, interrupted": COPIED[0], "no speech, interrupted": TO_READ["no speech"][0],
             "too unsure, interrupted": UNSURE}.get(ended, "Restarting…")
-    reads = bm.INTERRUPTED_HOLD_S + (bm.COPIED_HOLD_S if copied else 0)
-    assert this.ended == pytest.approx(max(click, result + reads), abs=0.4)
+    assert this.ended == pytest.approx(max(click, result + held + bm.INTERRUPTED_HOLD_S), abs=0.4)
     since = since[1:]           # it asks ten times a second whether the result is there
     assert {look.menu for look in since} <= {(line, INTERRUPTED_TEXT)}
     if this.ended > click + 1:
@@ -284,7 +288,7 @@ def test_a_restart_waits_until_a_person_could_read_that_the_microphone_was_inter
         says = [label for i, look in enumerate(since) if (label := look.bars[show].label)
                 != (since[i - 1].bars[show].label if i else None)]
         assert this.ended < click + 1.5 or says in (
-            [bm.LABEL_INTERRUPTED], [COPIED[1], bm.LABEL_INTERRUPTED][not copied:])
+            [bm.LABEL_INTERRUPTED], [*before, bm.LABEL_INTERRUPTED])
         if this.ended > click + 6:      # it is there to be read, not for a moment
             assert seconds(since, show, bm.LABEL_INTERRUPTED) >= 5
 
