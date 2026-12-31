@@ -341,44 +341,55 @@ def watch(seconds: float, since: float, widths: list) -> None:
         time.sleep(0.02)
 
 
+def as_in_the_trial() -> None:
+    """All that `try_restart.py` does before the step that failed once, in the same order."""
+    pointer(200, 300)   # not on the recording bar
+    get_stuck(with_the_key)
+    point_at_the_bar()
+    press_after_ten_seconds()
+    hold.unlink()
+    fr.wait_for("what came of that press", lambda: fr.status() == NO_SOUND.title, 20)
+    had, since = len(records()), time.monotonic()
+    fr.press(fr.RIGHT_OPTION, 0.12)
+    held_down = time.monotonic() - since
+    time.sleep(0.5)
+    line = fr.status()
+    if "Listening" not in line:
+        fr.note(f"the tap before the step DID NOT RECORD | the key was down for {held_down:.3f} s "
+                f"| menu: {line!r} | records since: {records()[had:]}")
+
+
 def one(number: int) -> bool:
     """The step of `try_restart.py` that failed once: a tap five seconds after a recording whose
     end takes more than six. Here with all that there is to see of it."""
+    as_in_the_trial()
     hold_up_the_end(with_the_key)
     wait_until_the_end_has_run(5)
-    before, had, printed, widths = refused(), len(records()), len(fr.what_sayso_printed()), []
+    before, had, printed = refused(), len(records()), len(fr.what_sayso_printed())
     since = time.monotonic()
     fr.press(fr.RIGHT_OPTION, 0.12)
     held_down = time.monotonic() - since
-    watch(1.5, since, widths)
+    time.sleep(1.5)
     hold.unlink()
-    let_go = time.monotonic() - since
-    watch(2.5, since, widths)
+    time.sleep(2.5)
     line = fr.status()
     good = "Listening" in line and refused() == before
-    fr.note(f"round {number}: {'recorded' if good else 'DID NOT RECORD'} | the key was down for "
-            f"{held_down:.3f} s, the end was let go at {let_go:.2f} | menu: {line!r} | "
-            f"bar: {widths} | records since: {records()[had:]} | printed: "
-            f"{fr.what_sayso_printed()[printed:]}")
     time.sleep(1.5)
+    fr.note(f"round {number}: {'recorded' if good else 'DID NOT RECORD'} | the key was down for "
+            f"{held_down:.3f} s | menu: {line!r} | records since: {records()[had:]} | printed: "
+            f"{fr.what_sayso_printed()[printed:]}")
     return good
 
 
 def main() -> None:
     fr.wait_for("the Try it page, with Sayso listening", fr.through_the_guide, 400)
-    pointer(200, 300)   # not on the recording bar
     (fr.home / KEPT[1]).parent.mkdir(parents=True, exist_ok=True)
     (fr.home / KEPT[1]).touch()
-    results, busy = [], []
-    for number in range(1, int(os.environ.get("ROUNDS", "40")) + 1):
-        # Every ten rounds twice as many programs that keep the machine busy: 4, 8, 16, 32.
-        while len(busy) < 4 << (number - 1) // 10:
-            busy.append(subprocess.Popen(["/usr/bin/yes"], stdout=subprocess.DEVNULL))
+    results = []
+    for number in range(1, int(os.environ.get("ROUNDS", "18")) + 1):
         results.append(one(number))
         if not results[-1] and results.count(False) == 1:
             take_a_picture()
-    for program in busy:
-        program.kill()
     fr.note(f"over: {results.count(True)} of {len(results)} recorded")
 
 
