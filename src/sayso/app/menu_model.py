@@ -146,9 +146,12 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
         items.append(MenuItem(title="Try Again", action=ACT_RETRY))
     if snap.interrupted and snap.status_line != INTERRUPTED_TEXT:
         # Where the text is, or that there is none, comes first, also when another line took its
-        # place (missing access, say): else a person looks for a text that is not there.
-        if (snap.last_line and snap.last_error is None
-                and all(item.title != snap.last_line for item in items)):
+        # place (missing access, say): else a person looks for a text that is not there. The
+        # dictation's own problem says it, but only where it is in the menu: a press since can
+        # stand in its place.
+        shown = {item.title for item in items}
+        if (snap.last_line and snap.last_line not in shown
+                and (snap.last_error is None or snap.last_error.title not in shown)):
             items.append(MenuItem(KIND_HEADER, snap.last_line))
         items.append(MenuItem(KIND_HEADER, INTERRUPTED_TEXT))
     items.append(separator())

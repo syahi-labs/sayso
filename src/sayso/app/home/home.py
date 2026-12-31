@@ -402,6 +402,9 @@ class Home:
             try:
                 # With its original, so Use Original can replace this paste too.
                 outcome = paste_text(text, original or None)
+                if outcome in session_module.REMEMBERED:
+                    # Use Original goes back to this row's text now: what is true of its dictation.
+                    self.app.state.observe_paste_again(d.interrupted)
             except Exception:  # noqa: BLE001 - a worker must end in a message
                 outcome = session_module.PASTE_NOT_PASTED
             message = paste_message(outcome)

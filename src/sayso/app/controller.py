@@ -22,7 +22,7 @@ from .home.text import TAB_DICTIONARY
 from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissions, Permissions
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_LIMITED,
-                       PASTE_NOT_ALLOWED, PASTE_NOT_PASTED, PASTED)
+                       PASTE_NOT_ALLOWED, PASTE_NOT_PASTED, PASTED, REMEMBERED)
 from .. import keylayout, original as original_module, recorder, status
 from .state import NEEDS_SETUP, READY, RESTARTING, STARTING, STOPPED, AppState
 
@@ -440,17 +440,19 @@ class AppController:
     def _read_history_text(self) -> str:
         return self._read_history_last()[0]
 
-    def _read_history_last(self) -> tuple[str, str, bool]:
+    def _read_history_last(self) -> tuple[str, str, bool, bool]:
         """The newest good dictation in the history file whose text is not blank: its text, its
-        words before clean-up ("" when the record has none), as History shows them, and whether
-        it wrote its Hindi words in Roman script (history.wrote_roman)."""
+        words before clean-up ("" when the record has none), as History shows them, whether it
+        wrote its Hindi words in Roman script (history.wrote_roman), and whether the microphone
+        was interrupted in it (status.interrupted)."""
         from ..history import History, wrote_roman
 
         rec = History(self.cfg.history.path, True).last_ok(with_text=True)
         if not rec:
-            return "", "", False
+            return "", "", False, False
         raw = rec.get("raw")
-        return rec["refined"], (raw.strip() if isinstance(raw, str) else ""), wrote_roman(rec)
+        return (rec["refined"], (raw.strip() if isinstance(raw, str) else ""), wrote_roman(rec),
+                status.interrupted(rec))
 
     def _refresh_history_cache(self, key: tuple[int, int, int | None] | None) -> None:
         cache = self._history_cache
@@ -532,22 +534,24 @@ class AppController:
         on, so call it on a worker."""
         return self.last_dictation()[0]
 
-    def last_dictation(self) -> tuple[str, str, bool]:
-        """The last good dictation's text, its words before clean-up and whether it wrote its
-        Hindi words in Roman script, or ("", "", False). The words before clean-up come from the
-        history file only: with history off, or for a dictation with no line in the file, this run
-        keeps no copy of them here (the session's Use Original keeps its last paste's). Reads the
-        history file when history is on, so call it on a worker."""
-        roman = False
+    def last_dictation(self) -> tuple[str, str, bool, bool | None]:
+        """The last good dictation's text, its words before clean-up, whether it wrote its Hindi
+        words in Roman script and whether the microphone was interrupted in it, or ("", "",
+        False, None). The words before clean-up, and the last, come from the history file only:
+        with history off, or for a dictation with no line in the file, this run keeps no copy of
+        them here (the session's Use Original keeps its last paste's, and the state what is true
+        of it), so the last is None then. Reads the history file when history is on, so call it
+        on a worker."""
+        roman, interrupted = False, None
         if unsaved := self._unsaved_text():
             text, original = unsaved, ""
         elif self.cfg.history.enabled:
-            text, original, roman = self._read_history_last()
+            text, original, roman, interrupted = self._read_history_last()
         else:
             text, original = self._text_in_memory(), ""
         if not (isinstance(text, str) and text.strip()):
-            return "", "", False
-        return text, (original if isinstance(original, str) else ""), roman
+            return "", "", False, None
+        return text, (original if isinstance(original, str) else ""), roman, interrupted
 
     def _copy_last(self) -> None:
         def work() -> None:
@@ -576,11 +580,14 @@ class AppController:
 
         def work() -> None:
             try:
-                text, original, roman = self.last_dictation()
+                text, original, roman, interrupted = self.last_dictation()
                 if roman and original and convert is not None:
                     # As History's Paste hands it: the original as Use Original puts it back.
                     original = convert(original)
                 outcome = paste_text(text, original or None) if text else PASTE_BLANK
+                if outcome in REMEMBERED and interrupted is not None:
+                    # Use Original goes back to this text now: what is true of its dictation.
+                    self.state.observe_paste_again(interrupted)
             except Exception:  # noqa: BLE001 - a worker must end in a message
                 outcome = PASTE_NOT_PASTED
             message = paste_message(outcome)

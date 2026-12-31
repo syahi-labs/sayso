@@ -589,6 +589,52 @@ def test_after_use_original_the_menu_speaks_of_the_text_it_went_back_to(
     assert snap.status_line == (notice or (INTERRUPTED if said else "Ready. Hold Fn to talk."))
 
 
+PASTED_TEXT = {"status": "ok", "refined": "Kal tak bhej dena.", "injected": True}
+CUT = {"interrupted": "more"}
+
+
+@pytest.mark.parametrize("outcome, notice", [
+    ("swapped", ""), ("copied", "Copied. Press Command-V to paste.")])
+@pytest.mark.parametrize("records, said", [
+    ([{**PASTED_TEXT, **CUT}, PASTED_TEXT], False),
+    ([{**PASTED_TEXT, **CUT, "injected": False, "code": "copied_limited"}, {"status": "empty"}],
+     True),
+    ([PASTED_TEXT, {"status": "empty", **CUT}], False),
+    ([PASTED_TEXT, {"status": "ok", "refined": "", "injected": False,
+                    "inject_skipped": "nothing_to_paste", **CUT}], False),
+], ids=["a whole one after it", "only on the clipboard", "nothing came of it",
+        "only filler words came of it"])
+def test_use_original_goes_by_the_text_it_went_back_to_whatever_came_after(
+        records, said, outcome, notice):
+    """Review round 4: Use Original goes back to the last text that got to the person, pasted or
+    only copied, not to a later dictation that left nothing. The same beside a stuck microphone,
+    where the menu goes by the last dictation's."""
+    st = AppState("Fn")
+    st.ready()
+    for record in records:
+        st.observe_record(record)
+    st.observe_use_original(outcome, 4, notice)
+    assert st.snapshot().interrupted == said
+    st.observe_microphone(True)
+    assert st.snapshot().interrupted == said
+
+
+@pytest.mark.parametrize("first, again", [(True, False), (False, True), (True, True)])
+def test_after_a_text_is_pasted_again_use_original_speaks_of_that_one(first, again):
+    """Review round 4: a paste from History, or of the last transcript, is the one that Use
+    Original goes back to next. Telling the state so changes nothing on show."""
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({**PASTED_TEXT, **(CUT if first else {})})
+    st.observe_record({"status": "empty"})
+    shown = st.snapshot()
+    st.observe_paste_again(again)
+    now = st.snapshot()
+    assert (now.interrupted, now.status_line) == (shown.interrupted, shown.status_line)
+    st.observe_use_original("copied", 4, "Copied. Press Command-V to paste.")
+    assert st.snapshot().interrupted == again
+
+
 def test_use_original_with_nothing_to_use_is_a_result_on_the_bar_and_a_moment_on_the_line():
     from sayso import original
     from sayso.app.state import BUSY_NOTICE_SECONDS

@@ -36,6 +36,9 @@ IDLE, RECORDING, PROCESSING = "IDLE", "RECORDING", "PROCESSING"
 # The three that left the text on the clipboard, by what the injector said.
 _COPIED = {status.COPIED_NO_FIELD: PASTE_COPIED, status.COPIED_LIMITED: PASTE_LIMITED,
            status.COPIED_NOT_ALLOWED: PASTE_NOT_ALLOWED}
+# What `paste_text` returns when the text went out, pasted or on the clipboard: Use Original goes
+# back to that text then (`_remember`).
+REMEMBERED = (PASTED, PASTE_COPIED, PASTE_LIMITED, PASTE_NOT_ALLOWED)
 
 __all__ = ["IDLE", "MIC_NO_SOUND_HINT", "MIC_STALL_HINT", "PROCESSING", "RECORDING", "Session"]
 

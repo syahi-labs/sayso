@@ -416,6 +416,24 @@ def test_paste_hands_the_rows_original_to_the_session(paths):
     assert engine.session.pasted_originals == ["umm kal milte hain"]
 
 
+@pytest.mark.parametrize("outcome, told", [
+    (session_module.PASTED, True), (session_module.PASTE_LIMITED, True),
+    (session_module.PASTE_NOT_PASTED, False), (session_module.PASTE_BUSY, False)])
+@pytest.mark.parametrize("cut", [True, False], ids=["interrupted", "whole"])
+def test_paste_tells_the_state_what_is_true_of_the_rows_dictation(paths, outcome, told, cut):
+    """Review round 4: Use Original goes back to a pasted row's text next, so the state hears
+    whether the microphone was interrupted in that row's dictation. Not after a paste that went
+    nowhere: Use Original still goes back to the one before."""
+    home, app, _, engine = make(paths)
+    ids = write_history(paths["history"], "Kal milte hain.", **({"interrupted": "ended"} if cut else {}))
+    home.refresh()
+    engine.session.outcome = outcome
+    heard = []
+    app.state.observe_paste_again = heard.append
+    home.act(m.A_PASTE, ids[0])
+    assert heard == ([cut] if told else [])
+
+
 # ---- Use Original in History ----------------------------------------------------------------------
 
 ROW, ROW_RAW = "Meera Iyer ko call karo.", "umm meera iyer ko call karo"

@@ -81,8 +81,9 @@ class Snapshot:
     last_error: FriendlyError | None = None
     last_line: str = ""
     reading: bool = False   # a restart waits until the person has read that line (restart.py)
-    # The microphone was interrupted in the last dictation; cleared by the next. The menu says so
-    # also when the status line has something else to say.
+    # The microphone was interrupted in the last dictation; cleared by the next. After Use
+    # Original: in the dictation of the text it went back to. The menu says so also when the
+    # status line has something else to say.
     interrupted: bool = False
 
     @property
@@ -183,7 +184,9 @@ class AppState:
         self._last_error: FriendlyError | None = None       # these two: Snapshot
         self._last_line = ""
         self._last_interrupted = False      # and this one: also after a press, beside `stuck`
-        self._original_interrupted = False  # the same of the one that Use Original goes back to
+        # The same of the text that Use Original goes back to: the last dictation that got to the
+        # person, or a text pasted again since (observe_paste_again).
+        self._original_interrupted = False
         self._failures = 0          # dictations of this run whose words are lost (failure_count)
         self._failed_at = float("-inf")
         self._stuck: FriendlyError | None = None
@@ -544,6 +547,14 @@ class AppState:
         self._outcome = outcome
         if dictation:
             self._result, self._result_at = outcome, self._clock()
+
+    def observe_paste_again(self, interrupted: bool) -> None:
+        """A text was pasted again, from History or as the last transcript, and went out (pasted,
+        or on the clipboard), so Use Original goes back to it now. `interrupted`: the microphone
+        was interrupted in its dictation (status.interrupted). Nothing on show changes; only what
+        the next Use Original says."""
+        with self._lock:
+            self._original_interrupted = bool(interrupted)
 
     def observe_use_original(self, outcome: str, words: int = 0, notice: str = "") -> None:
         """What came of a Use Original (original.py), from a worker. `notice` is the status

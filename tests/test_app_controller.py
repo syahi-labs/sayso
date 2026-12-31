@@ -2589,6 +2589,38 @@ def test_paste_last_transcript_hands_the_session_the_words_before_clean_up(tmp_p
     assert not off.history.path.exists()
 
 
+@pytest.mark.parametrize("answer, told", [("pasted", True), ("limited", True), ("not_pasted", False)])
+@pytest.mark.parametrize("cut", [True, False], ids=["interrupted", "whole"])
+def test_paste_last_transcript_tells_the_state_what_is_true_of_its_dictation(
+        tmp_path, cut, answer, told):
+    """Review round 4: Use Original goes back to the text Paste Last Transcript pasted, so the
+    state hears whether the microphone was interrupted in its dictation, as after History's
+    Paste. Not after a paste that went nowhere, and not without history: then it knows nothing
+    of it, and the text in memory comes with no original of its own."""
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena.",
+                                     **({"interrupted": "ended"} if cut else {})})
+    c, _, engine, state, _ = make(granted(), cfg=cfg, seen=True)
+    c.launch()
+    engine.session = SessionWithSounds()
+    engine.session.paste_answer = answer
+    heard = []
+    state.observe_paste_again = heard.append
+    c.handle(mm.ACT_PASTE_LAST)
+    assert heard == ([cut] if told else [])
+
+    off = history_cfg(tmp_path / "off", enabled=False)
+    c2, _, engine2, state2, _ = make(granted(), cfg=off, seen=True)
+    c2.launch()
+    engine2.session = SessionWithSounds()
+    state2.observe_record({"status": "ok", "refined": "Kal tak bhej dena.", "injected": True,
+                           **({"interrupted": "ended"} if cut else {})})
+    heard2 = []
+    state2.observe_paste_again = heard2.append
+    c2.handle(mm.ACT_PASTE_LAST)
+    assert heard2 == [] and engine2.session.given == [("Kal tak bhej dena.", None)]
+
+
 def test_paste_last_transcript_is_off_while_a_dictation_is_running(tmp_path):
     cfg = history_cfg(tmp_path)
     write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})

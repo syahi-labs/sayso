@@ -327,6 +327,19 @@ def test_the_menu_says_that_there_is_no_text_whatever_else_it_says(
         assert look.menu.index(line) == look.menu.index(INTERRUPTED_TEXT) - 1
 
 
+@pytest.mark.parametrize("beside", BESIDE)
+@pytest.mark.parametrize("ended", ["copied, interrupted", "copied, limited access, interrupted"])
+def test_the_menu_says_where_the_text_is_whatever_else_it_says(ended, beside, monkeypatch):
+    """Review round 4: with limited access a press beside a stuck microphone can take the place of
+    the dictation's own problem in the menu. Wherever the menu says that the microphone was
+    interrupted, it has said before that where the text is."""
+    where = (COPIED[0], "Copied, not pasted: Sayso has limited access")
+    for look in evening(monkeypatch, ended, BESIDE[beside]).until(26).looks:
+        if INTERRUPTED_TEXT in look.menu:
+            before = look.menu[:look.menu.index(INTERRUPTED_TEXT)]
+            assert any(line in before for line in where), (look.time, look.menu)
+
+
 def test_a_dictation_that_never_ends_takes_two_clicks_and_the_menu_says_so(monkeypatch):
     this = evening(monkeypatch, "never ends", (0, None, ((4, "click"), (600, "click")))).until(700)
     menus = [menu for menu, *_ in this.runs(lambda look: look.menu)]
