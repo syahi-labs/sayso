@@ -37,7 +37,7 @@ from ..session import IDLE as SESSION_IDLE
 from ..session import PROCESSING as SESSION_PROCESSING
 from ..session import RECORDING as SESSION_RECORDING
 from ..status import COPIED_NO_FIELD, MIC_STUCK, ON_CLIPBOARD, REFUSED
-from .errors import ACTION_RESTART, MIC_NO_SOUND, mic_stuck
+from .errors import ACTION_RESTART, CANNOT_PASTE, MIC_NO_SOUND, mic_stuck
 from .state import LINE_LISTENING, LINE_TRANSCRIBING, NO_OUTCOME, READY, Outcome
 
 # ---- states, settings and words -------------------------------------------------------------
@@ -280,6 +280,9 @@ class BarModel:
 
     def _new_problem(self, inp: BarInput, now: float) -> None:
         self._seen_error = inp.error
+        if (inp.stuck is not None and self.state == COPIED
+                and getattr(inp.error, "kind", "") in CANNOT_PASTE):
+            return      # the menu was opened, asked for the access and says so. This says what to do
         in_its_place = self.state == ATTENTION and self._error is self._seen_stuck
         if inp.outcome.code != MIC_NO_SOUND and getattr(inp.error, "kind", "") == MIC_NO_SOUND:
             # macOS let go of the microphone, and the app says of a press that was refused before
@@ -314,7 +317,8 @@ class BarModel:
                 self._show_stuck(inp, now)   # a press that was refused: the reason, at once
                 return
         if (inp.error is not None and inp.error is not self._seen_error
-                and (out is None or out.status == "error" or out.code in REFUSED)):
+                and (out is None or not inp.ready or out.status == "error"
+                     or out.code in REFUSED)):
             self._seen_error = self._error = inp.error
             self._enter(ATTENTION, now)
             return

@@ -54,6 +54,7 @@ BESIDE = {
     "two presses wait in vain": (0.6, 12, ((1, "press"), (5, "press"))),
     "a press waits and records": (0.6, 3.4, ((1, "press"),)),
     "a press records after macOS let go": (0.6, 4, ((5, "press"),)),
+    "a press let go at once": (0.6, None, ((3.4, "press"), (3.8, "release"))),
     "a press is dropped": (6, None, ((4, "press"),)),
     "Esc on a waiting press": (0.6, None, ((1, "press"), (2, "esc"))),
     "Esc on a waiting press, later": (0.6, None, ((5, "press"), (6, "esc"))),
@@ -61,9 +62,13 @@ BESIDE = {
     "Use Original copies": (0.6, None, ((7, "original"),)),
     "Use Original after Esc on a waiting press": (
         0.6, None, ((1, "press"), (2, "esc"), (7, "original"))),
+    "Use Original after a press that waited in vain": (0.6, None, ((1, "press"), (7, "original"))),
     "Use Original right before macOS lets go": (0.6, 21, ((11, "press"), (19.6, "original"))),
     "Use Original while it is being transcribed": (6, None, ((4, "original"),)),
+    "Use Original while a press waits": (0.6, None, ((3.4, "press"), (4.4, "original"))),
     "Use Original with nothing to use": (0.6, None, ((7, "no_original"),)),
+    "Use Original with nothing to use, after Esc on a waiting press": (
+        0.6, None, ((1, "press"), (2, "esc"), (7, "no_original"))),
     "Sayso ended and was started again": (0.6, None, ((8, "again"),)),
     "Esc on a waiting press, and a new start": (
         0.6, None, ((1, "press"), (2, "esc"), (8, "again"))),
