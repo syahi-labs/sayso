@@ -6,7 +6,7 @@ menu."""
 from __future__ import annotations
 
 import dataclasses
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from .. import access, status
 
@@ -85,6 +85,8 @@ class FriendlyError:
     action_label: str
     detail: str = ""    # exception class and message, for Check Setup only
     more: str = ""      # a second line under the title in the menu, for what cannot wait
+    # About a press that was refused before: no new result comes with it (`AppState.fail`).
+    of_refused: bool = field(default=False, compare=False)
 
 
 # The setup guide leaves this sentence out: it is open already.

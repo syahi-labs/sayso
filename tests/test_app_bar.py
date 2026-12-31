@@ -1123,7 +1123,7 @@ def test_when_macos_lets_go_after_a_refused_press_the_bar_says_that_it_heard_not
     m.update(inp(), 0)
     first = m.update(inp(stuck=mic_stuck(True), outcome=refused), 1)
     assert first.label == STUCK_LABEL
-    now = inp(error=make_error(MIC_NO_SOUND), outcome=refused)
+    now = inp(error=replace(make_error(MIC_NO_SOUND), of_refused=True), outcome=refused)
     v = m.update(now, 1 + after)
     assert (v.label, v.action) == ("No sound from the microphone", "Fix…")
     assert bm.announcement(first, v) == "No sound from the microphone"
@@ -1152,6 +1152,39 @@ def test_a_press_that_heard_nothing_is_on_the_bar_also_when_the_reason_comes_aft
     m.update(inp(outcome=silent), 1)
     v = m.update(inp(outcome=silent, error=make_error(MIC_NO_SOUND)), 1.05)
     assert (v.label, v.action) == ("No sound from the microphone", "Fix…")
+
+
+@pytest.mark.parametrize("before", ["nothing", "a paste", "a refused press"])
+def test_a_press_that_heard_nothing_is_on_the_bar_also_when_the_result_comes_after_the_reason(
+        monkeypatch, before):
+    """The other way round, as `observe_record` does it. The bar looks exactly between the two."""
+    m, state, looks = bm.BarModel(), AppState(), []
+    state.ready()
+    silent = {"status": "error", "code": MIC_NO_SOUND, "error": "the microphone sent no sound"}
+
+    def look(t):
+        s = state.snapshot()
+        return m.update(inp(error=s.error, stuck=s.stuck, outcome=state.outcome()), t)
+
+    look(0)
+    if before == "a paste":
+        state.observe_record({"status": "ok", "code": "pasted", "injected": True, "refined": "Hi"})
+    elif before == "a refused press":
+        state.observe_microphone(True)
+        state.observe_record({"status": "error", "code": "mic_stuck", "error": "not let go"})
+        look(1)
+        state.observe_microphone(False)
+        assert look(2).label == "No sound from the microphone"      # of the refused one
+    look(3)
+    assert look(60).state == bm.RESTING
+    state.observe_session("recording")
+    state.observe_session("idle")
+    note = state._note_outcome
+    monkeypatch.setattr(state, "_note_outcome", lambda *a: (looks.append(look(61)), note(*a)))
+    state.observe_record(silent)
+    for v in (looks[0], look(61.2), look(68)):
+        assert (v.label, v.action) == ("No sound from the microphone", "Fix…")
+    assert look(70).state == bm.RESTING
 
 
 @pytest.mark.parametrize("result, label", [
@@ -1193,7 +1226,7 @@ def test_when_macos_lets_go_long_after_a_refused_press_the_bar_stays_at_rest():
     m.update(inp(), 0)
     m.update(inp(stuck=stuck, outcome=refused), 1)
     assert m.update(inp(stuck=stuck, outcome=refused), 20).state == bm.RESTING
-    late = inp(error=make_error(MIC_NO_SOUND), outcome=refused)
+    late = inp(error=replace(make_error(MIC_NO_SOUND), of_refused=True), outcome=refused)
     for t in (21, 21.2, 40):
         assert m.update(late, t).state == bm.RESTING
     other = inp(error=make_error(MIC_MISSING), outcome=refused)     # a new problem still shows

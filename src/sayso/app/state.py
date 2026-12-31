@@ -310,7 +310,8 @@ class AppState:
         err = problem if isinstance(problem, FriendlyError) else friendly_error(problem)
         with self._lock:
             if err.kind == MIC_STUCK:   # a press was refused: said again, in the place it has
-                self._stuck, self._heard_nothing = self._new_stuck(), make_error(MIC_NO_SOUND)
+                self._stuck = self._new_stuck()
+                self._heard_nothing = replace(make_error(MIC_NO_SOUND), of_refused=True)
                 return self._stuck
             self._last_problem = err.title + (f" ({err.detail})" if err.detail else "")
             if dictation:

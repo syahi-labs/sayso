@@ -39,7 +39,7 @@ from ..session import IDLE as SESSION_IDLE
 from ..session import PROCESSING as SESSION_PROCESSING
 from ..session import RECORDING as SESSION_RECORDING
 from ..status import COPIED_NO_FIELD, INTERRUPTED_TEXT, MIC_STUCK, ON_CLIPBOARD, REFUSED
-from .errors import ACTION_RESTART, CANNOT_PASTE, MIC_NO_SOUND, mic_stuck
+from .errors import ACTION_RESTART, CANNOT_PASTE, mic_stuck
 from .state import LINE_LISTENING, LINE_TRANSCRIBING, NO_OUTCOME, READY, Outcome
 
 # ---- states, settings and words -------------------------------------------------------------
@@ -293,7 +293,7 @@ class BarModel:
                 and getattr(inp.error, "kind", "") in CANNOT_PASTE):
             return      # the menu was opened, asked for the access and says so. This says what to do
         in_its_place = self.state == ATTENTION and self._error is self._seen_stuck
-        if inp.outcome.code != MIC_NO_SOUND and getattr(inp.error, "kind", "") == MIC_NO_SOUND:
+        if getattr(inp.error, "of_refused", False):
             # macOS let go of the microphone, and the app says of a press that was refused before
             # that it heard nothing (AppState.observe_microphone). The bar says so in the place of
             # the reason that it shows for that press, and no longer than that one would have stayed.
