@@ -55,9 +55,9 @@ TEXT = {
 
 
 def is_dictation(rec: dict) -> bool:
-    """Not so for a press that recorded nothing: dropped, refused, or taken back with Esc before the
-    microphone gave any sound. What is said of the last dictation is still true after one."""
-    if rec.get("status") == "cancelled":
+    """Not so for a press that recorded nothing: dropped, refused, or ended before the microphone
+    gave any sound. What is said of the last dictation is still true after one."""
+    if rec.get("status") == "cancelled" or rec.get("audio_s") == 0:
         return bool(rec.get("audio_s"))
     return rec.get("code") not in (BUSY, MIC_STUCK)
 

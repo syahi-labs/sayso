@@ -36,7 +36,7 @@ from ..original import FAILED as ORIGINAL_FAILED, NO_ORIGINAL, SAME as ORIGINAL_
 from ..session import IDLE as SESSION_IDLE
 from ..session import PROCESSING as SESSION_PROCESSING
 from ..session import RECORDING as SESSION_RECORDING
-from ..status import COPIED_NO_FIELD, MIC_STUCK, ON_CLIPBOARD
+from ..status import COPIED_NO_FIELD, MIC_STUCK, ON_CLIPBOARD, REFUSED
 from .errors import ACTION_RESTART, MIC_NO_SOUND, mic_stuck
 from .state import LINE_LISTENING, LINE_TRANSCRIBING, NO_OUTCOME, READY, Outcome
 
@@ -281,7 +281,7 @@ class BarModel:
     def _new_problem(self, inp: BarInput, now: float) -> None:
         self._seen_error = inp.error
         in_its_place = self.state == ATTENTION and self._error is self._seen_stuck
-        if inp.outcome.code == MIC_STUCK and getattr(inp.error, "kind", "") == MIC_NO_SOUND:
+        if inp.outcome.code != MIC_NO_SOUND and getattr(inp.error, "kind", "") == MIC_NO_SOUND:
             # macOS let go of the microphone, and the app says of a press that was refused before
             # that it heard nothing (AppState.observe_microphone). The bar says so in the place of
             # the reason that it shows for that press, and no longer than that one would have stayed.
@@ -313,11 +313,12 @@ class BarModel:
             if out.code == MIC_STUCK and inp.stuck is not None:
                 self._show_stuck(inp, now)   # a press that was refused: the reason, at once
                 return
-        if inp.error is not None and inp.error is not self._seen_error:
+        if (inp.error is not None and inp.error is not self._seen_error
+                and (out is None or out.status == "error" or out.code in REFUSED)):
             self._seen_error = self._error = inp.error
             self._enter(ATTENTION, now)
             return
-        self._seen_error = inp.error
+        self._seen_error = inp.error    # one that is not about this result: the menu says it
         if out is None:
             # Cancelled before anything was recorded, or discarded: straight back to rest. A
             # problem recorded a moment later still shows, as a fresh error on the next tick.

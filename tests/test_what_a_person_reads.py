@@ -23,6 +23,8 @@ RECORDS = {
     "no speech": {"status": "empty"},
     "filler words": {"status": "ok", "refined": "", "injected": False, "raw": "um"},
     "too unsure": {"status": "low_confidence", "injected": False, "raw": "kal"},
+    "too unsure, limited access": {"status": "low_confidence", "injected": False, "raw": "kal"},
+    "failed, limited access": {"status": "error", "error": "boom"},
     "failed": {"status": "error", "error": "MemoryError: out of memory"},
     "failed otherwise": {"status": "error", "error": "boom"},
     "cancelled": {"status": "cancelled", "audio_s": 1.2},
@@ -31,7 +33,8 @@ RECORDS = {
     "never ends": None,
 }
 ACCESS = {"pasted, limited access": "limited", "copied, limited access": "limited",
-          "copied, no access": "missing"}
+          "copied, no access": "missing", "too unsure, limited access": "limited",
+          "failed, limited access": "limited"}
 
 # What happens: (until the result, until macOS lets go or None, [(when, what)]).
 BESIDE = {
@@ -55,6 +58,15 @@ BESIDE = {
     "Esc on a waiting press": (0.6, None, ((1, "press"), (2, "esc"))),
     "Esc on a waiting press, later": (0.6, None, ((5, "press"), (6, "esc"))),
     "Esc on a waiting press, macOS lets go soon": (0.6, 9, ((5, "press"), (6, "esc"))),
+    "Use Original copies": (0.6, None, ((7, "original"),)),
+    "Use Original after Esc on a waiting press": (
+        0.6, None, ((1, "press"), (2, "esc"), (7, "original"))),
+    "Use Original right before macOS lets go": (0.6, 21, ((11, "press"), (19.6, "original"))),
+    "Use Original while it is being transcribed": (6, None, ((4, "original"),)),
+    "Use Original with nothing to use": (0.6, None, ((7, "no_original"),)),
+    "Sayso ended and was started again": (0.6, None, ((8, "again"),)),
+    "Esc on a waiting press, and a new start": (
+        0.6, None, ((1, "press"), (2, "esc"), (8, "again"))),
 }
 NO_NEWS = ("Ready. Hold", "Listening…", "Try Again", "Finish Setup…")
 CANNOT_PASTE = "Sayso cannot paste: it needs full access"
@@ -72,6 +84,8 @@ def evening(monkeypatch, ended, beside, **kw):
 
 def news(lines: tuple[str, ...]) -> set[str]:
     """What there is to learn from these lines. Three things can be said in two ways."""
+    if not lines:
+        return set()
     if lines[0] == NO_SOUND:
         return {"the press heard nothing"}
     out = {line for line in lines if not line.startswith(NO_NEWS)}
@@ -114,6 +128,36 @@ def test_nobody_knows_less_because_of_the_message(ended, beside, history, monkey
             assert seconds(new.looks, show, *same) > seconds(old.looks, show, line) - 1.5 * LOOK_S
     for line in {look.said for look in old.looks} - {"", NO_SOUND}:
         assert line in {look.said for look in new.looks}
+
+
+@pytest.mark.parametrize("opens", [(5,), (13,), (8.6, 22)], ids=str)
+@pytest.mark.parametrize("beside", BESIDE)
+@pytest.mark.parametrize("ended", ACCESS)
+def test_nobody_knows_less_when_the_menu_is_opened_now_and_then(ended, beside, opens, monkeypatch):
+    """Only the open menu asks macOS about the access, so the problem waits behind the message."""
+    with monkeypatch.context() as before:
+        old = evening(before, ended, BESIDE[beside], knows=False, opens=opens).until(26)
+    new = evening(monkeypatch, ended, BESIDE[beside], opens=opens).until(26)
+    assert sum(bool(look.menu) for look in new.looks) == len(opens)
+    for was, now in zip(old.looks, new.looks):
+        assert not news(was.menu) - news(now.menu), (now.time, was.menu, now.menu)
+        for show, view in was.bars.items():
+            if view.label and view.state != bm.ATTENTION:
+                assert now.bars[show].label == view.label, (now.time, show)
+
+
+@pytest.mark.parametrize("ended", RECORDS)
+def test_nothing_old_stands_beside_the_message(ended, monkeypatch):
+    """The end that hangs belongs to a later recording. What came of the dictation before that is
+    old by then: the menu says no more of it than it would without the message."""
+    beside = (0.6, 0.8, ((9, "combination"),))
+    with monkeypatch.context() as before:
+        old = evening(before, ended, beside, knows=False).until(26)
+    new = evening(monkeypatch, ended, beside).until(26)
+    assert STUCK in new.looks[-1].menu
+    for was, now in zip(old.looks, new.looks):
+        if STUCK in now.menu:
+            assert set(now.menu[3:]) <= set(was.menu), now.time
 
 
 SAFE = [ended for ended in RECORDS if ended.startswith(("pasted", "copied"))]
@@ -159,6 +203,8 @@ CLICKS = {
     "after it and Esc on a waiting press": (
         3.2, None, ((3.4, "press"), (4, "esc"), (4.2, "click"))),
     "long after it, right after a refused press": (0.6, None, ((11, "press"), (11.6, "click"))),
+    "while a press waits, right after it": (3.2, None, ((3.4, "press"), (3.6, "click"))),
+    "while a press waits, a moment later": (3.2, None, ((3.4, "press"), (4.8, "click"))),
 }
 COPIED = ("Copied. Press Command-V to paste.", "Copied. Press Command-V to paste", bm.COPIED_HOLD_S)
 TO_READ = {     # during a restart: the menu, the bar, for how long
@@ -166,8 +212,10 @@ TO_READ = {     # during a restart: the menu, the bar, for how long
     "no speech": ("No speech detected. Nothing was pasted.", "No speech detected",
                   bm.NO_SPEECH_HOLD_S),
     "filler words": ("Restarting…", "Nothing pasted", bm.NO_SPEECH_HOLD_S)}
-WHY = {"too unsure": "Sayso was not sure what you said. Nothing was pasted.",
-       "failed": "Your Mac is low on memory", "failed otherwise": "Something went wrong"}
+UNSURE = "Sayso was not sure what you said. Nothing was pasted."
+WHY = {"too unsure": UNSURE, "too unsure, limited access": UNSURE,
+       "failed": "Your Mac is low on memory", "failed otherwise": "Something went wrong",
+       "failed, limited access": "Something went wrong"}
 
 
 @pytest.mark.parametrize("clicked", CLICKS)
@@ -182,7 +230,10 @@ def test_a_restart_takes_no_words_and_no_reason_away_unread(ended, clicked, monk
     since = [look for look in this.looks if look.time >= max(click, result)]
     if ended in WHY and click < result + 2:         # nobody can know yet that it came to nothing
         assert this.ended is None and "Restarting…" not in since[-1].menu
-        assert all(WHY[ended] in look.menu for look in since)
+        # Once macOS let go, the menu is as without the message: there, missing access comes first.
+        why = CANNOT_PASTE if ended == "too unsure, limited access" and "lets go" in clicked \
+            else WHY[ended]
+        assert all(why in look.menu for look in since)
         assert ("Restart Sayso" in since[-1].menu) == ("lets go" not in clicked)
         return
     menu, label, reads = TO_READ.get(ended, ("Restarting…", None, 0))

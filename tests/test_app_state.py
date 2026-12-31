@@ -1113,3 +1113,45 @@ def test_sayso_that_ended_meanwhile_stays_ended(on):
     if on:
         st.restarting(False)
     assert st.snapshot().phase == "stopped"
+
+
+def test_a_wait_in_vain_says_nothing_of_a_microphone_that_works_again():
+    st = ready_state()
+    st.observe_microphone(True)
+    st.observe_session("PROCESSING")
+    st.observe_microphone(False)
+    st.waited_in_vain()
+    assert st.snapshot().stuck is None
+
+
+def test_asking_whether_it_failed_just_now_brings_no_older_line_back():
+    st = ready_state()
+    st.observe_record({"status": "ok", "refined": "Kal milte hain.", "injected": True,
+                       "code": "copied_no_field"})
+    st.observe_microphone(True)
+    st.observe_session("RECORDING")
+    st.observe_record({"status": "error", "code": "mic_stuck", "error": "-"})
+    st.observe_session("IDLE")
+    before = st.snapshot().notice
+    assert not st.failed_just_now()
+    assert st.snapshot().notice == before
+
+
+def test_another_problem_that_is_over_leaves_the_press_that_heard_nothing():
+    st = ready_state()
+    st.observe_microphone(True)
+    st.observe_record({"status": "error", "code": "mic_stuck", "error": "-"})
+    st.clear_error("dictionary_unreadable")
+    st.observe_microphone(False)
+    assert st.snapshot().error.title == "No sound from the microphone"
+
+
+def test_what_came_of_a_dictation_is_old_once_a_later_recording_heard_something():
+    now = [100.0]
+    st = ready_state()
+    st._clock = lambda: now[0]
+    st.observe_record({"status": "error", "error": "boom"})
+    st.observe_microphone(True, heard_at=99.0)      # the dictation itself
+    assert st.snapshot().last_error is not None
+    st.observe_microphone(True, heard_at=130.0)
+    assert st.snapshot().last_error is None and st.snapshot().last_line == ""
