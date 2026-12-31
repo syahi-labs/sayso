@@ -1,6 +1,6 @@
-# On the branch trial/restart-sayso only: Restart Sayso with the built app, on GitHub's Macs. The
-# microphone gets stuck on purpose there (scripts/try_restart.py). Nothing is published.
-name: trial, Restart Sayso
+# On the branch trial/restart-sayso only: one step of scripts/try_restart.py many times over, with the
+# app that run 52913529403 built. Nothing is published.
+name: trial, a press beside a slow end
 
 on:
   push:
@@ -8,32 +8,10 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  build:
-    runs-on: macos-26
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-      - name: Sync
-        run: uv sync --locked --python /Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11 --group build --extra whispercpp --extra smart
-      - name: Build Sayso.app and Sayso.dmg
-        env:
-          SKIP_BUNDLE_CHECK: "1"
-        run: ./packaging/build_dmg.sh
-      - name: Bundle check
-        run: uv run --group build python packaging/check_bundle.py dist/Sayso.app --require-whispercpp --require-llama
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Sayso.dmg
-          path: dist/Sayso.dmg
-          if-no-files-found: error
-
-  restart:
-    needs: build
+  slow-end:
     strategy:
       fail-fast: false
       matrix:
@@ -51,16 +29,17 @@ jobs:
         with:
           name: Sayso.dmg
           path: dist
+          run-id: 52913529403
+          github-token: ${{ github.token }}
       - name: Put Sayso into Applications
         run: |
           sw_vers
           hdiutil attach dist/Sayso.dmg -mountpoint "$PWD/image" -nobrowse -quiet
           ditto image/Sayso.app /Applications/Sayso.app
-      - name: Restart Sayso
-        run: uv run python scripts/try_restart.py /Applications/Sayso.app
-      - name: Crash reports
-        if: failure()
-        run: sleep 15; cat ~/Library/Logs/DiagnosticReports/Sayso* || true
+      - name: Many rounds
+        env:
+          ROUNDS: "40"
+        run: uv run python scripts/try_slow_end.py /Applications/Sayso.app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
