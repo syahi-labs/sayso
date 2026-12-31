@@ -245,13 +245,18 @@ def press_beside_a_slow_end() -> None:
     go of the microphone meanwhile."""
     hold_up_the_end(with_the_key)
     wait_until_the_end_has_run(5)
-    before = refused()
+    before, pressed = refused(), time.monotonic()
     fr.press(fr.RIGHT_OPTION, 0.12)   # a tap, so Sayso goes on listening
+    down = time.monotonic() - pressed
     time.sleep(1.5)
     hold.unlink()
     time.sleep(2.5)   # by now a press that waited in vain is over
-    if "Listening" not in fr.status() or refused() > before:
-        fr.stop("a press beside an end that was only slow did not record")
+    line, more = fr.status(), refused() - before
+    if "Listening" not in line or more:
+        # One of 1,500 such taps lasts 0.3 s or longer on GitHub's Macs. For Sayso the key was held
+        # then, and it is right to stop when it comes up. Try again.
+        fr.stop("a press beside an end that was only slow did not record. The key was down for "
+                f"{down:.2f} s, the menu says {line!r}, and {more} presses were refused")
     fr.note("a press five seconds after a recording, whose end took more than six, recorded")
 
 
