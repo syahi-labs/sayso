@@ -12,7 +12,8 @@ import pytest
 from app_fakes import FakeLogin, FakePermissions, FakeShell, FakeSource, run_now
 from sayso import config, hotkey
 from sayso.app import bar_model as bm, controller as ctl, menu_model as mm
-from sayso.app.errors import ACTION_RETRY, MIC_MISSING, MIC_NO_SOUND, make_error, mic_stuck
+from sayso.app.errors import (ACTION_RETRY, MIC_MISSING, MIC_NO_SOUND, NO_FULL_ACCESS, make_error,
+                              mic_stuck)
 from sayso.app.state import AppState, Outcome
 from sayso.config import Config
 from sayso.recorder import Recorder
@@ -1062,6 +1063,28 @@ def test_when_macos_lets_go_after_a_refused_press_the_bar_says_that_it_heard_not
     assert m.update(now, 1 + bm.ATTENTION_HOLD_S - 0.01).label == v.label
     assert m.update(now, 1 + bm.ATTENTION_HOLD_S + 0.01).state == bm.RESTING
     assert m.update(now, 60).state == bm.RESTING
+
+
+@pytest.mark.parametrize("stuck, kind, cut_short", [
+    (True, NO_FULL_ACCESS, False), (True, MIC_MISSING, True), (False, NO_FULL_ACCESS, True)])
+def test_beside_the_message_missing_access_does_not_cut_copied_short(stuck, kind, cut_short):
+    """The menu says it: it asked macOS for the access when it was opened."""
+    m, copied, problem = bm.BarModel(), out(code="copied_no_field"), make_error(kind)
+    beside = {"stuck": mic_stuck(True)} if stuck else {}
+    m.update(inp(**beside), 0)
+    m.update(inp(**beside), 60)
+    assert m.update(inp(outcome=copied, **beside), 61).label == bm.LABEL_COPIED
+    v = m.update(inp(outcome=copied, error=problem, **beside), 62)
+    assert v.label == (problem.title if cut_short else bm.LABEL_COPIED)
+
+
+def test_a_press_that_heard_nothing_is_on_the_bar_also_when_the_reason_comes_after_the_result():
+    """Two locks, so the bar can look between them."""
+    m, silent = bm.BarModel(), out("error", False, code=MIC_NO_SOUND)
+    m.update(inp(R), 0)
+    m.update(inp(outcome=silent), 1)
+    v = m.update(inp(outcome=silent, error=make_error(MIC_NO_SOUND)), 1.05)
+    assert (v.label, v.action) == ("No sound from the microphone", "Fix…")
 
 
 @pytest.mark.parametrize("result, label", [
@@ -2414,6 +2437,19 @@ def test_the_cancel_button_ends_a_push_to_talk_tail_as_esc_does():
 def test_build_listener_hands_the_bar_the_toggle_esc_counter():
     listener = hotkey.build_listener("<ctrl>+<space>", "toggle", Inline(SessionSpy()))
     assert isinstance(listener.cancels, hotkey.CancelWatch)
+
+
+def test_the_bar_says_that_sayso_stopped_also_when_a_result_comes_with_it():
+    state, session = AppState("Fn"), ["IDLE"]
+    engine = SimpleNamespace(session_state=lambda: session[0], session=None)
+    app, model = SimpleNamespace(engine=engine, state=state), bm.BarModel()
+    state.ready()
+    for i, session[0] in enumerate(("IDLE", "RECORDING", "PROCESSING")):
+        model.update(bm.read_input(app), i / 5)
+    state.observe_record({"status": "ok", "refined": "Kal milte hain.", "injected": True})
+    state.fail("boom", engine_stopped=True)
+    session[0] = "IDLE"
+    assert model.update(bm.read_input(app), 0.6).label == "Something went wrong"
 
 
 def test_the_bar_matches_copied_by_the_status_module_s_own_code():
