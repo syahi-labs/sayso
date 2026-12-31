@@ -1,6 +1,6 @@
-# On the branch trial/restart-sayso only: one step of scripts/try_restart.py many times over, with the
-# app that run 52913529403 built. Nothing is published.
-name: trial, a press beside a slow end
+# On the branch trial/restart-sayso only: how long a short tap lasts on GitHub's Macs
+# (scripts/try_tap_times.py). Nothing is published.
+name: trial, how long a tap lasts
 
 on:
   push:
@@ -8,10 +8,9 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
-  slow-end:
+  taps:
     strategy:
       fail-fast: false
       matrix:
@@ -25,24 +24,5 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       - name: Sync
         run: uv sync --locked --python 3.11
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: Sayso.dmg
-          path: dist
-          run-id: 52913529403
-          github-token: ${{ github.token }}
-      - name: Put Sayso into Applications
-        run: |
-          sw_vers
-          hdiutil attach dist/Sayso.dmg -mountpoint "$PWD/image" -nobrowse -quiet
-          ditto image/Sayso.app /Applications/Sayso.app
-      - name: Many rounds
-        env:
-          ROUNDS: "40"
-        run: uv run python scripts/try_slow_end.py /Applications/Sayso.app
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: bar-${{ matrix.os }}
-          path: ${{ runner.temp }}/restart-sayso.png
-          if-no-files-found: ignore
+      - name: Taps
+        run: uv run python scripts/try_tap_times.py
