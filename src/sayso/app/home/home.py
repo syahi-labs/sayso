@@ -400,13 +400,11 @@ class Home:
         def work() -> None:
             self._sleep(PASTE_AFTER_HIDE_S)
             try:
-                # With its original, so Use Original can replace this paste too.
-                outcome = paste_text(text, original or None)
-                if outcome in session_module.REMEMBERED and original:
-                    # Use Original goes back to this row's words before clean-up now: what is true
-                    # of its dictation. A row without them hands none over, and the session keeps
-                    # the last paste's own when the text is the same: so does the state.
-                    self.app.state.observe_paste_again(d.interrupted)
+                # With its original and whether the microphone was interrupted in its
+                # dictation, so Use Original can replace this paste too and say what is true of
+                # it. A row without an original hands none over: the session keeps the last
+                # paste's own, with their word, when the text is the same.
+                outcome = paste_text(text, original or None, d.interrupted)
             except Exception:  # noqa: BLE001 - a worker must end in a message
                 outcome = session_module.PASTE_NOT_PASTED
             message = paste_message(outcome)

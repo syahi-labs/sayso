@@ -184,11 +184,6 @@ class AppState:
         self._last_error: FriendlyError | None = None       # these two: Snapshot
         self._last_line = ""
         self._last_interrupted = False      # and this one: also after a press, beside `stuck`
-        # The same of the text that Use Original goes back to: the last dictation that got to the
-        # person, or a text pasted again since with its own words before clean-up
-        # (observe_paste_again). A text pasted again without them leaves this as it was: Use
-        # Original then goes back to the last paste's words when the text is the same, or to none.
-        self._original_interrupted = False
         self._failures = 0          # dictations of this run whose words are lost (failure_count)
         self._failed_at = float("-inf")
         self._stuck: FriendlyError | None = None
@@ -532,8 +527,6 @@ class AppState:
                 self._last_safe, self._heard_nothing, self._last_error = got_there(rec), None, err
                 self._last_line = line_about(rec)
                 self._last_interrupted = interrupted(rec)
-                if self._last_safe:
-                    self._original_interrupted = self._last_interrupted
                 self._failed_at = float("-inf")
                 if status in ("error", "low_confidence"):
                     self._failures, self._failed_at = self._failures + 1, self._clock()
@@ -550,19 +543,13 @@ class AppState:
         if dictation:
             self._result, self._result_at = outcome, self._clock()
 
-    def observe_paste_again(self, interrupted: bool) -> None:
-        """A text was pasted again, from History or as the last transcript, went out (pasted, or
-        on the clipboard) and handed the session its own words before clean-up, so Use Original
-        goes back to them now. A paste without such words does not come here: the session keeps
-        the last paste's words when the text is the same, or none, and this word stays with
-        them. `interrupted`: the microphone was interrupted in its dictation
-        (status.interrupted). Nothing on show changes; only what the next Use Original says."""
-        with self._lock:
-            self._original_interrupted = bool(interrupted)
-
-    def observe_use_original(self, outcome: str, words: int = 0, notice: str = "") -> None:
+    def observe_use_original(self, outcome: str, words: int = 0, notice: str = "", *,
+                             interrupted: bool = False) -> None:
         """What came of a Use Original (original.py), from a worker. `notice` is the status
         line's sentence, "" for none. Only counts and codes are kept, never the text.
+        `interrupted`: the microphone was interrupted in the dictation of the words that went
+        back (original.Used). The session keeps that word with those words, so a paste or a
+        record in between cannot part the two.
 
         - In place: the bar shows Pasted with the original's word count (and no Use Original
           button: it is used), and the status line goes back to its usual words. It went into
@@ -581,8 +568,9 @@ class AppState:
                 self._no_speech = False
                 self._notice = self._last_line = notice
                 self._last_error = None
-                # It is an earlier text when nothing came of the last dictation.
-                self._interrupted = self._last_interrupted = self._original_interrupted
+                # Of the words that went back: an earlier text's when nothing came of the last
+                # dictation, or a text pasted again since.
+                self._interrupted = self._last_interrupted = bool(interrupted)
                 code = COPIED_NO_FIELD if outcome == ORIGINAL_COPIED else ""
                 self._came(Outcome(self._outcome.seq + 1, "ok", True, code, words,
                                    app=0 if code else self._paste_app,

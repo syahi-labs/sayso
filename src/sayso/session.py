@@ -36,9 +36,6 @@ IDLE, RECORDING, PROCESSING = "IDLE", "RECORDING", "PROCESSING"
 # The three that left the text on the clipboard, by what the injector said.
 _COPIED = {status.COPIED_NO_FIELD: PASTE_COPIED, status.COPIED_LIMITED: PASTE_LIMITED,
            status.COPIED_NOT_ALLOWED: PASTE_NOT_ALLOWED}
-# What `paste_text` returns when the text went out, pasted or on the clipboard: Use Original goes
-# back to that text then (`_remember`).
-REMEMBERED = (PASTED, PASTE_COPIED, PASTE_LIMITED, PASTE_NOT_ALLOWED)
 
 __all__ = ["IDLE", "MIC_NO_SOUND_HINT", "MIC_STALL_HINT", "PROCESSING", "RECORDING", "Session"]
 
@@ -223,7 +220,8 @@ class Session:
         except Exception:  # noqa: BLE001 - shutdown must not raise; the force-exit is the guarantee
             pass
 
-    def paste_text(self, text: str, original: str | None = None) -> str:
+    def paste_text(self, text: str, original: str | None = None,
+                   interrupted: bool = False) -> str:
         """Paste `text` again (the menu's Paste Last Transcript), by the same rules as a
         dictation's own paste: under `_inject_lock`, never after close(), and only while no
         dictation is under way. Returns PASTED, PASTE_COPIED when no text field had the focus,
@@ -234,7 +232,10 @@ class Session:
 
         `original` is the text before clean-up as Use Original puts it back (`roman_original`),
         when the caller has it (a History row), so Use Original can replace this paste too;
-        without it, the last paste's original is kept when this is the same text again."""
+        without it, the last paste's original is kept when this is the same text again.
+        `interrupted`: the microphone was interrupted in the dictation of `original`
+        (status.interrupted). It is kept with those words, so Use Original says it of them;
+        without `original` the last paste's word stays with its own words."""
         if not text.strip():
             return PASTE_BLANK
         with self._inject_lock:
@@ -245,7 +246,7 @@ class Session:
             outcome = self.injector.inject(text)
             if outcome is False:
                 return PASTE_NOT_PASTED
-            self._remember(text, original, outcome)
+            self._remember(text, original, outcome, interrupted)
             return _COPIED.get(outcome, PASTED)
 
     def use_original(self, text: str | None = None, original: str | None = None, *,
@@ -281,9 +282,11 @@ class Session:
         except Exception:  # noqa: BLE001 - it must never cost the paste that already happened
             return original
 
-    def _remember(self, text: str, original: str | None, outcome) -> None:
-        """After a paste, under `_inject_lock`: what Use Original may replace. `original` None:
-        the one already kept, when this is the last paste's text again. Where the selection
+    def _remember(self, text: str, original: str | None, outcome,
+                  interrupted: bool = False) -> None:
+        """After a paste, under `_inject_lock`: what Use Original may replace, and whether the
+        microphone was interrupted in the dictation of `original`. `original` None: the one
+        already kept, with its word, when this is the last paste's text again. Where the selection
         started right before the paste (a number the injector's focus question already read) is
         taken off the injector here, so nothing else keeps it, and goes with the paste. Takes no
         time (the field is looked at later, off this path) and is best effort: it must never cost
@@ -296,9 +299,10 @@ class Session:
             if originals is None:
                 return
             if original is None:
-                original = originals.original_of(text)
+                kept = originals.kept_for(text)
+                original, interrupted = kept if kept is not None else (None, False)
             originals.remember(text, original, in_field=outcome not in status.ON_CLIPBOARD,
-                               start=start)
+                               start=start, interrupted=interrupted)
         except Exception:  # noqa: BLE001
             pass
 
@@ -548,7 +552,7 @@ class Session:
                             original = self.roman_original(original)
                             if same_words(final, original):
                                 rec["original_same"] = True   # nothing to offer: app/state.py
-                        self._remember(final, original, outcome)
+                        self._remember(final, original, outcome, status.interrupted(rec))
             return self._finish(rec, "ok", t0)
         except Exception as e:  # noqa: BLE001 - must return to IDLE no matter what
             rec["error"] = f"{type(e).__name__}: {e}"

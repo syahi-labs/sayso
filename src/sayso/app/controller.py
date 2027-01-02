@@ -22,7 +22,7 @@ from .home.text import TAB_DICTIONARY
 from .permissions import PANE_LOGIN_ITEMS, LoginItem, MacLoginItem, MacPermissions, Permissions
 from .settings import TIER_BACKENDS, TIER_SMART, SmartHook
 from ..session import (PASTE_BLANK, PASTE_BUSY, PASTE_CLOSING, PASTE_COPIED, PASTE_LIMITED,
-                       PASTE_NOT_ALLOWED, PASTE_NOT_PASTED, PASTED, REMEMBERED)
+                       PASTE_NOT_ALLOWED, PASTE_NOT_PASTED, PASTED)
 from .. import keylayout, original as original_module, recorder, status
 from .state import NEEDS_SETUP, READY, RESTARTING, STARTING, STOPPED, AppState
 
@@ -571,7 +571,8 @@ class AppController:
         never after it closes, never during a dictation). On a worker: the paste waits for the
         target app to read the clipboard, and the menu bar must not freeze. With history on it
         hands the session the words before clean-up too, as History's Paste does, so Use
-        Original has that dictation's original, also after a restart."""
+        Original has that dictation's original, also after a restart, and with them whether the
+        microphone was interrupted in it, which Use Original's answer then says."""
         session = getattr(self.engine, "session", None)
         paste_text = getattr(session, "paste_text", None)
         if paste_text is None:
@@ -584,12 +585,8 @@ class AppController:
                 if roman and original and convert is not None:
                     # As History's Paste hands it: the original as Use Original puts it back.
                     original = convert(original)
-                outcome = paste_text(text, original or None) if text else PASTE_BLANK
-                if outcome in REMEMBERED and original:
-                    # Use Original goes back to these words before clean-up now: what is true of
-                    # their dictation. Without them (no history, or a record with none) the session
-                    # keeps the last paste's own when the text is the same: so does the state.
-                    self.state.observe_paste_again(bool(interrupted))
+                outcome = (paste_text(text, original or None, bool(interrupted)) if text
+                           else PASTE_BLANK)
             except Exception:  # noqa: BLE001 - a worker must end in a message
                 outcome = PASTE_NOT_PASTED
             message = paste_message(outcome)
@@ -636,7 +633,8 @@ class AppController:
             finally:
                 self._using_original = False
             self.state.observe_use_original(used.outcome, used.words,
-                                            use_original_message(used.outcome) or "")
+                                            use_original_message(used.outcome) or "",
+                                            interrupted=used.interrupted)
 
         try:
             self._run_async(work)

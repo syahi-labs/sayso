@@ -300,3 +300,97 @@ def test_a_paste_that_took_another_dictations_original_is_forgotten_with_its_own
     s.originals.forget(REFINED)   # that row deleted
     assert s.originals.original_of(REFINED) is None
     assert s.use_original() == Used(o.NO_ORIGINAL)
+
+
+# ---- whether the microphone was interrupted, kept with the paste ---------------------------------
+
+class OnTheClipboard(FakeInjector):
+    """macOS lets Sayso paste into chosen apps only, and this is not one: the text stays on the
+    clipboard."""
+
+    def inject(self, text, **kw):
+        super().inject(text, **kw)
+        return status.COPIED_LIMITED
+
+
+def test_a_dictation_keeps_whether_the_microphone_was_interrupted_with_its_paste():
+    """Review round 7: Use Original's answer says it of the words that go back (original.Used),
+    so the menu speaks of them whatever lands between a paste and what the app hears of it."""
+    s, p = app_session()
+    p["recorder"].interrupted = "ended"
+    dictate(s)
+    assert s.use_original() == Used(o.COPIED, 3, True)
+    p["recorder"].interrupted = ""
+    dictate(s)
+    assert s.use_original() == Used(o.COPIED, 3, False)
+
+
+@pytest.mark.parametrize("cut", [True, False], ids=["interrupted", "whole"])
+def test_paste_text_keeps_the_word_it_is_handed_with_the_words_it_is_handed(cut):
+    s, p = app_session()
+    p["recorder"].interrupted = "" if cut else "ended"   # the last paste before: the other word
+    dictate(s)
+    assert s.paste_text("Meera ko call karo.", "umm meera ko call karo", interrupted=cut) == PASTED
+    assert s.use_original() == Used(o.COPIED, 5, cut)
+    assert p["injector"].copied == ["umm meera ko call karo"]
+
+
+def test_a_text_pasted_again_without_its_words_keeps_the_last_pastes_words_and_their_word():
+    """The word goes with the words Use Original goes back to: the last paste's when the text
+    is the same, or none. A word handed without words is not used."""
+    s, p = app_session()
+    p["recorder"].interrupted = "more"
+    dictate(s)
+    assert s.paste_text(REFINED, interrupted=False) == PASTED
+    assert s.use_original() == Used(o.COPIED, 3, True)
+    assert s.paste_text("Kavya Labs ko mail karo.", interrupted=True) == PASTED
+    assert s.use_original() == Used(o.NO_ORIGINAL)
+
+
+@pytest.mark.parametrize("first, clipboard, then, said", [
+    ("ended", False, "whole", False), ("ended", True, "no speech", True),
+    ("", False, "no speech", False), ("", False, "only filler words", False)],
+    ids=["a whole one after it", "only on the clipboard", "nothing came of it",
+         "only filler words came of it"])
+def test_use_original_speaks_of_the_last_text_that_got_to_the_person_whatever_came_after(
+        first, clipboard, then, said):
+    """Review round 4, kept where the words are: Use Original goes back to the last text that got
+    to the person, pasted or only copied, not to a later dictation that left nothing."""
+    s, p = app_session(**({"injector": OnTheClipboard()} if clipboard else {}))
+    p["recorder"].interrupted = first
+    dictate(s)
+    p["recorder"].interrupted = "" if then == "whole" else "more"
+    if then == "no speech":
+        p["transcriber"].text = ""
+    elif then == "only filler words":
+        p["refiner"].out = ""
+    dictate(s)
+    assert s.use_original() == Used(o.COPIED, 3, said)
+    assert p["injector"].copied == [RAW]
+
+
+@pytest.mark.parametrize("again_first", [True, False],
+                         ids=["a paste again, then a dictation", "a dictation, then a paste again"])
+@pytest.mark.parametrize("later_cut", [True, False],
+                         ids=["the later interrupted", "the later whole"])
+def test_the_last_paste_decides_in_whichever_order_a_paste_again_and_a_dictation_come(
+        again_first, later_cut):
+    """Review round 7: a dictation can start while a text is pasted again and paste right after
+    it. Each paste keeps its words and their word under the session's paste lock, so Use
+    Original goes back to the last one and says of it what is true."""
+    s, p = app_session()
+
+    def again(cut):
+        assert s.paste_text("Meera ko call karo.", "umm meera ko call karo",
+                            interrupted=cut) == PASTED
+
+    def dictation(cut):
+        p["recorder"].interrupted = "ended" if cut else ""
+        dictate(s)
+
+    first, last = (again, dictation) if again_first else (dictation, again)
+    first(not later_cut)
+    last(later_cut)
+    words = RAW if again_first else "umm meera ko call karo"
+    assert s.use_original() == Used(o.COPIED, len(words.split()), later_cut)
+    assert p["injector"].copied == [words]

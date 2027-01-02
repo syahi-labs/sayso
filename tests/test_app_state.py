@@ -570,69 +570,41 @@ def test_the_app_of_a_paste_may_come_after_its_record_but_never_after_the_next_p
 NOTHING_TO_USE_LINE = "There is no original to use yet."
 
 
-@pytest.mark.parametrize("outcome, notice", [
-    ("swapped", ""), ("copied", "Copied. Press Command-V to paste.")])
-@pytest.mark.parametrize("first, second, said", [
-    (False, None, False), (True, None, True),       # the original has the same gaps
-    (False, True, False), (True, False, True), (True, True, True)])
-def test_after_use_original_the_menu_speaks_of_the_text_it_went_back_to(
-        first, second, said, outcome, notice):
-    st = AppState("Fn")
-    st.ready()
-    st.observe_record({"status": "ok", "refined": "Kal tak bhej dena.", "injected": True,
-                       **({"interrupted": "more"} if first else {})})
-    if second is not None:      # nothing came of this one: Use Original goes back to the first
-        st.observe_record({"status": "empty", **({"interrupted": "more"} if second else {})})
-    st.observe_use_original(outcome, 4, notice)
-    snap = st.snapshot()
-    assert snap.interrupted == said
-    assert snap.status_line == (notice or (INTERRUPTED if said else "Ready. Hold Fn to talk."))
-
-
 PASTED_TEXT = {"status": "ok", "refined": "Kal tak bhej dena.", "injected": True}
 CUT = {"interrupted": "more"}
 
 
 @pytest.mark.parametrize("outcome, notice", [
     ("swapped", ""), ("copied", "Copied. Press Command-V to paste.")])
-@pytest.mark.parametrize("records, said", [
-    ([{**PASTED_TEXT, **CUT}, PASTED_TEXT], False),
-    ([{**PASTED_TEXT, **CUT, "injected": False, "code": "copied_limited"}, {"status": "empty"}],
-     True),
-    ([PASTED_TEXT, {"status": "empty", **CUT}], False),
-    ([PASTED_TEXT, {"status": "ok", "refined": "", "injected": False,
-                    "inject_skipped": "nothing_to_paste", **CUT}], False),
-], ids=["a whole one after it", "only on the clipboard", "nothing came of it",
-        "only filler words came of it"])
-def test_use_original_goes_by_the_text_it_went_back_to_whatever_came_after(
+@pytest.mark.parametrize("records", [
+    [PASTED_TEXT], [{**PASTED_TEXT, **CUT}],
+    [PASTED_TEXT, {"status": "empty", **CUT}], [{**PASTED_TEXT, **CUT}, {"status": "empty"}],
+    [{**PASTED_TEXT, **CUT}, PASTED_TEXT],
+    [{**PASTED_TEXT, **CUT, "injected": False, "code": "copied_limited"}, {"status": "empty"}],
+    [PASTED_TEXT, {"status": "ok", "refined": "", "injected": False,
+                   "inject_skipped": "nothing_to_paste", **CUT}],
+], ids=["a whole one", "an interrupted one", "nothing came of the next",
+        "nothing came of the next, interrupted before", "a whole one after it",
+        "only on the clipboard", "only filler words came of the next"])
+@pytest.mark.parametrize("said", [True, False], ids=["its words interrupted", "its words whole"])
+def test_after_use_original_the_menu_speaks_of_the_words_that_went_back(
         records, said, outcome, notice):
-    """Review round 4: Use Original goes back to the last text that got to the person, pasted or
-    only copied, not to a later dictation that left nothing. The same beside a stuck microphone,
-    where the menu goes by the last dictation's."""
+    """Review round 7: which text Use Original went back to is the session's to say, with the
+    word kept beside its words there (original.Used), so no paste or record in between can part
+    the two. Whatever came before, the menu says what Use Original's answer says, also beside a
+    stuck microphone."""
     st = AppState("Fn")
     st.ready()
     for record in records:
         st.observe_record(record)
-    st.observe_use_original(outcome, 4, notice)
-    assert st.snapshot().interrupted == said
+    st.observe_use_original(outcome, 4, notice, interrupted=said)
+    snap = st.snapshot()
+    assert snap.interrupted == said
+    if not any(record.get("code") == "copied_limited" for record in records):
+        # else the status line keeps why Sayso could not paste, and the menu the word below it
+        assert snap.status_line == (notice or (INTERRUPTED if said else "Ready. Hold Fn to talk."))
     st.observe_microphone(True)
     assert st.snapshot().interrupted == said
-
-
-@pytest.mark.parametrize("first, again", [(True, False), (False, True), (True, True)])
-def test_after_a_text_is_pasted_again_use_original_speaks_of_that_one(first, again):
-    """Review round 4: a paste from History, or of the last transcript, is the one that Use
-    Original goes back to next. Telling the state so changes nothing on show."""
-    st = AppState("Fn")
-    st.ready()
-    st.observe_record({**PASTED_TEXT, **(CUT if first else {})})
-    st.observe_record({"status": "empty"})
-    shown = st.snapshot()
-    st.observe_paste_again(again)
-    now = st.snapshot()
-    assert (now.interrupted, now.status_line) == (shown.interrupted, shown.status_line)
-    st.observe_use_original("copied", 4, "Copied. Press Command-V to paste.")
-    assert st.snapshot().interrupted == again
 
 
 def test_use_original_with_nothing_to_use_is_a_result_on_the_bar_and_a_moment_on_the_line():

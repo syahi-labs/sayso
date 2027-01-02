@@ -4,6 +4,7 @@ import dataclasses
 import json
 import os
 import tomllib
+import types
 from datetime import datetime, timedelta
 
 import pytest
@@ -77,9 +78,10 @@ class FakeSession:
         self.cfg = Config()
         self.originals, self.used, self.use_answer = FakeOriginals(), [], None
 
-    def paste_text(self, text, original=None):
+    def paste_text(self, text, original=None, interrupted=False):
         self.pasted.append(text)
         self.pasted_originals = getattr(self, "pasted_originals", []) + [original]
+        self.pasted_cut = getattr(self, "pasted_cut", []) + [interrupted]
         return self.outcome
 
     def use_original(self, text=None, original=None, *, in_place=True):
@@ -416,40 +418,62 @@ def test_paste_hands_the_rows_original_to_the_session(paths):
     assert engine.session.pasted_originals == ["umm kal milte hain"]
 
 
-@pytest.mark.parametrize("outcome, told", [
-    (session_module.PASTED, True), (session_module.PASTE_LIMITED, True),
-    (session_module.PASTE_NOT_PASTED, False), (session_module.PASTE_BUSY, False)])
 @pytest.mark.parametrize("cut", [True, False], ids=["interrupted", "whole"])
-def test_paste_tells_the_state_what_is_true_of_the_rows_dictation(paths, outcome, told, cut):
-    """Review round 4: Use Original goes back to a pasted row's text next, so the state hears
-    whether the microphone was interrupted in that row's dictation. Not after a paste that went
-    nowhere: Use Original still goes back to the one before."""
+def test_paste_hands_the_session_what_is_true_of_the_rows_dictation(paths, cut):
+    """Review round 7: whether the microphone was interrupted in the row's dictation goes to the
+    session with its words before clean-up, which keeps the two together for Use Original
+    (original.py). The state hears nothing of it until Use Original answers."""
     home, app, _, engine = make(paths)
-    ids = write_history(paths["history"], "Kal milte hain.", **({"interrupted": "ended"} if cut else {}))
+    ids = write_history(paths["history"], "Kal milte hain.", raw="umm kal milte hain",
+                        **({"interrupted": "ended"} if cut else {}))
     home.refresh()
-    engine.session.outcome = outcome
-    heard = []
-    app.state.observe_paste_again = heard.append
+    shown = app.state.snapshot()
     home.act(m.A_PASTE, ids[0])
-    assert heard == ([cut] if told else [])
+    assert engine.session.pasted_originals == ["umm kal milte hain"]
+    assert engine.session.pasted_cut == [cut] and app.state.snapshot() == shown
 
 
-@pytest.mark.parametrize("cut", [True, False], ids=["interrupted", "whole"])
-def test_paste_of_a_row_without_words_before_clean_up_leaves_the_state_as_it_was(paths, cut):
+def test_paste_of_a_row_without_words_before_clean_up_hands_the_session_none(paths):
     """Review round 5: such a row hands the session no original, so Use Original goes back to the
-    last paste's own when it has the same text. The state keeps that paste's word too."""
+    last paste's own, with their word, when it has the same text (test_session_original.py)."""
     home, app, _, engine = make(paths)
     rec = {"ts": NOW.isoformat(), "status": "ok", "refined": "Kal milte hain.", "audio_s": 2.0,
-           **({"interrupted": "ended"} if cut else {})}
+           "interrupted": "ended"}
     paths["history"].write_text(json.dumps(rec) + "\n", encoding="utf-8")
     ids = [line_id(line) for line in paths["history"].read_bytes().split(b"\n") if line.strip()]
     home.refresh()
-    heard = []
-    app.state.observe_paste_again = heard.append
     home.act(m.A_PASTE, ids[0])
     assert engine.session.pasted == ["Kal milte hain."]
-    assert engine.session.pasted_originals == [None] and heard == []
+    assert engine.session.pasted_originals == [None]
 
+
+def test_a_dictation_that_lands_while_a_row_is_pasted_keeps_the_menus_word(paths):
+    """Review round 7 (the merge check): a dictation can start while a row is pasted and paste
+    right after it, so its record reaches the state before the worker of History's Paste goes
+    on. After Use Original the menu speaks of the words that went back: that dictation's."""
+    home, app, _, engine = make(paths)
+    ids = write_history(paths["history"], "Kal milte hain.", interrupted="ended")
+    home.refresh()
+    session, pasted = engine.session, engine.session.paste_text
+    session.last = None
+
+    def paste_text(text, original=None, interrupted=False):
+        answer = pasted(text, original, interrupted)
+        session.last = (original, interrupted)                  # this paste, kept with its word
+        session.last = ("umm meera ko call karo", False)        # the dictation's, right after it
+        app.state.observe_record({"status": "ok", "refined": "Meera ko call karo.",
+                                  "raw": "umm meera ko call karo", "injected": True})
+        return answer
+
+    def use_original(text=None, original=None, *, in_place=True):
+        words, cut = session.last
+        return types.SimpleNamespace(outcome="copied", words=len(words.split()), interrupted=cut)
+
+    session.paste_text, session.use_original = paste_text, use_original
+    home.act(m.A_PASTE, ids[0])
+    assert session.pasted_cut == [True]   # what is true of the row pasted
+    app.use_original()
+    assert app.state.snapshot().interrupted is False   # what is true of the words that went back
 
 # ---- Use Original in History ----------------------------------------------------------------------
 

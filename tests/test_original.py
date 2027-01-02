@@ -113,19 +113,21 @@ AT_END = object()     # make()'s default `at`: where the paste ended
 
 def make(view=IN_PLACE, *, select_ok=True, text=TEXT, original=ORIGINAL, in_field=True,
          target="field-1", still=True, front_app=None, settle=True, start=o.utf16_len(BEFORE),
-         at=AT_END):
+         at=AT_END, cut=None):
     """A UseOriginal right after a paste. `start`: where the selection began right before the
     paste, as the injector's focus question found it (by default just after BEFORE), so the
     paste ended `start` plus its length later. `at`: where the insertion point was when the
     field was named (by default where the paste ended). `view`: what the request finds.
-    `settle`: the timer's look at the field has run."""
+    `settle`: the timer's look at the field has run. `cut`: whether the microphone was
+    interrupted in its dictation, when the test says so."""
     view = in_place(text) if view is IN_PLACE else view
     if at is AT_END:
         at = start + o.utf16_len(text) if isinstance(start, int) else o.utf16_len(BEFORE + text)
     field = FakeField(view, select_ok=select_ok, target=target, still=still, at=at)
     clock, later = Clock(), Later()
     uo = UseOriginal(field, clock=clock, front_app=front_app, later=later)
-    uo.remember(text, original, in_field=in_field, start=start)
+    kept = {} if cut is None else {"interrupted": cut}
+    uo.remember(text, original, in_field=in_field, start=start, **kept)
     if settle:
         later.run()
     uo.later = later   # for the tests that run it themselves
@@ -528,6 +530,44 @@ def test_original_of_finds_the_last_paste_by_its_text():
     assert uo.original_of(" " + TEXT + "\n") == ORIGINAL
     assert uo.original_of("Something else.") is None
 
+
+
+# ---- whether the microphone was interrupted, kept with the words --------------------------------
+
+@pytest.mark.parametrize("cut", [True, False], ids=["interrupted", "whole"])
+def test_the_answer_says_whether_the_microphone_was_interrupted_in_the_words_that_went_back(cut):
+    """Review round 7: the menu speaks of the text Use Original went back to. The word is kept
+    with the paste and comes back in the answer, so nothing that lands in between can part the
+    two."""
+    uo, _, _ = make(cut=cut)
+    assert uo.use(FakeInjector()) == o.Used(o.SWAPPED, 6, cut)
+    copied, _, _ = make(view=None, cut=cut)   # the field cannot be read: only copied
+    assert copied.use(FakeInjector()) == o.Used(o.COPIED, 6, cut)
+    row, _, _ = make(cut=cut)   # its History row: the same dictation
+    assert row.use(FakeInjector(), TEXT, ORIGINAL) == o.Used(o.SWAPPED, 6, cut)
+
+
+def test_with_nothing_to_use_or_another_rows_words_the_answer_says_nothing_of_the_microphone():
+    nothing, _, _ = make(original="", cut=True)
+    assert nothing.use(FakeInjector()) == o.Used(o.NO_ORIGINAL, 0, False)
+    same, _, _ = make(original=" " + TEXT, cut=True)
+    assert same.use(FakeInjector()) == o.Used(o.SAME, 0, False)
+    uo, _, _ = make(cut=True)
+    assert uo.use(FakeInjector()).outcome == o.SWAPPED
+    assert uo.use(FakeInjector()) == o.Used(o.SAME, 0, False)   # already in place
+    other, _, _ = make(cut=True)   # a row of another dictation: only its words are known here
+    assert other.use(FakeInjector(), "Kavya Labs ko mail karo.",
+                     "kavya labs ko mail karo") == o.Used(o.COPIED, 5, False)
+
+
+def test_kept_for_gives_the_last_pastes_words_and_their_word_by_its_text():
+    uo, _, _ = make(cut=True)
+    assert uo.kept_for(" " + TEXT + "\n") == (ORIGINAL, True)
+    assert uo.kept_for("Something else.") is None
+    whole, _, _ = make(cut=False)
+    assert whole.kept_for(TEXT) == (ORIGINAL, False)
+    uo.forget()
+    assert uo.kept_for(TEXT) is None
 
 # ---- check, has_original ------------------------------------------------------------------------
 
