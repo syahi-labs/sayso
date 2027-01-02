@@ -20,6 +20,7 @@ from ...cleaned import left_out
 from ...history import line_id, wrote_roman
 from ...names import NameCorrector
 from ...original import has_original
+from ...status import INTERRUPTED, INTERRUPTED_TEXT, interrupted
 from . import text as t
 
 # Typing speed used for "Time saved": a common figure for typing on a keyboard, in words a minute.
@@ -44,6 +45,7 @@ class Dictation:
     original: str      # the text before clean-up, or "" when the record has none
     audio_s: float
     roman: bool = False   # it wrote its Hindi words in Roman script (history.wrote_roman)
+    interrupted: bool = False   # the microphone was interrupted (status.interrupted)
     # The Dictionary, when it spelled a name in this dictation: its work is not clean-up's.
     names: NameCorrector | None = field(default=None, repr=False, compare=False)
     recording: bool = False   # its recording is there and can be read again
@@ -138,6 +140,7 @@ def read_dictations(path: Path, names: NameCorrector | None = None,
         out.append(Dictation(line_id(line), when, text,
                              original.strip() if text and isinstance(original, str) else "",
                              audio_s, wrote_roman(rec),
+                             interrupted(rec) or bool(text and rec.get(INTERRUPTED)),
                              names if rec.get("names_corrected") else None, recording,
                              status == "again", failed and bool(text), silent, audio))
     out.sort(key=lambda d: d.when, reverse=True)
@@ -226,7 +229,8 @@ class Row:
     text: str
     original: str          # "" when there is none, or it is the text itself (after NFC)
     original_open: bool
-    note: str = ""         # what clean-up did to the words, or that the paste failed, or ""
+    # That the microphone was interrupted, what clean-up did to the words, that the paste failed.
+    note: str = ""
     mark: str = ""         # beside the time: Transcribe Again made this text
     again: str = ""        # the title of its Transcribe Again button, "" for none
     failed: bool = False   # there is no text: `text` says so, and there is nothing to copy
@@ -252,13 +256,16 @@ class HistoryPage:
 
 def _row(d: Dictation, opened: bool, working: bool) -> Row:
     again = t.AGAIN_WORKING if working else t.AGAIN if d.recording else ""
+    interrupted_line = INTERRUPTED_TEXT if d.interrupted else ""
     if not d.text:
         why = t.HISTORY_SILENT if d.silent else t.HISTORY_FAILED
-        return Row(d.id, format_time(d.when), "", why, "", False, again=again, failed=True)
+        return Row(d.id, format_time(d.when), "", why, "", False, interrupted_line, again=again,
+                   failed=True)
     # An original to show: not blank, and not the text itself after NFC. Use Original
     # compares a Roman script row's again, in that script (home.py, _original_for_use).
     original = d.original if has_original(d.text, d.original) else ""
     note = t.HISTORY_NOT_PASTED if d.unpasted else d.note if original else ""
+    note = " ".join(filter(None, (interrupted_line, note)))
     return Row(d.id, format_time(d.when), format_words(d.words), d.text, original,
                opened and bool(original), note, t.AGAIN_MARK if d.again else "", again)
 

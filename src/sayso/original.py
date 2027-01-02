@@ -42,6 +42,10 @@ at its next check, with no Command-V and no copy; only a drop that lands while t
 writing the clipboard leaves the original there, as a dictation that found no text field leaves
 its text.
 
+With its words goes whether the microphone was interrupted in their dictation, so what the app
+says after Use Original is of the words that went back: the answer (`Used`) carries it, and no
+paste or record that lands in between can part the two.
+
 Looking at the field reads no text: which element has the focus, its app, its role and subrole
 (to leave a password field alone), and where its insertion point is (a number), not even that
 for a password field, whose paste is then forgotten where it ended too. The field's text is read
@@ -113,10 +117,10 @@ FAILED = "failed"              # the clipboard could not be written; nothing cha
 
 @dataclass(eq=False)
 class LastPaste:
-    """One paste, as Use Original keeps it. `text` and `original` name the dictation and are
-    never rewritten: a swap only sets `used`. `target`, `caret` and `looked` are set once, when
-    the field is looked at; `end` is dropped then unless the insertion point was there. Changed
-    only under the UseOriginal's lock."""
+    """One paste, as Use Original keeps it. `text` and `original` name the dictation and, with
+    `interrupted`, are never rewritten: a swap only sets `used`. `target`, `caret` and `looked`
+    are set once, when the field is looked at; `end` is dropped then unless the insertion point
+    was there. Changed only under the UseOriginal's lock."""
     text: str                       # what was pasted
     original: str                   # the words before clean-up, or "" when none is known
     at: float                       # when, on the UseOriginal clock
@@ -127,6 +131,7 @@ class LastPaste:
     looked: bool = False            # the field has been looked at (`target` may still be None)
     used: bool = False              # the original replaced this paste in place
     mark: int | None = None         # `History.mark` when it was dictated
+    interrupted: bool = False       # the microphone was interrupted in its dictation
 
 
 @dataclass(frozen=True)
@@ -140,9 +145,13 @@ class FieldView:
 @dataclass(frozen=True)
 class Used:
     """What `UseOriginal.use` (and `Session.use_original`) did. `words` counts the original's
-    words when it went in, so the recording bar can say how many; never the text."""
+    words when it went in, so the recording bar can say how many; never the text. `interrupted`:
+    the last paste's words went in or on the clipboard, and the microphone was interrupted in
+    their dictation (status.interrupted). False for any other outcome, and for a History row's
+    words that are not the last paste: only the row knows that of them."""
     outcome: str
     words: int = 0
+    interrupted: bool = False
 
 
 class Field(Protocol):
@@ -296,16 +305,18 @@ class UseOriginal:
     # ---- after a paste ------------------------------------------------------------------------
 
     def remember(self, text: str, original: str | None, *, in_field: bool,
-                 start: int | None = None) -> None:
+                 start: int | None = None, interrupted: bool = False) -> None:
         """Right after Sayso pasted `text`, under the session's paste lock. Asks nothing and
         takes no time: which field the paste went to, and where its insertion point is, are
         looked at `SETTLE_S` later, on a timer, and only when there is an original to use and
         `start`, where the selection began right before the paste, is known: the paste ends that
         far plus its length. `in_field` False: it went to the clipboard only (no text field had
         the focus, or macOS did not let Sayso paste), so there is no paste to replace, only an
-        original to copy."""
+        original to copy. `interrupted`: the microphone was interrupted in the dictation of
+        these words; it goes with them, and `use` says it of them."""
         last = LastPaste(text, original.strip() if isinstance(original, str) else "",
-                         self._clock(), in_field=in_field, mark=self._mark())
+                         self._clock(), in_field=in_field, mark=self._mark(),
+                         interrupted=bool(interrupted))
         if (in_field and self.field is not None and has_original(last.text, last.original)
                 and isinstance(start, int) and start >= 0):
             last.end = start + utf16_len(last.text)
@@ -335,11 +346,17 @@ class UseOriginal:
     def original_of(self, text: str) -> str | None:
         """The original kept for `text` when it is the last paste's text, else None. A swap does
         not change this: the last paste is still that dictation."""
+        kept = self.kept_for(text)
+        return kept[0] if kept is not None else None
+
+    def kept_for(self, text: str) -> tuple[str, bool] | None:
+        """The original kept for `text` and whether the microphone was interrupted in its
+        dictation, read together, when `text` is the last paste's text; else None."""
         self._forget_wiped()
         with self._lock:
             last = self._last
         if last is not None and same_text(last.text, text):
-            return last.original
+            return last.original, last.interrupted
         return None
 
     def forget(self, text: str | None = None) -> None:
@@ -403,14 +420,14 @@ class UseOriginal:
                 with self._lock:
                     last.used = True   # a second request finds the original already in place
                 self.last_reason = ""
-                return Used(SWAPPED, len(last.original.split()))
+                return Used(SWAPPED, len(last.original.split()), last.interrupted)
         with self._lock:
             dropped = self._last is not last
         if dropped:
             # Its History row, or all of History, was deleted while this ran: nothing to copy.
             self.last_reason = FORGOTTEN
             return Used(NO_ORIGINAL)
-        return self._copy(injector, last.original, reason=reason)
+        return self._copy(injector, last.original, reason=reason, interrupted=last.interrupted)
 
     # ---- the steps ----------------------------------------------------------------------------
 
@@ -532,12 +549,12 @@ class UseOriginal:
         except Exception:  # noqa: BLE001
             pass
 
-    def _copy(self, injector, text: str, *, reason: str) -> Used:
+    def _copy(self, injector, text: str, *, reason: str, interrupted: bool = False) -> Used:
         if not text.strip():
             return Used(NO_ORIGINAL)
         self.last_reason = reason
         injector.copy(text)
-        return Used(COPIED, len(text.split()))
+        return Used(COPIED, len(text.split()), interrupted)
 
 
 # ---- the shortcut setting ----------------------------------------------------------------------

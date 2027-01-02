@@ -209,7 +209,7 @@ class Restart:
         while not settled() and time.monotonic() < until:
             time.sleep(SETTLE_POLL_S)
         came, age = self._state.result()
-        needs = reading_time(came)
+        needs = reading_time(came, age)
         if needs and age < needs + APP_TICK_S:      # the bar shows a line from its next look on
             self._state.lets_read(True)
             time.sleep(needs + APP_TICK_S - age)

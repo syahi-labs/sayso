@@ -85,6 +85,7 @@ A small dark bar sits at the bottom of the screen the pointer is on, just above 
   A change to capital letters, punctuation such as the end mark, or extra spaces alone does not count. A question mark that is new or gone does, and so do a number's point, minus or percent sign and a full stop right before a word, as in `.env`. For a change that does not count, the Use Original shortcut still puts the original back.
 - No speech detected, when it heard only silence, or Nothing pasted, when it heard only filler words or was too unsure of what it heard to paste it.
 - Copied. Press Command-V to paste, when no text field had the focus. The dictation stays on the clipboard.
+- The microphone was interrupted. Some of the text may be missing or wrong. Sayso says this when the microphone stops giving the right sound while you speak, for example because another app changes its settings. It ends the recording there and pastes what it has. The menu and History say it too.
 - No original to use, Original already in place, or Could not use the original, for a moment after a [Use Original](#use-original) that had nothing to do or failed.
 - A problem, such as No microphone found, with one Fix… button. "Copied, not pasted" is one too: macOS did not let Sayso paste, and the dictation is on the clipboard. When macOS did not let go of the microphone, the button is [Restart Sayso](#restart-sayso).
 

@@ -141,6 +141,14 @@ def test_the_new_text_is_one_more_line_and_the_old_line_and_the_recording_stay(m
     assert recording.stat().st_mtime_ns == made   # its three days are counted from then
 
 
+def test_a_recording_the_microphone_cut_short_says_so_in_its_new_text_too(mac):
+    did = mac.dictated("um we meat", "We meat.", interrupted="more")
+    assert mac.again(did) == again.DONE
+    assert mac.recs()[-1]["interrupted"] == "more"
+    assert mac.again() == again.DONE   # and one that was not says nothing
+    assert "interrupted" not in mac.recs()[-1]
+
+
 def test_nothing_is_pasted_copied_played_or_reported(mac):
     injector, sounds = mac.parts["injector"], mac.parts["sounds"]
     assert mac.again() == again.DONE

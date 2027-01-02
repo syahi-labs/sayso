@@ -38,7 +38,7 @@ from .refine.base import MODES as REFINE_MODES
 from .session import PROCESSING, RECORDING, Session
 from .sounds import NullSounds, Sounds
 from .status import (BUSY, COPIED_LIMITED, COPIED_NO_FIELD, COPIED_NOT_ALLOWED, MIC_STUCK, REFUSED,
-                     TEXT as STATUS_TEXT, about_last_dictation, got_there, is_dictation)
+                     TEXT as STATUS_TEXT, about_last_dictation, got_there, interrupted, is_dictation)
 from .stt.base import to_16k
 from .stt.chunking import warm_voice_detection
 from .stt.remote import BUSY_RETRY_MAX_S
@@ -122,9 +122,11 @@ COPIED_TAGS = {COPIED_NO_FIELD: "copied:no-field", COPIED_LIMITED: "copied:limit
 def format_record(rec: dict) -> str:
     """One terminal line per dictation."""
     status = rec.get("status", "?")
+    # The recording ended by itself, and some of the text may be missing or wrong (recorder.py).
+    mic = ["mic:interrupted"] if interrupted(rec) else []
     if status == "ok":
         total = rec.get("latency_ms", {}).get("total", 0) / 1000.0
-        tags = []
+        tags = list(mic)
         # Two independent things can degrade, so both get a tag and they can appear
         # together: the speech server being down and the clean-up model rewriting badly are
         # unrelated failures, and a line that showed only one of them would send the reader to
@@ -179,7 +181,7 @@ def format_record(rec: dict) -> str:
         return f"[error] {rec.get('error', '')}"
     if status == "empty":
         why = rec.get("fallback_reason") or "nothing heard"
-        return f"[empty] {why} ({rec.get('audio_s', 0)}s of audio)"
+        return f"[{' '.join(['empty', *mic])}] {why} ({rec.get('audio_s', 0)}s of audio)"
     if status == "cancelled":
         return f"[cancelled] {rec.get('audio_s', 0)}s discarded"
     if status == "low_confidence":
@@ -188,8 +190,8 @@ def format_record(rec: dict) -> str:
         kept = ("saved to history" if rec.get("history_saved", True)
                 else "discarded, the history file could not be written" if rec.get("history_failed")
                 else "discarded, history is off")
-        return ("[low_confidence] server unavailable and the local guess looked unreliable; "
-                f"not pasted, {kept}")
+        return (f"[{' '.join(['low_confidence', *mic])}] server unavailable and the local guess "
+                f"looked unreliable; not pasted, {kept}")
     return f"[{status}]"
 
 
@@ -773,6 +775,9 @@ def cmd_record_fixture(args) -> int:
         audio = rec.stop()
     finally:
         rec.close()  # covers a start() or a wait that raised; after stop() it waits for the stream
+    if rec.interrupted:
+        print("the microphone was interrupted, so nothing was written: try again", file=sys.stderr)
+        return 1
     wav_path = out_dir / f"{args.name}.wav"
     with wave.open(str(wav_path), "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)

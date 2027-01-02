@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from .. import __version__
 from ..config import CLEANUP_OFF, Config
+from ..status import INTERRUPTED_TEXT
 from .home.text import OLLAMA_REMOVED
 from .settings import TIER_POWER, TIERS, tier_of, tier_title
 from .state import Snapshot
@@ -143,6 +144,16 @@ def build_menu(snap: Snapshot, cfg: Config, *, smart_present: bool, login_status
         # Not running with nothing wrong (it stopped, or a start was refused while the last run
         # was still stopping): the way to start it again.
         items.append(MenuItem(title="Try Again", action=ACT_RETRY))
+    if snap.interrupted and snap.status_line != INTERRUPTED_TEXT:
+        # Where the text is, or that there is none, comes first, also when another line took its
+        # place (missing access, say): else a person looks for a text that is not there. The
+        # dictation's own problem says it, but only where it is in the menu: a press since can
+        # stand in its place.
+        shown = {item.title for item in items}
+        if (snap.last_line and snap.last_line not in shown
+                and (snap.last_error is None or snap.last_error.title not in shown)):
+            items.append(MenuItem(KIND_HEADER, snap.last_line))
+        items.append(MenuItem(KIND_HEADER, INTERRUPTED_TEXT))
     items.append(separator())
 
     items.append(MenuItem(title="Paste Last Transcript", action=ACT_PASTE_LAST,

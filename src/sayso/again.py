@@ -19,7 +19,7 @@ import wave
 from pathlib import Path
 from typing import Callable
 
-from . import session as session_module
+from . import session as session_module, status
 from .config import Config, RefineCfg
 from .history import History
 from .sounds import NullSounds
@@ -145,6 +145,8 @@ def read(session, path: Path, turn: Turn) -> str:
         return NO_WORDS
     # A status of its own: the last dictation, and every number, stay with the dictations.
     new.update(status="again", injected=False, audio_path=record["audio_path"])
+    if record.get(status.INTERRUPTED):   # no reading brings back what the microphone left out
+        new[status.INTERRUPTED] = record[status.INTERRUPTED]
     new["latency_ms"].pop("inject", None)
     try:
         if history.append_again(turn.did, new, turn.over):

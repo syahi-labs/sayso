@@ -12,6 +12,8 @@ import pytest
 
 from evening import LOOK_S, OK, Evening
 from sayso.app import bar_model as bm
+from sayso.recorder import ENDED
+from sayso.status import INTERRUPTED_TEXT
 
 STUCK, NO_SOUND = "macOS did not let go of the microphone", "No sound from the microphone"
 RECORDS = {
@@ -29,10 +31,20 @@ RECORDS = {
     "failed otherwise": {"status": "error", "error": "boom"},
     "cancelled": {"status": "cancelled", "audio_s": 1.2},
     "cancelled without sound": {"status": "cancelled", "audio_s": 0.0},
+    "pasted, interrupted": {**OK, "interrupted": ENDED},
+    "copied, interrupted": {**OK, "code": "copied_no_field", "interrupted": ENDED},
+    "copied, limited access, interrupted": {**OK, "injected": False, "code": "copied_limited",
+                                            "interrupted": ENDED},
+    "no speech, interrupted": {"status": "empty", "interrupted": ENDED},
+    "filler words, interrupted": {"status": "ok", "refined": "", "injected": False, "raw": "um",
+                                  "interrupted": ENDED},
+    "too unsure, interrupted": {"status": "low_confidence", "injected": False, "raw": "kal",
+                                "interrupted": ENDED},
     "none so far": {},
     "never ends": None,
 }
 ACCESS = {"pasted, limited access": "limited", "copied, limited access": "limited",
+          "copied, limited access, interrupted": "limited",
           "copied, no access": "missing", "too unsure, limited access": "limited",
           "failed, limited access": "limited"}
 
@@ -127,11 +139,14 @@ def test_nobody_knows_less_because_of_the_message(ended, beside, history, monkey
         for show, view in was.bars.items():     # a problem may come a little earlier or later
             if view.label and view.state != bm.ATTENTION:
                 assert now.bars[show].label == view.label, (now.time, show)
+    # The bar has just said why this text was not pasted, and the new line needs its time. The menu
+    # says it again.
+    known = {CANNOT_PASTE} if ended == "copied, limited access, interrupted" else set()
     for show in new.bars:
-        for line in {look.bars[show].label for look in old.looks} - {""}:
+        for line in {look.bars[show].label for look in old.looks} - {""} - known:
             same = (NO_SOUND, STUCK) if line == NO_SOUND else (line,)
             assert seconds(new.looks, show, *same) > seconds(old.looks, show, line) - 1.5 * LOOK_S
-    for line in {look.said for look in old.looks} - {"", NO_SOUND}:
+    for line in {look.said for look in old.looks} - {"", NO_SOUND} - known:
         assert line in {look.said for look in new.looks}
 
 
@@ -212,6 +227,9 @@ CLICKS = {
     "while a press waits, a moment later": (3.2, None, ((3.4, "press"), (4.8, "click"))),
 }
 COPIED = ("Copied. Press Command-V to paste.", "Copied. Press Command-V to paste", bm.COPIED_HOLD_S)
+CLICKS |= {f"{when}, on the bar": (takes, hangs, tuple(
+    (at, "click_the_bar" if what == "click" else what) for at, what in does))
+    for when, (takes, hangs, does) in CLICKS.items()}
 TO_READ = {     # during a restart: the menu, the bar, for how long
     "copied, no text field": COPIED, "copied, limited access": COPIED, "copied, no access": COPIED,
     "no speech": ("No speech detected. Nothing was pasted.", "No speech detected",
@@ -224,10 +242,11 @@ WHY = {"too unsure": UNSURE, "too unsure, limited access": UNSURE,
 
 
 @pytest.mark.parametrize("clicked", CLICKS)
-@pytest.mark.parametrize("ended", [ended for ended in RECORDS if ended != "never ends"])
+@pytest.mark.parametrize("ended", [ended for ended in RECORDS
+                                   if ended != "never ends" and "interrupted" not in ended])
 def test_a_restart_takes_no_words_and_no_reason_away_unread(ended, clicked, monkeypatch):
     result, _, does = CLICKS[clicked]
-    click = next(when for when, what in does if what == "click")
+    click = next(when for when, what in does if "click" in what)
     this = evening(monkeypatch, ended, CLICKS[clicked]).until(40)
     if ended == "none so far":
         assert this.ended == click
@@ -250,6 +269,75 @@ def test_a_restart_takes_no_words_and_no_reason_away_unread(ended, clicked, monk
                 bm.SHOW_ALWAYS: label, bm.SHOW_WHILE_DICTATING: label, bm.SHOW_OFF: ""}
     if label and len(since) > 1:
         assert label in " ".join(look.said for look in this.looks)
+
+
+@pytest.mark.parametrize("clicked", CLICKS)
+@pytest.mark.parametrize("ended", [ended for ended in RECORDS if "interrupted" in ended])
+def test_a_restart_waits_until_a_person_could_read_that_the_microphone_was_interrupted(
+        ended, clicked, monkeypatch):
+    result, _, does = CLICKS[clicked]
+    click = next(when for when, what in does if "click" in what)
+    this = evening(monkeypatch, ended, CLICKS[clicked]).until(40)
+    since = [look for look in this.looks if look.time >= max(click, result)]
+    if ended == "too unsure, interrupted" and click < result + 2:       # it stays open and says why
+        assert this.ended is None
+        assert all(UNSURE in look.menu and INTERRUPTED_TEXT in look.menu for look in since)
+        return
+    # What to press, or that there is no text, comes first.
+    before, held = {"copied, interrupted": ([COPIED[1]], bm.COPIED_HOLD_S),
+                    "copied, limited access, interrupted": (    # why not, until the click
+                        [COPIED[1]], min(max(click - result, bm.COPIED_HOLD_S), bm.ATTENTION_HOLD_S)),
+                    "filler words, interrupted": ([bm.LABEL_NOTHING_PASTED], bm.NO_SPEECH_HOLD_S),
+                    "no speech, interrupted": ([bm.LABEL_NO_SPEECH], bm.NO_SPEECH_HOLD_S),
+                    "too unsure, interrupted": ([bm.LABEL_NOTHING_PASTED], bm.NO_SPEECH_HOLD_S),
+                    }.get(ended, ([], 0.0))
+    line = {"copied, interrupted": COPIED[0], "no speech, interrupted": TO_READ["no speech"][0],
+            "copied, limited access, interrupted": COPIED[0],
+            "filler words, interrupted": "Only filler words. Nothing was pasted.",
+            "too unsure, interrupted": UNSURE}.get(ended, "Restarting…")
+    assert this.ended == pytest.approx(max(click, result + held + bm.INTERRUPTED_HOLD_S), abs=0.4)
+    since = since[1:]           # it asks ten times a second whether the result is there
+    assert {look.menu for look in since} <= {(line, INTERRUPTED_TEXT)}
+    if this.ended > click + 1:
+        assert INTERRUPTED_TEXT in " ".join(look.said for look in this.looks)
+    for show in (bm.SHOW_ALWAYS, bm.SHOW_WHILE_DICTATING):
+        says = [label for i, look in enumerate(since) if (label := look.bars[show].label)
+                != (since[i - 1].bars[show].label if i else None)]
+        assert this.ended < click + 1.5 or says in (
+            [bm.LABEL_INTERRUPTED], [*before, bm.LABEL_INTERRUPTED])
+        left = this.ended - max(click, result + held)       # it has all of that to be read
+        assert seconds(since, show, bm.LABEL_INTERRUPTED) >= left - 0.6
+
+
+@pytest.mark.parametrize("does", [(), ((7, "no_original"),)], ids=["nothing else", "a line on top"])
+@pytest.mark.parametrize("access", ["full", "limited", "missing"])
+@pytest.mark.parametrize("ended, line", [
+    ("no speech, interrupted", "No speech detected. Nothing was pasted."),
+    ("filler words, interrupted", "Only filler words. Nothing was pasted."),
+    ("too unsure, interrupted", UNSURE)])
+def test_the_menu_says_that_there_is_no_text_whatever_else_it_says(
+        ended, line, access, does, monkeypatch):
+    this = Evening(monkeypatch, paste=access).dictation(RECORDS[ended], 0.6, 0.1)
+    for when, what in does:
+        this.at(when, getattr(this, what))
+    since = [look for look in this.until(12).looks if look.time > 0.6]
+    for look in since:
+        assert (CANNOT_PASTE in look.menu) == (access != "full")
+        assert look.menu.count(line) == look.menu.count(INTERRUPTED_TEXT) == 1
+        assert look.menu.index(line) == look.menu.index(INTERRUPTED_TEXT) - 1
+
+
+@pytest.mark.parametrize("beside", BESIDE)
+@pytest.mark.parametrize("ended", ["copied, interrupted", "copied, limited access, interrupted"])
+def test_the_menu_says_where_the_text_is_whatever_else_it_says(ended, beside, monkeypatch):
+    """Review round 4: with limited access a press beside a stuck microphone can take the place of
+    the dictation's own problem in the menu. Wherever the menu says that the microphone was
+    interrupted, it has said before that where the text is."""
+    where = (COPIED[0], "Copied, not pasted: Sayso has limited access")
+    for look in evening(monkeypatch, ended, BESIDE[beside]).until(26).looks:
+        if INTERRUPTED_TEXT in look.menu:
+            before = look.menu[:look.menu.index(INTERRUPTED_TEXT)]
+            assert any(line in before for line in where), (look.time, look.menu)
 
 
 def test_a_dictation_that_never_ends_takes_two_clicks_and_the_menu_says_so(monkeypatch):

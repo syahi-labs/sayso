@@ -185,6 +185,52 @@ def test_a_dictation_left_on_the_clipboard_says_copied_until_the_next_press():
     assert st.snapshot().status_line == "Ready. Hold Fn to talk."
 
 
+INTERRUPTED = "The microphone was interrupted. Some of the text may be missing or wrong."
+
+
+@pytest.mark.parametrize("record, line", [
+    ({"status": "ok", "refined": "Kal tak bhej dena.", "injected": True}, INTERRUPTED),
+    # real words that were not pasted, because Sayso was ending:
+    ({"status": "ok", "refined": "Kal tak bhej dena.", "injected": False}, INTERRUPTED),
+    # and the new line below it:
+    ({"status": "ok", "refined": "", "injected": False}, "Only filler words. Nothing was pasted."),
+    ({"status": "low_confidence", "injected": False},
+     "Sayso was not sure what you said. Nothing was pasted."),
+    ({"status": "empty"}, "No speech detected. Nothing was pasted.")])
+def test_an_interrupted_microphone_is_said_until_the_next_recording(record, line):
+    st = AppState("Fn")
+    st.ready()
+    interrupted = {**record, "interrupted": "more"}
+    st.observe_record(interrupted)
+    snap = st.snapshot()
+    assert snap.status_line == line and snap.icon == ICON_IDLE and snap.error is None
+    assert snap.interrupted
+    assert st.outcome().interrupted
+    st.observe_session(RECORDING)
+    st.observe_session(IDLE)
+    assert st.snapshot().status_line == "Ready. Hold Fn to talk."
+    st.observe_record(interrupted)
+    st.observe_record({"status": "ok", "refined": "Theek hai.", "injected": True})
+    assert st.snapshot().status_line == "Ready. Hold Fn to talk." and not st.outcome().interrupted
+
+
+@pytest.mark.parametrize("record", [
+    {"status": "ok", "refined": "", "injected": False}, {"status": "low_confidence"}])
+def test_without_an_interruption_the_bar_alone_says_that_nothing_was_pasted(record):
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record(record)
+    assert st.snapshot().status_line == "Ready. Hold Fn to talk."
+
+
+def test_a_dictation_that_failed_says_why_and_not_that_the_microphone_was_interrupted():
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "error", "error": "boom", "interrupted": "ended"})
+    assert st.snapshot().status_line == "Something went wrong"
+    assert not st.snapshot().interrupted and not st.outcome().interrupted
+
+
 # ---- the permission to paste, from macOS 27.3 on ----------------------------------------------------
 
 NO_ACCESS = "Sayso cannot paste: it needs full access"
@@ -522,6 +568,43 @@ def test_the_app_of_a_paste_may_come_after_its_record_but_never_after_the_next_p
 
 
 NOTHING_TO_USE_LINE = "There is no original to use yet."
+
+
+PASTED_TEXT = {"status": "ok", "refined": "Kal tak bhej dena.", "injected": True}
+CUT = {"interrupted": "more"}
+
+
+@pytest.mark.parametrize("outcome, notice", [
+    ("swapped", ""), ("copied", "Copied. Press Command-V to paste.")])
+@pytest.mark.parametrize("records", [
+    [PASTED_TEXT], [{**PASTED_TEXT, **CUT}],
+    [PASTED_TEXT, {"status": "empty", **CUT}], [{**PASTED_TEXT, **CUT}, {"status": "empty"}],
+    [{**PASTED_TEXT, **CUT}, PASTED_TEXT],
+    [{**PASTED_TEXT, **CUT, "injected": False, "code": "copied_limited"}, {"status": "empty"}],
+    [PASTED_TEXT, {"status": "ok", "refined": "", "injected": False,
+                   "inject_skipped": "nothing_to_paste", **CUT}],
+], ids=["a whole one", "an interrupted one", "nothing came of the next",
+        "nothing came of the next, interrupted before", "a whole one after it",
+        "only on the clipboard", "only filler words came of the next"])
+@pytest.mark.parametrize("said", [True, False], ids=["its words interrupted", "its words whole"])
+def test_after_use_original_the_menu_speaks_of_the_words_that_went_back(
+        records, said, outcome, notice):
+    """Review round 7: which text Use Original went back to is the session's to say, with the
+    word kept beside its words there (original.Used), so no paste or record in between can part
+    the two. Whatever came before, the menu says what Use Original's answer says, also beside a
+    stuck microphone."""
+    st = AppState("Fn")
+    st.ready()
+    for record in records:
+        st.observe_record(record)
+    st.observe_use_original(outcome, 4, notice, interrupted=said)
+    snap = st.snapshot()
+    assert snap.interrupted == said
+    if not any(record.get("code") == "copied_limited" for record in records):
+        # else the status line keeps why Sayso could not paste, and the menu the word below it
+        assert snap.status_line == (notice or (INTERRUPTED if said else "Ready. Hold Fn to talk."))
+    st.observe_microphone(True)
+    assert st.snapshot().interrupted == said
 
 
 def test_use_original_with_nothing_to_use_is_a_result_on_the_bar_and_a_moment_on_the_line():
@@ -1208,3 +1291,18 @@ def test_below_missing_access_a_line_for_a_moment_comes_before_an_older_failure(
     assert (problem.title, line) == (NO_ACCESS, "Something went wrong")
     st.observe_use_original(PASTE_BUSY, notice="A dictation is in progress.")
     assert st.snapshot().beside_stuck == (problem, "A dictation is in progress.")
+
+
+def test_beside_the_message_a_press_that_heard_nothing_is_named_once():
+    """Two such presses, and the second one was refused: one reason from two places."""
+    st = AppState("Fn")
+    st.ready()
+    st.observe_record({"status": "error", "code": "mic_no_sound", "error": "whatever"})
+    st.observe_session(RECORDING)
+    st.observe_session(IDLE)
+    st.observe_microphone(True)
+    st.observe_record(REFUSED_PRESS)
+    st.observe_microphone(False)
+    st.observe_microphone(True)
+    why, line = st.snapshot().beside_stuck
+    assert why.kind == "mic_no_sound" and line == ""

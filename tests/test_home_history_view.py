@@ -192,6 +192,49 @@ def test_a_row_says_what_clean_up_did_to_its_words(text, heard, note):
     assert notes([d(text, NOW, original=heard)]) == [note]
 
 
+def test_a_text_that_could_not_be_pasted_says_it_too(tmp_path):
+    """The menu says why it wasn't pasted. The row has the text that a person copies from there."""
+    said = "The microphone was interrupted. Some of the text may be missing or wrong."
+    path, name = tmp_path / "history.jsonl", "20261230T101500-abcdef.wav"
+    failed = {**rec("Kal milte hain.", NOW, status="error"), "error": "boom", "audio_path": name}
+    write(path, {**failed, "interrupted": "more"}, {**failed, "refined": "", "interrupted": "more"},
+          failed)
+    items = hv.read_dictations(path, recordings=frozenset([name]))
+    assert sorted((d.text, d.interrupted) for d in items) == [
+        ("", False), ("Kal milte hain.", False), ("Kal milte hain.", True)]
+    page = hv.build_page(items, enabled=True, query="", now=NOW)
+    assert sum(said in row.note for group in page.groups for row in group.rows) == 1
+
+
+def test_a_row_says_that_the_microphone_was_interrupted(tmp_path):
+    said = "The microphone was interrupted. Some of the text may be missing or wrong."
+    path = tmp_path / "history.jsonl"
+    write(path, {**rec("Kal milte hain.", NOW), "interrupted": "more"},
+          {**rec("Theek hai.", NOW - timedelta(minutes=1), raw="um theek hai"),
+           "interrupted": "ended"},
+          rec("Kal milte hain.", NOW - timedelta(minutes=2), raw="um kal milte hain"))
+    assert notes(hv.read_dictations(path)) == [said, f"{said} Clean-up removed: um",
+                                               "Clean-up removed: um"]
+
+
+def test_the_rows_that_transcribe_again_brings_say_it_too(tmp_path):
+    """A second reading of such a recording, and one in which no words were heard. One that failed
+    says why instead."""
+    said = "The microphone was interrupted. Some of the text may be missing or wrong."
+    path, name = tmp_path / "history.jsonl", "20261230T101500-abcdef.wav"
+    ago = [NOW - timedelta(minutes=m) for m in range(3)]
+    write(path, *({**rec(text, when, audio_s=5.0, status=status), "interrupted": "more",
+                   "audio_path": name}
+                  for text, when, status in zip(("Kal milte hain.", "", ""), ago,
+                                                ("again", "empty", "error"))))
+    items = hv.read_dictations(path, recordings=frozenset([name]))
+    page = hv.build_page(items, enabled=True, query="", now=NOW)
+    assert [(row.text, row.note) for group in page.groups for row in group.rows] == [
+        ("Kal milte hain.", said),
+        ("Sayso heard no words in this dictation.", said),
+        ("Sayso could not transcribe this dictation.", "")]
+
+
 def test_a_name_the_dictionary_spelled_is_not_put_down_to_clean_up(tmp_path):
     path = tmp_path / "history.jsonl"
     vocabulary = tmp_path / "vocabulary.txt"

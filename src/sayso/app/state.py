@@ -16,7 +16,8 @@ from ..original import (COPIED as ORIGINAL_COPIED, FAILED as ORIGINAL_FAILED, NO
                         SAME as ORIGINAL_SAME, SWAPPED as ORIGINAL_SWAPPED, has_original,
                         same_text, same_words)
 from ..session import IDLE, PASTE_BUSY, PROCESSING, RECORDING
-from ..status import COPIED_NO_FIELD, ON_CLIPBOARD, REFUSED, got_there, is_dictation
+from ..status import (COPIED_NO_FIELD, INTERRUPTED_TEXT, ON_CLIPBOARD, REFUSED, got_there, interrupted,
+                      is_dictation)
 from .errors import (CANNOT_PASTE, MIC_NO_SOUND, MIC_STUCK, FriendlyError, cannot_paste,
                      friendly_error, make_error, mic_stuck, record_error, record_notice)
 
@@ -32,6 +33,7 @@ LINE_LISTENING = "Listening…"
 LINE_TRANSCRIBING = "Transcribing…"
 LINE_NO_SPEECH = "No speech detected. Nothing was pasted."
 LINE_UNSURE = "Sayso was not sure what you said. Nothing was pasted."
+LINE_FILLERS = "Only filler words. Nothing was pasted."
 LAST_LINES = {"empty": LINE_NO_SPEECH, "low_confidence": LINE_UNSURE}
 LINE_STOPPED = "Not running"
 LINE_RESTARTING = "Restarting…"
@@ -79,6 +81,10 @@ class Snapshot:
     last_error: FriendlyError | None = None
     last_line: str = ""
     reading: bool = False   # a restart waits until the person has read that line (restart.py)
+    # The microphone was interrupted in the last dictation; cleared by the next. After Use
+    # Original: in the dictation of the text it went back to. The menu says so also when the
+    # status line has something else to say.
+    interrupted: bool = False
 
     @property
     def beside_stuck(self) -> tuple[FriendlyError | None, str]:
@@ -132,8 +138,21 @@ class Snapshot:
                 return LINE_NO_SPEECH
             if self.notice:
                 return self.notice
+            if self.interrupted:    # else it stands below that line (menu_model.py)
+                return INTERRUPTED_TEXT
             return f"Ready. Hold {self.hotkey_words} to talk." if self.hotkey_words else "Ready"
         return LINE_STOPPED
+
+
+def line_about(rec: dict) -> str:
+    """What the menu says of a dictation beside another line: where its text is, or that there is
+    none. Filler words only are worth a line when the microphone was interrupted: with "Some of the
+    text may be missing" alone, a person looks for a text."""
+    line = LAST_LINES.get(rec.get("status")) or record_notice(rec) or ""
+    if (not line and rec.get("status") == "ok" and interrupted(rec) and not rec.get("injected")
+            and not str(rec.get("refined") or "").strip()):
+        return LINE_FILLERS
+    return line
 
 
 @dataclass(frozen=True)
@@ -148,6 +167,7 @@ class Outcome:
     original: bool = False  # it was pasted, and what was said differs: Use Original
     app: int = 0            # it was pasted: the number of the app it went to, 0 when not known
     asking: bool = False    # which app that was is being asked right now
+    interrupted: bool = False   # the microphone was interrupted: some of the text may be missing
 
 
 NO_OUTCOME = Outcome()
@@ -163,6 +183,7 @@ class AppState:
         self._error_stopped = False
         self._last_error: FriendlyError | None = None       # these two: Snapshot
         self._last_line = ""
+        self._last_interrupted = False      # and this one: also after a press, beside `stuck`
         self._failures = 0          # dictations of this run whose words are lost (failure_count)
         self._failed_at = float("-inf")
         self._stuck: FriendlyError | None = None
@@ -173,7 +194,7 @@ class AppState:
         self._reading = False
         self._hotkey_words = hotkey_words
         self._last_problem = ""
-        self._no_speech = False
+        self._no_speech = self._interrupted = False
         self._last_text = ""
         self._last_text_unsaved = False
         self._last_text_mark: int | None = None
@@ -217,7 +238,10 @@ class AppState:
                             self._last_problem, self._no_speech, self._last_text, self._notice,
                             transient, self._last_text_unsaved, self._last_text_mark,
                             self._error_stopped, self._stuck if self._phase == READY else None,
-                            self._last_error, self._last_line, self._reading)
+                            self._last_error, self._last_line, self._reading,
+                            self._reading and self._last_interrupted or self._phase == READY and (
+                                self._interrupted
+                                or self._last_interrupted and self._stuck is not None))
 
     def forget_text(self, text: str | None = None) -> None:
         """The history was deleted, or the dictation with this `text`: what memory still has of it
@@ -299,7 +323,8 @@ class AppState:
         err = problem if isinstance(problem, FriendlyError) else friendly_error(problem)
         with self._lock:
             if err.kind == MIC_STUCK:   # a press was refused: said again, in the place it has
-                self._stuck, self._heard_nothing = self._new_stuck(), make_error(MIC_NO_SOUND)
+                self._stuck = self._new_stuck()
+                self._heard_nothing = replace(make_error(MIC_NO_SOUND), of_refused=True)
                 return self._stuck
             self._last_problem = err.title + (f" ({err.detail})" if err.detail else "")
             if dictation:
@@ -362,7 +387,7 @@ class AppState:
         the clipboard by now."""
         with self._lock:
             if heard_at > self._result_at:
-                self._last_error, self._last_line = None, ""
+                self._last_error, self._last_line, self._last_interrupted = None, "", False
             said = self._new_stuck() if stuck else None
             if said != self._stuck:
                 self._stuck = said
@@ -387,7 +412,7 @@ class AppState:
             if state == RECORDING and self._phase == READY:
                 self._error = None   # the user is trying again; the old complaint is stale
                 self._heard_nothing = None
-                self._no_speech = False
+                self._no_speech = self._interrupted = False
                 self._notice = ""
                 if started and not self._transient_busy:
                     self._transient = ""   # said before this recording
@@ -421,6 +446,7 @@ class AppState:
             return
         with self._lock:
             self._transient = ""   # the dictation the busy press waited on has its result
+            self._interrupted = interrupted(rec)
         if status == "error":
             err = self.fail(record_error(rec), dictation=True)
             with self._lock:
@@ -432,7 +458,8 @@ class AppState:
                 if not refused and not self._has_reason():
                     self._error = None
                 self._no_speech = False
-                self._notice = notice or ""   # "Copied. Press Command-V to paste", or nothing
+                # "Copied. Press Command-V to paste", only filler words, or nothing
+                self._notice = line_about(rec)
                 if isinstance(text, str) and text.strip():
                     self._last_text = text
                     self._last_text_unsaved = rec.get("history_saved") is False
@@ -444,6 +471,9 @@ class AppState:
         elif status == "empty":
             with self._lock:
                 self._no_speech = True
+        elif status == "low_confidence" and interrupted(rec):
+            with self._lock:
+                self._notice = line_about(rec)  # else the bar's Nothing pasted is enough
         self._note_outcome(rec, err)
 
     # ---- the last dictation's outcome, for the recording bar -----------------------------------
@@ -491,11 +521,12 @@ class AppState:
             self._came(Outcome(self._outcome.seq + 1, str(status or ""), injected,
                                code if isinstance(code, str) else "", words, original,
                                self._paste_app if pasted else 0,
-                               self._paste_asking if pasted else False), dictation)
+                               self._paste_asking if pasted else False, interrupted(rec)), dictation)
             self._outcome_paste = self._pastes if pasted else 0
             if dictation:
                 self._last_safe, self._heard_nothing, self._last_error = got_there(rec), None, err
-                self._last_line = LAST_LINES.get(status) or record_notice(rec) or ""
+                self._last_line = line_about(rec)
+                self._last_interrupted = interrupted(rec)
                 self._failed_at = float("-inf")
                 if status in ("error", "low_confidence"):
                     self._failures, self._failed_at = self._failures + 1, self._clock()
@@ -512,9 +543,13 @@ class AppState:
         if dictation:
             self._result, self._result_at = outcome, self._clock()
 
-    def observe_use_original(self, outcome: str, words: int = 0, notice: str = "") -> None:
+    def observe_use_original(self, outcome: str, words: int = 0, notice: str = "", *,
+                             interrupted: bool = False) -> None:
         """What came of a Use Original (original.py), from a worker. `notice` is the status
         line's sentence, "" for none. Only counts and codes are kept, never the text.
+        `interrupted`: the microphone was interrupted in the dictation of the words that went
+        back (original.Used). The session keeps that word with those words, so a paste or a
+        record in between cannot part the two.
 
         - In place: the bar shows Pasted with the original's word count (and no Use Original
           button: it is used), and the status line goes back to its usual words. It went into
@@ -533,6 +568,9 @@ class AppState:
                 self._no_speech = False
                 self._notice = self._last_line = notice
                 self._last_error = None
+                # Of the words that went back: an earlier text's when nothing came of the last
+                # dictation, or a text pasted again since.
+                self._interrupted = self._last_interrupted = bool(interrupted)
                 code = COPIED_NO_FIELD if outcome == ORIGINAL_COPIED else ""
                 self._came(Outcome(self._outcome.seq + 1, "ok", True, code, words,
                                    app=0 if code else self._paste_app,

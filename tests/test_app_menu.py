@@ -281,6 +281,25 @@ def test_after_a_restart_waited_in_vain_the_menu_says_what_the_next_click_does()
         (mm.KIND_ITEM, "Restart Sayso", "fix:restart")]
 
 
+def test_an_interrupted_microphone_has_a_line_of_its_own_when_something_else_comes_first():
+    said = (mm.KIND_HEADER,
+            "The microphone was interrupted. Some of the text may be missing or wrong.", "")
+    st = AppState("Fn")
+    st.ready()
+    record = {"status": "ok", "refined": "Kal tak bhej dena.", "injected": True,
+              "interrupted": "ended"}
+    st.observe_record(record)
+    assert first_part(menu(st)) == [said]
+    st.observe_record({**record, "code": "copied_no_field"})
+    assert first_part(menu(st)) == [(mm.KIND_HEADER, "Copied. Press Command-V to paste.", ""), said]
+    st.observe_record({**record, "code": "copied_limited", "injected": False})
+    assert first_part(menu(st)) == [
+        (mm.KIND_HEADER, "Copied, not pasted: Sayso has limited access", ""),
+        (mm.KIND_ITEM, "Open Setup Guide", "fix:guide"), (mm.KIND_ITEM, "Try Again", "retry"), said]
+    st.restarting(True)
+    assert first_part(menu(st)) == [(mm.KIND_HEADER, "Restarting…", "")]
+
+
 def test_while_sayso_restarts_the_menu_offers_nothing_about_it():
     st = AppState("Fn")
     st.ready()

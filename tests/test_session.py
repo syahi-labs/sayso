@@ -374,6 +374,61 @@ def test_real_recorder_cap_drives_the_pipeline_end_to_end():
     s.close()
 
 
+def test_an_interrupted_recording_is_pasted_and_its_record_says_what_happened():
+    s, p = build()
+    s.toggle()
+    p["recorder"].interrupted = "more"
+    p["recorder"].on_limit()                    # what the recorder calls when it ends one itself
+    assert s.state == "IDLE" and p["injector"].texts == ["Hello there."]
+    rec = p["history"].records[0]
+    assert rec["status"] == "ok" and rec["interrupted"] == "more" and "code" not in rec
+
+
+@pytest.mark.parametrize("audio_seconds, text", [(0.05, "um hello there"), (2.0, "")])
+def test_an_interrupted_recording_with_nothing_to_paste_says_so_too(audio_seconds, text):
+    s, p = build(audio_seconds, transcriber=FakeTranscriber(text))
+    s.toggle()
+    p["recorder"].interrupted = "ended"
+    s.toggle()                                  # the key was let go before it ended by itself
+    rec = p["history"].records[0]
+    assert rec["status"] == "empty" and rec["interrupted"] == "ended"
+
+
+def test_nobody_reads_of_an_interruption_that_was_none_or_that_esc_threw_away():
+    s, p = build()
+    p["recorder"].interrupted = ""
+    s.toggle(); s.toggle()
+    s.toggle()
+    p["recorder"].interrupted = "ended"
+    s.cancel()
+    assert [r["status"] for r in p["history"].records] == ["ok", "cancelled"]
+    assert not any("interrupted" in r for r in p["history"].records)
+
+
+def test_a_real_recorder_that_is_interrupted_drives_the_pipeline_end_to_end(monkeypatch):
+    from sayso import recorder as shipped
+    from test_recorder import make_factory
+
+    monkeypatch.setattr(shipped, "ENDED_WAIT_S", 1.0)       # time for a busy Mac
+    streams = []
+    recorder = Recorder(16000, max_seconds=10.0, stream_factory=make_factory(streams))
+    finished = threading.Event()
+    parts = dict(recorder=recorder, transcriber=FakeTranscriber(), refiner=FakeRefiner(),
+                 injector=FakeInjector(), history=FakeHistory(), sounds=FakeSounds())
+    s = Session(Config(), on_record=lambda rec: finished.set(), **parts)
+    starting = arm(s, recorder)
+    streams[0].feed(8000)
+    starting.join(2.0)
+    streams[0].callback.interrupted("ended")
+    streams[0].feed(8000)                       # a last block may still come
+    assert finished.wait(5.0), "the recording did not end by itself"
+    assert parts["injector"].texts == ["Hello there."]
+    rec = parts["history"].records[0]
+    assert (rec["status"], rec["audio_s"], rec["interrupted"]) == ("ok", 1.01, "ended")
+    assert parts["sounds"].events == ["start", "stop", "done"]
+    s.close()
+
+
 class DeadStopCue(FakeSounds):
     """afplay is gone or the process is out of file descriptors when the stop cue fires."""
 

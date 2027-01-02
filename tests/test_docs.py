@@ -321,6 +321,13 @@ def test_the_install_page_says_for_each_macos_what_the_guide_says_there():
             "not there.") in listening
 
 
+def test_the_pages_say_what_an_interrupted_microphone_does():
+    page, privacy = read("docs/guide.md"), read("PRIVACY.md")
+    assert f"\n- {status.INTERRUPTED_TEXT} Sayso says this when " in page
+    assert f"(`{status.INTERRUPTED}`)" in privacy
+    assert " has the tag `mic:interrupted`: " in read("docs/developers.md")
+
+
 def test_the_pages_say_what_becomes_of_a_dictation_that_macos_does_not_let_sayso_paste():
     """Word for word too. Each code stands with its own tag, as the app and `sayso run` write them."""
     from sayso.app import errors

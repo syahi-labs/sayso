@@ -73,3 +73,15 @@ def about_last_dictation(safe: bool, transcribing: bool) -> str:
     if transcribing:
         return "Your last dictation is still being transcribed."
     return "Your last dictation is safe." if safe else ""
+
+
+# Not a code but a field of its own, because the text can be pasted, on the clipboard or missing as
+# after any dictation: a short word for what interrupted the microphone while it recorded
+# (recorder.py), in the record of such a dictation only.
+INTERRUPTED = "interrupted"
+INTERRUPTED_TEXT = "The microphone was interrupted. Some of the text may be missing or wrong."
+
+
+def interrupted(rec: dict) -> bool:
+    """Whether to say that of this dictation. One that failed says why instead."""
+    return bool(rec.get(INTERRUPTED)) and rec.get("status") != "error"

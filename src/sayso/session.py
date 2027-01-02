@@ -220,7 +220,8 @@ class Session:
         except Exception:  # noqa: BLE001 - shutdown must not raise; the force-exit is the guarantee
             pass
 
-    def paste_text(self, text: str, original: str | None = None) -> str:
+    def paste_text(self, text: str, original: str | None = None,
+                   interrupted: bool = False) -> str:
         """Paste `text` again (the menu's Paste Last Transcript), by the same rules as a
         dictation's own paste: under `_inject_lock`, never after close(), and only while no
         dictation is under way. Returns PASTED, PASTE_COPIED when no text field had the focus,
@@ -231,7 +232,10 @@ class Session:
 
         `original` is the text before clean-up as Use Original puts it back (`roman_original`),
         when the caller has it (a History row), so Use Original can replace this paste too;
-        without it, the last paste's original is kept when this is the same text again."""
+        without it, the last paste's original is kept when this is the same text again.
+        `interrupted`: the microphone was interrupted in the dictation of `original`
+        (status.interrupted). It is kept with those words, so Use Original says it of them;
+        without `original` the last paste's word stays with its own words."""
         if not text.strip():
             return PASTE_BLANK
         with self._inject_lock:
@@ -242,7 +246,7 @@ class Session:
             outcome = self.injector.inject(text)
             if outcome is False:
                 return PASTE_NOT_PASTED
-            self._remember(text, original, outcome)
+            self._remember(text, original, outcome, interrupted)
             return _COPIED.get(outcome, PASTED)
 
     def use_original(self, text: str | None = None, original: str | None = None, *,
@@ -278,9 +282,11 @@ class Session:
         except Exception:  # noqa: BLE001 - it must never cost the paste that already happened
             return original
 
-    def _remember(self, text: str, original: str | None, outcome) -> None:
-        """After a paste, under `_inject_lock`: what Use Original may replace. `original` None:
-        the one already kept, when this is the last paste's text again. Where the selection
+    def _remember(self, text: str, original: str | None, outcome,
+                  interrupted: bool = False) -> None:
+        """After a paste, under `_inject_lock`: what Use Original may replace, and whether the
+        microphone was interrupted in the dictation of `original`. `original` None: the one
+        already kept, with its word, when this is the last paste's text again. Where the selection
         started right before the paste (a number the injector's focus question already read) is
         taken off the injector here, so nothing else keeps it, and goes with the paste. Takes no
         time (the field is looked at later, off this path) and is best effort: it must never cost
@@ -293,9 +299,10 @@ class Session:
             if originals is None:
                 return
             if original is None:
-                original = originals.original_of(text)
+                kept = originals.kept_for(text)
+                original, interrupted = kept if kept is not None else (None, False)
             originals.remember(text, original, in_field=outcome not in status.ON_CLIPBOARD,
-                               start=start)
+                               start=start, interrupted=interrupted)
         except Exception:  # noqa: BLE001
             pass
 
@@ -317,17 +324,18 @@ class Session:
 
     def process_audio(self, audio: np.ndarray, save_audio: bool = True,
                       mode: str | None = None, mic_ms: dict | None = None,
-                      live=None, keyup: float | None = None) -> dict:
+                      live=None, keyup: float | None = None, interrupted: str = "") -> dict:
         """`mode` is the clean-up mode captured when recording started; None means refine.mode.
         `mic_ms` holds the microphone's start-up timings for this recording (`mic_open`, from the
         press to the stream running, and `mic_first_frame`, to its first block); they go in
         `latency_ms` beside the others, numbers only. `live` is the recording's
         transcribe-while-talking take, if any: finished here or, on any other way out,
         cancelled. `keyup` (this session's clock) is when the stop was asked for; the time from
-        it to the paste goes in `latency_ms.keyup_to_paste`."""
+        it to the paste goes in `latency_ms.keyup_to_paste`. `interrupted` is what interrupted the
+        microphone in this recording (`Recorder.interrupted`), "" for nothing."""
         box = [live]
         try:
-            return self._process_audio(audio, save_audio, mode, mic_ms, box, keyup)
+            return self._process_audio(audio, save_audio, mode, mic_ms, box, keyup, interrupted)
         finally:
             if box[0] is not None:
                 try:
@@ -336,7 +344,8 @@ class Session:
                     pass
 
     def _process_audio(self, audio: np.ndarray, save_audio: bool, mode: str | None,
-                       mic_ms: dict | None, live_box: list, keyup: float | None) -> dict:
+                       mic_ms: dict | None, live_box: list, keyup: float | None,
+                       interrupted: str) -> dict:
         t0 = self.clock()
         sr = self.cfg.audio.sample_rate
         audio_s = round(len(audio) / sr, 3)
@@ -347,6 +356,8 @@ class Session:
                      "stt_backend": getattr(self.transcriber, "name", "?"),
                      "refine_backend": getattr(self.refiner, "name", "?"),
                      "latency_ms": {k: v for k, v in (mic_ms or {}).items() if v is not None}}
+        if interrupted:
+            rec[status.INTERRUPTED] = interrupted
         if save_audio:
             self._keep_audio(rec, audio, sr)
         try:
@@ -541,7 +552,7 @@ class Session:
                             original = self.roman_original(original)
                             if same_words(final, original):
                                 rec["original_same"] = True   # nothing to offer: app/state.py
-                        self._remember(final, original, outcome)
+                        self._remember(final, original, outcome, status.interrupted(rec))
             return self._finish(rec, "ok", t0)
         except Exception as e:  # noqa: BLE001 - must return to IDLE no matter what
             rec["error"] = f"{type(e).__name__}: {e}"
@@ -837,6 +848,7 @@ class Session:
             silent_for = self._silent_for()
             mic_ms = {"mic_open": getattr(self.recorder, "last_open_ms", None),
                       "mic_first_frame": getattr(self.recorder, "last_first_frame_ms", None)}
+            interrupted = getattr(self.recorder, "interrupted", "")
             audio = self.recorder.stop()
             if len(audio):
                 silent_for = None  # frames arrived after all
@@ -863,7 +875,8 @@ class Session:
                     self.sounds.stop()
                 except Exception:  # noqa: BLE001 - a dead cue must not cost the dictation
                     pass
-                self.process_audio(audio, mode=mode, mic_ms=mic_ms, live=live, keyup=keyup)
+                self.process_audio(audio, mode=mode, mic_ms=mic_ms, live=live, keyup=keyup,
+                                   interrupted=interrupted)
             except Exception:  # noqa: BLE001 - best effort: never reach threading.excepthook
                 pass
             finally:

@@ -2,6 +2,7 @@
 import dataclasses
 import itertools
 import os
+import types
 from pathlib import Path
 
 import pytest
@@ -2218,9 +2219,11 @@ class SessionWithSounds:
         self.injector = RecordingInjector()
         self.paste_answer = "pasted"
         self.given = []   # (text, original) as each paste was asked for
+        self.cut = []     # and whether the microphone was interrupted in that dictation
 
-    def paste_text(self, text, original=None):
+    def paste_text(self, text, original=None, interrupted=False):
         self.given.append((text, original))
+        self.cut.append(interrupted)
         if self.paste_answer == "pasted":
             self.injector.inject(text)
         return self.paste_answer
@@ -2589,6 +2592,47 @@ def test_paste_last_transcript_hands_the_session_the_words_before_clean_up(tmp_p
     assert not off.history.path.exists()
 
 
+@pytest.mark.parametrize("cut", [True, False], ids=["interrupted", "whole"])
+def test_paste_last_transcript_hands_the_session_what_is_true_of_its_dictation(tmp_path, cut):
+    """Review round 7: whether the microphone was interrupted in the dictation goes to the
+    session with its words before clean-up, which keeps the two together for Use Original
+    (original.py). The state hears nothing of it until Use Original answers. Without history
+    the text in memory comes with no words of its own."""
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena.",
+                                     "raw": "umm kal tak bhej dena",
+                                     **({"interrupted": "ended"} if cut else {})})
+    c, _, engine, state, _ = make(granted(), cfg=cfg, seen=True)
+    c.launch()
+    engine.session = SessionWithSounds()
+    shown = state.snapshot()
+    c.handle(mm.ACT_PASTE_LAST)
+    assert engine.session.given == [("Kal tak bhej dena.", "umm kal tak bhej dena")]
+    assert engine.session.cut == [cut] and state.snapshot() == shown
+
+    off = history_cfg(tmp_path / "off", enabled=False)
+    c2, _, engine2, state2, _ = make(granted(), cfg=off, seen=True)
+    c2.launch()
+    engine2.session = SessionWithSounds()
+    state2.observe_record({"status": "ok", "refined": "Kal tak bhej dena.", "injected": True,
+                           **({"interrupted": "ended"} if cut else {})})
+    c2.handle(mm.ACT_PASTE_LAST)
+    assert engine2.session.given == [("Kal tak bhej dena.", None)]
+
+
+def test_paste_last_transcript_without_words_before_clean_up_hands_the_session_none(tmp_path):
+    """Review round 5: a record without its words before clean-up hands the session no original,
+    so Use Original goes back to the last paste's own, with their word, when the text is the
+    same (test_session_original.py)."""
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena.",
+                                     "interrupted": "ended"})
+    c, _, engine, state, _ = make(granted(), cfg=cfg, seen=True)
+    c.launch()
+    engine.session = SessionWithSounds()
+    c.handle(mm.ACT_PASTE_LAST)
+    assert engine.session.given == [("Kal tak bhej dena.", None)]
+
 def test_paste_last_transcript_is_off_while_a_dictation_is_running(tmp_path):
     cfg = history_cfg(tmp_path)
     write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena."})
@@ -2751,6 +2795,58 @@ def ready_with(session, **kw):
     c.launch()
     engine.session = session
     return c, shell, engine, state
+
+
+@pytest.mark.parametrize("cut", [True, False], ids=["interrupted", "whole"])
+@pytest.mark.parametrize("outcome", ["swapped", "copied"])
+def test_use_original_tells_the_state_the_word_of_the_words_that_went_back(outcome, cut):
+    """Review round 7: the menu's line after Use Original comes from its answer, whatever the
+    last dictation said."""
+    from sayso import original
+
+    c, _, _, state = ready_with(OriginalSession(original.Used(outcome, 4, cut)))
+    state.observe_record({"status": "ok", "refined": "Kal tak bhej dena.", "injected": True,
+                          **({} if cut else {"interrupted": "ended"})})
+    c.use_original()
+    assert state.snapshot().interrupted is cut
+
+
+class LandingSession(SessionWithSounds):
+    """Review round 7 (the merge check): a dictation can start while a text is pasted again and
+    paste right after it, so its record reaches the state before the worker of the paste again
+    goes on. This one lets that dictation land inside the paste again, as the paste lock orders
+    the two. Use Original's answer, as data: the last paste's words and their word."""
+
+    DICTATED = ("Meera ko call karo.", "umm meera ko call karo")
+
+    def __init__(self, state):
+        super().__init__()
+        self.state, self.last = state, None
+
+    def paste_text(self, text, original=None, interrupted=False):
+        answer = super().paste_text(text, original, interrupted)
+        self.last = (original, interrupted)     # this paste, kept with its word
+        self.last = (self.DICTATED[1], False)   # the dictation's paste, right after it
+        self.state.observe_record({"status": "ok", "refined": self.DICTATED[0],
+                                   "raw": self.DICTATED[1], "injected": True})
+        return answer
+
+    def use_original(self, text=None, original=None, *, in_place=True):
+        words, cut = self.last
+        return types.SimpleNamespace(outcome="copied", words=len(words.split()), interrupted=cut)
+
+
+def test_a_dictation_that_lands_while_a_text_is_pasted_again_keeps_the_menus_word(tmp_path):
+    cfg = history_cfg(tmp_path)
+    write_history(cfg.history.path, {"status": "ok", "refined": "Kal tak bhej dena.",
+                                     "raw": "umm kal tak bhej dena", "interrupted": "ended"})
+    c, _, engine, state, _ = make(granted(), cfg=cfg, seen=True)
+    c.launch()
+    engine.session = LandingSession(state)
+    c.handle(mm.ACT_PASTE_LAST)
+    assert engine.session.cut == [True]   # what is true of the text pasted again
+    c.use_original()
+    assert state.snapshot().interrupted is False   # what is true of the words that went back
 
 
 def test_use_original_runs_once_on_a_worker_and_the_bar_shows_the_result():

@@ -1991,6 +1991,17 @@ def test_format_record_shows_an_implausible_rate_tag():
         == "[ok 0.9s rate:implausible] one two three four five six"
 
 
+def test_format_record_says_that_the_microphone_was_interrupted():
+    assert cli.format_record({"status": "ok", "refined": "hello", "interrupted": "more",
+                              "latency_ms": {"total": 900}}) == "[ok 0.9s mic:interrupted] hello"
+    assert cli.format_record({"status": "empty", "audio_s": 0.4, "interrupted": "ended"}) \
+        == "[empty mic:interrupted] nothing heard (0.4s of audio)"
+    assert cli.format_record({"status": "low_confidence", "interrupted": "less"}) \
+        .startswith("[low_confidence mic:interrupted] server unavailable")
+    assert cli.format_record({"status": "error", "error": "boom", "interrupted": "ended"}) \
+        == "[error] boom"
+
+
 def test_format_record_never_shows_a_busy_retry():
     """busy_retry is a history field for diagnosis, not something the terminal line tells the user
     about: a retried dictation reads like any other, with or without a fallback after it."""
@@ -2296,3 +2307,25 @@ def test_the_ready_line_says_clean_up_is_off_when_the_window_turned_it_off():
     assert " refine=off. " in line
     none = replace(cfg, refine=replace(cfg.refine, backend="none"))   # Off in the settings file
     assert cli.format_ready_line(none, version="9.9") == line
+
+
+@pytest.mark.parametrize("interrupted", ["", "more"])
+def test_record_fixture_keeps_no_clip_whose_microphone_was_interrupted(
+        tmp_path, monkeypatch, capsys, interrupted):
+    """Every later bench would measure against it."""
+    class Recorded:
+        is_recording, seconds_recorded = False, 3.0
+
+        def __init__(self, *_):
+            self.interrupted = interrupted
+
+        start = close = lambda self: None
+
+        def stop(self):
+            return np.zeros(48000, np.float32)
+
+    monkeypatch.setattr(cli, "Recorder", Recorded)
+    monkeypatch.setattr("builtins.input", lambda *_: "")
+    assert cli.main(["record-fixture", "greeting", "--dir", str(tmp_path)]) == bool(interrupted)
+    assert (tmp_path / "greeting.wav").exists() is not bool(interrupted)
+    assert ("interrupted" in capsys.readouterr().err) is bool(interrupted)

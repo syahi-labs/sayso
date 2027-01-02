@@ -36,9 +36,10 @@ class Problem:
 _seq = itertools.count(1)
 
 
-def out(status="ok", injected=True, code="", words=0, original=False, app=0, asking=False):
+def out(status="ok", injected=True, code="", words=0, original=False, app=0, asking=False,
+        interrupted=False):
     """A fresh dictation outcome, as AppState.outcome() hands it out."""
-    return Outcome(next(_seq), status, injected, code, words, original, app, asking)
+    return Outcome(next(_seq), status, injected, code, words, original, app, asking, interrupted)
 
 
 def dictate(m, *, start=0.0, outcome=None, error=None, through_processing=True):
@@ -774,6 +775,86 @@ def test_no_text_field_says_copied_and_what_to_press():
     assert v.state == bm.COPIED and v.label == "Copied. Press Command-V to paste"
 
 
+INTERRUPTED_LABEL = "The microphone was interrupted. Some of the text may be missing or wrong"
+
+
+@pytest.mark.parametrize("result", [
+    {"words": 3}, {"words": 3, "original": True, "app": 7}])
+def test_an_interrupted_microphone_is_said_in_place_of_pasted(result):
+    m = bm.BarModel()
+    m.update(inp(), 0)
+    done = out(**result, interrupted=True)
+    before = m.update(inp(P), 2)
+    v = m.update(inp(outcome=done), 3)
+    assert (v.state, v.label) == (bm.INTERRUPTED, INTERRUPTED_LABEL)
+    assert (v.meta, v.action, v.lamp) == ("", "", bm.LAMP_ATTENTION)
+    assert bm.announcement(before, v) == INTERRUPTED_LABEL + "."
+    held = 3 + bm.INTERRUPTED_HOLD_S
+    assert m.update(inp(outcome=done), held - 0.01).state == bm.INTERRUPTED
+    for later in (held, held + 1, held + 600):
+        assert m.update(inp(outcome=done), later).state == bm.RESTING
+    assert dictate(m, start=700, outcome=out(words=3)).label == "Pasted"
+
+
+@pytest.mark.parametrize("first, says, held", [
+    ({"outcome": out(code=bm.CODE_COPIED_NO_FIELD, words=3, interrupted=True)}, "Copied",
+     bm.COPIED_HOLD_S),
+    ({"outcome": out(code="copied_limited", words=3, injected=False, interrupted=True),
+      "error": Problem("Copied, not pasted: Sayso has limited access")}, "Copied",
+     bm.ATTENTION_HOLD_S),
+    ({"outcome": out("empty", False, interrupted=True)}, "No speech detected", bm.NO_SPEECH_HOLD_S),
+    ({"outcome": out(injected=False, interrupted=True)}, "Nothing pasted", bm.NO_SPEECH_HOLD_S),
+    ({"outcome": out("low_confidence", False, interrupted=True)}, "Nothing pasted",
+     bm.NO_SPEECH_HOLD_S)])
+def test_where_the_text_is_or_that_there_is_none_comes_before_an_interrupted_microphone(
+        first, says, held):
+    """Else a person looks for a text with gaps where there is none."""
+    m = bm.BarModel()
+    m.update(inp(P), 0)
+    where = m.update(inp(**first), 1)
+    assert where.label.startswith(says)
+    assert m.update(inp(**first), 1 + held - 0.01).label == where.label
+    assert m.update(inp(**first), 1 + held).label == INTERRUPTED_LABEL     # no look at rest between
+    assert m.update(inp(**first), 0.9 + held + bm.INTERRUPTED_HOLD_S).label == INTERRUPTED_LABEL
+    for later in (1, 2, 600):
+        assert m.update(inp(**first), held + bm.INTERRUPTED_HOLD_S + later).state == bm.RESTING
+
+
+def test_a_cancelled_dictation_says_nothing_of_an_interrupted_microphone():
+    m = bm.BarModel()
+    done = out("cancelled", False, interrupted=True)
+    assert dictate(m, outcome=done).state == bm.RESTING
+    for later in (4, 5, 60):
+        assert m.update(inp(outcome=done), later).state == bm.RESTING
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_the_next_dictation_takes_the_place_of_what_was_still_to_be_said(cancelled):
+    m = bm.BarModel()
+    m.update(inp(), 0)
+    first = out(code=bm.CODE_COPIED_NO_FIELD, words=3, interrupted=True)
+    dictate(m, outcome=first)
+    done = first if cancelled else out(words=3)     # Esc before the first sound leaves no result
+    assert dictate(m, start=4, outcome=done).state == (bm.RESTING if cancelled else bm.PASTED)
+    for later in (8, 12, 60):
+        assert m.update(inp(outcome=done), later).state == bm.RESTING
+
+
+def test_with_the_bars_own_fonts_that_an_interrupted_microphone_fits_on_every_screen():
+    """The smallest a MacBook's screen can be set to is 1024 points wide."""
+    pytest.importorskip("AppKit")
+    from functools import partial
+
+    from sayso.app import bar
+
+    m = bm.BarModel()
+    m.update(inp(), 0)
+    v = dictate(m, outcome=out(words=3, interrupted=True))
+    lay = bm.layout(v, partial(bar._width, bar._fonts()))
+    assert [p.kind for p in lay.pieces] == ["lamp", "label"]
+    assert lay.width < 1024 * 0.55
+
+
 def test_a_failed_dictation_needs_attention_with_one_fix_button():
     m = bm.BarModel()
     problem = Problem()
@@ -869,6 +950,16 @@ def test_the_time_that_a_line_needs_is_the_time_that_the_bar_shows_it(result):
         assert first == bm.RESTING
 
 
+def test_in_a_restart_the_pointer_does_not_hold_back_that_the_microphone_was_interrupted():
+    m, o = bm.BarModel(), out(status="empty", injected=False, interrupted=True)
+    m.update(inp(outcome=o), 0)
+    m.hover = True      # who clicked the bar's own Restart Sayso has it there
+    held = bm.NO_SPEECH_HOLD_S
+    waits = inp(ready=False, outcome=o, reading=True)
+    assert m.update(replace(waits, age=held - 0.1), held - 0.1).label == bm.LABEL_NO_SPEECH
+    assert m.update(replace(waits, age=held + 0.1), held + 0.1).label == bm.LABEL_INTERRUPTED
+
+
 @pytest.mark.parametrize("stuck, last", [
     (mic_stuck(True), " Your last dictation is safe."), (mic_stuck(False), ""),
     (mic_stuck(True, transcribing=True), " Your last dictation is still being transcribed."),
@@ -900,6 +991,7 @@ def test_a_resting_bar_does_not_ask_for_the_shortcut_while_the_microphone_is_stu
     ({"words": 3}, bm.PASTED_HOLD_S),
     ({"words": 3, "original": True}, bm.PASTED_ORIGINAL_HOLD_S),
     ({"words": 3, "code": bm.CODE_COPIED_NO_FIELD}, bm.COPIED_HOLD_S),
+    ({"words": 3, "interrupted": True}, bm.INTERRUPTED_HOLD_S),
     ({"status": "empty"}, bm.NO_SPEECH_HOLD_S),
     ({"status": "low_confidence", "injected": False}, bm.NO_SPEECH_HOLD_S),
 ])
@@ -1056,7 +1148,7 @@ def test_when_macos_lets_go_after_a_refused_press_the_bar_says_that_it_heard_not
     m.update(inp(), 0)
     first = m.update(inp(stuck=mic_stuck(True), outcome=refused), 1)
     assert first.label == STUCK_LABEL
-    now = inp(error=make_error(MIC_NO_SOUND), outcome=refused)
+    now = inp(error=replace(make_error(MIC_NO_SOUND), of_refused=True), outcome=refused)
     v = m.update(now, 1 + after)
     assert (v.label, v.action) == ("No sound from the microphone", "Fix…")
     assert bm.announcement(first, v) == "No sound from the microphone"
@@ -1078,6 +1170,15 @@ def test_beside_the_message_missing_access_does_not_cut_copied_short(stuck, kind
     assert v.label == (problem.title if cut_short else bm.LABEL_COPIED)
 
 
+def test_beside_the_message_missing_access_does_not_cut_an_interruption_short():
+    m, done, stuck = bm.BarModel(), out(words=3, interrupted=True), mic_stuck(True)
+    m.update(inp(stuck=stuck), 0)
+    m.update(inp(stuck=stuck), 60)
+    assert m.update(inp(stuck=stuck, outcome=done), 61).label == INTERRUPTED_LABEL
+    now = inp(stuck=stuck, outcome=done, error=make_error(NO_FULL_ACCESS))
+    assert m.update(now, 62).label == INTERRUPTED_LABEL
+
+
 def test_a_press_that_heard_nothing_is_on_the_bar_also_when_the_reason_comes_after_the_result():
     """Two locks, so the bar can look between them."""
     m, silent = bm.BarModel(), out("error", False, code=MIC_NO_SOUND)
@@ -1085,6 +1186,39 @@ def test_a_press_that_heard_nothing_is_on_the_bar_also_when_the_reason_comes_aft
     m.update(inp(outcome=silent), 1)
     v = m.update(inp(outcome=silent, error=make_error(MIC_NO_SOUND)), 1.05)
     assert (v.label, v.action) == ("No sound from the microphone", "Fix…")
+
+
+@pytest.mark.parametrize("before", ["nothing", "a paste", "a refused press"])
+def test_a_press_that_heard_nothing_is_on_the_bar_also_when_the_result_comes_after_the_reason(
+        monkeypatch, before):
+    """The other way round, as `observe_record` does it. The bar looks exactly between the two."""
+    m, state, looks = bm.BarModel(), AppState(), []
+    state.ready()
+    silent = {"status": "error", "code": MIC_NO_SOUND, "error": "the microphone sent no sound"}
+
+    def look(t):
+        s = state.snapshot()
+        return m.update(inp(error=s.error, stuck=s.stuck, outcome=state.outcome()), t)
+
+    look(0)
+    if before == "a paste":
+        state.observe_record({"status": "ok", "code": "pasted", "injected": True, "refined": "Hi"})
+    elif before == "a refused press":
+        state.observe_microphone(True)
+        state.observe_record({"status": "error", "code": "mic_stuck", "error": "not let go"})
+        look(1)
+        state.observe_microphone(False)
+        assert look(2).label == "No sound from the microphone"      # of the refused one
+    look(3)
+    assert look(60).state == bm.RESTING
+    state.observe_session("recording")
+    state.observe_session("idle")
+    note = state._note_outcome
+    monkeypatch.setattr(state, "_note_outcome", lambda *a: (looks.append(look(61)), note(*a)))
+    state.observe_record(silent)
+    for v in (looks[0], look(61.2), look(68)):
+        assert (v.label, v.action) == ("No sound from the microphone", "Fix…")
+    assert look(70).state == bm.RESTING
 
 
 @pytest.mark.parametrize("result, label", [
@@ -1126,7 +1260,7 @@ def test_when_macos_lets_go_long_after_a_refused_press_the_bar_stays_at_rest():
     m.update(inp(), 0)
     m.update(inp(stuck=stuck, outcome=refused), 1)
     assert m.update(inp(stuck=stuck, outcome=refused), 20).state == bm.RESTING
-    late = inp(error=make_error(MIC_NO_SOUND), outcome=refused)
+    late = inp(error=replace(make_error(MIC_NO_SOUND), of_refused=True), outcome=refused)
     for t in (21, 21.2, 40):
         assert m.update(late, t).state == bm.RESTING
     other = inp(error=make_error(MIC_MISSING), outcome=refused)     # a new problem still shows
@@ -1576,7 +1710,8 @@ def test_reduce_motion_never_asks_for_30_ticks_a_second():
 def test_every_word_on_the_bar_follows_the_wording_standard():
     words = [bm.LINE_TRANSCRIBING, bm.LABEL_PASTED, bm.LABEL_PASTED_IN, bm.LABEL_NO_SPEECH,
              bm.META_NOTHING_PASTED,
-             bm.LABEL_NOTHING_PASTED, bm.LABEL_COPIED, bm.ACTION_DONE_TITLE, bm.ACTION_FIX_TITLE,
+             bm.LABEL_NOTHING_PASTED, bm.LABEL_COPIED, bm.LABEL_INTERRUPTED,
+             bm.ACTION_DONE_TITLE, bm.ACTION_FIX_TITLE,
              bm.ACTION_CANCEL_TITLE,
              bm.ACTION_USE_ORIGINAL_TITLE, bm.HIDE_FOR_AN_HOUR, bm.HOVER_META,
              *bm.SHOW_TITLES.values(), *bm.LABELS_NOTHING_TO_USE.values()]
